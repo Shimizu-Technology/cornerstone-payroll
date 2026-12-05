@@ -4,9 +4,34 @@ require "rails_helper"
 
 RSpec.describe PayrollFilingRecord do
   let(:company) { create(:company) }
-  def filing(agency:, **extra)
-    described_class.new(company: company, filing_type: "w2_gu_w3_ss", tax_year: 2026, agency: agency,
-      status: "submitted", submitted_at: Time.current, confirmation_number: "WFID", source_fingerprint: "a" * 64, **extra)
+
+  def filing(agency: "ssa", **extra)
+    described_class.new(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2026,
+      agency: agency,
+      status: "submitted",
+      submitted_at: Time.current,
+      confirmation_number: "WFID",
+      source_fingerprint: "a" * 64,
+      **extra
+    )
+  end
+
+  def quarterly_filing(**extra)
+    described_class.new(
+      company: company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      agency: "",
+      status: "submitted",
+      submitted_at: Time.current,
+      confirmation_number: "W1-CONF-1",
+      source_fingerprint: "a" * 64,
+      **extra
+    )
   end
 
   it "permits one W-2 submission per agency and preserves unassigned history" do
@@ -20,5 +45,349 @@ RSpec.describe PayrollFilingRecord do
     expect(filing(agency: "drt", filing_type: "form_1099_nec")).to be_valid
     expect(filing(agency: "ssa", filing_type: "w1", quarter: 1)).not_to be_valid
     expect(filing(agency: "", filing_type: "w1", quarter: 1)).to be_valid
+  end
+
+  describe "lineage constraints, composite tenant FKs, and partial unique indexes" do
+    it "enforces check constraints at both model and database layers" do
+      base = quarterly_filing(lineage_preserved: true)
+      base.save!
+
+      expect(quarterly_filing(filing_kind: "invalid", sequence_number: 2, lineage_preserved: true)).not_to be_valid
+      expect(quarterly_filing(sequence_number: 0, lineage_preserved: true)).not_to be_valid
+      expect(quarterly_filing(sequence_number: 2, lineage_preserved: true)).not_to be_valid # missing supersedes_filing_record_id
+      expect(quarterly_filing(sequence_number: 2, supersedes_filing_record: base, lineage_preserved: false)).not_to be_valid
+      expect(quarterly_filing(filing_kind: "amendment", lineage_preserved: true)).not_to be_valid # missing parent or external ref
+      expect(quarterly_filing(filing_kind: "amendment", supersedes_filing_record: base, lineage_preserved: true, amendment_track: "adjustment")).not_to be_valid # w1 cannot have amendment_track
+
+      # Direct SQL check constraints
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 4, '', 'original', 2, '', true, 'submitted', NOW(), 'CONF', ?, '{}', NOW(), NOW())",
+              company.id,
+              "b" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /payroll_filing_records_replacement_original_parent/)
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 4, '', 'amendment', 1, '', true, 'submitted', NOW(), 'CONF', ?, '{}', NOW(), NOW())",
+              company.id,
+              "b" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /payroll_filing_records_amendment_origin/)
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 3, '', 'original', 2, '', false, ?, 'submitted', NOW(), 'CONF', ?, '{}', NOW(), NOW())",
+              company.id,
+              base.id,
+              "b" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /payroll_filing_records_lineage_preserved_required/)
+    end
+
+    it "enforces composite tenant foreign keys for supersedes, effective_baseline, and external_original_document" do
+      company # persist before savepoints so rollback doesn't clear company.id
+      other_company = create(:company)
+      other_actor = create(:user, company: other_company, organization: other_company.organization)
+      other_filing = described_class.create!(
+        company: other_company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        status: "accepted",
+        submitted_at: 2.days.ago,
+        resolved_at: 1.day.ago,
+        confirmation_number: "OTHER-1",
+        source_fingerprint: "a" * 64,
+        lineage_preserved: true
+      )
+      other_doc = create(:client_document, company: other_company, uploaded_by: other_actor, category: "filing_evidence", visible_to_client: false)
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 3, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'X-TENANT', ?, '{}', NOW(), NOW())",
+              company.id,
+              other_filing.id,
+              "c" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_payroll_filing_records_supersedes_tenant/)
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, effective_baseline_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 3, '', 'amendment', 1, '', true, '{\"source\":\"prior_provider\"}', ?, 'submitted', NOW(), 'X-BASE', ?, '{}', NOW(), NOW())",
+              company.id,
+              other_filing.id,
+              "c" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_payroll_filing_records_effective_baseline_tenant/)
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, external_original_document_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 3, '', 'amendment', 1, '', true, '{\"source\":\"prior_provider\"}', ?, 'submitted', NOW(), 'X-DOC', ?, '{}', NOW(), NOW())",
+              company.id,
+              other_doc.id,
+              "c" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_payroll_filing_records_external_original_doc_tenant/)
+    end
+
+    it "allows replacement originals after rejection and dual adjustment/claim 941 amendments while blocking forks and duplicate in-flight amendments" do
+      attempt1 = quarterly_filing(filing_type: "federal_941", lineage_preserved: true, status: "rejected", resolved_at: 2.hours.ago)
+      attempt1.save!
+      attempt1.update!(superseded_at: 1.hour.ago)
+
+      attempt2 = quarterly_filing(
+        filing_type: "federal_941",
+        sequence_number: 2,
+        lineage_preserved: true,
+        supersedes_filing_record: attempt1,
+        status: "accepted",
+        resolved_at: 30.minutes.ago,
+        confirmation_number: "941-ATTEMPT-2"
+      )
+      attempt2.save!
+
+      # Forking another non-rejected successor off attempt1 is forbidden by non-forking parent index
+      forked = quarterly_filing(
+        filing_type: "federal_941",
+        sequence_number: 3,
+        lineage_preserved: true,
+        supersedes_filing_record: attempt1,
+        status: "submitted",
+        confirmation_number: "941-FORK"
+      )
+      expect(forked).not_to be_valid
+
+      # Dual tracks on federal_941 amendments (adjustment + claim) are allowed simultaneously
+      adj = quarterly_filing(
+        filing_type: "federal_941",
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: attempt2,
+        status: "submitted",
+        confirmation_number: "941X-ADJ-1"
+      )
+      claim = quarterly_filing(
+        filing_type: "federal_941",
+        filing_kind: "amendment",
+        amendment_track: "claim",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: attempt2,
+        status: "submitted",
+        confirmation_number: "941X-CLM-1"
+      )
+      adj.save!
+      claim.save!
+
+      # Second in-flight adjustment amendment on same period/track is forbidden
+      dup_inflight = quarterly_filing(
+        filing_type: "federal_941",
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        sequence_number: 2,
+        lineage_preserved: true,
+        supersedes_filing_record: adj,
+        status: "submitted",
+        confirmation_number: "941X-ADJ-2"
+      )
+      expect(dup_inflight).not_to be_valid
+    end
+  end
+
+  describe "BEFORE UPDATE immutability trigger on preserved-lineage rows" do
+    it "blocks clearing lineage_preserved, mutating submission evidence, invalid status re-opening, and mutating superseded rows via model and direct SQL" do
+      record = quarterly_filing(lineage_preserved: true, confirmation_number: "ORIG-CONF-1", submitted_at: 2.hours.ago)
+      record.save!
+
+      # Model blocks clearing lineage_preserved
+      expect(record.update(lineage_preserved: false)).to be(false)
+      record.reload
+
+      # Direct SQL blocks clearing lineage_preserved
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.where(id: record.id).update_all(lineage_preserved: false)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Preserved filing lineage flag cannot be cleared/)
+
+      # Direct SQL blocks overwriting submission evidence
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.where(id: record.id).update_all(confirmation_number: "OVERWRITTEN")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Preserved filing submission evidence is immutable/)
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.where(id: record.id).update_all(source_fingerprint: "f" * 64)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Preserved filing submission evidence is immutable/)
+
+      # Forward-only outcome allowed
+      resolved_time = 1.hour.ago.change(usec: 0)
+      record.update!(status: "rejected", resolved_at: resolved_time)
+      expect(record.reload).to have_attributes(status: "rejected", confirmation_number: "ORIG-CONF-1", resolved_at: resolved_time)
+
+      # Re-opening rejected -> submitted in place is blocked at both model and DB layers
+      expect(record.update(status: "submitted")).to be(false)
+      record.reload
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.where(id: record.id).update_all(status: "submitted")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Invalid status transition for preserved filing record/)
+
+      # Superseding is allowed while keeping status & resolved_at intact
+      record.update!(superseded_at: 30.minutes.ago)
+
+      # Once superseded, NO domain column may change
+      expect(record.update(status: "accepted")).to be(false)
+      record.reload
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.where(id: record.id).update_all(superseded_at: Time.current)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Superseded filing records are immutable/)
+    end
+
+    it "blocks correction_needed or supersession once an amendment child references the original" do
+      original = quarterly_filing(lineage_preserved: true, status: "accepted", resolved_at: 2.hours.ago)
+      original.save!
+
+      # accepted -> needs_correction keeping resolved_at unchanged is allowed when no amendment child exists
+      original_without_amendment = quarterly_filing(quarter: 2, lineage_preserved: true, status: "accepted", resolved_at: 2.hours.ago)
+      original_without_amendment.save!
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.where(id: original_without_amendment.id).update_all(status: "needs_correction", resolved_at: nil)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Invalid status transition for preserved filing record/)
+      original_without_amendment.update!(status: "needs_correction")
+      expect(original_without_amendment.reload.status).to eq("needs_correction")
+
+      # Add amendment child against `original`
+      described_class.create!(
+        company: company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: original,
+        status: "submitted",
+        submitted_at: 1.hour.ago,
+        confirmation_number: "W1-AMEND-1",
+        source_fingerprint: "d" * 64
+      )
+
+      expect(original.update(status: "needs_correction")).to be(false)
+      original.reload
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.where(id: original.id).update_all(status: "needs_correction")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Invalid status transition for preserved filing record/)
+    end
+  end
+
+  describe "forced-RLS payroll_app trigger enforcement on preserved-lineage filing records", :rls do
+    include EnforcedRlsHelpers
+
+    let(:connection) { ActiveRecord::Base.connection }
+
+    it "enforces preserved-lineage immutability and amendment-child guards under payroll_app (NOBYPASSRLS)" do
+      rls_company = create(:company)
+      original = nil
+      TenantScope.with_company(rls_company.id) do
+        original = described_class.create!(
+          company: rls_company,
+          filing_type: "w1",
+          tax_year: 2026,
+          quarter: 3,
+          status: "submitted",
+          submitted_at: 2.hours.ago,
+          confirmation_number: "RLS-ORIG-1",
+          source_fingerprint: "e" * 64,
+          lineage_preserved: true
+        )
+      end
+
+      enforce_as_runtime_role!
+      expect(connection.select_value("SELECT current_user")).to eq("payroll_app")
+
+      TenantScope.with_company(rls_company.id) do
+        # Valid forward outcome succeeds under payroll_app
+        original.reload.update!(status: "accepted", resolved_at: 1.hour.ago)
+        expect(original.reload.status).to eq("accepted")
+
+        # Direct SQL overwrite of confirmation_number blocked under payroll_app
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "UPDATE payroll_filing_records SET confirmation_number = 'TAMPERED' WHERE id = ?",
+                original.id
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /Preserved filing submission evidence is immutable/)
+
+        # Create amendment child under payroll_app and confirm trigger blocks needs_correction
+        described_class.create!(
+          company: rls_company,
+          filing_type: "w1",
+          tax_year: 2026,
+          quarter: 3,
+          filing_kind: "amendment",
+          sequence_number: 1,
+          lineage_preserved: true,
+          supersedes_filing_record: original,
+          status: "submitted",
+          submitted_at: 30.minutes.ago,
+          confirmation_number: "RLS-AMEND-1",
+          source_fingerprint: "f" * 64
+        )
+
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "UPDATE payroll_filing_records SET status = 'needs_correction' WHERE id = ?",
+                original.id
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /Invalid status transition for preserved filing record/)
+      end
+    end
   end
 end

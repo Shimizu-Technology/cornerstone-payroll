@@ -10,16 +10,23 @@ module Api
           identity = filing_identity
           return if performed?
 
-          record = PayrollFilingRecord.includes(events: [ :recorded_by, :evidence_document ]).find_by(identity)
+          originals = load_original_chain(identity)
+          record = PayrollFilingRecord.preferred_original_from(originals)
+          current_source = current_source_snapshot(current_company, identity) if originals.any?
           downloads = annual_downloads(current_company, identity[:tax_year], identity[:filing_type])
           logs = downloads.logs.to_a
           # Only built when there is a file to label: the inputs can't always
           # be read (a 1099 year with no reporting threshold yet).
           current = downloads.current_fingerprint if logs.any? && identity[:quarter].nil? && identity[:tax_year] >= YearEnd::Checklist::FIRST_TAX_YEAR
-          legacy = identity[:filing_type] == "w2_gu_w3_ss" && identity[:agency] != "legacy" ? PayrollFilingRecord.find_by(identity.merge(agency: "legacy")) : nil
-          render json: { filing: record ? serialize_record(record) : nil,
-            legacy_filing: legacy ? serialize_record(legacy) : nil,
-            downloads: logs.map { |log| { id: log.id, created_at: log.created_at.iso8601, actor_name: log.actor_name, file_digest: log.metadata["file_digest"], current: current.present? && log.metadata["readiness_fingerprint"] == current } } }
+          legacy = if identity[:filing_type] == "w2_gu_w3_ss" && identity[:agency] != "legacy"
+            PayrollFilingRecord.preferred_original_from(load_original_chain(identity.merge(agency: "legacy")))
+          end
+          render json: {
+            filing: record ? serialize_record(record, current_source: current_source) : nil,
+            filings: originals.map { |attempt| serialize_record(attempt, current_source: current_source) },
+            legacy_filing: legacy ? serialize_record(legacy, current_source: current_source) : nil,
+            downloads: logs.map { |log| { id: log.id, created_at: log.created_at.iso8601, actor_name: log.actor_name, file_digest: log.metadata["file_digest"], current: current.present? && log.metadata["readiness_fingerprint"] == current } }
+          }
         end
 
         def create_event
@@ -55,6 +62,9 @@ module Api
               metadata: {
                 event_id: recorded_event.id,
                 filing_type: recorded_event.payroll_filing_record.filing_type,
+                filing_kind: recorded_event.payroll_filing_record.filing_kind,
+                sequence_number: recorded_event.payroll_filing_record.sequence_number,
+                supersedes_filing_record_id: recorded_event.payroll_filing_record.supersedes_filing_record_id,
                 tax_year: recorded_event.payroll_filing_record.tax_year,
                 quarter: recorded_event.payroll_filing_record.quarter,
                 reference_number: recorded_event.reference_number,
@@ -70,8 +80,7 @@ module Api
             recorded_event
           end
 
-          record = PayrollFilingRecord.includes(events: [ :recorded_by, :evidence_document ]).find(event.payroll_filing_record_id)
-          render json: { filing: serialize_record(record) }, status: :created
+          render_event_response(event, identity, status: :created)
         rescue PayrollFilingEvidenceRecorder::Error => e
           cleanup_upload(upload_result)
           existing_event = find_idempotent_event
@@ -132,6 +141,7 @@ module Api
 
         def event_params
           params.permit(
+            :filing_record_id,
             :download_audit_id,
             :event_type,
             :occurred_at,
@@ -142,6 +152,33 @@ module Api
             :notes,
             :idempotency_key
           )
+        end
+
+        def load_original_chain(identity)
+          PayrollFilingRecord.includes(events: [ :recorded_by, :evidence_document, :download_audit ])
+            .originals
+            .where(identity)
+            .ordered_lineage
+            .to_a
+        end
+
+        def render_event_response(event, identity, status:)
+          originals = load_original_chain(identity)
+          record = originals.find { |attempt| attempt.id == event.payroll_filing_record_id } ||
+            PayrollFilingRecord.includes(events: [ :recorded_by, :evidence_document, :download_audit ]).find(event.payroll_filing_record_id)
+          current_source = current_source_snapshot(record.company, identity)
+          render json: {
+            filing: serialize_record(record, current_source: current_source),
+            filings: originals.map { |attempt| serialize_record(attempt, current_source: current_source) }
+          }, status: status
+        end
+
+        def current_source_snapshot(company, identity)
+          PayrollFilingSourceSnapshot.new(
+            company: company,
+            tax_year: identity[:tax_year],
+            quarter: identity[:quarter]
+          ).call
         end
 
         def upload_evidence(identity)
@@ -182,9 +219,7 @@ module Api
             }, status: :conflict
           end
 
-          record = PayrollFilingRecord.includes(events: [ :recorded_by, :evidence_document ])
-            .find(event.payroll_filing_record_id)
-          render json: { filing: serialize_record(record) }, status: :ok
+          render_event_response(event, identity, status: :ok)
         end
 
         def find_idempotent_event
@@ -203,9 +238,19 @@ module Api
             event.signer_title.to_s == params[:signer_title].to_s.strip &&
             event.download_audit_id.to_s == params[:download_audit_id].to_s &&
             event.notes.to_s == params[:notes].to_s &&
+            same_target_record?(record) &&
             same_occurred_at?(event) &&
             record.attributes.slice("company_id", "filing_type", "tax_year", "quarter", "agency") == identity.stringify_keys &&
             evidence_digest(event.evidence_document) == uploaded_file_digest
+        end
+
+        def same_target_record?(record)
+          return true if params[:filing_record_id].blank?
+
+          target_id = Integer(params[:filing_record_id].to_s, 10, exception: false)
+          return false unless target_id
+
+          record.id == target_id || record.supersedes_filing_record_id == target_id
         end
 
         def same_occurred_at?(event)
@@ -234,8 +279,8 @@ module Api
           digest
         end
 
-        def serialize_record(record)
-          current_source = PayrollFilingSourceSnapshot.new(
+        def serialize_record(record, current_source: nil)
+          current_source ||= PayrollFilingSourceSnapshot.new(
             company: record.company,
             tax_year: record.tax_year,
             quarter: record.quarter
@@ -248,6 +293,13 @@ module Api
             agency_label: record.agency_label,
             tax_year: record.tax_year,
             quarter: record.quarter,
+            filing_kind: record.filing_kind,
+            sequence_number: record.sequence_number,
+            amendment_track: record.amendment_track,
+            lineage_preserved: record.lineage_preserved,
+            superseded_at: record.superseded_at&.iso8601,
+            supersedes_filing_record_id: record.supersedes_filing_record_id,
+            effective_baseline_filing_record_id: record.effective_baseline_filing_record_id,
             status: record.status,
             submitted_at: record.submitted_at&.iso8601,
             resolved_at: record.resolved_at&.iso8601,

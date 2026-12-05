@@ -854,9 +854,11 @@ FOR EACH ROW EXECUTE FUNCTION protect_aire_payroll_cutoff_override();
 
 -- 20261111120000_add_client_document_safety_and_archival.rb
 -- 20261205120200_add_evidence_retained_to_client_documents.rb
+-- 20261205130100_validate_and_swap_payroll_filing_record_lineage.rb
 CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$
 BEGIN
-  IF OLD.evidence_retained = true THEN
+  IF OLD.evidence_retained = true OR
+    EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) THEN
     RAISE EXCEPTION 'Retained compliance evidence cannot be deleted';
   END IF;
   IF OLD.archived_at IS NOT NULL OR
@@ -879,7 +881,8 @@ BEGIN
     RAISE EXCEPTION 'Retained compliance evidence flag cannot be cleared';
   END IF;
   IF (OLD.evidence_retained = true OR NEW.evidence_retained = true OR
-      EXISTS (SELECT 1 FROM payroll_filing_events WHERE company_id = OLD.company_id AND evidence_document_id = OLD.id)) AND
+      EXISTS (SELECT 1 FROM payroll_filing_events WHERE company_id = OLD.company_id AND evidence_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id)) AND
     OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL THEN
     RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
   END IF;
@@ -892,6 +895,91 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS hard_retained_client_documents_update ON client_documents;
 CREATE TRIGGER hard_retained_client_documents_update BEFORE UPDATE ON client_documents
   FOR EACH ROW EXECUTE FUNCTION protect_hard_retained_client_documents_update();
+
+CREATE OR REPLACE FUNCTION protect_payroll_filing_records_lineage() RETURNS trigger AS $$
+BEGIN
+  IF OLD.lineage_preserved = false AND NEW.lineage_preserved = false THEN
+    IF OLD.superseded_at IS NOT NULL OR NEW.superseded_at IS NOT NULL THEN
+      RAISE EXCEPTION 'Superseded filing records must preserve lineage';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF OLD.lineage_preserved = true AND NEW.lineage_preserved = false THEN
+    RAISE EXCEPTION 'Preserved filing lineage flag cannot be cleared';
+  END IF;
+
+  IF NEW.id IS DISTINCT FROM OLD.id
+    OR NEW.company_id IS DISTINCT FROM OLD.company_id
+    OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
+    OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+    OR NEW.quarter IS DISTINCT FROM OLD.quarter
+    OR NEW.agency IS DISTINCT FROM OLD.agency
+    OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
+    OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+    OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
+    OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
+    OR NEW.effective_baseline_filing_record_id IS DISTINCT FROM OLD.effective_baseline_filing_record_id
+    OR NEW.correction_group_id IS DISTINCT FROM OLD.correction_group_id
+    OR NEW.submitted_at IS DISTINCT FROM OLD.submitted_at
+    OR NEW.confirmation_number IS DISTINCT FROM OLD.confirmation_number
+    OR NEW.source_snapshot IS DISTINCT FROM OLD.source_snapshot
+    OR NEW.source_fingerprint IS DISTINCT FROM OLD.source_fingerprint
+    OR NEW.external_original_reference IS DISTINCT FROM OLD.external_original_reference
+    OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id
+    OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Preserved filing submission evidence is immutable';
+  END IF;
+
+  IF OLD.superseded_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Superseded filing records are immutable';
+  END IF;
+
+  IF NEW.superseded_at IS NOT NULL THEN
+    IF OLD.filing_kind <> 'original'
+      OR OLD.status NOT IN ('rejected', 'accepted_with_errors', 'needs_correction')
+      OR NEW.status IS DISTINCT FROM OLD.status
+      OR NEW.resolved_at IS DISTINCT FROM OLD.resolved_at
+      OR NEW.lineage_preserved <> true
+      OR EXISTS (
+        SELECT 1 FROM payroll_filing_records child
+        WHERE child.company_id = OLD.company_id
+          AND child.filing_kind = 'amendment'
+          AND child.supersedes_filing_record_id = OLD.id
+      ) THEN
+      RAISE EXCEPTION 'Filing record cannot be superseded in its current state';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    IF OLD.status = 'submitted' AND NEW.status IN ('accepted', 'accepted_with_errors', 'rejected') THEN
+      RETURN NEW;
+    ELSIF OLD.status IN ('accepted', 'accepted_with_errors')
+      AND NEW.status = 'needs_correction'
+      AND NEW.resolved_at IS NOT DISTINCT FROM OLD.resolved_at
+      AND NOT EXISTS (
+        SELECT 1 FROM payroll_filing_records child
+        WHERE child.company_id = OLD.company_id
+          AND child.filing_kind = 'amendment'
+          AND child.supersedes_filing_record_id = OLD.id
+      ) THEN
+      RETURN NEW;
+    ELSE
+      RAISE EXCEPTION 'Invalid status transition for preserved filing record from % to %', OLD.status, NEW.status;
+    END IF;
+  END IF;
+
+  IF NEW.resolved_at IS DISTINCT FROM OLD.resolved_at THEN
+    RAISE EXCEPTION 'Preserved filing resolution timestamp can only change on outcome transition';
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS payroll_filing_records_lineage_immutability ON payroll_filing_records;
+CREATE TRIGGER payroll_filing_records_lineage_immutability BEFORE UPDATE ON payroll_filing_records
+  FOR EACH ROW EXECUTE FUNCTION protect_payroll_filing_records_lineage();
 
 -- 20261122113000_create_employee_notes.rb
 CREATE OR REPLACE FUNCTION protect_employee_notes_update()

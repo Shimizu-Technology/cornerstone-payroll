@@ -3659,6 +3659,13 @@ export interface PayrollFilingRecord {
   display_name: string;
   tax_year: number;
   quarter: number | null;
+  filing_kind?: 'original' | 'amendment';
+  sequence_number?: number;
+  amendment_track?: '' | 'adjustment' | 'claim';
+  lineage_preserved?: boolean;
+  superseded_at?: string | null;
+  supersedes_filing_record_id?: number | null;
+  effective_baseline_filing_record_id?: number | null;
   status: PayrollFilingStatus;
   submitted_at: string;
   resolved_at: string | null;
@@ -3918,14 +3925,14 @@ export const reportsApi = {
   updateQuarterlyComplianceTask: (id: number, task: Partial<QuarterlyComplianceTask>) =>
     api.patch<{ task: QuarterlyComplianceTask }>(`/admin/reports/quarterly_compliance_packet_task/${id}`, { task }),
   payrollFilingRecord: (filingType: PayrollFilingEvidenceType, taxYear: number, quarter?: number, companyId?: number, agency?: string) =>
-    api.get<{ filing: PayrollFilingRecord | null; downloads?: FilingDownload[]; legacy_filing?: PayrollFilingRecord | null }>('/admin/payroll_filing_records', {
+    api.get<{ filing: PayrollFilingRecord | null; filings?: PayrollFilingRecord[]; downloads?: FilingDownload[]; legacy_filing?: PayrollFilingRecord | null }>('/admin/payroll_filing_records', {
       filing_type: filingType,
       ...(agency ? { agency } : {}),
       tax_year: taxYear,
       ...(quarter ? { quarter } : {}),
     }, { companyId }),
   recordPayrollFilingEvent: (formData: FormData, companyId?: number) =>
-    api.postForm<{ filing: PayrollFilingRecord }>('/admin/payroll_filing_records/events', formData, { companyId }),
+    api.postForm<{ filing: PayrollFilingRecord; filings?: PayrollFilingRecord[] }>('/admin/payroll_filing_records/events', formData, { companyId }),
   quarterlyCompliancePacketOfficialFormDefaults: (year: number, quarter: number, formType: QuarterlyOfficialFormType) =>
     api.get<{ data: QuarterlyOfficialFormFields }>('/admin/reports/quarterly_compliance_packet_official_form_defaults', { year, quarter, form_type: formType }),
   quarterlyCompliancePacketOfficialFormPreview: (year: number, quarter: number, formType: QuarterlyOfficialFormType, fields: QuarterlyOfficialFormFields) =>

@@ -274,4 +274,150 @@ describe('FilingEvidencePanel', () => {
 
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Evidence service unavailable'));
   });
+
+  it('supports Journey J1.1(a): renders multi-attempt original chains with rejected Attempt #1 preserved immutably alongside accepted Attempt #2', async () => {
+    const attempt1Submitted: PayrollFilingRecord = {
+      ...submitted,
+      id: 101,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      superseded_at: null,
+      supersedes_filing_record_id: null,
+      confirmation_number: 'W1-Q3-ORIG-1',
+      submitted_at: '2026-10-15T00:00:00Z',
+      events: [{
+        ...submitted.events[0],
+        id: 201,
+        reference_number: 'W1-Q3-ORIG-1',
+        occurred_at: '2026-10-15T00:00:00Z',
+      }],
+    };
+    const attempt1Rejected: PayrollFilingRecord = {
+      ...attempt1Submitted,
+      status: 'rejected',
+      resolved_at: '2026-10-16T01:00:00Z',
+      events: [
+        ...attempt1Submitted.events,
+        {
+          ...submitted.events[0],
+          id: 202,
+          event_type: 'rejected',
+          from_status: 'submitted',
+          to_status: 'rejected',
+          occurred_at: '2026-10-16T01:00:00Z',
+          reference_number: 'DRT-REJ-1',
+          signer_name: null,
+          signer_title: null,
+          notes: 'EIN typo on Q3 Guam W-1',
+        },
+      ],
+    };
+    const attempt1Superseded: PayrollFilingRecord = {
+      ...attempt1Rejected,
+      superseded_at: '2026-10-17T02:00:00Z',
+    };
+    const attempt2Submitted: PayrollFilingRecord = {
+      ...submitted,
+      id: 102,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 2,
+      lineage_preserved: true,
+      superseded_at: null,
+      supersedes_filing_record_id: 101,
+      status: 'submitted',
+      confirmation_number: 'W1-Q3-ORIG-2',
+      submitted_at: '2026-10-17T02:00:00Z',
+      resolved_at: null,
+      events: [{
+        ...submitted.events[0],
+        id: 203,
+        event_type: 'resubmitted',
+        from_status: 'rejected',
+        to_status: 'submitted',
+        occurred_at: '2026-10-17T02:00:00Z',
+        reference_number: 'W1-Q3-ORIG-2',
+      }],
+    };
+    const attempt2Accepted: PayrollFilingRecord = {
+      ...attempt2Submitted,
+      status: 'accepted',
+      resolved_at: '2026-10-18T03:00:00Z',
+      events: [
+        ...attempt2Submitted.events,
+        {
+          ...submitted.events[0],
+          id: 204,
+          event_type: 'accepted',
+          from_status: 'submitted',
+          to_status: 'accepted',
+          occurred_at: '2026-10-18T03:00:00Z',
+          reference_number: 'DRT-ACC-2',
+          signer_name: null,
+          signer_title: null,
+          notes: 'Accepted by DRT',
+        },
+      ],
+    };
+
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing: attempt1Rejected, filings: [attempt1Rejected] });
+    apiMocks.recordPayrollFilingEvent
+      .mockResolvedValueOnce({ filing: attempt2Submitted, filings: [attempt1Superseded, attempt2Submitted] })
+      .mockResolvedValueOnce({ filing: attempt2Accepted, filings: [attempt1Superseded, attempt2Accepted] });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w1"
+        taxYear={2026}
+        quarter={3}
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    expect(await screen.findByText(/Confirmation W1-Q3-ORIG-1/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Record resubmission' }));
+    expect(screen.getByText(/Records Attempt #2 as a replacement original while preserving Attempt #1 immutably/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'W1-Q3-ORIG-2' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Authorized signer'), { target: { value: 'Client Owner' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'w1-attempt-2.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(1));
+    const resubmitFormData = apiMocks.recordPayrollFilingEvent.mock.calls[0][0] as FormData;
+    expect(resubmitFormData.get('filing_record_id')).toBe('101');
+    expect(resubmitFormData.get('event_type')).toBe('resubmitted');
+
+    expect(await screen.findByText('Filing history (2 attempts)')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Record acceptance' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'DRT-ACC-2' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'w1-accepted.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(2));
+    const acceptFormData = apiMocks.recordPayrollFilingEvent.mock.calls[1][0] as FormData;
+    expect(acceptFormData.get('filing_record_id')).toBe('102');
+    expect(acceptFormData.get('event_type')).toBe('accepted');
+
+    const historySection = await screen.findByLabelText('Filing attempt history');
+    expect(historySection.textContent).toContain('Attempt #2');
+    expect(historySection.textContent).toContain('Current');
+    expect(historySection.textContent).toContain('Accepted');
+    expect(historySection.textContent).toContain('Confirmation W1-Q3-ORIG-2');
+    expect(historySection.textContent).toContain('Attempt #1');
+    expect(historySection.textContent).toContain('Superseded');
+    expect(historySection.textContent).toContain('Rejected');
+    expect(historySection.textContent).toContain('Confirmation W1-Q3-ORIG-1');
+    expect(historySection.textContent).toContain('EIN typo on Q3 Guam W-1');
+  });
 });

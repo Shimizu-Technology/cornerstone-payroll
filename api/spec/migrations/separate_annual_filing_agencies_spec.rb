@@ -2,10 +2,19 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261120150000_separate_annual_filing_agencies")
+require Rails.root.join("db/migrate/20261205130000_add_lineage_to_payroll_filing_records")
+require Rails.root.join("db/migrate/20261205130100_validate_and_swap_payroll_filing_record_lineage")
 
 RSpec.describe SeparateAnnualFilingAgencies do
   let(:migration) { described_class.new.tap { |m| m.verbose = false } }
+  let(:add_lineage) { AddLineageToPayrollFilingRecords.new.tap { |m| m.verbose = false } }
+  let(:validate_lineage) { ValidateAndSwapPayrollFilingRecordLineage.new.tap { |m| m.verbose = false } }
   let(:company) { create(:company) }
+
+  after do
+    ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
+    PayrollFilingRecord.reset_column_information
+  end
 
   def filing(**extra)
     PayrollFilingRecord.create!(company: company, filing_type: "w2_gu_w3_ss", tax_year: 2024,
@@ -20,8 +29,12 @@ RSpec.describe SeparateAnnualFilingAgencies do
     event = PayrollFilingEvent.create!(payroll_filing_record: old, company: company, recorded_by: actor,
       evidence_document: document, event_type: "submitted", to_status: "submitted", occurred_at: 2.years.ago,
       reference_number: "OLD", preparer_name: actor.name, source_fingerprint: "a" * 64, idempotency_key: SecureRandom.uuid)
+    validate_lineage.down
+    add_lineage.down
     migration.down
     migration.up
+    add_lineage.up
+    validate_lineage.up
     PayrollFilingRecord.reset_column_information
     expect(old.reload).to have_attributes(agency: "legacy", confirmation_number: "OLD", tax_year: 2024)
     expect(prior1099.reload.agency).to eq("drt")

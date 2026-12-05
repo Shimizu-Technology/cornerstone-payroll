@@ -205,6 +205,45 @@ RSpec.describe ClientDocument, type: :model do
       end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be archived/)
       expect(doc.reload.archived_at).to be_nil
     end
+
+    it "protects a client_document referenced by payroll_filing_records.external_original_document_id from archival and deletion" do
+      company = create(:company)
+      actor = create(:user, company: company, organization: company.organization, role: "org_admin")
+      doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+      PayrollFilingRecord.create!(
+        company: company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        external_original_reference: { source: "prior_provider", confirmation_number: "PRIOR-W1" },
+        external_original_document: doc,
+        status: "submitted",
+        submitted_at: Time.current,
+        confirmation_number: "W1-AMEND-EXT",
+        source_fingerprint: "d" * 64
+      )
+
+      expect(doc.reload.evidence_retained?).to be(false)
+      expect(doc.hard_retained_evidence?).to be(true)
+
+      expect { doc.archive_or_destroy!(actor: actor) }
+        .to raise_error(ClientDocument::RetainedEvidenceError, /retained compliance evidence/)
+
+      expect do
+        described_class.transaction(requires_new: true) do
+          described_class.where(id: doc.id).update_all(archived_at: Time.current)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be archived/)
+
+      expect do
+        described_class.transaction(requires_new: true) do
+          described_class.where(id: doc.id).delete_all
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be deleted/)
+    end
   end
 
   describe "forced-RLS payroll_app trigger enforcement for legacy filing evidence", :rls do

@@ -3,7 +3,7 @@ import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedbac
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { adminClientDocumentsApi, reportsApi, type FilingDownload, type PayrollFilingEventType, type PayrollFilingRecord, type PayrollFilingEvidenceType } from '@/services/api';
+import { adminClientDocumentsApi, reportsApi, type FilingDownload, type PayrollFilingEvent, type PayrollFilingEventType, type PayrollFilingRecord, type PayrollFilingEvidenceType } from '@/services/api';
 
 const LABELS: Record<PayrollFilingEvidenceType, string> = {
   form_500_payment: 'Form 500 deposit',
@@ -40,6 +40,12 @@ function messageForStatus(filing: PayrollFilingRecord | null, isPayment: boolean
 function statusText(value: string) {
   const words = value.replaceAll('_', ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function toneForStatus(status?: PayrollFilingRecord['status']) {
+  if (status === 'accepted') return 'success' as const;
+  if (status === 'rejected' || status === 'accepted_with_errors' || status === 'needs_correction') return 'warning' as const;
+  return 'outline' as const;
 }
 
 function nextEvents(filing: PayrollFilingRecord | null): PayrollFilingEventType[] {
@@ -109,6 +115,44 @@ export function FilingEvidencePanel(props: FilingEvidencePanelProps) {
   return <FilingEvidencePanelContent key={scopeKey} {...props} />;
 }
 
+function EventTimelineList({
+  events,
+  onDownload,
+  className = 'mt-4 space-y-2 border-t border-neutral-200 pt-3',
+}: {
+  events: PayrollFilingEvent[];
+  onDownload: (documentId: number, fallbackName: string) => void;
+  className?: string;
+}) {
+  if (events.length === 0) return null;
+
+  return (
+    <ol className={className}>
+      {[...events].reverse().map((entry) => (
+        <li key={entry.id} className="flex flex-wrap items-start justify-between gap-2 text-xs">
+          <div className="min-w-0">
+            <p className="font-semibold text-neutral-800">{statusText(entry.event_type)} · {entry.reference_number}</p>
+            <p className="mt-0.5 text-neutral-500">{formatGuamDateTime(entry.occurred_at, { second: undefined })} by {entry.recorded_by}</p>
+            {entry.notes && <p className="mt-1 max-w-2xl text-neutral-600">{entry.notes}</p>}
+          </div>
+          {entry.file_digest && <p className="text-neutral-600">Uploaded file reference: {entry.file_digest.slice(0, 12)}</p>}
+          {entry.evidence_document && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-9"
+              onClick={() => onDownload(entry.evidence_document!.id, entry.evidence_document!.file_name)}
+            >
+              Download proof
+            </Button>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function FilingEvidencePanelContent({
   filingType,
   taxYear,
@@ -134,6 +178,7 @@ function FilingEvidencePanelContent({
   const [legacy, setLegacy] = useState<PayrollFilingRecord | null>(null);
   const formId = useId();
   const [filing, setFiling] = useState<PayrollFilingRecord | null>(null);
+  const [filings, setFilings] = useState<PayrollFilingRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [eventType, setEventType] = useState<PayrollFilingEventType | null>(null);
@@ -149,7 +194,15 @@ function FilingEvidencePanelContent({
     setLoading(true);
     setError(null);
     void reportsApi.payrollFilingRecord(filingType, taxYear, quarter, companyId, agency)
-      .then((response) => { if (isCurrent()) { setFiling(response.filing); setDownloads(response.downloads || []); setDownloadId(String(response.downloads?.find((file) => file.current)?.id || '')); setLegacy(response.legacy_filing || null); } })
+      .then((response) => {
+        if (isCurrent()) {
+          setFiling(response.filing);
+          setFilings(response.filings ?? (response.filing ? [response.filing] : []));
+          setDownloads(response.downloads || []);
+          setDownloadId(String(response.downloads?.find((file) => file.current)?.id || ''));
+          setLegacy(response.legacy_filing || null);
+        }
+      })
       .catch((err) => { if (isCurrent()) setError(err instanceof Error ? err.message : 'Unable to load filing evidence'); })
       .finally(() => { if (isCurrent()) setLoading(false); });
     return () => { active = false; };
@@ -169,6 +222,7 @@ function FilingEvidencePanelContent({
     if (agency) data.append('agency', agency);
     data.append('tax_year', String(taxYear));
     if (quarter) data.append('quarter', String(quarter));
+    if (filing?.id) data.append('filing_record_id', String(filing.id));
     data.append('event_type', eventType);
     const idempotencyKey = idempotencyKeyRef.current || crypto.randomUUID();
     idempotencyKeyRef.current = idempotencyKey;
@@ -181,6 +235,7 @@ function FilingEvidencePanelContent({
       loadGenerationRef.current += 1;
       setLoading(false);
       setFiling(response.filing);
+      setFilings(response.filings ?? (response.filing ? [response.filing] : []));
       setEventType(null);
       idempotencyKeyRef.current = null;
       form.reset();
@@ -207,14 +262,16 @@ function FilingEvidencePanelContent({
   }
 
   const availableEvents = nextEvents(filing);
-  const tone = filing?.status === 'accepted'
-    ? 'success'
-    : filing?.status === 'rejected' || filing?.status === 'accepted_with_errors' || filing?.status === 'needs_correction'
-      ? 'warning'
-      : 'outline';
+  const tone = toneForStatus(filing?.status);
   const annual = !quarter && taxYear >= 2026;
   const needsSigner = !annual && !isPayment && eventType && ['submitted', 'resubmitted'].includes(eventType);
   const needsNotes = eventType === 'accepted_with_errors' || eventType === 'rejected' || eventType === 'correction_needed';
+  const hasMultipleAttempts = filings.length > 1;
+  const orderedAttempts = [...filings].sort(
+    (a, b) => (b.sequence_number ?? 1) - (a.sequence_number ?? 1) || b.id - a.id,
+  );
+  const currentAttemptNumber = filing?.sequence_number ?? (filings.length || 1);
+  const preservesLineageOnResubmit = eventType === 'resubmitted' && Boolean(filing?.lineage_preserved || hasMultipleAttempts);
 
   return (
     <div className="mt-4 rounded-xl border border-neutral-200 bg-neutral-50 p-4">
@@ -223,10 +280,20 @@ function FilingEvidencePanelContent({
           <p className="text-sm font-semibold text-neutral-950">{LABELS[filingType]} {agency === 'ssa' ? 'Social Security (BSO)' : agency === 'drt' ? 'Guam DRT (GuamTax)' : ''} evidence</p>
           <p aria-live="polite" className="mt-1 text-xs leading-5 text-neutral-600">{loading ? 'Loading evidence…' : messageForStatus(filing, isPayment)}</p>
         </div>
-        <Badge variant={tone}>{filing ? filing.status.replaceAll('_', ' ') : 'not submitted'}</Badge>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {hasMultipleAttempts && filing && (
+            <Badge variant="outline">Attempt #{currentAttemptNumber}</Badge>
+          )}
+          <Badge variant={tone}>{filing ? filing.status.replaceAll('_', ' ') : 'not submitted'}</Badge>
+        </div>
       </div>
 
       {annual && <p className="mt-2 text-xs">{filing ? `${statusText(filing.status)} ${formatGuamDateTime(filing.resolved_at || filing.submitted_at, { second: undefined })} · confirmation ${filing.confirmation_number}` : currentDownload ? `Final file downloaded ${formatGuamDateTime(currentDownload.created_at, { second: undefined })} — record the submission` : downloads.length ? `The downloaded file is out of date — download the final file again in Print and file` : `Not filed yet — due ${filingDueDate(taxYear)}`}</p>}
+      {!annual && filing?.lineage_preserved && !hasMultipleAttempts && (
+        <p className="mt-2 text-xs text-neutral-600">
+          Confirmation {filing.confirmation_number} · Submitted {formatGuamDateTime(filing.submitted_at, { second: undefined })}
+        </p>
+      )}
       {legacy && agency === 'ssa' && <details className="mt-3 text-xs"><summary>Earlier W-2 history — agency not recorded</summary><p>This history does not confirm either portal submission.</p>{legacy.events.map((entry) => <div key={entry.id} className="mt-2 flex flex-wrap items-center justify-between gap-2"><p>{statusText(entry.event_type)} · {entry.reference_number} · {formatGuamDateTime(entry.occurred_at, { second: undefined })} by {entry.recorded_by}{entry.notes && ` · ${entry.notes}`}</p>{entry.evidence_document && <Button type="button" size="md" variant="outline" onClick={() => void downloadEvidence(entry.evidence_document!.id, entry.evidence_document!.file_name)}>Download proof</Button>}</div>)}</details>}
       {filing?.source_changed && (
         <div className="mt-3 rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-xs text-warning-900">
@@ -264,6 +331,11 @@ function FilingEvidencePanelContent({
           <div>
             <p className="text-sm font-semibold text-neutral-950">{eventLabel(eventType, isPayment)}</p>
             <p className="mt-1 text-xs text-neutral-500">{annual ? 'Add a portal receipt or agency response if available (optional).' : 'Attach the portal receipt or agency response.'}</p>
+            {preservesLineageOnResubmit && (
+              <p className="mt-1 text-xs text-neutral-600">
+                Records Attempt #{currentAttemptNumber + 1} as a replacement original while preserving Attempt #{currentAttemptNumber} immutably.
+              </p>
+            )}
           </div>
           {annual && ['submitted', 'resubmitted'].includes(eventType) && <div>
             <label className="block text-xs font-semibold">Final file uploaded
@@ -329,22 +401,59 @@ function FilingEvidencePanelContent({
 
       {error && <><ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />{!eventType && <Button type="button" variant="outline" onClick={() => setLoadAttempt((value) => value + 1)}>Try again</Button>}</>}
 
-      {filing && filing.events.length > 0 && (
-        <ol className="mt-4 space-y-2 border-t border-neutral-200 pt-3">
-          {[...filing.events].reverse().map((entry) => (
-            <li key={entry.id} className="flex flex-wrap items-start justify-between gap-2 text-xs">
-              <div>
-                <p className="font-semibold text-neutral-800">{statusText(entry.event_type)} · {entry.reference_number}</p>
-                <p className="mt-0.5 text-neutral-500">{formatGuamDateTime(entry.occurred_at, { second: undefined })} by {entry.recorded_by}</p>
-                {entry.notes && <p className="mt-1 max-w-2xl text-neutral-600">{entry.notes}</p>}
-              </div>
-              {entry.file_digest && <p>Uploaded file reference: {entry.file_digest.slice(0, 12)}</p>}
-              {entry.evidence_document && <Button type="button" size="sm" variant="ghost" onClick={() => void downloadEvidence(entry.evidence_document!.id, entry.evidence_document!.file_name)}>
-                Download proof
-              </Button>}
-            </li>
-          ))}
-        </ol>
+      {hasMultipleAttempts ? (
+        <section aria-label="Filing attempt history" className="mt-4 space-y-3 border-t border-neutral-200 pt-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
+            Filing history ({orderedAttempts.length} attempts)
+          </p>
+          <ol className="space-y-3">
+            {orderedAttempts.map((attempt) => {
+              const attemptNumber = attempt.sequence_number ?? 1;
+              const isSuperseded = Boolean(attempt.superseded_at);
+              const isCurrent = attempt.id === filing?.id && !isSuperseded;
+              return (
+                <li
+                  key={attempt.id}
+                  className={
+                    isSuperseded
+                      ? 'rounded-lg border border-neutral-200 bg-neutral-100/70 p-3'
+                      : 'rounded-lg border border-neutral-300 bg-white p-3'
+                  }
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-neutral-900">
+                        Attempt #{attemptNumber}
+                      </p>
+                      <p className="mt-0.5 text-xs text-neutral-600">
+                        Confirmation {attempt.confirmation_number} · Submitted {formatGuamDateTime(attempt.submitted_at, { second: undefined })}
+                        {attempt.resolved_at && ` · Resolved ${formatGuamDateTime(attempt.resolved_at, { second: undefined })}`}
+                        {attempt.superseded_at && ` · Superseded ${formatGuamDateTime(attempt.superseded_at, { second: undefined })}`}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isCurrent && <Badge variant="outline">Current</Badge>}
+                      {isSuperseded && <Badge variant="outline">Superseded</Badge>}
+                      <Badge variant={toneForStatus(attempt.status)}>{statusText(attempt.status)}</Badge>
+                    </div>
+                  </div>
+                  <EventTimelineList
+                    events={attempt.events}
+                    onDownload={(documentId, fallbackName) => void downloadEvidence(documentId, fallbackName)}
+                    className="mt-2.5 space-y-2 border-t border-neutral-200/80 pt-2.5"
+                  />
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      ) : (
+        filing && filing.events.length > 0 && (
+          <EventTimelineList
+            events={filing.events}
+            onDownload={(documentId, fallbackName) => void downloadEvidence(documentId, fallbackName)}
+          />
+        )
       )}
     </div>
   );

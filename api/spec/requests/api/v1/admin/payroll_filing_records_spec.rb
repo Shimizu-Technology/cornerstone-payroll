@@ -330,4 +330,96 @@ RSpec.describe "Payroll filing records", type: :request do
     expect(PayrollFilingEvent.count).to eq(0)
     expect(Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**", "*")).select { |path| File.file?(path) }).to be_empty
   end
+
+  it "supports Journey J1.1(a) multi-attempt original chains with preserved evidence, lineage fields, and OFF-safe replacement originals" do
+    org_admin = create(:user, company: company, organization: company.organization, role: "org_admin")
+    activation = ModuleSwitch.turn_on!(
+      company,
+      ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+      actor: org_admin,
+      expected_id: nil
+    )
+    packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 3, user: admin)
+    packet.quarterly_compliance_tasks.find_by!(task_type: "w1").update!(status: "ready_to_file")
+
+    t1 = Time.zone.parse("2026-10-15T09:00:00+10:00").iso8601
+    t2 = Time.zone.parse("2026-10-16T10:00:00+10:00").iso8601
+    t3 = Time.zone.parse("2026-10-17T11:00:00+10:00").iso8601
+    t4 = Time.zone.parse("2026-10-18T12:00:00+10:00").iso8601
+
+    post "/api/v1/admin/payroll_filing_records/events", params: {
+      filing_type: "w1", tax_year: 2026, quarter: 3, event_type: "submitted",
+      occurred_at: t1, reference_number: "W1-Q3-ATTEMPT-1", preparer_name: "Dana Accountant",
+      signer_name: "Client Owner", idempotency_key: SecureRandom.uuid,
+      file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
+    }
+    expect(response).to have_http_status(:created), response.body
+    attempt1_id = response.parsed_body.dig("filing", "id")
+    expect(response.parsed_body.dig("filing", "sequence_number")).to eq(1)
+    expect(response.parsed_body.dig("filing", "lineage_preserved")).to be(true)
+
+    # Turn switch OFF to verify OFF-safe replacement original over HTTP
+    ModuleSwitch.turn_off!(
+      company,
+      ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+      actor: org_admin,
+      expected_id: activation.id,
+      reason: "Verify OFF-safe replacement original"
+    )
+
+    post "/api/v1/admin/payroll_filing_records/events", params: {
+      filing_type: "w1", tax_year: 2026, quarter: 3, filing_record_id: attempt1_id,
+      event_type: "rejected", occurred_at: t2, reference_number: "DRT-REJ-Q3",
+      preparer_name: "Dana Accountant", notes: "Rejected for EIN typo",
+      idempotency_key: SecureRandom.uuid,
+      file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
+    }
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body.dig("filing", "confirmation_number")).to eq("W1-Q3-ATTEMPT-1")
+    expect(response.parsed_body.dig("filing", "status")).to eq("rejected")
+
+    resubmit_key = SecureRandom.uuid
+    resubmit_params = {
+      filing_type: "w1", tax_year: 2026, quarter: 3, filing_record_id: attempt1_id,
+      event_type: "resubmitted", occurred_at: t3, reference_number: "W1-Q3-ATTEMPT-2",
+      preparer_name: "Dana Accountant", signer_name: "Client Owner",
+      idempotency_key: resubmit_key
+    }
+    post "/api/v1/admin/payroll_filing_records/events", params: resubmit_params.merge(
+      file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
+    )
+    expect(response).to have_http_status(:created), response.body
+    attempt2_id = response.parsed_body.dig("filing", "id")
+    expect(attempt2_id).not_to eq(attempt1_id)
+    expect(response.parsed_body.dig("filing", "sequence_number")).to eq(2)
+    expect(response.parsed_body.dig("filing", "supersedes_filing_record_id")).to eq(attempt1_id)
+    expect(response.parsed_body.fetch("filings").length).to eq(2)
+
+    # Replay the exact same resubmission request with the same idempotency_key -> 200 OK
+    post "/api/v1/admin/payroll_filing_records/events", params: resubmit_params.merge(
+      file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
+    )
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("filing", "id")).to eq(attempt2_id)
+    expect(PayrollFilingRecord.where(company: company, filing_type: "w1", tax_year: 2026, quarter: 3).count).to eq(2)
+
+    post "/api/v1/admin/payroll_filing_records/events", params: {
+      filing_type: "w1", tax_year: 2026, quarter: 3, filing_record_id: attempt2_id,
+      event_type: "accepted", occurred_at: t4, reference_number: "DRT-ACC-Q3",
+      preparer_name: "Dana Accountant", idempotency_key: SecureRandom.uuid,
+      file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
+    }
+    expect(response).to have_http_status(:created), response.body
+
+    get "/api/v1/admin/payroll_filing_records", params: { filing_type: "w1", tax_year: 2026, quarter: 3 }
+    expect(response).to have_http_status(:ok)
+    body = response.parsed_body
+    expect(body.dig("filing", "id")).to eq(attempt2_id)
+    expect(body.dig("filing", "status")).to eq("accepted")
+    expect(body.dig("filing", "confirmation_number")).to eq("W1-Q3-ATTEMPT-2")
+    expect(body.fetch("filings").map { |row| [ row["sequence_number"], row["status"], row["confirmation_number"], row["superseded_at"].present? ] }).to eq([
+      [ 1, "rejected", "W1-Q3-ATTEMPT-1", true ],
+      [ 2, "accepted", "W1-Q3-ATTEMPT-2", false ]
+    ])
+  end
 end

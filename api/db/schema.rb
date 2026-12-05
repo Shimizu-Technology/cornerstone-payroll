@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_05_120300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_05_130100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -4215,13 +4215,39 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_120300) do
     t.integer "tax_year", null: false
     t.datetime "updated_at", null: false
     t.string "agency", default: "", null: false
-    t.index [ "company_id", "filing_type", "tax_year", "agency" ], name: "idx_payroll_filings_annual_identity", unique: true, where: "(quarter IS NULL)"
-    t.index [ "company_id", "filing_type", "tax_year", "quarter" ], name: "idx_payroll_filings_quarterly_identity", unique: true, where: "(quarter IS NOT NULL)"
+    t.string "filing_kind", default: "original", null: false
+    t.integer "sequence_number", default: 1, null: false
+    t.string "amendment_track", default: "", null: false
+    t.boolean "lineage_preserved", default: false, null: false
+    t.datetime "superseded_at"
+    t.string "correction_group_id", limit: 36
+    t.bigint "supersedes_filing_record_id"
+    t.bigint "effective_baseline_filing_record_id"
+    t.jsonb "external_original_reference"
+    t.bigint "external_original_document_id"
+    t.index [ "company_id", "correction_group_id" ], name: "idx_payroll_filings_correction_group", where: "(correction_group_id IS NOT NULL)"
+    t.index [ "company_id", "filing_type", "tax_year", "agency", "amendment_track" ], name: "idx_payroll_filings_inflight_amendment_annual", unique: true, where: "((quarter IS NULL) AND ((filing_kind)::text = 'amendment'::text) AND ((status)::text = 'submitted'::text))"
+    t.index [ "company_id", "filing_type", "tax_year", "agency", "filing_kind", "amendment_track", "sequence_number" ], name: "idx_payroll_filings_sequence_annual", unique: true, where: "(quarter IS NULL)"
+    t.index [ "company_id", "filing_type", "tax_year", "agency" ], name: "idx_payroll_filings_active_original_annual", unique: true, where: "((quarter IS NULL) AND ((filing_kind)::text = 'original'::text) AND ((status)::text <> 'rejected'::text) AND (superseded_at IS NULL))"
+    t.index [ "company_id", "filing_type", "tax_year", "quarter", "amendment_track" ], name: "idx_payroll_filings_inflight_amendment_quarterly", unique: true, where: "((quarter IS NOT NULL) AND ((filing_kind)::text = 'amendment'::text) AND ((status)::text = 'submitted'::text))"
+    t.index [ "company_id", "filing_type", "tax_year", "quarter", "filing_kind", "amendment_track", "sequence_number" ], name: "idx_payroll_filings_sequence_quarterly", unique: true, where: "(quarter IS NOT NULL)"
+    t.index [ "company_id", "filing_type", "tax_year", "quarter" ], name: "idx_payroll_filings_active_original_quarterly", unique: true, where: "((quarter IS NOT NULL) AND ((filing_kind)::text = 'original'::text) AND ((status)::text <> 'rejected'::text) AND (superseded_at IS NULL))"
+    t.index [ "company_id", "supersedes_filing_record_id", "agency", "amendment_track" ], name: "idx_payroll_filings_non_forking_parent", unique: true, where: "((supersedes_filing_record_id IS NOT NULL) AND ((status)::text <> 'rejected'::text))"
     t.index [ "company_id" ], name: "index_payroll_filing_records_on_company_id"
+    t.index [ "effective_baseline_filing_record_id" ], name: "idx_payroll_filings_effective_baseline", where: "(effective_baseline_filing_record_id IS NOT NULL)"
+    t.index [ "external_original_document_id" ], name: "idx_payroll_filings_external_original_doc", where: "(external_original_document_id IS NOT NULL)"
     t.index [ "id", "company_id" ], name: "idx_payroll_filing_records_tenant_key", unique: true
+    t.index [ "supersedes_filing_record_id" ], name: "idx_payroll_filings_supersedes_record", where: "(supersedes_filing_record_id IS NOT NULL)"
     t.check_constraint "(filing_type::text = ANY (ARRAY['w2_gu_w3_ss'::character varying::text, 'form_1099_nec'::character varying::text])) AND quarter IS NULL OR (filing_type::text = ANY (ARRAY['form_500_payment'::character varying::text, 'w1'::character varying::text, 'swica'::character varying::text, 'federal_941'::character varying::text])) AND quarter >= 1 AND quarter <= 4", name: "payroll_filing_records_identity"
+    t.check_constraint "NOT (filing_kind::text = 'original'::text AND sequence_number > 1) OR supersedes_filing_record_id IS NOT NULL", name: "payroll_filing_records_replacement_original_parent"
+    t.check_constraint "amendment_track::text = ''::text OR filing_type::text = 'federal_941'::text AND filing_kind::text = 'amendment'::text AND (amendment_track::text = ANY (ARRAY['adjustment'::character varying, 'claim'::character varying]::text[]))", name: "payroll_filing_records_amendment_track"
+    t.check_constraint "filing_kind::text <> 'amendment'::text OR supersedes_filing_record_id IS NOT NULL OR external_original_reference IS NOT NULL", name: "payroll_filing_records_amendment_origin"
+    t.check_constraint "filing_kind::text = 'original'::text AND sequence_number = 1 OR lineage_preserved = true", name: "payroll_filing_records_lineage_preserved_required"
+    t.check_constraint "filing_kind::text = ANY (ARRAY['original'::character varying, 'amendment'::character varying]::text[])", name: "payroll_filing_records_filing_kind"
     t.check_constraint "filing_type::text = 'w2_gu_w3_ss'::text AND (agency::text = ANY (ARRAY['ssa'::character varying::text, 'drt'::character varying::text, 'legacy'::character varying::text])) OR filing_type::text = 'form_1099_nec'::text AND agency::text = 'drt'::text OR quarter IS NOT NULL AND agency::text = ''::text", name: "payroll_filing_records_agency"
+    t.check_constraint "sequence_number >= 1", name: "payroll_filing_records_sequence_number"
     t.check_constraint "status::text = ANY (ARRAY['submitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'needs_correction'::character varying::text])", name: "payroll_filing_records_status"
+    t.check_constraint "supersedes_filing_record_id IS NULL OR supersedes_filing_record_id <> id", name: "payroll_filing_records_no_self_supersede"
     t.check_constraint "tax_year >= 2000 AND tax_year <= 2200", name: "payroll_filing_records_tax_year"
   end
 
@@ -7027,7 +7053,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_120300) do
   add_foreign_key "payroll_filing_events", "payroll_filing_records", column: [ "payroll_filing_record_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_payroll_filing_events_record_tenant"
   add_foreign_key "payroll_filing_events", "payroll_filing_records", on_delete: :restrict
   add_foreign_key "payroll_filing_events", "users", column: "recorded_by_id", on_delete: :restrict
+  add_foreign_key "payroll_filing_records", "client_documents", column: [ "external_original_document_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_payroll_filing_records_external_original_doc_tenant", on_delete: :restrict
   add_foreign_key "payroll_filing_records", "companies", on_delete: :restrict
+  add_foreign_key "payroll_filing_records", "payroll_filing_records", column: [ "effective_baseline_filing_record_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_payroll_filing_records_effective_baseline_tenant", on_delete: :restrict
+  add_foreign_key "payroll_filing_records", "payroll_filing_records", column: [ "supersedes_filing_record_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_payroll_filing_records_supersedes_tenant", on_delete: :restrict
   add_foreign_key "payroll_filing_responsibilities", "companies"
   add_foreign_key "payroll_filing_responsibilities", "users", column: "reviewed_by_id", on_delete: :nullify
   add_foreign_key "payroll_go_live_reviews", "companies", column: "source_company_id", on_delete: :restrict

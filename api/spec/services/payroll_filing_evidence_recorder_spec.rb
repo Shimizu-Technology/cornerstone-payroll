@@ -315,4 +315,204 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       )
     end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
   end
+
+  describe "preserved-lineage and OFF-safe replacement originals (p1.02)" do
+    let(:org_admin) { create(:user, company: company, organization: company.organization, role: "org_admin") }
+
+    def enable_filing_corrections_switch!
+      ModuleSwitch.turn_on!(
+        company,
+        ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+        actor: org_admin,
+        expected_id: nil
+      )
+    end
+
+    def disable_filing_corrections_switch!(activation)
+      ModuleSwitch.turn_off!(
+        company,
+        ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+        actor: org_admin,
+        expected_id: activation.id,
+        reason: "Testing OFF-safe lineage behavior"
+      )
+    end
+
+    def ready_q3_w1_workflow
+      packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 3, user: actor)
+      packet.quarterly_compliance_tasks.update_all(status: "ready_to_file")
+      packet
+    end
+
+    it "preserves original submission confirmation, timestamp, and snapshot on outcomes and creates numbered replacement originals across switch OFF" do
+      ready_q3_w1_workflow
+      activation = enable_filing_corrections_switch!
+
+      t1 = Time.zone.parse("2026-10-15T09:00:00+10:00")
+      t2 = Time.zone.parse("2026-10-16T11:30:00+10:00")
+      t3 = Time.zone.parse("2026-10-17T14:00:00+10:00")
+      t4 = Time.zone.parse("2026-10-18T16:15:00+10:00")
+
+      submit1 = record_event(event_type: "submitted", quarter: 3, occurred_at: t1.iso8601, reference_number: "W1-Q3-ORIG-1")
+      attempt1 = submit1.payroll_filing_record.reload
+      expect(attempt1).to have_attributes(
+        filing_kind: "original",
+        sequence_number: 1,
+        lineage_preserved: true,
+        status: "submitted",
+        confirmation_number: "W1-Q3-ORIG-1",
+        submitted_at: t1,
+        source_fingerprint: "a" * 64
+      )
+
+      # Turn the switch OFF before outcome & replacement original to prove OFF-safe behavior
+      disable_filing_corrections_switch!(activation)
+
+      reject1 = record_event(
+        event_type: "rejected",
+        quarter: 3,
+        occurred_at: t2.iso8601,
+        reference_number: "DRT-REJ-1",
+        notes: "Incorrect EIN formatting on Guam W-1"
+      )
+      expect(reject1.payroll_filing_record_id).to eq(attempt1.id)
+      expect(attempt1.reload).to have_attributes(
+        status: "rejected",
+        confirmation_number: "W1-Q3-ORIG-1",
+        submitted_at: t1,
+        resolved_at: t2,
+        source_fingerprint: "a" * 64,
+        superseded_at: nil
+      )
+
+      replacement_source = PayrollFilingSourceSnapshot::Result.new(
+        snapshot: { schema_version: "v1", company_id: company.id, revision: 2 },
+        fingerprint: "b" * 64
+      )
+      allow(PayrollFilingSourceSnapshot).to receive(:new).and_return(instance_double(PayrollFilingSourceSnapshot, call: replacement_source))
+
+      resubmit2 = record_event(
+        event_type: "resubmitted",
+        quarter: 3,
+        occurred_at: t3.iso8601,
+        reference_number: "W1-Q3-ORIG-2"
+      )
+      attempt2 = resubmit2.payroll_filing_record.reload
+
+      # Attempt #1 is preserved immutably with its exact rejected status & evidence
+      expect(attempt1.reload).to have_attributes(
+        status: "rejected",
+        confirmation_number: "W1-Q3-ORIG-1",
+        submitted_at: t1,
+        resolved_at: t2,
+        superseded_at: t3,
+        source_fingerprint: "a" * 64,
+        lineage_preserved: true
+      )
+      expect(attempt1.events.pluck(:event_type)).to eq(%w[submitted rejected])
+
+      # Attempt #2 is the new numbered replacement original
+      expect(attempt2).to have_attributes(
+        filing_kind: "original",
+        sequence_number: 2,
+        supersedes_filing_record_id: attempt1.id,
+        lineage_preserved: true,
+        status: "submitted",
+        confirmation_number: "W1-Q3-ORIG-2",
+        submitted_at: t3,
+        superseded_at: nil,
+        source_fingerprint: "b" * 64
+      )
+      expect(attempt2.events.pluck(:event_type)).to eq(%w[resubmitted])
+
+      accept2 = record_event(
+        event_type: "accepted",
+        quarter: 3,
+        occurred_at: t4.iso8601,
+        reference_number: "DRT-ACC-2"
+      )
+      expect(accept2.payroll_filing_record_id).to eq(attempt2.id)
+      expect(attempt2.reload).to have_attributes(
+        status: "accepted",
+        confirmation_number: "W1-Q3-ORIG-2",
+        submitted_at: t3,
+        resolved_at: t4,
+        source_fingerprint: "b" * 64
+      )
+      expect(attempt2.events.pluck(:event_type)).to eq(%w[resubmitted accepted])
+    end
+
+    it "stamps lineage_preserved on an existing legacy row when transitioned while switch is ON and supports replacement after accepted_with_errors and needs_correction" do
+      ready_q3_w1_workflow
+      t1 = Time.zone.parse("2026-10-15T09:00:00+10:00")
+      t2 = Time.zone.parse("2026-10-16T09:00:00+10:00")
+      t3 = Time.zone.parse("2026-10-17T09:00:00+10:00")
+      t4 = Time.zone.parse("2026-10-18T09:00:00+10:00")
+
+      # Submit while switch is OFF (legacy row)
+      submit1 = record_event(event_type: "submitted", quarter: 3, occurred_at: t1.iso8601, reference_number: "W1-LEGACY-1")
+      attempt1 = submit1.payroll_filing_record.reload
+      expect(attempt1.lineage_preserved?).to be(false)
+
+      # Turn switch ON before recording outcome
+      enable_filing_corrections_switch!
+
+      record_event(event_type: "accepted_with_errors", quarter: 3, occurred_at: t2.iso8601, reference_number: "DRT-ERR-1", notes: "Minor wage discrepancy")
+      expect(attempt1.reload).to have_attributes(
+        lineage_preserved: true,
+        status: "accepted_with_errors",
+        confirmation_number: "W1-LEGACY-1",
+        resolved_at: t2
+      )
+
+      record_event(event_type: "correction_needed", quarter: 3, occurred_at: t3.iso8601, reference_number: "CORR-REQ-1", notes: "Agency requested replacement original")
+      expect(attempt1.reload).to have_attributes(
+        status: "needs_correction",
+        resolved_at: t2,
+        confirmation_number: "W1-LEGACY-1"
+      )
+
+      resubmit = record_event(event_type: "resubmitted", quarter: 3, occurred_at: t4.iso8601, reference_number: "W1-REPLACE-2")
+      expect(attempt1.reload).to have_attributes(status: "needs_correction", superseded_at: t4)
+      expect(resubmit.payroll_filing_record).to have_attributes(
+        sequence_number: 2,
+        supersedes_filing_record_id: attempt1.id,
+        lineage_preserved: true,
+        status: "submitted",
+        confirmation_number: "W1-REPLACE-2"
+      )
+    end
+
+    it "refuses correction_needed and replacement original when an amendment child already references the original" do
+      ready_q3_w1_workflow
+      enable_filing_corrections_switch!
+
+      t1 = Time.zone.parse("2026-10-15T09:00:00+10:00")
+      t2 = Time.zone.parse("2026-10-16T09:00:00+10:00")
+      t3 = Time.zone.parse("2026-10-17T09:00:00+10:00")
+
+      submit1 = record_event(event_type: "submitted", quarter: 3, occurred_at: t1.iso8601, reference_number: "W1-ORIG-AMEND")
+      record_event(event_type: "accepted", quarter: 3, occurred_at: t2.iso8601, reference_number: "DRT-ACC-1")
+      original = submit1.payroll_filing_record.reload
+
+      PayrollFilingRecord.create!(
+        company: company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: original,
+        status: "submitted",
+        submitted_at: t3,
+        confirmation_number: "W1-AMEND-1",
+        source_fingerprint: "c" * 64
+      )
+
+      expect do
+        record_event(event_type: "correction_needed", quarter: 3, occurred_at: (t3 + 1.hour).iso8601, reference_number: "CORR-BLOCK", notes: "Should fail")
+      end.to raise_error(described_class::Error, /already has an amendment filed against it/)
+    end
+  end
 end
