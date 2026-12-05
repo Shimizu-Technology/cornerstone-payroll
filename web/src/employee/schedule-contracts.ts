@@ -1,4 +1,4 @@
-// Contracts and parsers for GET /api/v1/employee/schedule and POST /api/v1/employee/schedule/selections.
+// Contracts and parsers for GET /api/v1/employee/schedule.
 
 export interface WorkerScheduleInfo {
   id: string;
@@ -37,7 +37,10 @@ export interface WorkerWorkCategoryChoice {
 
 export interface RecordedWorkChoice {
   id: string;
+  shiftId: string | null;
+  punchId: string | null;
   workerAssignmentId: string;
+  assignmentVersion: number | null;
   siteId: string;
   siteName: string;
   siteStatus: string;
@@ -56,6 +59,16 @@ export interface RecordedWorkChoice {
   timezone: string;
 }
 
+export interface EvidencePagination {
+  page: number;
+  perPage: number;
+  totalCount: number;
+  totalPages: number;
+  hasMore: boolean;
+  nextPage: number | null;
+  prevPage: number | null;
+}
+
 export interface WorkerScheduleState {
   canSelectWork: boolean;
   assignmentVersion: number | null;
@@ -65,11 +78,7 @@ export interface WorkerScheduleState {
   allowedSites: WorkerSiteChoice[];
   allowedWorkCategories: WorkerWorkCategoryChoice[];
   recordedChoices: RecordedWorkChoice[];
-}
-
-export interface RecordWorkChoiceResult {
-  selection: RecordedWorkChoice;
-  scheduleState: WorkerScheduleState;
+  recordedChoicesPagination: EvidencePagination;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -90,6 +99,10 @@ function asText(value: unknown): string | null {
 
 function asStatus(value: unknown): 'active' | 'archived' {
   return value === 'archived' ? 'archived' : 'active';
+}
+
+function asPositiveInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
 }
 
 function parseSchedule(raw: unknown): WorkerScheduleInfo | null {
@@ -177,7 +190,10 @@ function parseRecordedChoice(raw: unknown): RecordedWorkChoice | null {
   }
   return {
     id,
+    shiftId: asId(row.shift_id),
+    punchId: asId(row.punch_id),
     workerAssignmentId,
+    assignmentVersion: asPositiveInt(row.assignment_version),
     siteId,
     siteName,
     siteStatus: asText(row.site_status) ?? 'archived',
@@ -197,9 +213,32 @@ function parseRecordedChoice(raw: unknown): RecordedWorkChoice | null {
   };
 }
 
+function parsePagination(raw: unknown, itemCount: number): EvidencePagination {
+  const row = asRecord(raw);
+  const page = asPositiveInt(row?.page) ?? 1;
+  const perPage = asPositiveInt(row?.per_page) ?? 50;
+  const totalCount = typeof row?.total_count === 'number' && Number.isInteger(row.total_count) && row.total_count >= 0
+    ? row.total_count
+    : itemCount;
+  const totalPages = asPositiveInt(row?.total_pages) ?? Math.max(1, Math.ceil(totalCount / perPage));
+  const hasMore = row?.has_more === true || page < totalPages;
+  return {
+    page,
+    perPage,
+    totalCount,
+    totalPages,
+    hasMore,
+    nextPage: asPositiveInt(row?.next_page) ?? (hasMore ? page + 1 : null),
+    prevPage: asPositiveInt(row?.prev_page) ?? (page > 1 ? page - 1 : null),
+  };
+}
+
 export function parseWorkerScheduleState(data: unknown): WorkerScheduleState | null {
   const row = asRecord(data);
   if (!row) return null;
+  const recordedChoices = Array.isArray(row.recorded_choices)
+    ? row.recorded_choices.map(parseRecordedChoice).filter((r): r is RecordedWorkChoice => r !== null)
+    : [];
   return {
     canSelectWork: row.can_select_work === true,
     assignmentVersion: typeof row.assignment_version === 'number' ? row.assignment_version : null,
@@ -212,17 +251,7 @@ export function parseWorkerScheduleState(data: unknown): WorkerScheduleState | n
     allowedWorkCategories: Array.isArray(row.allowed_work_categories)
       ? row.allowed_work_categories.map(parseCategory).filter((c): c is WorkerWorkCategoryChoice => c !== null)
       : [],
-    recordedChoices: Array.isArray(row.recorded_choices)
-      ? row.recorded_choices.map(parseRecordedChoice).filter((r): r is RecordedWorkChoice => r !== null)
-      : [],
+    recordedChoices,
+    recordedChoicesPagination: parsePagination(row.recorded_choices_pagination, recordedChoices.length),
   };
-}
-
-export function parseRecordWorkChoiceResult(data: unknown): RecordWorkChoiceResult | null {
-  const row = asRecord(data);
-  if (!row) return null;
-  const selection = parseRecordedChoice(row.selection);
-  const scheduleState = parseWorkerScheduleState(row.schedule_state);
-  if (!selection || !scheduleState) return null;
-  return { selection, scheduleState };
 }

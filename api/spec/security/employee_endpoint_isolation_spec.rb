@@ -101,8 +101,6 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/schedule" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
-    [ "POST",   "/api/v1/employee/schedule/selections" ] =>
-      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
     [ "POST",   "/api/v1/employee/links/claim" ] =>
@@ -308,21 +306,6 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil)
       end
     end
-    TenantScope.with_company(clock_demo_alpha.id) do
-      assignment_service = Timekeeping::Assignments.new
-      authorize_staff = ->(_co) { staff }
-      iso_site = assignment_service.create_site!(company: clock_demo_alpha, actor: staff, params: { name: "Iso Yard" }, authorize: authorize_staff)
-      iso_category = assignment_service.create_work_category!(company: clock_demo_alpha, actor: staff, params: { name: "Iso Work" }, authorize: authorize_staff)
-      @clock_iso_site_id = iso_site[:id]
-      @clock_iso_category_id = iso_category[:id]
-      assignment_service.assign_worker!(
-        company: clock_demo_alpha,
-        actor: staff,
-        employee_id: clock_emp_a.id,
-        params: { site_ids: [ @clock_iso_site_id ], primary_site_id: @clock_iso_site_id, work_category_ids: [ @clock_iso_category_id ] },
-        authorize: authorize_staff
-      )
-    end
     allow(R2StorageService).to receive(:new).and_return(storage)
     allow(storage).to receive(:download) do |key|
       key.include?("w2gu") ? w2_pdf_bytes : stub_pdf_bytes
@@ -467,8 +450,6 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { action_key: "ck-iso-in-#{SecureRandom.hex(6)}" }
     when "/api/v1/employee/clock/out"
       { action_key: "ck-iso-out-#{SecureRandom.hex(6)}" }
-    when "/api/v1/employee/schedule/selections"
-      { site_id: @clock_iso_site_id, work_category_id: @clock_iso_category_id, note: "Isolation matrix selection" }
     else
       {}
     end
@@ -964,10 +945,6 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
         expect(TimekeepingShift.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id, status: "completed").count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
-      },
-      [ "POST", "/api/v1/employee/schedule/selections" ] => lambda {
-        expect(TimekeepingWorkChoiceRecord.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id).count).to eq(1)
-        expect(TimekeepingWorkChoiceRecord.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
       }
     }
     locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }

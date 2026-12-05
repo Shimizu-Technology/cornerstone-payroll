@@ -443,7 +443,7 @@ function AppRoutes() {
           <Route path="employee-app/rollout" element={<EmployeeAppRollout audience={isClient ? 'client' : 'admin'} />} />
           <Route path="employee-app/status" element={<EmployeeAppStatus audience={isClient ? 'client' : 'admin'} />} />
           <Route path="employee-app/switch" element={<StaffOnlyRoute><CapabilityRoute capability="manage_employee_app_switch"><EmployeeAppSwitch /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-assignments" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration"><TimekeepingAssignments /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-assignments" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingAssignments /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
           <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
           <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />

@@ -6264,7 +6264,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_211000) do
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
     t.bigint "employee_id", null: false
+    t.bigint "shift_id", null: false
+    t.bigint "punch_id", null: false
+    t.string "punch_type", default: "clock_in", null: false
+    t.string "capture_channel", default: "phone", null: false
+    t.string "client_action_key", null: false
     t.bigint "worker_assignment_id", null: false
+    t.integer "assignment_version", null: false
     t.bigint "module_switch_id", null: false
     t.bigint "site_id", null: false
     t.bigint "work_category_id", null: false
@@ -6283,12 +6289,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_211000) do
     t.datetime "created_at", null: false
     t.index [ "actor_user_id" ], name: "index_timekeeping_work_choice_records_on_actor_user_id"
     t.index [ "company_id", "clock_subject_id", "recorded_at", "id" ], name: "idx_tk_work_choice_records_subject_history", order: { recorded_at: :desc, id: :desc }
+    t.index [ "company_id", "employee_id", "recorded_at", "id" ], name: "idx_tk_work_choice_records_employee_history", order: { recorded_at: :desc, id: :desc }
     t.index [ "company_id", "work_date" ], name: "idx_tk_work_choice_records_company_date"
     t.index [ "company_id", "worker_assignment_id" ], name: "idx_tk_work_choice_records_assignment"
+    t.index [ "punch_id" ], name: "idx_tk_work_choice_records_unique_punch", unique: true
+    t.index [ "shift_id" ], name: "idx_tk_work_choice_records_unique_shift", unique: true
+    t.check_constraint "assignment_version >= 1", name: "tk_work_choice_records_assignment_version_check"
+    t.check_constraint "capture_channel::text = 'phone'::text", name: "tk_work_choice_records_channel_check"
+    t.check_constraint "char_length(btrim(client_action_key::text)) >= 1 AND char_length(btrim(client_action_key::text)) <= 128", name: "tk_work_choice_records_action_key_check"
     t.check_constraint "char_length(btrim(site_name_snapshot::text)) >= 1 AND char_length(btrim(site_name_snapshot::text)) <= 120", name: "tk_work_choice_records_site_name_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "tk_work_choice_records_timezone_check"
     t.check_constraint "char_length(btrim(work_category_name_snapshot::text)) >= 1 AND char_length(btrim(work_category_name_snapshot::text)) <= 120", name: "tk_work_choice_records_category_name_check"
     t.check_constraint "note IS NULL OR char_length(btrim(note::text)) <= 240", name: "tk_work_choice_records_note_check"
+    t.check_constraint "punch_type::text = 'clock_in'::text", name: "tk_work_choice_records_punch_type_check"
     t.check_constraint "review_group_name_snapshot IS NULL OR char_length(btrim(review_group_name_snapshot::text)) >= 1 AND char_length(btrim(review_group_name_snapshot::text)) <= 120", name: "tk_work_choice_records_review_group_name_check"
     t.check_constraint "schedule_name_snapshot IS NULL OR char_length(btrim(schedule_name_snapshot::text)) >= 1 AND char_length(btrim(schedule_name_snapshot::text)) <= 120", name: "tk_work_choice_records_schedule_name_check"
   end
@@ -6331,6 +6344,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_211000) do
     t.index [ "company_id", "clock_subject_id", "version" ], name: "idx_timekeeping_worker_assignments_version", unique: true
     t.index [ "company_id", "clock_subject_id" ], name: "idx_timekeeping_worker_assignments_one_active", unique: true, where: "((status)::text = 'active'::text)"
     t.index [ "company_id", "employee_id", "status" ], name: "idx_timekeeping_worker_assignments_employee_status"
+    t.index [ "id", "company_id", "clock_subject_id", "version" ], name: "idx_tk_worker_assignments_subject_version_key", unique: true
     t.index [ "id", "company_id", "clock_subject_id" ], name: "idx_timekeeping_worker_assignments_subject_key", unique: true
     t.index [ "id", "company_id" ], name: "idx_timekeeping_worker_assignments_tenant_key", unique: true
     t.index [ "superseded_by_user_id" ], name: "index_timekeeping_worker_assignments_on_superseded_by_user_id"
@@ -7618,11 +7632,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_211000) do
   add_foreign_key "timekeeping_work_choice_records", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_work_choice_records_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id", "actor_user_id" ], primary_key: [ "id", "employee_id", "company_id", "user_id" ], name: "fk_tk_work_choice_records_employee_account_link", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_tk_work_choice_records_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_work_choice_records", "timekeeping_punches", column: [ "punch_id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key", "actor_user_id" ], primary_key: [ "id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key", "actor_user_id" ], name: "fk_tk_work_choice_records_punch_action", on_delete: :restrict
+  add_foreign_key "timekeeping_work_choice_records", "timekeeping_punches", column: [ "punch_id", "company_id", "employee_account_link_id" ], primary_key: [ "id", "company_id", "employee_account_link_id" ], name: "fk_tk_work_choice_records_punch_link", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_review_groups", column: [ "review_group_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_work_choice_records_review_group", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_schedules", column: [ "schedule_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_work_choice_records_schedule", on_delete: :restrict
+  add_foreign_key "timekeeping_work_choice_records", "timekeeping_shifts", column: [ "shift_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_tk_work_choice_records_shift", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_sites", column: [ "site_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_work_choice_records_site", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_work_categories", column: [ "work_category_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_work_choice_records_category", on_delete: :restrict
-  add_foreign_key "timekeeping_work_choice_records", "timekeeping_worker_assignments", column: [ "worker_assignment_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_tk_work_choice_records_assignment", on_delete: :restrict
+  add_foreign_key "timekeeping_work_choice_records", "timekeeping_worker_assignments", column: [ "worker_assignment_id", "company_id", "clock_subject_id", "assignment_version" ], primary_key: [ "id", "company_id", "clock_subject_id", "version" ], name: "fk_tk_work_choice_records_assignment", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_worker_assignment_categories", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_worker_assignment_categories", "timekeeping_work_categories", column: [ "work_category_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_assignment_categories_category", on_delete: :restrict

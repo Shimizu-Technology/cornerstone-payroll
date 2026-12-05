@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
 import {
+  parseTimeToMinutes,
   timekeepingAssignmentsApi,
   type TimekeepingAssignmentsWorkspace,
   type TimekeepingWorkerDetail,
@@ -21,18 +22,36 @@ const WEEKDAYS = [
   { value: 6, label: 'Sat' },
 ];
 
+interface WorkerDraft {
+  employeeId: number;
+  scheduleId: string;
+  groupId: string;
+  siteIds: number[];
+  primarySiteId: number | null;
+  categoryIds: number[];
+}
+
+function buildDraftFromDetail(detail: TimekeepingWorkerDetail): WorkerDraft {
+  const current = detail.current_assignment;
+  const activeSites = (current?.sites ?? []).filter((s) => s.status === 'active');
+  const primary = activeSites.find((s) => s.is_primary) ?? activeSites[0] ?? null;
+  const activeCategories = (current?.work_categories ?? []).filter((c) => c.status === 'active');
+  return {
+    employeeId: detail.employee.id,
+    scheduleId: current?.schedule?.status === 'active' ? String(current.schedule.id) : '',
+    groupId: current?.review_group?.status === 'active' ? String(current.review_group.id) : '',
+    siteIds: activeSites.map((s) => s.id),
+    primarySiteId: primary ? primary.id : null,
+    categoryIds: activeCategories.map((c) => c.id),
+  };
+}
+
 function formatMinutes(minutes: number): string {
   const h24 = Math.floor(minutes / 60) % 24;
   const mins = minutes % 60;
   const suffix = h24 >= 12 ? 'PM' : 'AM';
   const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
   return `${h12}:${String(mins).padStart(2, '0')} ${suffix}`;
-}
-
-function parseTimeToMinutes(value: string): number {
-  const [h, m] = value.split(':').map((part) => Number(part));
-  if (!Number.isInteger(h) || !Number.isInteger(m)) return 480;
-  return h * 60 + m;
 }
 
 export default function TimekeepingAssignments() {
@@ -53,15 +72,17 @@ export default function TimekeepingAssignments() {
   const [scheduleDays, setScheduleDays] = useState<number[]>([1, 2, 3, 4, 5]);
   const [scheduleCrossesMidnight, setScheduleCrossesMidnight] = useState(false);
 
-  // Worker assignment state
+  // Worker assignment state bound to selectedEmployeeId and request sequence
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<number | null>(null);
   const [workerDetail, setWorkerDetail] = useState<TimekeepingWorkerDetail | null>(null);
-  const [assignScheduleId, setAssignScheduleId] = useState('');
-  const [assignGroupId, setAssignGroupId] = useState('');
-  const [assignSiteIds, setAssignSiteIds] = useState<number[]>([]);
-  const [assignPrimarySiteId, setAssignPrimarySiteId] = useState<number | null>(null);
-  const [assignCategoryIds, setAssignCategoryIds] = useState<number[]>([]);
+  const [draft, setDraft] = useState<WorkerDraft | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [evidencePage, setEvidencePage] = useState(1);
   const [saving, setSaving] = useState(false);
+
+  const selectedEmployeeIdRef = useRef<number | null>(null);
+  const detailRequestSeqRef = useRef(0);
+  selectedEmployeeIdRef.current = selectedEmployeeId;
 
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
@@ -81,21 +102,38 @@ export default function TimekeepingAssignments() {
     }
   }, []);
 
-  const loadWorkerDetail = useCallback(async (employeeId: number) => {
+  const loadWorkerDetail = useCallback(async (
+    employeeId: number,
+    page = 1,
+    options?: { preserveDraft?: boolean },
+  ) => {
+    const requestSeq = ++detailRequestSeqRef.current;
+    setDetailLoading(true);
     try {
-      const detail = await timekeepingAssignmentsApi.getWorkerDetail(employeeId);
+      const detail = await timekeepingAssignmentsApi.getWorkerDetail(employeeId, { evidencePage: page });
+      if (
+        detailRequestSeqRef.current !== requestSeq
+        || selectedEmployeeIdRef.current !== employeeId
+        || detail.employee.id !== employeeId
+      ) {
+        return;
+      }
       setWorkerDetail(detail);
-      const current = detail.current_assignment;
-      setAssignScheduleId(current?.schedule?.status === 'active' ? String(current.schedule.id) : '');
-      setAssignGroupId(current?.review_group?.status === 'active' ? String(current.review_group.id) : '');
-      const activeSites = (current?.sites ?? []).filter((s) => s.status === 'active');
-      setAssignSiteIds(activeSites.map((s) => s.id));
-      const primary = activeSites.find((s) => s.is_primary) ?? activeSites[0] ?? null;
-      setAssignPrimarySiteId(primary ? primary.id : null);
-      const activeCategories = (current?.work_categories ?? []).filter((c) => c.status === 'active');
-      setAssignCategoryIds(activeCategories.map((c) => c.id));
+      setDraft((prev) => {
+        if (options?.preserveDraft && prev && prev.employeeId === detail.employee.id) {
+          return prev;
+        }
+        return buildDraftFromDetail(detail);
+      });
     } catch (err) {
+      if (detailRequestSeqRef.current !== requestSeq || selectedEmployeeIdRef.current !== employeeId) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Failed to load worker assignment detail.');
+    } finally {
+      if (detailRequestSeqRef.current === requestSeq && selectedEmployeeIdRef.current === employeeId) {
+        setDetailLoading(false);
+      }
     }
   }, []);
 
@@ -103,13 +141,29 @@ export default function TimekeepingAssignments() {
     void loadWorkspace();
   }, [loadWorkspace]);
 
-  useEffect(() => {
-    if (selectedEmployeeId !== null) {
-      void loadWorkerDetail(selectedEmployeeId);
-    }
-  }, [selectedEmployeeId, loadWorkerDetail]);
+  function selectWorker(employeeId: number) {
+    detailRequestSeqRef.current += 1;
+    selectedEmployeeIdRef.current = employeeId;
+    setSelectedEmployeeId(employeeId);
+    setEvidencePage(1);
+    setWorkerDetail(null);
+    setDraft(null);
+    setDetailLoading(true);
+    setError('');
+    void loadWorkerDetail(employeeId, 1, { preserveDraft: false });
+  }
 
-  async function runAction(action: () => Promise<void>, successMessage: string) {
+  function closeWorkerPanel() {
+    detailRequestSeqRef.current += 1;
+    selectedEmployeeIdRef.current = null;
+    setSelectedEmployeeId(null);
+    setWorkerDetail(null);
+    setDraft(null);
+    setDetailLoading(false);
+    setEvidencePage(1);
+  }
+
+  async function runCatalogAction(action: () => Promise<void>, successMessage: string) {
     setSaving(true);
     setError('');
     setFeedback('');
@@ -117,8 +171,26 @@ export default function TimekeepingAssignments() {
       await action();
       setFeedback(successMessage);
       await loadWorkspace();
-      if (selectedEmployeeId !== null) {
-        await loadWorkerDetail(selectedEmployeeId);
+      if (selectedEmployeeIdRef.current !== null) {
+        await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePage, { preserveDraft: true });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action failed.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function runAssignmentSave(targetEmployeeId: number, action: () => Promise<void>, successMessage: string) {
+    setSaving(true);
+    setError('');
+    setFeedback('');
+    try {
+      await action();
+      setFeedback(successMessage);
+      await loadWorkspace();
+      if (selectedEmployeeIdRef.current === targetEmployeeId) {
+        await loadWorkerDetail(targetEmployeeId, evidencePage, { preserveDraft: false });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Action failed.');
@@ -132,29 +204,39 @@ export default function TimekeepingAssignments() {
   }
 
   function toggleSite(id: number) {
-    setAssignSiteIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
-      if (assignPrimarySiteId === id && !next.includes(id)) {
-        setAssignPrimarySiteId(next[0] ?? null);
-      } else if (assignPrimarySiteId === null && next.length > 0) {
-        setAssignPrimarySiteId(next[0]);
+    setDraft((prev) => {
+      if (!prev || prev.employeeId !== selectedEmployeeIdRef.current) return prev;
+      const nextSiteIds = prev.siteIds.includes(id)
+        ? prev.siteIds.filter((item) => item !== id)
+        : [...prev.siteIds, id];
+      let nextPrimary = prev.primarySiteId;
+      if (nextPrimary === id && !nextSiteIds.includes(id)) {
+        nextPrimary = nextSiteIds[0] ?? null;
+      } else if (nextPrimary === null && nextSiteIds.length > 0) {
+        nextPrimary = nextSiteIds[0];
       }
-      return next;
+      return { ...prev, siteIds: nextSiteIds, primarySiteId: nextPrimary };
     });
   }
 
   function toggleCategory(id: number) {
-    setAssignCategoryIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+    setDraft((prev) => {
+      if (!prev || prev.employeeId !== selectedEmployeeIdRef.current) return prev;
+      const nextCategoryIds = prev.categoryIds.includes(id)
+        ? prev.categoryIds.filter((item) => item !== id)
+        : [...prev.categoryIds, id];
+      return { ...prev, categoryIds: nextCategoryIds };
+    });
   }
 
-  if (loading) {
+  if (loading && !workspace) {
     return <div className="p-6 text-sm text-neutral-600">Loading schedules and work choices…</div>;
   }
 
   if (switchedOff) {
     return (
       <div className="p-6">
-        <Alert variant="warning">
+        <Alert tone="warning">
           Phone clock is switched off for this company. Turn on the demo Phone clock module switch to manage schedules and work choices.
         </Alert>
       </div>
@@ -164,7 +246,7 @@ export default function TimekeepingAssignments() {
   if (!workspace) {
     return (
       <div className="p-6">
-        <Alert variant="error">{error || 'Unable to load schedules and work choices.'}</Alert>
+        <Alert tone="error">{error || 'Unable to load schedules and work choices.'}</Alert>
       </div>
     );
   }
@@ -173,6 +255,46 @@ export default function TimekeepingAssignments() {
   const activeGroups = workspace.review_groups.filter((g) => g.status === 'active');
   const activeCategories = workspace.work_categories.filter((c) => c.status === 'active');
   const activeSchedules = workspace.schedules.filter((s) => s.status === 'active');
+
+  const parsedStartMinutes = parseTimeToMinutes(scheduleStart);
+  const parsedEndMinutes = parseTimeToMinutes(scheduleEnd);
+  const scheduleWindowValid = parsedStartMinutes !== null
+    && parsedEndMinutes !== null
+    && (scheduleCrossesMidnight
+      ? parsedEndMinutes !== parsedStartMinutes
+      : parsedEndMinutes > parsedStartMinutes);
+
+  const detailReady = selectedEmployeeId !== null
+    && !detailLoading
+    && workerDetail !== null
+    && workerDetail.employee.id === selectedEmployeeId
+    && draft !== null
+    && draft.employeeId === selectedEmployeeId;
+
+  const activeSiteIdSet = new Set(activeSites.map((s) => s.id));
+  const activeCategoryIdSet = new Set(activeCategories.map((c) => c.id));
+  const activeScheduleIdSet = new Set(activeSchedules.map((s) => String(s.id)));
+  const activeGroupIdSet = new Set(activeGroups.map((g) => String(g.id)));
+
+  const archivedDraftSites = draft
+    ? workspace.sites.filter((s) => s.status === 'archived' && draft.siteIds.includes(s.id))
+    : [];
+  const archivedDraftCategories = draft
+    ? workspace.work_categories.filter((c) => c.status === 'archived' && draft.categoryIds.includes(c.id))
+    : [];
+  const archivedDraftSchedule = draft && draft.scheduleId !== '' && !activeScheduleIdSet.has(draft.scheduleId)
+    ? workspace.schedules.find((s) => String(s.id) === draft.scheduleId) ?? null
+    : null;
+  const archivedDraftGroup = draft && draft.groupId !== '' && !activeGroupIdSet.has(draft.groupId)
+    ? workspace.review_groups.find((g) => String(g.id) === draft.groupId) ?? null
+    : null;
+
+  const hasInvalidArchivedDraft = archivedDraftSites.length > 0
+    || archivedDraftCategories.length > 0
+    || archivedDraftSchedule !== null
+    || archivedDraftGroup !== null;
+
+  const evidencePagination = workerDetail?.work_choice_evidence_pagination;
 
   return (
     <div className="space-y-6 p-6">
@@ -183,8 +305,8 @@ export default function TimekeepingAssignments() {
         </p>
       </div>
 
-      {error && <Alert variant="error">{error}</Alert>}
-      {feedback && <Alert variant="success">{feedback}</Alert>}
+      {error && <Alert tone="error">{error}</Alert>}
+      {feedback && <Alert tone="success">{feedback}</Alert>}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -195,7 +317,7 @@ export default function TimekeepingAssignments() {
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
                 if (!siteName.trim()) return;
-                void runAction(async () => {
+                void runCatalogAction(async () => {
                   await timekeepingAssignmentsApi.createSite({
                     name: siteName.trim(),
                     code: siteCode.trim() || undefined,
@@ -216,14 +338,14 @@ export default function TimekeepingAssignments() {
                     {site.name}{site.code ? ` (${site.code})` : ''}
                   </span>
                   <div className="flex items-center gap-2">
-                    <Badge variant={site.status === 'active' ? 'success' : 'secondary'}>{site.status}</Badge>
+                    <Badge variant={site.status === 'active' ? 'success' : 'default'}>{site.status}</Badge>
                     {site.status === 'active' && (
                       <Button
                         size="sm"
                         variant="outline"
                         disabled={saving}
                         onClick={() => {
-                          void runAction(async () => {
+                          void runCatalogAction(async () => {
                             await timekeepingAssignmentsApi.archiveSite(site.id);
                           }, `Archived site ${site.name}.`);
                         }}
@@ -246,7 +368,7 @@ export default function TimekeepingAssignments() {
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
                 if (!groupName.trim()) return;
-                void runAction(async () => {
+                void runCatalogAction(async () => {
                   await timekeepingAssignmentsApi.createReviewGroup({ name: groupName.trim() });
                   setGroupName('');
                 }, 'Review group added.');
@@ -260,14 +382,14 @@ export default function TimekeepingAssignments() {
                 <li key={group.id} className="flex items-center justify-between py-2">
                   <span>{group.name}</span>
                   <div className="flex items-center gap-2">
-                    <Badge variant={group.status === 'active' ? 'success' : 'secondary'}>{group.status}</Badge>
+                    <Badge variant={group.status === 'active' ? 'success' : 'default'}>{group.status}</Badge>
                     {group.status === 'active' && (
                       <Button
                         size="sm"
                         variant="outline"
                         disabled={saving}
                         onClick={() => {
-                          void runAction(async () => {
+                          void runCatalogAction(async () => {
                             await timekeepingAssignmentsApi.archiveReviewGroup(group.id);
                           }, `Archived review group ${group.name}.`);
                         }}
@@ -290,7 +412,7 @@ export default function TimekeepingAssignments() {
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
                 if (!categoryName.trim()) return;
-                void runAction(async () => {
+                void runCatalogAction(async () => {
                   await timekeepingAssignmentsApi.createWorkCategory({ name: categoryName.trim() });
                   setCategoryName('');
                 }, 'Work category added.');
@@ -304,14 +426,14 @@ export default function TimekeepingAssignments() {
                 <li key={cat.id} className="flex items-center justify-between py-2">
                   <span>{cat.name}</span>
                   <div className="flex items-center gap-2">
-                    <Badge variant={cat.status === 'active' ? 'success' : 'secondary'}>{cat.status}</Badge>
+                    <Badge variant={cat.status === 'active' ? 'success' : 'default'}>{cat.status}</Badge>
                     {cat.status === 'active' && (
                       <Button
                         size="sm"
                         variant="outline"
                         disabled={saving}
                         onClick={() => {
-                          void runAction(async () => {
+                          void runCatalogAction(async () => {
                             await timekeepingAssignmentsApi.archiveWorkCategory(cat.id);
                           }, `Archived work category ${cat.name}.`);
                         }}
@@ -334,12 +456,16 @@ export default function TimekeepingAssignments() {
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
                 if (!scheduleName.trim() || scheduleDays.length === 0) return;
-                void runAction(async () => {
+                if (parsedStartMinutes === null || parsedEndMinutes === null || !scheduleWindowValid) {
+                  setError('Enter valid start and end times (HH:MM) for the schedule window.');
+                  return;
+                }
+                void runCatalogAction(async () => {
                   await timekeepingAssignmentsApi.createSchedule({
                     name: scheduleName.trim(),
                     workdays: scheduleDays,
-                    start_time_minutes: parseTimeToMinutes(scheduleStart),
-                    end_time_minutes: parseTimeToMinutes(scheduleEnd),
+                    start_time_minutes: parsedStartMinutes,
+                    end_time_minutes: parsedEndMinutes,
                     crosses_midnight: scheduleCrossesMidnight,
                   });
                   setScheduleName('');
@@ -351,6 +477,11 @@ export default function TimekeepingAssignments() {
                 <Input type="time" value={scheduleStart} onChange={(e) => setScheduleStart(e.target.value)} aria-label="Start time" className="w-28" />
                 <Input type="time" value={scheduleEnd} onChange={(e) => setScheduleEnd(e.target.value)} aria-label="End time" className="w-28" />
               </div>
+              {!scheduleWindowValid && (
+                <p className="text-xs text-danger-700">
+                  Enter valid start and end times. Non-overnight schedules must end after they start.
+                </p>
+              )}
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {WEEKDAYS.map((day) => (
                   <label key={day.value} className="inline-flex items-center gap-1">
@@ -362,7 +493,11 @@ export default function TimekeepingAssignments() {
                   <input type="checkbox" checked={scheduleCrossesMidnight} onChange={(e) => setScheduleCrossesMidnight(e.target.checked)} />
                   <span>Overnight</span>
                 </label>
-                <Button type="submit" size="sm" disabled={saving || !scheduleName.trim() || scheduleDays.length === 0}>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={saving || !scheduleName.trim() || scheduleDays.length === 0 || !scheduleWindowValid}
+                >
                   Add schedule
                 </Button>
               </div>
@@ -378,14 +513,14 @@ export default function TimekeepingAssignments() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Badge variant={sched.status === 'active' ? 'success' : 'secondary'}>{sched.status}</Badge>
+                    <Badge variant={sched.status === 'active' ? 'success' : 'default'}>{sched.status}</Badge>
                     {sched.status === 'active' && (
                       <Button
                         size="sm"
                         variant="outline"
                         disabled={saving}
                         onClick={() => {
-                          void runAction(async () => {
+                          void runCatalogAction(async () => {
                             await timekeepingAssignmentsApi.archiveSchedule(sched.id);
                           }, `Archived schedule ${sched.name}.`);
                         }}
@@ -431,7 +566,7 @@ export default function TimekeepingAssignments() {
                     </td>
                     <td className="py-2 pr-3">{worker.evidence_count}</td>
                     <td className="py-2">
-                      <Button size="sm" variant="outline" onClick={() => setSelectedEmployeeId(worker.employee_id)}>
+                      <Button size="sm" variant="outline" onClick={() => selectWorker(worker.employee_id)}>
                         Manage
                       </Button>
                     </td>
@@ -441,122 +576,247 @@ export default function TimekeepingAssignments() {
             </table>
           </div>
 
-          {selectedEmployeeId !== null && workerDetail && (
+          {selectedEmployeeId !== null && (
             <div className="space-y-4 rounded border p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-lg font-semibold">Assign {workerDetail.employee.full_name}</h2>
-                <Button size="sm" variant="ghost" onClick={() => { setSelectedEmployeeId(null); setWorkerDetail(null); }}>
+                <h2 className="text-lg font-semibold">
+                  {detailReady && workerDetail
+                    ? `Assign ${workerDetail.employee.full_name}`
+                    : 'Loading worker assignment…'}
+                </h2>
+                <Button size="sm" variant="ghost" onClick={closeWorkerPanel}>
                   Close
                 </Button>
               </div>
 
-              <form
-                className="space-y-4"
-                onSubmit={(e: FormEvent) => {
-                  e.preventDefault();
-                  void runAction(async () => {
-                    await timekeepingAssignmentsApi.assignWorker(selectedEmployeeId, {
-                      schedule_id: assignScheduleId ? Number(assignScheduleId) : null,
-                      review_group_id: assignGroupId ? Number(assignGroupId) : null,
-                      site_ids: assignSiteIds,
-                      primary_site_id: assignPrimarySiteId,
-                      work_category_ids: assignCategoryIds,
-                    });
-                  }, `Updated assignment for ${workerDetail.employee.full_name}.`);
-                }}
-              >
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="block text-sm">
-                    <span className="mb-1 block font-medium">Schedule</span>
-                    <select
-                      className="w-full rounded border px-3 py-2 text-sm"
-                      value={assignScheduleId}
-                      onChange={(e) => setAssignScheduleId(e.target.value)}
-                    >
-                      <option value="">No schedule</option>
-                      {activeSchedules.map((sched) => (
-                        <option key={sched.id} value={sched.id}>{sched.name}</option>
-                      ))}
-                    </select>
-                  </label>
+              {!detailReady || !workerDetail || !draft ? (
+                <p className="text-sm text-neutral-600" role="status">Loading worker assignment details…</p>
+              ) : (
+                <>
+                  {hasInvalidArchivedDraft && (
+                    <Alert tone="warning">
+                      One or more selected options in this draft were archived. Remove or replace archived options before saving.
+                    </Alert>
+                  )}
 
-                  <label className="block text-sm">
-                    <span className="mb-1 block font-medium">Review group</span>
-                    <select
-                      className="w-full rounded border px-3 py-2 text-sm"
-                      value={assignGroupId}
-                      onChange={(e) => setAssignGroupId(e.target.value)}
-                    >
-                      <option value="">No review group</option>
-                      {activeGroups.map((group) => (
-                        <option key={group.id} value={group.id}>{group.name}</option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <p className="mb-1 text-sm font-medium">Allowed sites (active only)</p>
-                    <div className="space-y-1 text-sm">
-                      {activeSites.map((site) => (
-                        <div key={site.id} className="flex items-center justify-between gap-2">
-                          <label className="inline-flex items-center gap-2">
-                            <input type="checkbox" checked={assignSiteIds.includes(site.id)} onChange={() => toggleSite(site.id)} />
-                            <span>{site.name}</span>
-                          </label>
-                          {assignSiteIds.includes(site.id) && (
-                            <label className="inline-flex items-center gap-1 text-xs text-neutral-600">
-                              <input
-                                type="radio"
-                                name="primary_site"
-                                checked={assignPrimarySiteId === site.id}
-                                onChange={() => setAssignPrimarySiteId(site.id)}
-                              />
-                              <span>Primary</span>
-                            </label>
+                  <form
+                    className="space-y-4"
+                    onSubmit={(e: FormEvent) => {
+                      e.preventDefault();
+                      if (!detailReady || saving || hasInvalidArchivedDraft) return;
+                      const targetEmployeeId = draft.employeeId;
+                      const targetName = workerDetail.employee.full_name;
+                      const validSiteIds = draft.siteIds.filter((id) => activeSiteIdSet.has(id));
+                      const validCategoryIds = draft.categoryIds.filter((id) => activeCategoryIdSet.has(id));
+                      const validPrimarySiteId = draft.primarySiteId && validSiteIds.includes(draft.primarySiteId)
+                        ? draft.primarySiteId
+                        : (validSiteIds[0] ?? null);
+                      void runAssignmentSave(targetEmployeeId, async () => {
+                        await timekeepingAssignmentsApi.assignWorker(targetEmployeeId, {
+                          schedule_id: draft.scheduleId ? Number(draft.scheduleId) : null,
+                          review_group_id: draft.groupId ? Number(draft.groupId) : null,
+                          site_ids: validSiteIds,
+                          primary_site_id: validPrimarySiteId,
+                          work_category_ids: validCategoryIds,
+                        });
+                      }, `Updated assignment for ${targetName}.`);
+                    }}
+                  >
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <label className="block text-sm">
+                        <span className="mb-1 block font-medium">Schedule</span>
+                        <select
+                          className="w-full rounded border px-3 py-2 text-sm"
+                          disabled={!detailReady || saving}
+                          value={draft.scheduleId}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setDraft((prev) => (prev && prev.employeeId === selectedEmployeeId ? { ...prev, scheduleId: value } : prev));
+                          }}
+                        >
+                          <option value="">No schedule</option>
+                          {archivedDraftSchedule && (
+                            <option value={String(archivedDraftSchedule.id)} disabled>
+                              {archivedDraftSchedule.name} (archived — choose another)
+                            </option>
                           )}
-                        </div>
-                      ))}
+                          {activeSchedules.map((sched) => (
+                            <option key={sched.id} value={sched.id}>{sched.name}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="block text-sm">
+                        <span className="mb-1 block font-medium">Review group</span>
+                        <select
+                          className="w-full rounded border px-3 py-2 text-sm"
+                          disabled={!detailReady || saving}
+                          value={draft.groupId}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setDraft((prev) => (prev && prev.employeeId === selectedEmployeeId ? { ...prev, groupId: value } : prev));
+                          }}
+                        >
+                          <option value="">No review group</option>
+                          {archivedDraftGroup && (
+                            <option value={String(archivedDraftGroup.id)} disabled>
+                              {archivedDraftGroup.name} (archived — choose another)
+                            </option>
+                          )}
+                          {activeGroups.map((group) => (
+                            <option key={group.id} value={group.id}>{group.name}</option>
+                          ))}
+                        </select>
+                      </label>
                     </div>
-                  </div>
 
-                  <div>
-                    <p className="mb-1 text-sm font-medium">Allowed work categories (active only)</p>
-                    <div className="space-y-1 text-sm">
-                      {activeCategories.map((cat) => (
-                        <label key={cat.id} className="flex items-center gap-2">
-                          <input type="checkbox" checked={assignCategoryIds.includes(cat.id)} onChange={() => toggleCategory(cat.id)} />
-                          <span>{cat.name}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <Button type="submit" disabled={saving}>Save worker assignment</Button>
-              </form>
-
-              <div className="border-t pt-4">
-                <h3 className="text-sm font-semibold">Historical work choice evidence</h3>
-                {workerDetail.work_choice_evidence.length > 0 ? (
-                  <ul className="mt-2 divide-y text-sm">
-                    {workerDetail.work_choice_evidence.map((item) => (
-                      <li key={item.id} className="py-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-medium">
-                            {item.site_name} ({item.site_status}) · {item.work_category_name} ({item.work_category_status})
-                          </span>
-                          <span className="text-xs text-neutral-500">{item.work_date}</span>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div>
+                        <p className="mb-1 text-sm font-medium">Allowed sites (active only)</p>
+                        <div className="space-y-1 text-sm">
+                          {archivedDraftSites.map((site) => (
+                            <div key={site.id} className="flex items-center justify-between gap-2 text-neutral-500">
+                              <label className="inline-flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked
+                                  disabled={saving}
+                                  onChange={() => toggleSite(site.id)}
+                                />
+                                <span>{site.name} (archived — uncheck to remove)</span>
+                              </label>
+                            </div>
+                          ))}
+                          {activeSites.map((site) => (
+                            <div key={site.id} className="flex items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  disabled={!detailReady || saving}
+                                  checked={draft.siteIds.includes(site.id)}
+                                  onChange={() => toggleSite(site.id)}
+                                />
+                                <span>{site.name}</span>
+                              </label>
+                              {draft.siteIds.includes(site.id) && (
+                                <label className="inline-flex items-center gap-1 text-xs text-neutral-600">
+                                  <input
+                                    type="radio"
+                                    name="primary_site"
+                                    disabled={!detailReady || saving}
+                                    checked={draft.primarySiteId === site.id}
+                                    onChange={() => {
+                                      setDraft((prev) => (prev && prev.employeeId === selectedEmployeeId ? { ...prev, primarySiteId: site.id } : prev));
+                                    }}
+                                  />
+                                  <span>Primary</span>
+                                </label>
+                              )}
+                            </div>
+                          ))}
                         </div>
-                        {item.note && <p className="text-xs text-neutral-600">{item.note}</p>}
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="mt-1 text-xs text-neutral-500">No work choices recorded yet for this worker.</p>
-                )}
-              </div>
+                      </div>
+
+                      <div>
+                        <p className="mb-1 text-sm font-medium">Allowed work categories (active only)</p>
+                        <div className="space-y-1 text-sm">
+                          {archivedDraftCategories.map((cat) => (
+                            <label key={cat.id} className="flex items-center gap-2 text-neutral-500">
+                              <input
+                                type="checkbox"
+                                checked
+                                disabled={saving}
+                                onChange={() => toggleCategory(cat.id)}
+                              />
+                              <span>{cat.name} (archived — uncheck to remove)</span>
+                            </label>
+                          ))}
+                          {activeCategories.map((cat) => (
+                            <label key={cat.id} className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                disabled={!detailReady || saving}
+                                checked={draft.categoryIds.includes(cat.id)}
+                                onChange={() => toggleCategory(cat.id)}
+                              />
+                              <span>{cat.name}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <Button type="submit" disabled={!detailReady || saving || hasInvalidArchivedDraft}>
+                      Save worker assignment
+                    </Button>
+                  </form>
+
+                  <div className="border-t pt-4">
+                    <h3 className="text-sm font-semibold">Historical work choice evidence</h3>
+                    {workerDetail.work_choice_evidence.length > 0 ? (
+                      <div className="mt-2 space-y-3">
+                        <ul className="divide-y text-sm">
+                          {workerDetail.work_choice_evidence.map((item) => (
+                            <li key={item.id} className="py-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium">
+                                  {item.site_name} ({item.site_status}) · {item.work_category_name} ({item.work_category_status})
+                                </span>
+                                <span className="text-xs text-neutral-500">{item.work_date}</span>
+                              </div>
+                              {(item.schedule_name || item.review_group_name) && (
+                                <p className="text-xs text-neutral-500">
+                                  {[
+                                    item.schedule_name ? `Schedule: ${item.schedule_name}` : null,
+                                    item.review_group_name ? `Review group: ${item.review_group_name}` : null,
+                                  ].filter(Boolean).join(' · ')}
+                                </p>
+                              )}
+                              {item.note && <p className="text-xs text-neutral-600">{item.note}</p>}
+                            </li>
+                          ))}
+                        </ul>
+
+                        {evidencePagination && (evidencePagination.total_pages > 1 || evidencePagination.page > 1) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs text-neutral-600">
+                            <span>
+                              Page {evidencePagination.page} of {evidencePagination.total_pages} ({evidencePagination.total_count} total)
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={!evidencePagination.prev_page || detailLoading}
+                                onClick={() => {
+                                  if (!evidencePagination.prev_page || selectedEmployeeId === null) return;
+                                  setEvidencePage(evidencePagination.prev_page);
+                                  void loadWorkerDetail(selectedEmployeeId, evidencePagination.prev_page, { preserveDraft: true });
+                                }}
+                              >
+                                Previous
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={!evidencePagination.next_page || detailLoading}
+                                onClick={() => {
+                                  if (!evidencePagination.next_page || selectedEmployeeId === null) return;
+                                  setEvidencePage(evidencePagination.next_page);
+                                  void loadWorkerDetail(selectedEmployeeId, evidencePagination.next_page, { preserveDraft: true });
+                                }}
+                              >
+                                Next
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="mt-1 text-xs text-neutral-500">No work choices recorded yet for this worker.</p>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           )}
         </CardContent>

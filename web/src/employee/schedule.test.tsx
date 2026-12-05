@@ -4,11 +4,16 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeApiError, type EmployeeApi } from './api';
-import { EmployeeSessionContext, type EmployeeSessionContextValue } from './contexts';
+import { ClockScreen } from './clock';
+import type { PhoneClockState } from './contracts';
+import { EmployeeSessionContext, type EmployeeSessionValue } from './contexts';
 import { ScheduleScreen } from './schedule';
 import type { WorkerScheduleState } from './schedule-contracts';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+});
 
 function makeScheduleState(overrides: Partial<WorkerScheduleState> = {}): WorkerScheduleState {
   return {
@@ -36,7 +41,10 @@ function makeScheduleState(overrides: Partial<WorkerScheduleState> = {}): Worker
     recordedChoices: [
       {
         id: '99',
+        shiftId: '501',
+        punchId: '601',
         workerAssignmentId: '5',
+        assignmentVersion: 1,
         siteId: '29',
         siteName: 'Old Depot',
         siteStatus: 'archived',
@@ -49,24 +57,49 @@ function makeScheduleState(overrides: Partial<WorkerScheduleState> = {}): Worker
         reviewGroupId: '20',
         reviewGroupName: 'Field Crew A',
         reviewGroupStatus: 'active',
-        note: 'Prior shift note',
+        note: null,
         recordedAt: '2026-12-04T22:15:00Z',
         workDate: '2026-12-05',
         timezone: 'Pacific/Guam',
       },
     ],
+    recordedChoicesPagination: {
+      page: 1,
+      perPage: 50,
+      totalCount: 1,
+      totalPages: 1,
+      hasMore: false,
+      nextPage: null,
+      prevPage: null,
+    },
     ...overrides,
   };
 }
 
-function renderSchedule(apiOverrides: Partial<EmployeeApi>, phoneClock = true) {
-  const api = {
-    schedule: vi.fn().mockResolvedValue(makeScheduleState()),
-    recordWorkChoice: vi.fn(),
-    ...apiOverrides,
-  } as unknown as EmployeeApi;
+function makeClockState(overrides: Partial<PhoneClockState> = {}): PhoneClockState {
+  return {
+    status: 'clocked_out',
+    canClock: true,
+    timezone: 'Pacific/Guam',
+    serverNow: '2026-12-05T08:00:00+10:00',
+    localDate: '2026-12-05',
+    activeShift: null,
+    recentShifts: [],
+    workChoices: {
+      assignmentVersion: 2,
+      allowedSites: [
+        { id: '30', name: 'North Yard', code: 'NY', timezone: 'Pacific/Guam', isPrimary: true },
+      ],
+      allowedWorkCategories: [
+        { id: '40', name: 'Installation', code: 'INST' },
+      ],
+    },
+    ...overrides,
+  };
+}
 
-  const session: EmployeeSessionContextValue = {
+function makeSession(api: EmployeeApi, phoneClock = true): EmployeeSessionValue {
+  return {
     api,
     state: {
       status: 'ready',
@@ -96,37 +129,126 @@ function renderSchedule(apiOverrides: Partial<EmployeeApi>, phoneClock = true) {
           w4Drafts: false,
           phoneClock,
         },
-        w4Task: null,
       },
     },
+    isFormer: false,
     isViewOnly: false,
+    readOnly: false,
     memory: new Map<string, unknown>(),
     retry: vi.fn(),
     chooseLink: vi.fn(),
-    refreshContext: vi.fn(),
     reportError: vi.fn(),
-  } as unknown as EmployeeSessionContextValue;
-
-  return {
-    api,
-    ...render(
-      <MemoryRouter initialEntries={['/schedule']}>
-        <EmployeeSessionContext.Provider value={session}>
-          <ScheduleScreen />
-        </EmployeeSessionContext.Provider>
-      </MemoryRouter>,
-    ),
   };
 }
 
 describe('ScheduleScreen', () => {
-  it('shows the assigned schedule, active choices, and archived historical evidence, and records a new choice', async () => {
+  it('shows assigned schedule, allowed choices, archived history, and paginates older evidence', async () => {
     const user = userEvent.setup();
-    const updatedState = makeScheduleState({
+    const page1 = makeScheduleState({
+      recordedChoicesPagination: {
+        page: 1,
+        perPage: 50,
+        totalCount: 55,
+        totalPages: 2,
+        hasMore: true,
+        nextPage: 2,
+        prevPage: null,
+      },
+    });
+    const page2 = makeScheduleState({
       recordedChoices: [
         {
-          id: '100',
+          ...page1.recordedChoices[0],
+          id: '55',
+          siteName: 'Older Wharf',
+          workCategoryName: 'Archive Maintenance',
+        },
+      ],
+      recordedChoicesPagination: {
+        page: 2,
+        perPage: 50,
+        totalCount: 55,
+        totalPages: 2,
+        hasMore: false,
+        nextPage: null,
+        prevPage: 1,
+      },
+    });
+    const schedule = vi.fn().mockImplementation((_linkId: string, opts?: { page?: number }) => (
+      Promise.resolve(opts?.page === 2 ? page2 : page1)
+    ));
+    const api = { schedule } as unknown as EmployeeApi;
+
+    render(
+      <MemoryRouter initialEntries={['/schedule']}>
+        <EmployeeSessionContext.Provider value={makeSession(api)}>
+          <ScheduleScreen />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Weekday Day Shift')).toBeTruthy();
+    expect(screen.getAllByText(/Field Crew A/).length).toBeGreaterThan(0);
+    expect(screen.getByText('Old Depot · Legacy Survey')).toBeTruthy();
+    expect(screen.getByText('Site archived')).toBeTruthy();
+    expect(screen.getByText('Category archived')).toBeTruthy();
+    expect(screen.getByText('Page 1 of 2 (55 total)')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Older Wharf · Archive Maintenance')).toBeTruthy();
+    expect(screen.getByText('Page 2 of 2 (55 total)')).toBeTruthy();
+  });
+
+  it('renders disabled placeholder when phoneClock is switched off', () => {
+    const api = { schedule: vi.fn() } as unknown as EmployeeApi;
+    render(
+      <MemoryRouter initialEntries={['/schedule']}>
+        <EmployeeSessionContext.Provider value={makeSession(api, false)}>
+          <ScheduleScreen />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('Schedule not enabled')).toBeTruthy();
+  });
+});
+
+describe('ClockScreen with work choices', () => {
+  it('submits selected site, work category, and assignment version to normal clock-in without auto-selecting', async () => {
+    const user = userEvent.setup();
+    const clockStatus = vi.fn().mockResolvedValue(makeClockState());
+    const clockIn = vi.fn().mockResolvedValue({
+      action: 'clock_in',
+      actionKey: 'ck_test',
+      saved: true,
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      replayed: false,
+      punch: {
+        id: '601',
+        punchType: 'clock_in',
+        captureChannel: 'phone',
+        occurredAt: '2026-12-05T08:05:00+10:00',
+        workDate: '2026-12-05',
+        workweekStartedOn: '2026-11-29',
+        timezone: 'Pacific/Guam',
+      },
+      shift: {
+        id: '501',
+        status: 'working',
+        timezone: 'Pacific/Guam',
+        clockedInAt: '2026-12-05T08:05:00+10:00',
+        clockedOutAt: null,
+        clockInWorkDate: '2026-12-05',
+        clockOutWorkDate: null,
+        workweekStartedOn: '2026-11-29',
+        crossesMidnight: false,
+        workedSeconds: null,
+        workChoice: {
+          id: '701',
+          shiftId: '501',
+          punchId: '601',
           workerAssignmentId: '5',
+          assignmentVersion: 2,
           siteId: '30',
           siteName: 'North Yard',
           siteStatus: 'active',
@@ -139,61 +261,66 @@ describe('ScheduleScreen', () => {
           reviewGroupId: '20',
           reviewGroupName: 'Field Crew A',
           reviewGroupStatus: 'active',
-          note: 'Start route',
-          recordedAt: '2026-12-05T09:00:00Z',
+          recordedAt: '2026-12-05T08:05:00+10:00',
           workDate: '2026-12-05',
           timezone: 'Pacific/Guam',
         },
-        ...makeScheduleState().recordedChoices,
-      ],
+        punches: [],
+      },
     });
-    const recordWorkChoice = vi.fn().mockResolvedValue({
-      selection: updatedState.recordedChoices[0],
-      scheduleState: updatedState,
-    });
+    const api = { clockStatus, clockIn } as unknown as EmployeeApi;
 
-    renderSchedule({ recordWorkChoice });
+    render(
+      <MemoryRouter initialEntries={['/clock']}>
+        <EmployeeSessionContext.Provider value={makeSession(api)}>
+          <ClockScreen />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
 
-    expect(await screen.findByText('Weekday Day Shift')).toBeTruthy();
-    expect(screen.getAllByText(/Field Crew A/).length).toBeGreaterThan(0);
-    expect(screen.getByText('Old Depot · Legacy Survey')).toBeTruthy();
-    expect(screen.getByText('Site archived')).toBeTruthy();
-    expect(screen.getByText('Category archived')).toBeTruthy();
+    const siteSelect = await screen.findByLabelText('Site') as HTMLSelectElement;
+    const categorySelect = screen.getByLabelText('Work category') as HTMLSelectElement;
+    // No auto-selection policy: starts blank.
+    expect(siteSelect.value).toBe('');
+    expect(categorySelect.value).toBe('');
 
-    await user.type(screen.getByPlaceholderText('Optional work note'), 'Start route');
-    await user.click(screen.getByRole('button', { name: 'Save work choice' }));
+    await user.selectOptions(siteSelect, '30');
+    await user.selectOptions(categorySelect, '40');
+    await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
     await waitFor(() => {
-      expect(recordWorkChoice).toHaveBeenCalledWith('1', {
-        siteId: '30',
-        workCategoryId: '40',
-        expectedAssignmentVersion: 1,
-        note: 'Start route',
-      });
+      expect(clockIn).toHaveBeenCalledWith(
+        '1',
+        expect.any(String),
+        { siteId: '30', workCategoryId: '40', assignmentVersion: 2 },
+      );
     });
-    expect(await screen.findByText('Saved North Yard · Installation.')).toBeTruthy();
+    expect((await screen.findAllByText('North Yard · Installation')).length).toBeGreaterThan(0);
   });
 
-  it('surfaces server-side stale assignment errors and refreshes choices', async () => {
+  it('surfaces assignment_changed conflict on clock-in and reloads fresh choices', async () => {
     const user = userEvent.setup();
-    const schedule = vi.fn().mockResolvedValue(makeScheduleState());
-    const recordWorkChoice = vi.fn().mockRejectedValue(new EmployeeApiError('assignment_changed', 409));
+    const clockStatus = vi.fn().mockResolvedValue(makeClockState());
+    const clockIn = vi.fn().mockRejectedValue(new EmployeeApiError('assignment_changed', 409));
+    const api = { clockStatus, clockIn } as unknown as EmployeeApi;
 
-    renderSchedule({ schedule, recordWorkChoice });
-    await screen.findByText('Weekday Day Shift');
+    render(
+      <MemoryRouter initialEntries={['/clock']}>
+        <EmployeeSessionContext.Provider value={makeSession(api)}>
+          <ClockScreen />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
 
-    await user.click(screen.getByRole('button', { name: 'Save work choice' }));
+    await user.selectOptions(await screen.findByLabelText('Site'), '30');
+    await user.selectOptions(screen.getByLabelText('Work category'), '40');
+    await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
     expect(
-      await screen.findByText('Your assigned schedule or work choices changed. We refreshed your current choices.'),
+      await screen.findByText('Your assigned schedule or work choices changed. We refreshed your current choices below.'),
     ).toBeTruthy();
     await waitFor(() => {
-      expect(schedule).toHaveBeenCalledTimes(2);
+      expect(clockStatus).toHaveBeenCalledTimes(2);
     });
-  });
-
-  it('renders disabled placeholder when phoneClock is switched off', () => {
-    renderSchedule({}, false);
-    expect(screen.getByText('Schedule not enabled')).toBeTruthy();
   });
 });

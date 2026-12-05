@@ -45,6 +45,7 @@ class CreateTimekeepingAssignmentsTables < ActiveRecord::Migration[8.1]
     drop_table :timekeeping_work_categories
     drop_table :timekeeping_review_groups
     drop_table :timekeeping_sites
+    execute "DROP FUNCTION IF EXISTS guard_timekeeping_assignment_child_insert()"
     execute "DROP FUNCTION IF EXISTS prevent_timekeeping_assignment_evidence_mutation()"
     execute "DROP FUNCTION IF EXISTS protect_timekeeping_assignment_lifecycle()"
     execute "DROP FUNCTION IF EXISTS protect_timekeeping_catalog_retention()"
@@ -208,6 +209,7 @@ class CreateTimekeepingAssignmentsTables < ActiveRecord::Migration[8.1]
 
       t.index %i[id company_id], unique: true, name: :idx_timekeeping_worker_assignments_tenant_key
       t.index %i[id company_id clock_subject_id], unique: true, name: :idx_timekeeping_worker_assignments_subject_key
+      t.index %i[id company_id clock_subject_id version], unique: true, name: :idx_tk_worker_assignments_subject_version_key
       t.index %i[company_id clock_subject_id],
         unique: true,
         where: "status = 'active'",
@@ -284,7 +286,13 @@ class CreateTimekeepingAssignmentsTables < ActiveRecord::Migration[8.1]
       t.references :company, null: false, index: false, foreign_key: { on_delete: :restrict }
       t.bigint :clock_subject_id, null: false
       t.bigint :employee_id, null: false
+      t.bigint :shift_id, null: false
+      t.bigint :punch_id, null: false
+      t.string :punch_type, null: false, default: "clock_in"
+      t.string :capture_channel, null: false, default: "phone"
+      t.string :client_action_key, null: false
       t.bigint :worker_assignment_id, null: false
+      t.integer :assignment_version, null: false
       t.bigint :module_switch_id, null: false
       t.bigint :site_id, null: false
       t.bigint :work_category_id, null: false
@@ -302,12 +310,21 @@ class CreateTimekeepingAssignmentsTables < ActiveRecord::Migration[8.1]
       t.string :timezone, null: false, default: "Pacific/Guam"
       t.datetime :created_at, null: false
 
+      t.index :shift_id, unique: true, name: :idx_tk_work_choice_records_unique_shift
+      t.index :punch_id, unique: true, name: :idx_tk_work_choice_records_unique_punch
       t.index %i[company_id clock_subject_id recorded_at id],
         order: { recorded_at: :desc, id: :desc },
         name: :idx_tk_work_choice_records_subject_history
+      t.index %i[company_id employee_id recorded_at id],
+        order: { recorded_at: :desc, id: :desc },
+        name: :idx_tk_work_choice_records_employee_history
       t.index %i[company_id work_date], name: :idx_tk_work_choice_records_company_date
       t.index %i[company_id worker_assignment_id], name: :idx_tk_work_choice_records_assignment
 
+      t.check_constraint "punch_type = 'clock_in'", name: :tk_work_choice_records_punch_type_check
+      t.check_constraint "capture_channel = 'phone'", name: :tk_work_choice_records_channel_check
+      t.check_constraint "char_length(btrim(client_action_key)) BETWEEN 1 AND 128", name: :tk_work_choice_records_action_key_check
+      t.check_constraint "assignment_version >= 1", name: :tk_work_choice_records_assignment_version_check
       t.check_constraint "char_length(btrim(site_name_snapshot)) BETWEEN 1 AND 120", name: :tk_work_choice_records_site_name_check
       t.check_constraint "char_length(btrim(work_category_name_snapshot)) BETWEEN 1 AND 120", name: :tk_work_choice_records_category_name_check
       t.check_constraint "schedule_name_snapshot IS NULL OR char_length(btrim(schedule_name_snapshot)) BETWEEN 1 AND 120", name: :tk_work_choice_records_schedule_name_check
@@ -319,8 +336,20 @@ class CreateTimekeepingAssignmentsTables < ActiveRecord::Migration[8.1]
     add_foreign_key :timekeeping_work_choice_records, :timekeeping_clock_subjects,
       column: %i[clock_subject_id company_id employee_id], primary_key: %i[id company_id employee_id],
       name: :fk_tk_work_choice_records_subject, on_delete: :restrict
+    add_foreign_key :timekeeping_work_choice_records, :timekeeping_shifts,
+      column: %i[shift_id company_id clock_subject_id], primary_key: %i[id company_id clock_subject_id],
+      name: :fk_tk_work_choice_records_shift, on_delete: :restrict
+    add_foreign_key :timekeeping_work_choice_records, :timekeeping_punches,
+      column: %i[punch_id company_id clock_subject_id shift_id punch_type capture_channel client_action_key actor_user_id],
+      primary_key: %i[id company_id clock_subject_id shift_id punch_type capture_channel client_action_key actor_user_id],
+      name: :fk_tk_work_choice_records_punch_action, on_delete: :restrict
+    add_foreign_key :timekeeping_work_choice_records, :timekeeping_punches,
+      column: %i[punch_id company_id employee_account_link_id],
+      primary_key: %i[id company_id employee_account_link_id],
+      name: :fk_tk_work_choice_records_punch_link, on_delete: :restrict
     add_foreign_key :timekeeping_work_choice_records, :timekeeping_worker_assignments,
-      column: %i[worker_assignment_id company_id clock_subject_id], primary_key: %i[id company_id clock_subject_id],
+      column: %i[worker_assignment_id company_id clock_subject_id assignment_version],
+      primary_key: %i[id company_id clock_subject_id version],
       name: :fk_tk_work_choice_records_assignment, on_delete: :restrict
     add_foreign_key :timekeeping_work_choice_records, :company_module_switches,
       column: %i[module_switch_id company_id], primary_key: %i[id company_id],

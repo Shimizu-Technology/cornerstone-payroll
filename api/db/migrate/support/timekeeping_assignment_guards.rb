@@ -113,6 +113,31 @@ module TimekeepingAssignmentGuards
         BEFORE UPDATE OR DELETE ON timekeeping_worker_assignment_sites
         FOR EACH ROW EXECUTE FUNCTION prevent_timekeeping_assignment_evidence_mutation();
 
+      CREATE OR REPLACE FUNCTION guard_timekeeping_assignment_child_insert() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      DECLARE
+        parent_status text;
+      BEGIN
+        SELECT status INTO parent_status
+          FROM timekeeping_worker_assignments
+         WHERE id = NEW.worker_assignment_id
+           AND company_id = NEW.company_id
+         FOR SHARE;
+
+        IF parent_status IS NULL OR parent_status <> 'active' THEN
+          RAISE EXCEPTION 'Cannot add site or work category choices to a superseded worker assignment'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        RETURN NEW;
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS timekeeping_worker_assignment_sites_active_parent ON timekeeping_worker_assignment_sites;
+      CREATE TRIGGER timekeeping_worker_assignment_sites_active_parent
+        BEFORE INSERT ON timekeeping_worker_assignment_sites
+        FOR EACH ROW EXECUTE FUNCTION guard_timekeeping_assignment_child_insert();
+
       DROP TRIGGER IF EXISTS timekeeping_worker_assignment_sites_no_truncate ON timekeeping_worker_assignment_sites;
       CREATE TRIGGER timekeeping_worker_assignment_sites_no_truncate
         BEFORE TRUNCATE ON timekeeping_worker_assignment_sites
@@ -122,6 +147,11 @@ module TimekeepingAssignmentGuards
       CREATE TRIGGER timekeeping_worker_assignment_categories_append_only
         BEFORE UPDATE OR DELETE ON timekeeping_worker_assignment_categories
         FOR EACH ROW EXECUTE FUNCTION prevent_timekeeping_assignment_evidence_mutation();
+
+      DROP TRIGGER IF EXISTS timekeeping_worker_assignment_categories_active_parent ON timekeeping_worker_assignment_categories;
+      CREATE TRIGGER timekeeping_worker_assignment_categories_active_parent
+        BEFORE INSERT ON timekeeping_worker_assignment_categories
+        FOR EACH ROW EXECUTE FUNCTION guard_timekeeping_assignment_child_insert();
 
       DROP TRIGGER IF EXISTS timekeeping_worker_assignment_categories_no_truncate ON timekeeping_worker_assignment_categories;
       CREATE TRIGGER timekeeping_worker_assignment_categories_no_truncate

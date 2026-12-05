@@ -16,54 +16,59 @@ module Api
 
         def show_worker
           response.headers["Cache-Control"] = "private, no-store"
-          render json: service.worker_detail_payload(company: current_company, employee_id: params[:employee_id])
+          render json: service.worker_detail_payload(
+            company: current_company,
+            employee_id: params[:employee_id],
+            evidence_page: params[:evidence_page],
+            evidence_per_page: params[:evidence_per_page]
+          )
         end
 
         def create_site
           skip_default_audit_log!
-          site = service.create_site!(company: current_company, actor: current_user, params: site_params, authorize: write_authorizer)
+          site = service.create_site!(company: current_company, params: site_params, authorize: write_authorizer)
           render json: { site: site }, status: :created
         end
 
         def archive_site
           skip_default_audit_log!
-          site = service.archive_site!(company: current_company, actor: current_user, id: params[:id], authorize: write_authorizer)
+          site = service.archive_site!(company: current_company, id: params[:id], authorize: write_authorizer)
           render json: { site: site }
         end
 
         def create_review_group
           skip_default_audit_log!
-          group = service.create_review_group!(company: current_company, actor: current_user, params: review_group_params, authorize: write_authorizer)
+          group = service.create_review_group!(company: current_company, params: review_group_params, authorize: write_authorizer)
           render json: { review_group: group }, status: :created
         end
 
         def archive_review_group
           skip_default_audit_log!
-          group = service.archive_review_group!(company: current_company, actor: current_user, id: params[:id], authorize: write_authorizer)
+          group = service.archive_review_group!(company: current_company, id: params[:id], authorize: write_authorizer)
           render json: { review_group: group }
         end
 
         def create_work_category
           skip_default_audit_log!
-          category = service.create_work_category!(company: current_company, actor: current_user, params: work_category_params, authorize: write_authorizer)
+          category = service.create_work_category!(company: current_company, params: work_category_params, authorize: write_authorizer)
           render json: { work_category: category }, status: :created
         end
 
         def archive_work_category
           skip_default_audit_log!
-          category = service.archive_work_category!(company: current_company, actor: current_user, id: params[:id], authorize: write_authorizer)
+          category = service.archive_work_category!(company: current_company, id: params[:id], authorize: write_authorizer)
           render json: { work_category: category }
         end
 
         def create_schedule
           skip_default_audit_log!
-          schedule = service.create_schedule!(company: current_company, actor: current_user, params: schedule_params, authorize: write_authorizer)
+          schedule = service.create_schedule!(company: current_company, params: schedule_params, authorize: write_authorizer)
           render json: { schedule: schedule }, status: :created
         end
 
         def archive_schedule
           skip_default_audit_log!
-          schedule = service.archive_schedule!(company: current_company, actor: current_user, id: params[:id], authorize: write_authorizer)
+          schedule = service.archive_schedule!(company: current_company, id: params[:id], authorize: write_authorizer)
           render json: { schedule: schedule }
         end
 
@@ -71,9 +76,8 @@ module Api
           skip_default_audit_log!
           assignment = service.assign_worker!(
             company: current_company,
-            actor: current_user,
             employee_id: params[:employee_id],
-            params: assignment_params,
+            params: validated_assignment_params!,
             authorize: write_authorizer
           )
           render json: { assignment: assignment }
@@ -109,6 +113,33 @@ module Api
 
         def schedule_params
           params.permit(:name, :timezone, :start_time_minutes, :end_time_minutes, :crosses_midnight, :early_clock_in_minutes, workdays: [])
+        end
+
+        def validated_assignment_params!
+          raw = request.request_parameters
+          validate_id_list_shape!(raw, "site_ids", code: "invalid_site", message: "Site IDs must be an array of valid site IDs.")
+          validate_id_list_shape!(raw, "work_category_ids", code: "invalid_work_category", message: "Work category IDs must be an array of valid work category IDs.")
+          %w[schedule_id review_group_id primary_site_id].each do |key|
+            next unless raw.key?(key)
+
+            value = raw[key]
+            if value.is_a?(Array) || value.is_a?(Hash) || value == true || value == false
+              raise Timekeeping::Assignments::ValidationError.new("invalid_#{key.delete_suffix('_id')}", "Invalid #{key.tr('_', ' ')}.")
+            end
+          end
+
+          assignment_params
+        end
+
+        def validate_id_list_shape!(raw, key, code:, message:)
+          return unless raw.key?(key)
+
+          value = raw[key]
+          return if value.nil?
+
+          unless value.is_a?(Array) && value.all? { |item| item.is_a?(Integer) || item.is_a?(String) }
+            raise Timekeeping::Assignments::ValidationError.new(code, message)
+          end
         end
 
         def assignment_params

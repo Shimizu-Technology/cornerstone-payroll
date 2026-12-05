@@ -115,7 +115,6 @@ Rails.application.routes.draw do
         post "clock/in", to: "clock#clock_in", format: false
         post "clock/out", to: "clock#clock_out", format: false
         get :schedule, to: "schedule#show", format: false
-        post "schedule/selections", to: "schedule#create_selection", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end

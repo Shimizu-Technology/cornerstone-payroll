@@ -1,6 +1,6 @@
 # Staff role and permission matrix
 
-**Reviewed:** August 23, 2026. **Updated:** November 17, 2026 (managers hold client administration; all payroll staff can mark workers inactive and reactivate them).
+**Reviewed:** August 23, 2026. **Updated:** December 5, 2026 (added Phase 1 timekeeping schedules, sites, review groups, work categories, and worker assignments under client administration).
 
 This is the approved staff authorization contract for Cornerstone Payroll. The backend policy registry in `api/app/policies/staff_role_policy.rb` is the executable source for high-impact actions. Frontend route and navigation guards mirror it for usability, but the backend remains authoritative.
 
@@ -39,7 +39,7 @@ This is the approved staff authorization contract for Cornerstone Payroll. The b
 
 “Worker status” (`manage_employee_status`) covers **Mark inactive** and **Reactivate** for inactive workers, from the employee profile or from an import review's **Reactivate Name** action. Reactivating a terminated worker is a rehire and also needs client configuration, like terminating. Without it, the profile says "A manager or admin can rehire this worker." and the import review says "Name was terminated. A manager or admin can rehire them." Each status change rechecks the operator's client access under the company lock and keeps its actor, effective date and reason in the worker's status history and is audited as `employees#deactivate` or `employees#reactivate`.
 
-“Client administration” (`manage_client_administration`) covers the full client edit (name, EIN, pay frequency, active status, bank, check stock and next check number, simple payroll register, historical payroll workspace and **Require client approval before payroll commit**), the employee intake window, staff portal notification recipients, and marking W-2GU filing ready. Managers hold it for their assigned clients since November 17, 2026. On a test workspace the full client edit stays with organization admins, whatever the workspace access level. Archive and restore remain the way to change a workspace's status.
+“Client administration” (`manage_client_administration`) covers the full client edit (name, EIN, pay frequency, active status, bank, check stock and next check number, simple payroll register, historical payroll workspace and **Require client approval before payroll commit**), the employee intake window, staff portal notification recipients, marking W-2GU filing ready, and demo-gated Phase 1 timekeeping schedules, sites, review groups, work categories, and worker assignments (`api/v1/admin/timekeeping_assignments`). Managers hold it for their assigned clients since November 17, 2026. On a test workspace the full client edit stays with organization admins, whatever the workspace access level. Archive and restore remain the way to change a workspace's status.
 
 “Organization administration” includes users and invitations, client assignments and creation, audit history, tax configuration and effective-dated pay-component tax rules, external time-source secrets, and the organization-wide invoice center.
 
@@ -59,7 +59,7 @@ Every endpoint below is registered in `StaffRolePolicy` and is enforced by `Admi
 | Organization administration | all user, invitation, company-assignment, audit-log, tax-config, and invoice controllers; client creation; time-source create/update/delete/test; pay-component tax-rule create/update |
 | Client configuration | pay-schedule update; reminder update/test; check settings and next-number update; employee-change review/approve/reject; terminate; work-profile create |
 | Payroll fields and printer profiles (accountants included) | payroll-field definition create/update/archive (`manage_payroll_fields`); printer-profile create/clone (`create_printer_profiles`); printer-profile apply/clear and selection (`use_printer_profiles`); apply-to-all-companies and library defaults (`manage_printer_profile_library`, managers and admins only) |
-| Client administration | employee intake settings update; portal notification recipients; W-2GU mark ready. Full company update fields are gated inside `companies#update`. |
+| Client administration | employee intake settings update; portal notification recipients; W-2GU mark ready; timekeeping schedules, sites, review groups, work categories, and worker assignments (`timekeeping_assignments`, demo-gated behind `timekeeping.phone_clock`). Full company update fields are gated inside `companies#update`. |
 | Worker status | employee mark inactive (`employees#deactivate`) and reactivate (`employees#reactivate`); rechecked inside `EmployeeStatusTransitionService`, which also requires client configuration to reactivate a terminated worker |
 
 Read access remains narrower than a mutation response suggests:
@@ -144,3 +144,10 @@ Notes:
 - **Client decisions are client-only.** Staff can't approve or request changes as the client. The client endpoints reject staff roles, and the admin namespace rejects clients.
 - **Registry gap (closed in PR #479).** `employees#deactivate` and `employees#reactivate` are both in `StaffRolePolicy::ACTION_CAPABILITIES` with `manage_employee_status`, and the policy spec covers them.
 - **Two roles for owner pay.** Filling an owner-pay entry needs only payroll access. Setting up which entries exist needs client configuration. So an accountant without delegation can fill Mo's and Sarah's pay but can't add or change the fields.
+
+## Timekeeping schedules and work choices (Phase 1, PR #909)
+
+- **Status:** Implemented on branch `feat/p1-03-schedule-work-choices` (PR #909; merge SHA pending).
+- **Capability and enforcement:** `api/v1/admin/timekeeping_assignments` is registered in `StaffRolePolicy::CONTROLLER_CAPABILITIES` under `manage_client_administration` (super admin, org/legacy admin, manager, and company-scoped delegated accountants with Client management). Both backend `Admin::BaseController` (`revalidate_current_company_write_access!` inside the write transaction) and frontend `CapabilityRoute` / `Sidebar` (`useSelectedCompanyCapability('manage_client_administration')`) enforce company-scoped access while keeping the backend authoritative.
+- **Worker access:** `GET /api/v1/employee/schedule` and `POST /api/v1/employee/clock/in` (accepting optional `site_id`, `work_category_id`, `assignment_version`) remain fenced behind `timekeeping.phone_clock`, `EmployeePortal::BaseController`, and `Timekeeping::PhoneClock` canonical locks.
+- **Deployment and operator evidence:** Pending merge, combined integration with concurrent PR #910 (`p1.02` breaks and recovery), staging/demo deployment, and Phase 1 operator walkthrough evidence. See [Timekeeping schedules and work choices](TIMEKEEPING_SCHEDULES_AND_WORK_CHOICES.md).

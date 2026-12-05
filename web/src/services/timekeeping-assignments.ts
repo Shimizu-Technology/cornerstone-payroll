@@ -63,7 +63,10 @@ export interface TimekeepingWorkerRow {
 
 export interface TimekeepingWorkChoiceEvidence {
   id: number;
+  shift_id?: number;
+  punch_id?: number;
   worker_assignment_id: number;
+  assignment_version?: number;
   site_id: number;
   site_name: string;
   site_status: string;
@@ -82,6 +85,16 @@ export interface TimekeepingWorkChoiceEvidence {
   timezone: string;
 }
 
+export interface TimekeepingEvidencePagination {
+  page: number;
+  per_page: number;
+  total_count: number;
+  total_pages: number;
+  has_more: boolean;
+  next_page: number | null;
+  prev_page: number | null;
+}
+
 export interface TimekeepingAssignmentsWorkspace {
   company_id: number;
   timezone: string;
@@ -98,12 +111,33 @@ export interface TimekeepingWorkerDetail {
   current_assignment: TimekeepingWorkerAssignment | null;
   assignment_history: TimekeepingWorkerAssignment[];
   work_choice_evidence: TimekeepingWorkChoiceEvidence[];
+  work_choice_evidence_pagination?: TimekeepingEvidencePagination;
+}
+
+const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function parseTimeToMinutes(value: string): number | null {
+  const trimmed = value.trim();
+  const match = TIME_PATTERN.exec(trimmed);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const mins = Number(match[2]);
+  return hours * 60 + mins;
 }
 
 export const timekeepingAssignmentsApi = {
   getWorkspace: () => api.get<TimekeepingAssignmentsWorkspace>('/admin/timekeeping_assignments'),
-  getWorkerDetail: (employeeId: number) =>
-    api.get<TimekeepingWorkerDetail>(`/admin/timekeeping_assignments/workers/${employeeId}`),
+  getWorkerDetail: (employeeId: number, options?: { evidencePage?: number; evidencePerPage?: number }) => {
+    const query = new URLSearchParams();
+    if (options?.evidencePage && options.evidencePage > 0) {
+      query.set('evidence_page', String(options.evidencePage));
+    }
+    if (options?.evidencePerPage && options.evidencePerPage > 0) {
+      query.set('evidence_per_page', String(options.evidencePerPage));
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return api.get<TimekeepingWorkerDetail>(`/admin/timekeeping_assignments/workers/${employeeId}${suffix}`);
+  },
   createSite: (payload: { name: string; code?: string; timezone?: string }) =>
     api.post<{ site: TimekeepingSite }>('/admin/timekeeping_assignments/sites', payload),
   archiveSite: (id: number) =>

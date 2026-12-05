@@ -82,19 +82,18 @@ RSpec.describe "Timekeeping assignments RLS isolation", :rls, type: :model do
       activate_employee_app!(company_a, actor: admin_a)
       ModuleSwitch.turn_on_for_demo!(company_a, Timekeeping::Assignments::SWITCH_KEY, actor: admin_a, expected_id: nil)
 
-      site = service.create_site!(company: company_a, actor: admin_a, params: { name: "Main Yard", code: "MY1" }, authorize: authorize)
-      group = service.create_review_group!(company: company_a, actor: admin_a, params: { name: "Field Ops" }, authorize: authorize)
-      category = service.create_work_category!(company: company_a, actor: admin_a, params: { name: "Maintenance" }, authorize: authorize)
+      site = service.create_site!(company: company_a, params: { name: "Main Yard", code: "MY1" }, authorize: authorize)
+      site2 = service.create_site!(company: company_a, params: { name: "South Depot", code: "SD2" }, authorize: authorize)
+      group = service.create_review_group!(company: company_a, params: { name: "Field Ops" }, authorize: authorize)
+      category = service.create_work_category!(company: company_a, params: { name: "Maintenance" }, authorize: authorize)
       schedule = service.create_schedule!(
         company: company_a,
-        actor: admin_a,
         params: { name: "Weekday Day", workdays: [ 1, 2, 3, 4, 5 ], start_time_minutes: 480, end_time_minutes: 1020 },
         authorize: authorize
       )
 
       assignment = service.assign_worker!(
         company: company_a,
-        actor: admin_a,
         employee_id: employee_a.id,
         params: {
           schedule_id: schedule[:id],
@@ -106,15 +105,48 @@ RSpec.describe "Timekeeping assignments RLS isolation", :rls, type: :model do
         authorize: authorize
       )
 
-      selection = service.record_selection!(
+      allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
+      allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
+      allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_return(true)
+
+      clock_result = Timekeeping::PhoneClock.new(
         context: link_a,
         actor: worker_a,
-        link: link_a,
+        link: link_a
+      ).clock_in!(
+        action_key: "rls-clock-in-1",
         site_id: site[:id],
         work_category_id: category[:id],
-        expected_assignment_version: assignment[:version],
-        note: "Opening shift"
+        assignment_version: assignment[:version]
       )
+      choice_record_id = clock_result.payload.dig("shift", "work_choice", "id").to_i
+      expect(choice_record_id).to be > 0
+
+      # Supersede assignment v1 with v2, then verify DB guard blocks inserting child rows on superseded v1.
+      service.assign_worker!(
+        company: company_a,
+        employee_id: employee_a.id,
+        params: {
+          schedule_id: schedule[:id],
+          review_group_id: group[:id],
+          site_ids: [ site2[:id] ],
+          primary_site_id: site2[:id],
+          work_category_ids: [ category[:id] ]
+        },
+        authorize: authorize
+      )
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          TimekeepingWorkerAssignmentSite.create!(
+            company: company_a,
+            worker_assignment_id: assignment[:id],
+            site_id: site2[:id],
+            is_primary: false,
+            created_at: Time.current
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /superseded worker assignment/)
 
       # DB triggers block hard delete on catalog and assignment tables, and update/delete on evidence.
       expect do
@@ -125,7 +157,7 @@ RSpec.describe "Timekeeping assignments RLS isolation", :rls, type: :model do
 
       expect do
         ActiveRecord::Base.transaction(requires_new: true) do
-          connection.execute("UPDATE timekeeping_work_choice_records SET note = 'tampered' WHERE id = #{selection[:selection][:id]}")
+          connection.execute("UPDATE timekeeping_work_choice_records SET note = 'tampered' WHERE id = #{choice_record_id}")
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
 
@@ -135,7 +167,7 @@ RSpec.describe "Timekeeping assignments RLS isolation", :rls, type: :model do
         category_id: category[:id],
         schedule_id: schedule[:id],
         assignment_id: assignment[:id],
-        record_id: selection[:selection][:id]
+        record_id: choice_record_id
       }
     end
 
