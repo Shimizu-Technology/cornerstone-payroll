@@ -40,6 +40,8 @@ import {
   type AssignmentOption,
 } from '@/lib/user-company-access';
 
+const PRIVILEGED_ROLES: UserRole[] = ['super_admin', 'org_admin'];
+
 const allRoleOptions: RoleOption[] = [
   { value: 'super_admin', label: 'Super Admin', scope: 'Every organization and client', can: 'Manage platform organizations, recover access, and perform every organization-admin action.', cannot: 'This is an exceptional platform role and should not be used for normal payroll work.', assignment: 'No client assignment required.', exceptional: true },
   { value: 'org_admin', label: 'Organization Admin', scope: 'Every client in their organization', can: 'Manage users, clients, tax configuration, audit history, client check controls, employee readiness overrides, and payroll operations.', cannot: 'Cannot manage other organizations or platform-wide settings.', assignment: 'Automatically receives all organization clients.' },
@@ -129,10 +131,14 @@ export function Users() {
   const { user: currentUser } = useAuth();
   const inviteEmailId = useId();
   const inviteClientsId = useId();
-  const roleOptions = currentUser?.role === 'super_admin'
+  const isSuperAdmin = currentUser?.role === 'super_admin';
+  const roleOptions = isSuperAdmin
     ? allRoleOptions
     : allRoleOptions.filter((role) => role.value !== 'super_admin');
-  const invitationRoleOptions = roleOptions.filter((role) => !role.legacy && role.value !== 'employee');
+  // Organization admins can reset two-step sign-in, so only a super admin
+  // grants or removes Organization Admin or Super Admin (the API enforces it).
+  const roleAssignable = (role: UserRole | undefined) => isSuperAdmin || !PRIVILEGED_ROLES.includes(role as UserRole);
+  const invitationRoleOptions = roleOptions.filter((role) => !role.legacy && role.value !== 'employee' && roleAssignable(role.value));
   const roleGuideOptions = roleOptions.filter((role) => !role.legacy);
 
   const [users, setUsers] = useState<User[]>([]);
@@ -178,7 +184,7 @@ export function Users() {
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const editRoleOptions = roleOptions.filter((role) =>
-    (!role.legacy && role.value !== 'employee') || editRole === role.value);
+    (!role.legacy && role.value !== 'employee' && roleAssignable(role.value)) || editRole === role.value);
 
   const [resendingId, setResendingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -796,7 +802,7 @@ export function Users() {
                       {editingId === user.id ? (
                         <div className="space-y-3">
                           <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                             {editRoleOptions.map((role) => (
                               <option key={role.value} value={role.value}>{role.label}</option>
                             ))}
@@ -893,7 +899,7 @@ export function Users() {
                       <TableCell className="min-w-[10rem] whitespace-normal">
                         {editingId === user.id ? (
                           <div className="space-y-2">
-                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                               {editRoleOptions.map((role) => (
                                 <option key={role.value} value={role.value}>{role.label}</option>
                               ))}

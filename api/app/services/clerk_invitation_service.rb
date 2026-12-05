@@ -127,26 +127,31 @@ class ClerkInvitationService
   # retries until a pass finds nothing left.
   SESSION_PAGE_CAP = 20
 
+  # Sessions that can still be used or finished: active ones, and pending
+  # ones (signed in, with a task such as setting up two-step sign-in left).
+  LIVE_SESSION_STATUSES = %w[active pending].freeze
+
   # Ends a user's active Clerk sessions (D12): every one, or with
   # created_before only those Clerk reports as created at or before that time
-  # (a session without a creation time is ended too).
+  # (a session without a creation time is ended too). statuses: also end
+  # sessions in these states, such as LIVE_SESSION_STATUSES.
   #
-  # Every page of the user's active sessions is listed before any is revoked.
+  # Every page of the user's sessions is listed before any is revoked.
   # A session that already ended (or is gone, 404) counts as revoked. Success
   # means one full pass: the whole list was read, every targeted session was
-  # revoked, and a fresh listing finds none of them still active. Returns
+  # revoked, and a fresh listing finds none of them still live. Returns
   # { success:, revoked: } and never raises for a Clerk or network failure.
   #
   # email: in staging, the named tester address this user was made for (an
   # unbound sign-up has no tester binding yet).
-  def revoke_user_sessions(subject, created_before: nil, email: nil)
+  def revoke_user_sessions(subject, created_before: nil, email: nil, statuses: %w[active])
     return { success: false, error: "Invalid Clerk user ID" } unless valid_subject?(subject)
 
     staging_target!(subject, email)
     return { success: false, error: "CLERK_SECRET_KEY not configured" } unless configured?
 
     cutoff = created_before && (created_before.to_f * 1000).floor
-    listing = active_sessions(subject)
+    listing = live_sessions(subject, statuses)
     return { success: false, error: listing[:error] } if listing[:error]
 
     revoked = 0
@@ -159,7 +164,7 @@ class ClerkInvitationService
 
     # The confirming pass must see every page too, or a targeted session
     # past the cap could still be active.
-    recheck = active_sessions(subject)
+    recheck = live_sessions(subject, statuses)
     return { success: false, error: recheck[:error], revoked: revoked } if recheck[:error]
     return { success: false, error: "Too many Clerk sessions to confirm in one pass", revoked: revoked } unless recheck[:complete]
     return { success: false, error: "Sessions were still active after revocation", revoked: revoked } if
@@ -176,6 +181,25 @@ class ClerkInvitationService
 
     data = get_json("/sessions/#{session_id}")
     data if data.is_a?(Hash) && data["id"] == session_id
+  end
+
+  # Whether this session is live in Clerk right now and belongs to subject:
+  # true or false, or nil when Clerk can't be asked. Never cached.
+  def session_active_for?(session_id, subject)
+    return false unless session_id.is_a?(String) && SESSION_PATTERN.match?(session_id) && valid_subject?(subject)
+    return unless configured?
+
+    response = request_json("/sessions/#{session_id}", Net::HTTP::Get)
+    return false if response.code.to_i == 404
+    return unless response.is_a?(Net::HTTPSuccess)
+
+    data = JSON.parse(response.body)
+    return unless data.is_a?(Hash)
+
+    data["id"] == session_id && data["user_id"] == subject && data["status"] == "active"
+  rescue *REQUEST_ERRORS => e
+    Rails.logger.warn("[ClerkInvitation] Clerk session check failed: #{e.class}")
+    nil
   end
 
   # Revokes a single Clerk session and reads it back to confirm it is no longer
@@ -337,12 +361,25 @@ class ClerkInvitationService
     sessions.reject { |session| cutoff && session["created_at"].is_a?(Integer) && session["created_at"] > cutoff }
   end
 
-  # Every page of the user's active sessions, up to SESSION_PAGE_CAP pages.
-  # { sessions:, complete: } or { error: }.
-  def active_sessions(subject)
+  # Every page of the user's sessions in each of these statuses, up to
+  # SESSION_PAGE_CAP pages per status. { sessions:, complete: } or { error: }.
+  def live_sessions(subject, statuses)
+    sessions = []
+    complete = true
+    statuses.each do |status|
+      listing = sessions_with_status(subject, status)
+      return listing if listing[:error]
+
+      sessions.concat(listing[:sessions])
+      complete &&= listing[:complete]
+    end
+    { sessions: sessions.uniq { |session| session["id"] }, complete: complete }
+  end
+
+  def sessions_with_status(subject, status)
     sessions = []
     SESSION_PAGE_CAP.times do |page|
-      query = { user_id: subject, status: "active", limit: SESSION_PAGE_LIMIT }
+      query = { user_id: subject, status: status, limit: SESSION_PAGE_LIMIT }
       query[:offset] = page * SESSION_PAGE_LIMIT if page.positive?
       data = get_json("/sessions?#{URI.encode_www_form(query)}")
       data = data["data"] if data.is_a?(Hash)
@@ -352,18 +389,19 @@ class ClerkInvitationService
       return { sessions: sessions.uniq { |session| session["id"] }, complete: true } if data.length < SESSION_PAGE_LIMIT
     end
     Rails.logger.error("[ClerkInvitation] SESSION PAGE CAP HIT: Clerk user #{subject} has more than " \
-      "#{SESSION_PAGE_CAP * SESSION_PAGE_LIMIT} active sessions; revoking these and retrying")
+      "#{SESSION_PAGE_CAP * SESSION_PAGE_LIMIT} #{status} sessions; revoking these and retrying")
     { sessions: sessions.uniq { |session| session["id"] }, complete: false }
   end
 
-  # True once the session is no longer active: revoked now, already ended,
-  # or gone.
+  # True once the session can't be used any more: revoked now, already
+  # ended, or gone.
   def end_session(session_id)
     response = post_json("/sessions/#{session_id}/revoke", {})
     return true if response.is_a?(Net::HTTPSuccess) || response.code.to_i == 404
 
     session = get_json("/sessions/#{session_id}")
-    session.is_a?(Hash) && session["id"] == session_id && session["status"].is_a?(String) && session["status"] != "active"
+    session.is_a?(Hash) && session["id"] == session_id && session["status"].is_a?(String) &&
+      LIVE_SESSION_STATUSES.exclude?(session["status"])
   end
 
   def request_revocation(invitation_id, email:)

@@ -291,6 +291,28 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(response).to have_http_status(:created)
       expect(User.find(response.parsed_body.dig("data", "id"))).to be_super_admin
     end
+
+    # Organization admins can reset other people's two-step sign-in.
+    it "lets only a super admin create an organization admin" do
+      org_admin = create(:user, organization: organization, company: company, role: "org_admin")
+      [ admin_user, org_admin ].each do |actor|
+        allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(actor)
+        allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(actor.id)
+
+        expect {
+          post "/api/v1/admin/users", params: { user: { email: "new-org-admin@example.com", role: "org_admin" } }
+        }.not_to change(User, :count)
+        expect(response).to have_http_status(:forbidden), actor.role
+        expect(response.parsed_body.fetch("error")).to eq("Cannot assign that role")
+      end
+
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(super_admin_user)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(super_admin_user.id)
+      post "/api/v1/admin/users", params: { user: { email: "new-org-admin@example.com", role: "org_admin" } }
+
+      expect(response).to have_http_status(:created)
+      expect(User.find(response.parsed_body.dig("data", "id"))).to be_org_admin
+    end
   end
 
   describe "PATCH /api/v1/admin/users/:id" do
@@ -342,17 +364,49 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(audit.metadata.fetch("changed_fields")).to include("name", "role", "assigned_company_ids")
     end
 
+    it "lets only a super admin grant or remove organization admin" do
+      org_admin = create(:user, organization: organization, company: company, role: "org_admin")
+      [ admin_user, org_admin ].each do |actor|
+        allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(actor)
+        allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(actor.id)
+
+        patch "/api/v1/admin/users/#{managed_user.id}", params: { user: { role: "org_admin" } }
+        expect(response).to have_http_status(:forbidden), "#{actor.role} granting"
+        expect(managed_user.reload.role).to eq("accountant")
+      end
+
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(admin_user)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(admin_user.id)
+      patch "/api/v1/admin/users/#{org_admin.id}", params: { user: { role: "admin" } }
+      expect(response).to have_http_status(:forbidden)
+      expect(org_admin.reload.role).to eq("org_admin")
+
+      # A name edit that resends the unchanged role is not a grant.
+      patch "/api/v1/admin/users/#{org_admin.id}", params: { user: { name: "Renamed Org Admin", role: "org_admin" } }
+      expect(response).to have_http_status(:ok)
+      expect(org_admin.reload.name).to eq("Renamed Org Admin")
+
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(super_admin_user)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(super_admin_user.id)
+      patch "/api/v1/admin/users/#{managed_user.id}", params: { user: { role: "org_admin" } }
+      expect(response).to have_http_status(:ok)
+      expect(managed_user.reload.role).to eq("org_admin")
+      patch "/api/v1/admin/users/#{org_admin.id}", params: { user: { role: "admin" } }
+      expect(response).to have_http_status(:ok)
+      expect(org_admin.reload.role).to eq("admin")
+    end
+
     it "clears stale client assignments when the role no longer uses them" do
       patch "/api/v1/admin/users/#{managed_user.id}",
         params: {
           user: {
-            role: "org_admin"
+            role: "admin"
           }
         }
 
       expect(response).to have_http_status(:ok)
       managed_user.reload
-      expect(managed_user.role).to eq("org_admin")
+      expect(managed_user.role).to eq("admin")
       expect(managed_user.company_assignments).to be_empty
 
       payload = response.parsed_body.fetch("data")
@@ -401,14 +455,14 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
         params: {
           user: {
             name: "Renamed Other Company User",
-            role: "org_admin"
+            role: "admin"
           }
         }
 
       expect(response).to have_http_status(:ok)
       switched_company_user.reload
       expect(switched_company_user.name).to eq("Renamed Other Company User")
-      expect(switched_company_user.role).to eq("org_admin")
+      expect(switched_company_user.role).to eq("admin")
       expect(switched_company_user.company_assignments).to be_empty
     end
 

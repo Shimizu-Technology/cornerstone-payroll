@@ -50,8 +50,8 @@ RSpec.describe ClerkInvitationService do
   describe "#revoke_user_sessions" do
     let(:sessions_url) { "https://api.clerk.com/v1/sessions" }
 
-    def session_page(subject, sessions, offset: nil)
-      query = { user_id: subject, status: "active", limit: "100" }
+    def session_page(subject, sessions, offset: nil, status: "active")
+      query = { user_id: subject, status: status, limit: "100" }
       query[:offset] = offset.to_s if offset
       stub_request(:get, sessions_url).with(query: query)
     end
@@ -90,6 +90,27 @@ RSpec.describe ClerkInvitationService do
 
       revoke_stub("sess_one")
       expect(described_class.new.revoke_user_sessions("user_closed")).to include(success: false, revoked: 1)
+    end
+
+    it "also ends and confirms pending sessions when asked, and treats one still pending as live" do
+      session_page("user_reset", []).to_return(status: 200, body: [ { id: "sess_live" } ].to_json)
+        .then.to_return(status: 200, body: "[]")
+      session_page("user_reset", [], status: "pending").to_return(status: 200, body: [ { id: "sess_task" } ].to_json)
+        .then.to_return(status: 200, body: "[]")
+      revoke_stub("sess_live")
+      revoke_stub("sess_task")
+
+      expect(described_class.new.revoke_user_sessions("user_reset", statuses: described_class::LIVE_SESSION_STATUSES))
+        .to eq(success: true, revoked: 2)
+      expect(a_request(:post, "#{sessions_url}/sess_task/revoke")).to have_been_made.once
+
+      WebMock.reset!
+      session_page("user_reset", []).to_return(status: 200, body: "[]")
+      session_page("user_reset", [], status: "pending").to_return(status: 200, body: [ { id: "sess_task" } ].to_json)
+      revoke_stub("sess_task", status: 400)
+      stub_request(:get, "#{sessions_url}/sess_task").to_return(status: 200, body: { id: "sess_task", status: "pending" }.to_json)
+      expect(described_class.new.revoke_user_sessions("user_reset", statuses: described_class::LIVE_SESSION_STATUSES))
+        .to include(success: false, revoked: 0)
     end
 
     it "stops at the page cap, revokes what it listed, logs loudly and reports failure" do
@@ -137,6 +158,28 @@ RSpec.describe ClerkInvitationService do
       expect(revoked).to all(have_been_requested.once)
       expect(kept).not_to have_been_requested
     end
+  end
+
+  it "says whether a token's session is live and its subject's, and nil when Clerk can't say" do
+    url = "https://api.clerk.com/v1/sessions"
+    stub_request(:get, "#{url}/sess_live").to_return(status: 200, body: { id: "sess_live", user_id: "user_a", status: "active" }.to_json)
+    stub_request(:get, "#{url}/sess_ended").to_return(status: 200, body: { id: "sess_ended", user_id: "user_a", status: "revoked" }.to_json)
+    stub_request(:get, "#{url}/sess_gone").to_return(status: 404, body: "{}")
+    stub_request(:get, "#{url}/sess_down").to_return(status: 503, body: "{}")
+    stub_request(:get, "#{url}/sess_slow").to_timeout
+    service = described_class.new
+
+    expect(service.session_active_for?("sess_live", "user_a")).to be(true)
+    expect(service.session_active_for?("sess_live", "user_b")).to be(false)
+    expect(service.session_active_for?("sess_ended", "user_a")).to be(false)
+    expect(service.session_active_for?("sess_gone", "user_a")).to be(false)
+    expect(service.session_active_for?("sess_down", "user_a")).to be_nil
+    expect(service.session_active_for?("sess_slow", "user_a")).to be_nil
+    expect(service.session_active_for?("../users", "user_a")).to be(false)
+    expect(service.session_active_for?(nil, "user_a")).to be(false)
+
+    ENV["CLERK_SECRET_KEY"] = nil
+    expect(described_class.new.session_active_for?("sess_live", "user_a")).to be_nil
   end
 
   it "reads one session by its ID, and nothing for a malformed ID" do
