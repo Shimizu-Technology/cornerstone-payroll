@@ -582,6 +582,7 @@ RSpec.describe PayrollFilingRecord do
       expect(nested_hash_ext).not_to be_valid
       expect(nested_hash_ext.errors[:external_original_reference]).to include("External original provider label must be a string")
 
+      guam_today = Time.current.in_time_zone("Pacific/Guam").to_date
       future_date_ext = quarterly_filing(
         filing_type: "swica",
         quarter: 1,
@@ -591,7 +592,7 @@ RSpec.describe PayrollFilingRecord do
         external_original_reference: {
           "provider_label" => "PriorPay",
           "confirmation_number" => "EXT-FUTURE",
-          "original_filed_on" => (Time.zone.today + 1.day).iso8601
+          "original_filed_on" => (guam_today + 1.day).iso8601
         },
         confirmation_number: "SWICA-FUTURE"
       )
@@ -626,19 +627,53 @@ RSpec.describe PayrollFilingRecord do
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /provider_label must be a non-blank string/)
 
-      far_future = (Time.current.utc.to_date + 3.days).iso8601
+      # Direct SQL empty JSON object {} and missing required keys MUST be rejected (never bypassed by SQL NULL comparisons)
+      [
+        [ "{}", /provider_label must be a non-blank string/ ],
+        [ { provider_label: "PriorPay" }.to_json, /confirmation_number must be a non-blank string/ ],
+        [ { provider_label: "PriorPay", confirmation_number: "EXT-NO-DATE" }.to_json, /original_filed_on must be a valid YYYY-MM-DD date string/ ]
+      ].each do |bad_json, expected_error|
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            described_class.connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'SWICA-SQL-MISSING', ?, '{}', NOW(), NOW())",
+                company.id,
+                bad_json,
+                "a" * 64
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, expected_error)
+      end
+
+      # Direct SQL tomorrow in Pacific/Guam (ChST) MUST be rejected strictly (no +1 day grace)
+      guam_tomorrow = (guam_today + 1.day).iso8601
       expect do
         ApplicationRecord.transaction(requires_new: true) do
           described_class.connection.execute(
             ApplicationRecord.sanitize_sql_array([
               "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'SWICA-SQL-FUTURE', ?, '{}', NOW(), NOW())",
               company.id,
-              { provider_label: "PriorPay", confirmation_number: "EXT-FUT", original_filed_on: far_future }.to_json,
+              { provider_label: "PriorPay", confirmation_number: "EXT-FUT", original_filed_on: guam_tomorrow }.to_json,
               "a" * 64
             ])
           )
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /original_filed_on cannot be in the future/)
+
+      # Direct SQL today in Pacific/Guam (ChST) is accepted
+      ApplicationRecord.transaction(requires_new: true) do
+        described_class.connection.execute(
+          ApplicationRecord.sanitize_sql_array([
+            "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'SWICA-SQL-TODAY', ?, '{}', NOW(), NOW())",
+            company.id,
+            { provider_label: "PriorPay", confirmation_number: "EXT-TODAY", original_filed_on: guam_today.iso8601 }.to_json,
+            "a" * 64
+          ])
+        )
+        raise ActiveRecord::Rollback
+      end
 
       # 5. Direct SQL INSERT into payroll_filing_events and external_original_document_id rejects archived & scan-blocked docs
       actor = create(:user, company: company, organization: company.organization, role: "admin")

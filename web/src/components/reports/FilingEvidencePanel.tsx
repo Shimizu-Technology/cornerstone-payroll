@@ -48,12 +48,12 @@ function toneForStatus(status?: PayrollFilingRecord['status']) {
   return 'outline' as const;
 }
 
-function nextEvents(filing: PayrollFilingRecord | null, hasAmendments = false): PayrollFilingEventType[] {
-  if (!filing) return hasAmendments ? [] : ['submitted'];
+function nextEvents(filing: PayrollFilingRecord | null, hasAmendmentChildren = false): PayrollFilingEventType[] {
+  if (!filing) return ['submitted'];
   if ((filing.filing_kind ?? 'original') !== 'original') return [];
   if (filing.superseded_at) return [];
   if (filing.status === 'submitted') return ['accepted', 'accepted_with_errors', 'rejected'];
-  if (hasAmendments) return [];
+  if (hasAmendmentChildren) return [];
   if (filing.status === 'accepted_with_errors' || filing.status === 'rejected' || filing.status === 'needs_correction') return ['resubmitted'];
   if (filing.status === 'accepted') return ['correction_needed'];
   return [];
@@ -308,8 +308,10 @@ function FilingEvidencePanelContent({
     }
   }
 
-  const hasAmendments = amendments.length > 0;
-  const availableEvents = nextEvents(activeFiling, hasAmendments);
+  const hasAmendmentChildren = Boolean(
+    activeFiling && amendments.some((amendment) => amendment.supersedes_filing_record_id === activeFiling.id),
+  );
+  const availableEvents = nextEvents(activeFiling, hasAmendmentChildren);
   const tone = toneForStatus(activeFiling?.status);
   const annual = !quarter && taxYear >= 2026;
   const needsSigner = !annual && !isPayment && eventType && ['submitted', 'resubmitted'].includes(eventType);

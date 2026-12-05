@@ -4,6 +4,7 @@ require "rails_helper"
 require Rails.root.join("db/migrate/20261205130000_add_lineage_to_payroll_filing_records")
 require Rails.root.join("db/migrate/20261205130050_add_payroll_filing_record_lineage_indexes")
 require Rails.root.join("db/migrate/20261205130100_validate_and_swap_payroll_filing_record_lineage")
+require Rails.root.join("db/migrate/20261205160050_add_payroll_filing_event_correction_record_index")
 require Rails.root.join("db/migrate/20261205160100_validate_payroll_filing_event_idempotency_binding")
 
 RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
@@ -12,6 +13,7 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
   let(:add_migration) { AddLineageToPayrollFilingRecords.new }
   let(:index_migration) { AddPayrollFilingRecordLineageIndexes.new }
   let(:validate_migration) { ValidateAndSwapPayrollFilingRecordLineage.new }
+  let(:amendment_index_migration) { AddPayrollFilingEventCorrectionRecordIndex.new }
   let(:validate_idempotency_migration) { ValidatePayrollFilingEventIdempotencyBinding.new }
 
   def run_transactional(migration, direction)
@@ -45,6 +47,9 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
     if connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_annual_identity")
       run_transactional(validate_migration, :up)
     end
+    unless connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_amendment_parent")
+      amendment_index_migration.suppress_messages { amendment_index_migration.up }
+    end
     run_transactional(validate_idempotency_migration, :up)
   end
 
@@ -68,6 +73,7 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
     legacy = create_legacy_original(company)
 
     run_transactional(validate_migration, :down)
+    amendment_index_migration.suppress_messages { amendment_index_migration.down }
     index_migration.suppress_messages { index_migration.down }
     run_transactional(add_migration, :down)
     PayrollFilingRecord.reset_column_information
@@ -77,11 +83,12 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
     expect(PayrollFilingEvent.column_names).not_to include("request_target_record_id", "request_target_omitted")
     index_names = ApplicationRecord.connection.indexes(:payroll_filing_records).map(&:name)
     expect(index_names).to include("idx_payroll_filings_annual_identity", "idx_payroll_filings_quarterly_identity")
-    expect(index_names).not_to include("idx_payroll_filings_active_original_quarterly")
+    expect(index_names).not_to include("idx_payroll_filings_active_original_quarterly", "idx_payroll_filings_unique_amendment_parent")
 
     run_transactional(add_migration, :up)
     index_migration.suppress_messages { index_migration.up }
     run_transactional(validate_migration, :up)
+    amendment_index_migration.suppress_messages { amendment_index_migration.up }
     run_transactional(validate_idempotency_migration, :up)
     PayrollFilingRecord.reset_column_information
     PayrollFilingEvent.reset_column_information
@@ -100,6 +107,7 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
       idx_payroll_filings_sequence_annual
       idx_payroll_filings_sequence_quarterly
       idx_payroll_filings_non_forking_parent
+      idx_payroll_filings_unique_amendment_parent
       idx_payroll_filings_inflight_amendment_annual
       idx_payroll_filings_inflight_amendment_quarterly
     ].each do |index_name|

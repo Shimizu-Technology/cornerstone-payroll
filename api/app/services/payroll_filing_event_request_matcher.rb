@@ -56,7 +56,7 @@ class PayrollFilingEventRequestMatcher
       unless original_filed_on
         return invalid_or_raise!("External original filed date must be a valid YYYY-MM-DD date", strict: strict)
       end
-      if original_filed_on > Time.zone.today
+      if original_filed_on > Time.current.in_time_zone("Pacific/Guam").to_date
         return invalid_or_raise!("External original filed date cannot be in the future", strict: strict)
       end
 
@@ -229,10 +229,14 @@ class PayrollFilingEventRequestMatcher
         return false if raw_occurred_at.blank?
 
         parsed = Time.zone.parse(raw_occurred_at.to_s)
-        parsed.present? && event.occurred_at == parsed
+        parsed.present? && microsecond_epoch(event.occurred_at) == microsecond_epoch(parsed)
       end
     rescue ArgumentError
       false
+    end
+
+    def microsecond_epoch(time)
+      (time.to_i * 1_000_000) + (time.nsec / 1_000)
     end
 
     def same_evidence_digest?(event, uploaded_file_digest)

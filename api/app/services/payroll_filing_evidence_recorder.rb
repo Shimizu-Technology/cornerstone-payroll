@@ -7,11 +7,12 @@ class PayrollFilingEvidenceRecorder
   OUTCOME_EVENTS = %w[accepted accepted_with_errors rejected].freeze
   AMENDMENT_SUBMISSION_EVENTS = %w[submitted resubmitted].freeze
 
-  def initialize(company:, actor:, attributes:, evidence_document:, uploaded_file_digest: nil)
+  def initialize(company:, actor:, attributes:, evidence_document: nil, evidence_document_builder: nil, uploaded_file_digest: nil)
     @company = company
     @actor = actor
     @attributes = attributes.to_h.with_indifferent_access
     @evidence_document = evidence_document
+    @evidence_document_builder = evidence_document_builder
     @uploaded_file_digest = uploaded_file_digest.presence
     @replayed = false
   end
@@ -84,7 +85,7 @@ class PayrollFilingEvidenceRecorder
 
   private
 
-  attr_reader :company, :actor, :attributes, :evidence_document, :uploaded_file_digest
+  attr_reader :company, :actor, :attributes, :evidence_document, :evidence_document_builder, :uploaded_file_digest
 
   def filing_type
     attributes[:filing_type].to_s
@@ -741,9 +742,11 @@ class PayrollFilingEvidenceRecorder
     validate_correction_group_id!
     validate_external_original_inputs!
 
-    return if original? && evidence_document.nil? && quarter.nil? && tax_year >= YearEnd::Checklist::FIRST_TAX_YEAR
+    return if original? && evidence_document.nil? && evidence_document_builder.nil? && quarter.nil? && tax_year >= YearEnd::Checklist::FIRST_TAX_YEAR
 
-    raise Error, "Choose the agency receipt or response file" if amendment? && evidence_document.nil?
+    raise Error, "Choose the agency receipt or response file" if amendment? && evidence_document.nil? && evidence_document_builder.nil?
+    return if evidence_document.nil? && evidence_document_builder.present?
+
     raise Error, "Evidence must belong to this company" unless evidence_document&.company_id == company.id
     raise Error, "Choose a filing-evidence document" unless evidence_document.category == "filing_evidence"
     raise Error, "Filing evidence must be retained as an internal document" if evidence_document.visible_to_client?
@@ -1042,6 +1045,24 @@ class PayrollFilingEvidenceRecorder
       raise Error, "External original document not found" unless ext_doc
     end
 
+    if evidence_document.nil? && evidence_document_builder.present?
+      retained_ext_doc = nil
+      if ext_doc.present?
+        ext = ClientDocument.lock.find_by(id: ext_doc.id, company_id: locked_company.id)
+        raise Error, "External original document not found" unless ext
+        raise Error, "External original document must belong to this company" unless ext.company_id == locked_company.id
+        raise Error, "External original document must be active and unarchived" if ext.archived?
+
+        ext.ensure_usable_for!(:download, staff_read: false)
+        retained_ext_doc = ext
+      end
+
+      built_evidence = evidence_document_builder.call(locked_company)
+      retained_evidence = retain_evidence_document!(built_evidence, locked_company: locked_company)
+      retained_ext_doc.update!(evidence_retained: true) if retained_ext_doc && !retained_ext_doc.evidence_retained?
+      return [ retained_evidence, retained_ext_doc ]
+    end
+
     docs_to_lock = [ evidence_document, ext_doc ].compact.uniq(&:id).sort_by(&:id)
     locked_by_id = {}
     docs_to_lock.each do |doc|
@@ -1051,16 +1072,8 @@ class PayrollFilingEvidenceRecorder
       locked_by_id[locked_doc.id] = locked_doc
     end
 
-    retained_evidence = nil
-    if evidence_document.present?
-      ev = locked_by_id.fetch(evidence_document.id)
-      raise Error, "Evidence must belong to this company" unless ev.company_id == locked_company.id
-      raise Error, "Choose a filing-evidence document" unless ev.category == "filing_evidence"
-      raise Error, "Filing evidence must be retained as an internal document" if ev.visible_to_client?
-
-      ev.ensure_usable_for!(:download, staff_read: false)
-      ev.update!(evidence_retained: true) unless ev.evidence_retained?
-      retained_evidence = ev
+    retained_evidence = if evidence_document.present?
+      retain_evidence_document!(locked_by_id.fetch(evidence_document.id), locked_company: locked_company)
     end
 
     retained_ext_doc = nil
@@ -1079,5 +1092,15 @@ class PayrollFilingEvidenceRecorder
     raise Error, "Evidence document is no longer available"
   rescue ClientDocumentScanner::Blocked => e
     raise Error, e.message
+  end
+
+  def retain_evidence_document!(ev, locked_company:)
+    raise Error, "Evidence must belong to this company" unless ev&.company_id == locked_company.id
+    raise Error, "Choose a filing-evidence document" unless ev.category == "filing_evidence"
+    raise Error, "Filing evidence must be retained as an internal document" if ev.visible_to_client?
+
+    ev.ensure_usable_for!(:download, staff_read: false)
+    ev.update!(evidence_retained: true) unless ev.evidence_retained?
+    ev
   end
 end

@@ -834,13 +834,18 @@ describe('FilingEvidencePanel', () => {
     expect(within(amendmentSection).getByText(/Confirmation W1-EXT-AMEND-1/)).toBeTruthy();
     expect(within(amendmentSection).getByText(/Prior Payroll Co · PRIOR-W1-Q3/)).toBeTruthy();
 
-    // Must NOT render original outcome or submission controls against an amendment
+    // Must NOT render original outcome controls against an amendment,
+    // but MUST keep "Record submission" available and clickable so an in-app original can still be recorded.
     expect(screen.queryByRole('button', { name: 'Record acceptance' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record accepted with errors' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record rejection' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Record submission' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record resubmission' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record correction needed' })).toBeNull();
+
+    const recordSubmissionButton = screen.getByRole('button', { name: 'Record submission' });
+    expect(recordSubmissionButton.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(recordSubmissionButton);
+    expect(screen.getByRole('button', { name: 'Save evidence' })).toBeTruthy();
 
     unmount();
 
@@ -865,5 +870,6 @@ describe('FilingEvidencePanel', () => {
     expect(screen.queryByRole('button', { name: 'Record acceptance' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record rejection' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record accepted with errors' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Record submission' })).toBeTruthy();
   });
 });

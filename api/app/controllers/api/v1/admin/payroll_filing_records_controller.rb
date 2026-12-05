@@ -54,6 +54,10 @@ module Api
           return if performed?
           return render json: { error: "Idempotency key is required" }, status: :unprocessable_entity if params[:idempotency_key].blank?
 
+          if params[:file].present? && !valid_uploaded_file?(params[:file])
+            return render json: { error: "Upload a valid receipt or response file" }, status: :unprocessable_entity
+          end
+
           existing_event = find_idempotent_event
           return render_idempotent_event(existing_event, identity) if existing_event
 
@@ -62,15 +66,23 @@ module Api
           end
 
           digest = uploaded_file_digest
-          upload_result = upload_evidence(identity) if params[:file].present?
-          document = upload_result&.documents&.fetch(0)
+          uploaded_keys = []
+          committed = false
+          evidence_builder = if params[:file].present?
+            lambda do |_locked_company|
+              upload_result = upload_evidence(identity)
+              uploaded_keys.concat(upload_result.uploaded_keys)
+              upload_result.documents.fetch(0)
+            end
+          end
+
           event, replayed = ModuleSwitch.with_open_locks(current_company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
             expected_organization_id: authorized_company_organization_id) do |locked|
             recorder = PayrollFilingEvidenceRecorder.new(
               company: locked.fetch(:company),
               actor: current_user,
               attributes: identity.merge(event_attributes),
-              evidence_document: document,
+              evidence_document_builder: evidence_builder,
               uploaded_file_digest: digest
             )
             recorded_event = recorder.call
@@ -98,7 +110,7 @@ module Api
                   tax_year: recorded_event.payroll_filing_record.tax_year,
                   quarter: recorded_event.payroll_filing_record.quarter,
                   reference_number: recorded_event.reference_number,
-                  evidence_document_id: document&.id,
+                  evidence_document_id: recorded_event.evidence_document_id,
                   agency: recorded_event.payroll_filing_record.agency,
                   download_audit_id: recorded_event.download_audit_id,
                   file_digest: recorded_event.file_digest,
@@ -110,45 +122,43 @@ module Api
             end
             [ recorded_event, recorder.replayed? ]
           end
+          committed = true
 
-          if replayed
-            cleanup_upload(upload_result)
-            return render_event_response(event, identity, status: :ok)
-          end
+          return render_event_response(event, identity, status: :ok) if replayed
 
           render_event_response(event, identity, status: :created)
         rescue PayrollFilingEvidenceRecorder::Conflict => e
-          cleanup_upload(upload_result)
+          cleanup_uploaded_keys(uploaded_keys, committed: committed)
           existing_event = find_idempotent_event
           return render_idempotent_event(existing_event, identity) if existing_event
 
           render json: { error: e.message }, status: :conflict
         rescue PayrollFilingEvidenceRecorder::Error => e
-          cleanup_upload(upload_result)
+          cleanup_uploaded_keys(uploaded_keys, committed: committed)
           existing_event = find_idempotent_event
           return render_idempotent_event(existing_event, identity) if existing_event
 
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ArgumentError => e
-          cleanup_upload(upload_result)
+          cleanup_uploaded_keys(uploaded_keys, committed: committed)
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordNotUnique
-          cleanup_upload(upload_result)
+          cleanup_uploaded_keys(uploaded_keys, committed: committed)
           existing_event = find_idempotent_event
           return render_idempotent_event(existing_event, identity) if existing_event
 
           render json: { error: "The filing changed while this evidence was being saved. Refresh and try again." }, status: :conflict
         rescue ActiveRecord::RecordNotFound
-          cleanup_upload(upload_result)
+          cleanup_uploaded_keys(uploaded_keys, committed: committed)
           render json: { error: "Company or filing record not found" }, status: :not_found
         rescue ActiveRecord::RecordInvalid => e
-          cleanup_upload(upload_result)
+          cleanup_uploaded_keys(uploaded_keys, committed: committed)
           render json: { error: e.record.errors.full_messages.join(", ") }, status: :unprocessable_entity
         rescue R2StorageService::UploadError => e
-          cleanup_upload(upload_result)
+          cleanup_uploaded_keys(uploaded_keys, committed: committed)
           render json: { error: e.message }, status: :unprocessable_entity
         rescue StandardError
-          cleanup_upload(upload_result)
+          cleanup_uploaded_keys(uploaded_keys, committed: committed)
           raise
         end
 
@@ -264,6 +274,10 @@ module Api
             .to_a
         end
 
+        def amendment_chain_key(chain_agency, track)
+          "#{chain_agency}:#{track}"
+        end
+
         def build_amendment_chains(identity:, originals:, amendments:, legacy_originals:)
           if identity[:agency].is_a?(Array)
             chains = %w[ssa drt].each_with_object({}) do |chain_agency, acc|
@@ -274,7 +288,7 @@ module Api
                 amendment_track: "",
                 legacy_originals: legacy_originals
               )
-              acc[chain_agency] = {
+              acc[amendment_chain_key(chain_agency, "")] = {
                 agency: chain_agency,
                 amendment_track: "",
                 chain_head_id: state[:chain_head]&.id,
@@ -298,7 +312,7 @@ module Api
               amendment_track: track,
               legacy_originals: legacy_originals
             )
-            acc[track] = {
+            acc[amendment_chain_key(chain_agency, track)] = {
               agency: chain_agency,
               amendment_track: track,
               chain_head_id: state[:chain_head]&.id,
@@ -313,11 +327,12 @@ module Api
           else
             ""
           end
+          selected_key = selected_track ? amendment_chain_key(chain_agency, selected_track) : nil
 
           {
             chains: chains,
-            chain_head_id: selected_track ? chains.dig(selected_track, :chain_head_id) : nil,
-            effective_baseline_id: selected_track ? chains.dig(selected_track, :effective_baseline_id) : nil
+            chain_head_id: selected_key ? chains.dig(selected_key, :chain_head_id) : nil,
+            effective_baseline_id: selected_key ? chains.dig(selected_key, :effective_baseline_id) : nil
           }
         end
 
@@ -335,6 +350,11 @@ module Api
           recorded = (originals + amendments).find { |attempt| attempt.id == event.payroll_filing_record_id } ||
             PayrollFilingRecord.includes(:external_original_document, events: [ :recorded_by, :evidence_document, :download_audit ]).find(event.payroll_filing_record_id)
           preferred_original = PayrollFilingRecord.preferred_original_from(originals)
+          response_filing = if recorded.amendment? && recorded.external_original_reference.present?
+            nil
+          else
+            preferred_original
+          end
           current_source = current_source_snapshot(recorded.company, identity)
           chain_summary = build_amendment_chains(
             identity: identity,
@@ -343,7 +363,7 @@ module Api
             legacy_originals: legacy_originals
           )
           render json: {
-            filing: preferred_original ? serialize_record(preferred_original, current_source: current_source) : nil,
+            filing: response_filing ? serialize_record(response_filing, current_source: current_source) : nil,
             recorded_filing: serialize_record(recorded, current_source: current_source),
             filings: originals.map { |attempt| serialize_record(attempt, current_source: current_source) },
             amendments: amendments.map { |attempt| serialize_record(attempt, current_source: current_source) },
@@ -382,14 +402,24 @@ module Api
           ).upload!
         end
 
-        def cleanup_upload(upload_result)
-          return unless upload_result
+        def cleanup_uploaded_keys(uploaded_keys, committed:)
+          return if committed || uploaded_keys.blank?
 
-          upload_result.documents.each { |document| document.reload.destroy! }
           storage = R2StorageService.new
-          upload_result.uploaded_keys.each { |key| storage.delete(key) }
+          uploaded_keys.uniq.each do |key|
+            next if ClientDocument.where(file_key: key).exists?
+
+            storage.delete(key)
+          end
         rescue StandardError => e
           Rails.logger.error("Unable to clean failed filing-evidence upload: #{e.class}: #{e.message}")
+        end
+
+        def valid_uploaded_file?(file)
+          file.respond_to?(:tempfile) &&
+            file.tempfile.respond_to?(:read) &&
+            file.respond_to?(:original_filename) &&
+            file.respond_to?(:content_type)
         end
 
         def render_idempotent_event(event, identity)
@@ -423,7 +453,9 @@ module Api
 
           @uploaded_file_digest = if params[:file].present?
             file = params[:file]
-            io = file.respond_to?(:tempfile) ? file.tempfile : file
+            raise ArgumentError, "Upload a valid receipt or response file" unless valid_uploaded_file?(file)
+
+            io = file.tempfile
             io.rewind if io.respond_to?(:rewind)
             digest = Digest::SHA256.hexdigest(io.read)
             io.rewind if io.respond_to?(:rewind)

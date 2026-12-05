@@ -328,7 +328,7 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
           external_original_reference: {
             provider_label: "Prior Provider",
             confirmation_number: "EXT-FUTURE",
-            original_filed_on: (Time.zone.today + 1.day).iso8601
+            original_filed_on: (Time.current.in_time_zone("Pacific/Guam").to_date + 1.day).iso8601
           }
         )
       end.to raise_error(PayrollFilingEvidenceRecorder::Error, /cannot be in the future/)

@@ -2601,31 +2601,14 @@ DECLARE
   doc_archived_at timestamp without time zone;
   doc_scan_status character varying;
   parent_row payroll_filing_records%ROWTYPE;
+  parent_found boolean := false;
   latest_amendment payroll_filing_records%ROWTYPE;
   ref_key text;
   ref_filed_on date;
 BEGIN
-  IF NEW.external_original_document_id IS NOT NULL
-    AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
-    PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
-    SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
-    FROM client_documents
-    WHERE id = NEW.external_original_document_id
-      AND company_id = NEW.company_id
-    FOR SHARE;
-    IF FOUND AND doc_archived_at IS NOT NULL THEN
-      RAISE EXCEPTION 'External original evidence document must be active and unarchived'
-        USING ERRCODE = 'check_violation';
-    END IF;
-    IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
-      RAISE EXCEPTION 'External original evidence document is blocked by safety scan status'
-        USING ERRCODE = 'check_violation';
-    END IF;
-  END IF;
-
   IF NEW.external_original_reference IS NOT NULL
     AND (TG_OP = 'INSERT' OR NEW.external_original_reference IS DISTINCT FROM OLD.external_original_reference) THEN
-    IF jsonb_typeof(NEW.external_original_reference) <> 'object' THEN
+    IF COALESCE(jsonb_typeof(NEW.external_original_reference), '') <> 'object' THEN
       RAISE EXCEPTION 'External original reference must be a JSON object'
         USING ERRCODE = 'check_violation';
     END IF;
@@ -2642,20 +2625,20 @@ BEGIN
       END IF;
     END LOOP;
 
-    IF jsonb_typeof(NEW.external_original_reference -> 'provider_label') <> 'string'
-      OR btrim(NEW.external_original_reference ->> 'provider_label') = '' THEN
+    IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'provider_label'), '') <> 'string'
+      OR btrim(COALESCE(NEW.external_original_reference ->> 'provider_label', '')) = '' THEN
       RAISE EXCEPTION 'External original provider_label must be a non-blank string'
         USING ERRCODE = 'check_violation';
     END IF;
 
-    IF jsonb_typeof(NEW.external_original_reference -> 'confirmation_number') <> 'string'
-      OR btrim(NEW.external_original_reference ->> 'confirmation_number') = '' THEN
+    IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'confirmation_number'), '') <> 'string'
+      OR btrim(COALESCE(NEW.external_original_reference ->> 'confirmation_number', '')) = '' THEN
       RAISE EXCEPTION 'External original confirmation_number must be a non-blank string'
         USING ERRCODE = 'check_violation';
     END IF;
 
-    IF jsonb_typeof(NEW.external_original_reference -> 'original_filed_on') <> 'string'
-      OR (NEW.external_original_reference ->> 'original_filed_on') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
+    IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'original_filed_on'), '') <> 'string'
+      OR COALESCE(NEW.external_original_reference ->> 'original_filed_on', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
       RAISE EXCEPTION 'External original original_filed_on must be a valid YYYY-MM-DD date string'
         USING ERRCODE = 'check_violation';
     END IF;
@@ -2667,16 +2650,16 @@ BEGIN
         USING ERRCODE = 'check_violation';
     END;
 
-    IF ref_filed_on > ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date + 1) THEN
+    IF ref_filed_on > (CURRENT_TIMESTAMP AT TIME ZONE 'Pacific/Guam')::date THEN
       RAISE EXCEPTION 'External original original_filed_on cannot be in the future'
         USING ERRCODE = 'check_violation';
     END IF;
 
     IF (NEW.external_original_reference ? 'original_medium') THEN
-      IF jsonb_typeof(NEW.external_original_reference -> 'original_medium') <> 'null'
+      IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'original_medium'), '') <> 'null'
         AND (
-          jsonb_typeof(NEW.external_original_reference -> 'original_medium') <> 'string'
-          OR (NEW.external_original_reference ->> 'original_medium') NOT IN ('electronic', 'paper')
+          COALESCE(jsonb_typeof(NEW.external_original_reference -> 'original_medium'), '') <> 'string'
+          OR COALESCE(NEW.external_original_reference ->> 'original_medium', '') NOT IN ('electronic', 'paper')
         ) THEN
         RAISE EXCEPTION 'External original original_medium must be electronic or paper'
           USING ERRCODE = 'check_violation';
@@ -2684,14 +2667,14 @@ BEGIN
     END IF;
 
     IF (NEW.external_original_reference ? 'efile_required_for_original') THEN
-      IF jsonb_typeof(NEW.external_original_reference -> 'efile_required_for_original') NOT IN ('boolean', 'null') THEN
+      IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'efile_required_for_original'), '') NOT IN ('boolean', 'null') THEN
         RAISE EXCEPTION 'External original efile_required_for_original must be a boolean'
           USING ERRCODE = 'check_violation';
       END IF;
     END IF;
 
     IF (NEW.external_original_reference ? 'notes') THEN
-      IF jsonb_typeof(NEW.external_original_reference -> 'notes') NOT IN ('string', 'null') THEN
+      IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'notes'), '') NOT IN ('string', 'null') THEN
         RAISE EXCEPTION 'External original notes must be a string or null'
           USING ERRCODE = 'check_violation';
       END IF;
@@ -2747,6 +2730,18 @@ BEGIN
       OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id
     ) THEN
     PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+
+    IF NEW.supersedes_filing_record_id IS NOT NULL THEN
+      SELECT * INTO parent_row
+      FROM payroll_filing_records
+      WHERE id = NEW.supersedes_filing_record_id
+        AND company_id = NEW.company_id
+      FOR SHARE;
+      parent_found := FOUND;
+    ELSE
+      parent_found := false;
+    END IF;
+
     PERFORM pg_advisory_xact_lock(
       hashtext(
         'payroll_filing_chain:' || NEW.company_id || ':' || NEW.filing_type || ':' || NEW.tax_year || ':' || COALESCE(NEW.quarter::text, '') || ':' || NEW.agency || ':' || NEW.amendment_track
@@ -2764,8 +2759,7 @@ BEGIN
       AND amendment_track = NEW.amendment_track
       AND (TG_OP = 'INSERT' OR id <> NEW.id)
     ORDER BY sequence_number DESC, id DESC
-    LIMIT 1
-    FOR SHARE;
+    LIMIT 1;
 
     IF FOUND THEN
       IF NEW.supersedes_filing_record_id IS DISTINCT FROM latest_amendment.id THEN
@@ -2801,12 +2795,7 @@ BEGIN
       END IF;
     ELSE
       IF NEW.supersedes_filing_record_id IS NOT NULL THEN
-        SELECT * INTO parent_row
-        FROM payroll_filing_records
-        WHERE id = NEW.supersedes_filing_record_id
-          AND company_id = NEW.company_id
-        FOR SHARE;
-        IF FOUND THEN
+        IF parent_found THEN
           IF parent_row.filing_type <> NEW.filing_type
             OR parent_row.tax_year <> NEW.tax_year
             OR parent_row.quarter IS DISTINCT FROM NEW.quarter
@@ -2840,6 +2829,24 @@ BEGIN
             USING ERRCODE = 'check_violation';
         END IF;
       END IF;
+    END IF;
+  END IF;
+
+  IF NEW.external_original_document_id IS NOT NULL
+    AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
+    PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+    SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
+    FROM client_documents
+    WHERE id = NEW.external_original_document_id
+      AND company_id = NEW.company_id
+    FOR SHARE;
+    IF FOUND AND doc_archived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'External original evidence document must be active and unarchived'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
+      RAISE EXCEPTION 'External original evidence document is blocked by safety scan status'
+        USING ERRCODE = 'check_violation';
     END IF;
   END IF;
 

@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
-# M4.5 p1.03 concurrent index migration: adds a partial lookup index for
-# correction-record bindings on payroll_filing_events without blocking writes.
+# M4.5 p1.03 concurrent index migration: adds partial indexes for
+# correction-record bindings on payroll_filing_events and unconditional
+# amendment parent uniqueness on payroll_filing_records without blocking writes.
 class AddPayrollFilingEventCorrectionRecordIndex < ActiveRecord::Migration[8.1]
   disable_ddl_transaction!
 
   INDEX_NAME = "idx_payroll_filing_events_correction_record"
+  AMENDMENT_PARENT_INDEX_NAME = "idx_payroll_filings_unique_amendment_parent"
 
   def up
     if invalid_index?(INDEX_NAME)
@@ -18,9 +20,22 @@ class AddPayrollFilingEventCorrectionRecordIndex < ActiveRecord::Migration[8.1]
       name: INDEX_NAME,
       algorithm: :concurrently,
       if_not_exists: true
+
+    if invalid_index?(AMENDMENT_PARENT_INDEX_NAME)
+      remove_index :payroll_filing_records, name: AMENDMENT_PARENT_INDEX_NAME, algorithm: :concurrently, if_exists: true
+    end
+
+    add_index :payroll_filing_records,
+      %i[company_id supersedes_filing_record_id agency amendment_track],
+      unique: true,
+      where: "supersedes_filing_record_id IS NOT NULL AND filing_kind = 'amendment'",
+      name: AMENDMENT_PARENT_INDEX_NAME,
+      algorithm: :concurrently,
+      if_not_exists: true
   end
 
   def down
+    remove_index :payroll_filing_records, name: AMENDMENT_PARENT_INDEX_NAME, algorithm: :concurrently, if_exists: true
     remove_index :payroll_filing_events, name: INDEX_NAME, algorithm: :concurrently, if_exists: true
   end
 

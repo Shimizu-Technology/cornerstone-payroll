@@ -586,4 +586,256 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
       gates: [ tx1_deleted, tx2_deleted, tx1_locked, release_tx1 ]
     )
   end
+
+  it "prevents REPEATABLE READ concurrent SQL forks against a rejected amendment via idx_payroll_filings_unique_amendment_parent" do
+    original = PayrollFilingRecord.create!(
+      company: @company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      agency: "",
+      filing_kind: "original",
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: "accepted",
+      submitted_at: 3.hours.ago,
+      resolved_at: 2.hours.ago,
+      confirmation_number: "ORIG-RR-A",
+      source_fingerprint: "a" * 64
+    )
+
+    t2_snapshot_ready = new_barrier_gate
+    t1_committed = new_barrier_gate
+    t1_result = Queue.new
+    t2_result = Queue.new
+
+    t2_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.transaction(isolation: :repeatable_read) do
+          # Pin T2's REPEATABLE READ snapshot BEFORE T1 inserts Rejected B.
+          conn.select_value("SELECT 1")
+          t2_snapshot_ready.release!
+          t1_committed.wait
+
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              <<~SQL,
+                INSERT INTO payroll_filing_records (
+                  company_id, filing_type, tax_year, quarter, agency,
+                  filing_kind, sequence_number, amendment_track, lineage_preserved,
+                  supersedes_filing_record_id, effective_baseline_filing_record_id,
+                  status, submitted_at, confirmation_number,
+                  source_fingerprint, source_snapshot, created_at, updated_at
+                ) VALUES (
+                  ?, 'w1', 2026, 3, '',
+                  'amendment', 2, '', true,
+                  ?, ?,
+                  'submitted', NOW(), 'AMEND-RR-FORK',
+                  ?, '{}', NOW(), NOW()
+                )
+              SQL
+              @company.id,
+              original.id,
+              original.id,
+              "c" * 64
+            ])
+          )
+        end
+        t2_result << :committed
+      rescue StandardError => e
+        t2_result << e
+      end
+    end
+
+    t2_snapshot_ready.wait(timeout: 5)
+
+    t1_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.transaction do
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              <<~SQL,
+                INSERT INTO payroll_filing_records (
+                  company_id, filing_type, tax_year, quarter, agency,
+                  filing_kind, sequence_number, amendment_track, lineage_preserved,
+                  supersedes_filing_record_id, effective_baseline_filing_record_id,
+                  status, submitted_at, resolved_at, confirmation_number,
+                  source_fingerprint, source_snapshot, created_at, updated_at
+                ) VALUES (
+                  ?, 'w1', 2026, 3, '',
+                  'amendment', 1, '', true,
+                  ?, ?,
+                  'rejected', NOW(), NOW(), 'AMEND-RR-B-REJ',
+                  ?, '{}', NOW(), NOW()
+                )
+              SQL
+              @company.id,
+              original.id,
+              original.id,
+              "b" * 64
+            ])
+          )
+        end
+        t1_result << :committed
+      rescue StandardError => e
+        t1_result << e
+      ensure
+        t1_committed.release!
+      end
+    end
+
+    Timeout.timeout(10) { t1_thread.join }
+    Timeout.timeout(10) { t2_thread.join }
+
+    expect(t1_result.pop).to eq(:committed)
+
+    t2_outcome = t2_result.pop
+    expect(t2_outcome).to be_a(ActiveRecord::RecordNotUnique)
+    expect(t2_outcome.message).to match(/idx_payroll_filings_unique_amendment_parent/)
+
+    amendments = PayrollFilingRecord.where(company_id: @company.id, filing_kind: "amendment").order(:sequence_number)
+    expect(amendments.pluck(:sequence_number, :status, :confirmation_number)).to eq([
+      [ 1, "rejected", "AMEND-RR-B-REJ" ]
+    ])
+  ensure
+    stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t2_snapshot_ready, t1_committed ])
+  end
+
+  it "serializes direct outcome UPDATE followed by append without deadlock against a concurrent amendment INSERT" do
+    original = PayrollFilingRecord.create!(
+      company: @company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      agency: "",
+      filing_kind: "original",
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: "accepted",
+      submitted_at: 4.hours.ago,
+      resolved_at: 3.hours.ago,
+      confirmation_number: "ORIG-DL-A",
+      source_fingerprint: "a" * 64
+    )
+    amend_b = PayrollFilingRecord.create!(
+      company: @company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      agency: "",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      lineage_preserved: true,
+      supersedes_filing_record: original,
+      effective_baseline_filing_record: original,
+      status: "submitted",
+      submitted_at: 2.hours.ago,
+      confirmation_number: "AMEND-DL-B",
+      source_fingerprint: "b" * 64
+    )
+
+    t1_updated_b = new_barrier_gate
+    t2_waiting_on_b = new_barrier_gate
+    t2_pid_queue = Queue.new
+    t1_result = Queue.new
+    t2_result = Queue.new
+
+    t1_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.transaction do
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "UPDATE payroll_filing_records SET status = 'accepted', resolved_at = NOW() WHERE id = ?",
+              amend_b.id
+            ])
+          )
+          t1_updated_b.release!
+          t2_waiting_on_b.wait
+
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              <<~SQL,
+                INSERT INTO payroll_filing_records (
+                  company_id, filing_type, tax_year, quarter, agency,
+                  filing_kind, sequence_number, amendment_track, lineage_preserved,
+                  supersedes_filing_record_id, effective_baseline_filing_record_id,
+                  status, submitted_at, confirmation_number,
+                  source_fingerprint, source_snapshot, created_at, updated_at
+                ) VALUES (
+                  ?, 'w1', 2026, 3, '',
+                  'amendment', 2, '', true,
+                  ?, ?,
+                  'submitted', NOW(), 'AMEND-DL-C',
+                  ?, '{}', NOW(), NOW()
+                )
+              SQL
+              @company.id,
+              amend_b.id,
+              amend_b.id,
+              "c" * 64
+            ])
+          )
+        end
+        t1_result << :committed
+      rescue StandardError => e
+        t1_result << e
+      end
+    end
+
+    t1_updated_b.wait(timeout: 5)
+
+    t2_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        t2_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        conn.execute(
+          ApplicationRecord.sanitize_sql_array([
+            <<~SQL,
+              INSERT INTO payroll_filing_records (
+                company_id, filing_type, tax_year, quarter, agency,
+                filing_kind, sequence_number, amendment_track, lineage_preserved,
+                supersedes_filing_record_id, effective_baseline_filing_record_id,
+                status, submitted_at, confirmation_number,
+                source_fingerprint, source_snapshot, created_at, updated_at
+              ) VALUES (
+                ?, 'w1', 2026, 3, '',
+                'amendment', 2, '', true,
+                ?, ?,
+                'submitted', NOW(), 'AMEND-DL-D',
+                ?, '{}', NOW(), NOW()
+              )
+            SQL
+            @company.id,
+            amend_b.id,
+            amend_b.id,
+            "d" * 64
+          ])
+        )
+        t2_result << :committed
+      rescue StandardError => e
+        t2_result << e
+      end
+    end
+
+    t2_pid = Timeout.timeout(5) { t2_pid_queue.pop }
+    wait_for_backend_lock(t2_pid)
+    t2_waiting_on_b.release!
+
+    Timeout.timeout(10) { t1_thread.join }
+    Timeout.timeout(10) { t2_thread.join }
+
+    expect(t1_result.pop).to eq(:committed)
+
+    t2_outcome = t2_result.pop
+    expect(t2_outcome).to be_a(ActiveRecord::StatementInvalid)
+    expect(t2_outcome.message).not_to match(/deadlock/i)
+    expect(t2_outcome.message).to match(/Amendment must supersede the latest amendment in the chain|idx_payroll_filings_unique_amendment_parent/)
+
+    amendments = PayrollFilingRecord.where(company_id: @company.id, filing_kind: "amendment").order(:sequence_number)
+    expect(amendments.pluck(:sequence_number, :status, :confirmation_number)).to eq([
+      [ 1, "accepted", "AMEND-DL-B" ],
+      [ 2, "submitted", "AMEND-DL-C" ]
+    ])
+  ensure
+    stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t1_updated_b, t2_waiting_on_b ])
+  end
 end

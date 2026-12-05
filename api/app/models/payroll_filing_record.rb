@@ -347,6 +347,15 @@ class PayrollFilingRecord < ApplicationRecord
           amendment_track: amendment_track
         ).where.not(status: "rejected").exists?
       errors.add(:supersedes_filing_record_id, "already has an active successor filing")
+    elsif amendment? && supersedes_filing_record_id.present? &&
+        other_records.where(
+          company_id: company_id,
+          supersedes_filing_record_id: supersedes_filing_record_id,
+          agency: agency,
+          amendment_track: amendment_track,
+          filing_kind: "amendment"
+        ).exists?
+      errors.add(:supersedes_filing_record_id, "already has a successor amendment")
     end
 
     if amendment? && status == "submitted" &&

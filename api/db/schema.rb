@@ -4256,6 +4256,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_160100) do
     t.index [ "company_id", "filing_type", "tax_year", "quarter", "filing_kind", "amendment_track", "sequence_number" ], name: "idx_payroll_filings_sequence_quarterly", unique: true, where: "(quarter IS NOT NULL)"
     t.index [ "company_id", "filing_type", "tax_year", "quarter" ], name: "idx_payroll_filings_active_original_quarterly", unique: true, where: "((quarter IS NOT NULL) AND ((filing_kind)::text = 'original'::text) AND ((status)::text <> 'rejected'::text) AND (superseded_at IS NULL))"
     t.index [ "company_id", "supersedes_filing_record_id", "agency", "amendment_track" ], name: "idx_payroll_filings_non_forking_parent", unique: true, where: "((supersedes_filing_record_id IS NOT NULL) AND ((status)::text <> 'rejected'::text))"
+    t.index [ "company_id", "supersedes_filing_record_id", "agency", "amendment_track" ], name: "idx_payroll_filings_unique_amendment_parent", unique: true, where: "((supersedes_filing_record_id IS NOT NULL) AND ((filing_kind)::text = 'amendment'::text))"
     t.index [ "company_id" ], name: "index_payroll_filing_records_on_company_id"
     t.index [ "effective_baseline_filing_record_id" ], name: "idx_payroll_filings_effective_baseline", where: "(effective_baseline_filing_record_id IS NOT NULL)"
     t.index [ "external_original_document_id" ], name: "idx_payroll_filings_external_original_doc", where: "(external_original_document_id IS NOT NULL)"
