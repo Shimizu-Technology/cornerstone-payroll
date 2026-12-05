@@ -220,6 +220,20 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       .to raise_error(described_class::Error, "Choose a filing-evidence document")
   end
 
+  it "stamps evidence_retained on attached documents and refuses already-archived documents" do
+    ready_quarterly_workflow
+
+    archived_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, archived_at: 1.minute.ago, archived_by: actor)
+    expect { record_event(event_type: "submitted", evidence: archived_doc) }
+      .to raise_error(described_class::Error, /archived/)
+    expect(PayrollFilingEvent.where(company: company)).to be_empty
+    expect(archived_doc.reload.evidence_retained?).to be(false)
+
+    event = record_event(event_type: "submitted", evidence: document)
+    expect(event.evidence_document_id).to eq(document.id)
+    expect(document.reload).to have_attributes(evidence_retained: true, archived_at: nil)
+  end
+
   it "requires the primary quarterly task to be ready rather than not required" do
     packet = ready_quarterly_workflow
     packet.quarterly_compliance_tasks.find_by!(task_type: "w1").update_column(:status, "not_required")

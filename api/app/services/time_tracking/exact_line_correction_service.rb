@@ -43,8 +43,7 @@ module TimeTracking
       # Committed replay remains available while the remote source is offline.
       remote_proof = fetch_remote_proof unless existing_disposition
       disposition = nil
-      ApplicationRecord.transaction do
-        Company.lock.find(@source.company_id)
+      ModuleSwitch.with_open_locks(@source.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
         @import.pay_period.lock!
         @source.lock!
         @actor.lock!

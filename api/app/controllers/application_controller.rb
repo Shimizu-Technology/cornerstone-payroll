@@ -4,6 +4,12 @@ class ApplicationController < ActionController::API
   rescue_from StagingOutboundPolicy::Blocked do |error|
     render json: { error: error.message, staging: true }, status: :service_unavailable
   end
+  rescue_from ModuleSwitch::OrganizationChanged do
+    render json: {
+      error: "This company's organization changed while your request was being processed. Refresh and retry.",
+      code: "organization_changed"
+    }, status: :conflict
+  end
   E2E_USER_EMAIL_HEADER = "X-E2E-User-Email"
 
   include ClerkAuthenticatable
@@ -36,6 +42,9 @@ class ApplicationController < ActionController::API
       Current.actor = AuditActor.for_user(authenticated_user)
       Current.organization_id = current_organization_id
       Current.company_id = current_company_id
+    end
+    if !(request.get? || request.head?) && (authenticated_user.nil? || authenticated_user.is_a?(User))
+      @authorized_company_organization_id = resolve_authorized_company_organization_id(authenticated_user)
     end
     Current.request_id = request.request_id
     Current.ip_address = request.remote_ip
@@ -137,6 +146,23 @@ class ApplicationController < ActionController::API
 
   def current_organization_id
     current_organization&.id
+  end
+
+  def authorized_company_organization_id
+    return @authorized_company_organization_id if defined?(@authorized_company_organization_id) && @authorized_company_organization_id.present?
+
+    resolve_authorized_company_organization_id(current_user)
+  end
+
+  def resolve_authorized_company_organization_id(user)
+    return Current.organization_id if Current.view_as_grant
+    return current_company&.organization_id if auth_disabled?
+
+    if user.is_a?(User) && !user.super_admin?
+      user.organization_id
+    elsif current_company_id
+      current_company&.organization_id
+    end
   end
 
   def current_company

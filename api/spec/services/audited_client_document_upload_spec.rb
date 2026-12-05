@@ -20,4 +20,20 @@ RSpec.describe AuditedClientDocumentUpload do
     expect(storage).to have_received(:delete).exactly(3).times
     expect(PortalUploadCleanup.pluck(:file_key)).to contain_exactly("key-a", "key-c")
   end
+
+  it "fails closed with ModuleSwitch::OrganizationChanged before calling ClientDocumentUploadService when expected_organization_id mismatches" do
+    company = create(:company)
+    other_org = create(:organization)
+    user = create(:user, company: company)
+    expect(ClientDocumentUploadService).not_to receive(:new)
+
+    expect do
+      described_class.call(
+        company_id: company.id,
+        current_user: user,
+        params: {},
+        expected_organization_id: other_org.id
+      ) { |_uploaded| nil }
+    end.to raise_error(ModuleSwitch::OrganizationChanged)
+  end
 end

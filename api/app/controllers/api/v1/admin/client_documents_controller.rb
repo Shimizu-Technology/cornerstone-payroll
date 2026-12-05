@@ -7,7 +7,7 @@ module Api
         include PortalDocumentTracking
         include SheetPreviewResponse
         include ClientDocumentUploadRateLimit
-        rescue_from ClientDocument::SharedForReview do |error|
+        rescue_from ClientDocument::SharedForReview, ClientDocument::RetainedEvidenceError do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
         rescue_from ClientDocumentScanner::Blocked do |error|
@@ -43,13 +43,15 @@ module Api
         end
 
         def review
-          @document.with_lock do
-            revalidate_current_company_write_access!
-            unless @document.reviewed_at
-              @document.ensure_usable_for!(:preview)
-              @document.update!(reviewed_at: Time.current, reviewed_by: current_user)
-              PortalActivity.record!(user: current_user, record: @document, action: "portal_documents#reviewed",
-                metadata: PortalActivity.document_metadata(@document), ip_address: request.remote_ip, user_agent: request.user_agent)
+          ModuleSwitch.with_open_locks(@document.company, [], expected_organization_id: authorized_company_organization_id) do
+            @document.with_lock do
+              revalidate_current_company_write_access!
+              unless @document.reviewed_at
+                @document.ensure_usable_for!(:preview)
+                @document.update!(reviewed_at: Time.current, reviewed_by: current_user)
+                PortalActivity.record!(user: current_user, record: @document, action: "portal_documents#reviewed",
+                  metadata: PortalActivity.document_metadata(@document), ip_address: request.remote_ip, user_agent: request.user_agent)
+              end
             end
           end
           skip_default_audit_log!
@@ -59,7 +61,8 @@ module Api
         def create
           result = AuditedClientDocumentUpload.call(
             company_id: current_company_id, current_user: current_user,
-            params: params
+            params: params,
+            expected_organization_id: authorized_company_organization_id
           ) do |uploaded|
             next if uploaded.replayed
 
@@ -121,12 +124,14 @@ module Api
         end
 
         def unarchive
-          @document.with_lock do
-            if @document.archived?
-              PortalActivity.record!(user: current_user, record: @document, action: "admin_client_documents#unarchive",
-                metadata: PortalActivity.document_metadata(@document).merge(archived_at: @document.archived_at.iso8601, archived_by_id: @document.archived_by_id),
-                ip_address: request.remote_ip, user_agent: request.user_agent)
-              @document.update!(archived_at: nil, archived_by_id: nil)
+          ModuleSwitch.with_open_locks(@document.company, [], expected_organization_id: authorized_company_organization_id) do
+            @document.with_lock do
+              if @document.archived?
+                PortalActivity.record!(user: current_user, record: @document, action: "admin_client_documents#unarchive",
+                  metadata: PortalActivity.document_metadata(@document).merge(archived_at: @document.archived_at.iso8601, archived_by_id: @document.archived_by_id),
+                  ip_address: request.remote_ip, user_agent: request.user_agent)
+                @document.update!(archived_at: nil, archived_by_id: nil)
+              end
             end
           end
           render json: { data: serialize_document(@document), message: "File unarchived." }
@@ -135,13 +140,15 @@ module Api
         def destroy
           file_keys = nil
           disposition = nil
-          @document.with_lock do
-            file_keys = [ @document.preview_file_key, @document.file_key ].compact
-            disposition = @document.archive_or_destroy!(actor: current_user)
-            PortalActivity.record!(user: current_user, record: @document,
-              action: "admin_client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
-              metadata: PortalActivity.document_metadata(@document),
-              ip_address: request.remote_ip, user_agent: request.user_agent)
+          ModuleSwitch.with_open_locks(@document.company, [], expected_organization_id: authorized_company_organization_id) do
+            @document.with_lock do
+              file_keys = [ @document.preview_file_key, @document.file_key ].compact
+              disposition = @document.archive_or_destroy!(actor: current_user)
+              PortalActivity.record!(user: current_user, record: @document,
+                action: "admin_client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
+                metadata: PortalActivity.document_metadata(@document),
+                ip_address: request.remote_ip, user_agent: request.user_agent)
+            end
           end
           if disposition == :archived
             render json: { data: serialize_document(@document), message: "File archived. It is kept with the messages or evidence that reference it." }

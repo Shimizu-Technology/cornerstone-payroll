@@ -141,12 +141,15 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
     end
   end
 
-  it "keeps switch logic outside the protected payroll and filing services" do
+  it "keeps switch logic outside the protected payroll and filing math services" do
     models = %w[pay_period payroll_item annual_tax_config filing_status_config tax_bracket]
+    # PayPeriodLifecycleService and IssueCorrectivePaycheckService acquire the
+    # canonical read-only ModuleSwitch.with_open_locks chain at transaction entry
+    # (M4.5 p1.01) without altering financial calculation, posting, or filing math.
     services = %w[
       payroll_calculator hourly_payroll_calculator salary_payroll_calculator contractor_payroll_calculator
-      guam_tax_calculator guam_tax_calculator_v2 check_generator pay_period_lifecycle_service
-      payroll_liability_posting_service issue_corrective_paycheck_service employee_year_fica_context
+      guam_tax_calculator guam_tax_calculator_v2 check_generator
+      payroll_liability_posting_service employee_year_fica_context
       payroll_final_record_service form_941_gu_aggregator quarterly_compliance_packet_builder
       w2_gu_aggregator form_1099_nec_aggregator
     ]

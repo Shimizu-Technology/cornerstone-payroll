@@ -88,6 +88,74 @@ RSpec.describe User, type: :model do
       expect(user.accessible_company_ids).to eq([ assigned_company.id ])
     end
 
+    it "never falls back to home company after a staff user's explicit assignments are revoked or expired, while preserving legacy zero-grant fallback" do
+      organization = create(:organization)
+      home_company = create(:company, organization: organization)
+      revoked_manager = create(:user, company: home_company, organization: organization, role: "manager")
+      expired_accountant = create(:user, company: home_company, organization: organization, role: "accountant")
+      legacy_manager = create(:user, company: home_company, organization: organization, role: "manager")
+
+      home_grant = CompanyAssignment.create!(user: revoked_manager, company: home_company)
+      expect(revoked_manager.reload.accessible_company_ids).to eq([ home_company.id ])
+      home_grant.destroy!
+      expect(revoked_manager.reload.explicit_company_assignments?).to be(true)
+      expect(revoked_manager.accessible_company_ids).to eq([])
+      expect(revoked_manager.can_access_company?(home_company.id)).to be(false)
+
+      CompanyAssignment.create!(user: expired_accountant, company: home_company, expires_at: 1.minute.ago)
+      expect(expired_accountant.reload.accessible_company_ids).to eq([])
+      expect(expired_accountant.can_access_company?(home_company.id)).to be(false)
+
+      expect(legacy_manager.explicit_company_assignments?).to be(false)
+      expect(legacy_manager.accessible_company_ids).to eq([ home_company.id ])
+      expect(legacy_manager.can_access_company?(home_company.id)).to be(true)
+    end
+
+    it "preserves legacy home-company fallback after a temporary practice-copy grant is deleted" do
+      organization = create(:organization)
+      home_company = create(:company, organization: organization)
+      sandbox = create(
+        :company,
+        organization: organization,
+        payroll_environment: "migration_rehearsal",
+        migration_source_company: home_company,
+        migration_rehearsal_status: "ready",
+        test_workspace_purpose: "sandbox",
+        test_workspace_expires_at: 1.day.from_now
+      )
+      staff = create(:user, company: home_company, organization: organization, role: "accountant")
+      grant = create(:company_assignment, user: staff, company: sandbox, workspace_access_level: "operator", expires_at: 1.hour.from_now)
+
+      expect(staff.reload.explicit_company_assignments?).to be(false)
+      expect(staff.governed_by_explicit_assignments?).to be(false)
+      expect(staff.accessible_company_ids).to eq([ sandbox.id ])
+
+      grant.destroy!
+      expect(staff.reload.explicit_company_assignments?).to be(false)
+      expect(staff.governed_by_explicit_assignments?).to be(false)
+      expect(staff.accessible_company_ids).to eq([ home_company.id ])
+      expect(staff.can_access_company?(home_company.id)).to be(true)
+    end
+
+    it "restores home-company fallback when a temporary grant to a different operating company expires without home revocation" do
+      organization = create(:organization)
+      home_company = create(:company, organization: organization)
+      other_company = create(:company, organization: organization)
+      staff = create(:user, company: home_company, organization: organization, role: "accountant")
+      grant = create(:company_assignment, user: staff, company: other_company, expires_at: 1.hour.from_now)
+
+      expect(staff.reload.explicit_company_assignments?).to be(false)
+      expect(staff.home_company_fallback_revoked?).to be(false)
+      expect(staff.accessible_company_ids).to eq([ other_company.id ])
+
+      grant.update!(expires_at: 1.minute.ago)
+      expect(staff.reload.explicit_company_assignments?).to be(false)
+      expect(staff.home_company_fallback_revoked?).to be(false)
+      expect(staff.accessible_company_ids).to eq([ home_company.id ])
+      expect(staff.can_access_company?(home_company.id)).to be(true)
+      expect(staff.can_access_company?(other_company.id)).to be(false)
+    end
+
     it "rejects users whose home company belongs to another organization" do
       company = create(:company)
       other_org = create(:organization)

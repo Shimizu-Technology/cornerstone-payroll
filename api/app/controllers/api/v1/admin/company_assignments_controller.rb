@@ -36,16 +36,21 @@ module Api
             return render json: { error: "Company not accessible" }, status: :forbidden
           end
 
-          company = Company.find(company_id)
-          assignment = CompanyAssignment.new(
-            user: user,
-            company: company,
-            workspace_access_level: company.practice_copy? ? assignment_params[:workspace_access_level].presence || "operator" : nil,
-            expires_at: company.practice_copy? ? assignment_params[:expires_at] : nil,
-            granted_by: current_user
-          )
+          assignment = nil
+          saved = false
+          with_assignment_locks(user: user, company_ids: [ company_id ]) do |locked_user, locked_companies|
+            company = locked_companies[company_id] || raise(ActiveRecord::RecordNotFound)
+            assignment = CompanyAssignment.new(
+              user: locked_user,
+              company: company,
+              workspace_access_level: company.practice_copy? ? assignment_params[:workspace_access_level].presence || "operator" : nil,
+              expires_at: company.practice_copy? ? assignment_params[:expires_at] : nil,
+              granted_by: current_user
+            )
+            saved = assignment.save
+          end
 
-          if assignment.save
+          if saved
             render json: { data: serialize_assignment(assignment) }, status: :created
           else
             render json: {
@@ -72,17 +77,17 @@ module Api
           unless [ true, false ].include?(attributes[:client_management])
             return render json: { error: "client_management must be a boolean" }, status: :unprocessable_entity
           end
-          CompanyAssignment.transaction do
-            actor = User.lock.find(current_user.id)
+          with_assignment_locks(user: current_user, company_ids: [ assignment.company_id ], include_user_companies: false) do |actor, locked_companies|
+            locked_company = locked_companies[assignment.company_id] || raise(ActiveRecord::RecordNotFound)
             raise CompanyWriteAccessChanged unless actor.organization_admin? && actor.payroll_access_allowed? &&
-              (actor.super_admin? || actor.organization_id == assignment.company.organization_id)
+              (actor.super_admin? || actor.organization_id == locked_company.organization_id)
             assignment.lock!
             before_values = assignment.attributes.slice("client_management", "expires_at", "granted_by_id")
             assignment.assign_attributes(attributes)
             assignment.granted_by = actor
             assignment.save!(context: :client_management_update)
             AuditLog.record!(
-              user: actor, company_id: assignment.company_id, organization_id: assignment.company.organization_id,
+              user: actor, company_id: assignment.company_id, organization_id: locked_company.organization_id,
               action: "company_assignments#client_management_updated", record_type: "CompanyAssignment", record_id: assignment.id,
               metadata: { user_id: assignment.user_id, company_id: assignment.company_id, actor_id: actor.id,
                 before_values: before_values, after_values: assignment.attributes.slice("client_management", "expires_at", "granted_by_id") },
@@ -101,14 +106,16 @@ module Api
           return render json: { error: "Assignment not found" }, status: :not_found unless assignment
 
           refused = false
-          CompanyAssignment.transaction do
-            user = User.lock.find(assignment.user_id)
-            current_assignment = user.company_assignments.find_by(id: assignment.id)
+          with_assignment_locks(user: assignment.user, company_ids: [ assignment.company_id ]) do |locked_user, _locked_companies|
+            current_assignment = locked_user.company_assignments.find_by(id: assignment.id)
             next unless current_assignment
 
-            had_effective_grant = user.client? && user.active? && user.has_effective_client_grant?
+            if !current_assignment.company.practice_copy? && !locked_user.explicit_company_assignments?
+              locked_user.update_column(:explicit_company_assignments, true)
+            end
+            had_effective_grant = locked_user.client? && locked_user.active? && locked_user.has_effective_client_grant?
             current_assignment.destroy!
-            if had_effective_grant && !user.has_effective_client_grant?
+            if had_effective_grant && !locked_user.has_effective_client_grant?
               refused = true
               raise ActiveRecord::Rollback
             end
@@ -137,30 +144,34 @@ module Api
           end
 
           refused = false
-          CompanyAssignment.transaction do
-            user.lock!
-            had_effective_grant = user.client? && user.active? && user.has_effective_client_grant?
-            existing_assignments = user.company_assignments.includes(:company).to_a
+          with_assignment_locks(user: user, company_ids: company_ids) do |locked_user, locked_companies|
+            had_effective_grant = locked_user.client? && locked_user.active? && locked_user.has_effective_client_grant?
+            existing_assignments = locked_user.company_assignments.includes(:company).to_a
             retained_assignments = existing_assignments.select { |assignment| company_ids.include?(assignment.company_id) }
             new_company_ids = company_ids - existing_assignments.map(&:company_id)
 
             retained_assignments.each do |assignment|
-              assignment.user = user
+              assignment.user = locked_user
               raise ActiveRecord::RecordInvalid, assignment unless assignment.valid?
             end
             # This endpoint replaces the full membership list, including
             # expired grants. Retained grants keep their original metadata.
+            touched_operating = existing_assignments.any? { |assignment| !assignment.company.practice_copy? } ||
+              new_company_ids.any? { |cid| locked_companies[cid]&.operating? }
+            if touched_operating && !locked_user.explicit_company_assignments?
+              locked_user.update_column(:explicit_company_assignments, true)
+            end
             (existing_assignments - retained_assignments).each(&:destroy!)
             new_company_ids.each do |cid|
-              company = Company.find(cid)
-              user.company_assignments.create!(
+              company = locked_companies[cid] || raise(ActiveRecord::RecordNotFound)
+              locked_user.company_assignments.create!(
                 company: company,
                 workspace_access_level: company.practice_copy? ? "operator" : nil,
                 granted_by: current_user
               )
             end
 
-            if had_effective_grant && !user.has_effective_client_grant?
+            if had_effective_grant && !locked_user.has_effective_client_grant?
               refused = true
               raise ActiveRecord::Rollback
             end
@@ -183,6 +194,48 @@ module Api
         end
 
         private
+
+        # Canonical lock order matching OrganizationCompanyTransfer and ModuleSwitch:
+        #   Organization (FOR KEY SHARE, sorted by id)
+        #   -> Company (FOR KEY SHARE, sorted by id)
+        #   -> User (FOR UPDATE)
+        #   -> CompanyAssignment / AuditLog
+        def with_assignment_locks(user:, company_ids:, include_user_companies: true)
+          locked_company_ids = Array(company_ids)
+          if include_user_companies
+            locked_company_ids += [ user.company_id ] + user.company_assignments.pluck(:company_id)
+          end
+          locked_company_ids = locked_company_ids.compact.uniq.sort
+
+          expected_org_ids = if current_user&.super_admin?
+            ([ user.organization_id, current_user.organization_id ] +
+              Company.where(id: locked_company_ids).pluck(:organization_id)).compact.uniq.sort
+          else
+            [ user.organization_id, current_user&.organization_id ].compact.uniq.sort
+          end
+
+          CompanyAssignment.transaction do
+            Organization.where(id: expected_org_ids).order(:id).lock("FOR KEY SHARE").load if expected_org_ids.any?
+            locked_companies = if locked_company_ids.any?
+              Company.where(id: locked_company_ids).order(:id).lock("FOR KEY SHARE").to_a
+            else
+              []
+            end
+
+            if locked_companies.any? { |company| !expected_org_ids.include?(company.organization_id) }
+              raise ModuleSwitch::OrganizationChanged,
+                "Company organization changed while acquiring assignment locks"
+            end
+
+            locked_user = User.lock.find(user.id)
+            if locked_user.organization_id.present? && !expected_org_ids.include?(locked_user.organization_id)
+              raise ModuleSwitch::OrganizationChanged,
+                "User ##{locked_user.id} organization changed while acquiring assignment locks"
+            end
+
+            yield locked_user, locked_companies.index_by(&:id)
+          end
+        end
 
         def rls_system_reason
           "Manage authorized company assignments and organization audit"

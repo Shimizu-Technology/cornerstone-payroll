@@ -22,6 +22,7 @@ RSpec.configure do |config|
     next unless DdlStatementCache.dirty
 
     DdlStatementCache.dirty = false
+    ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
     ActiveRecord::Base.connection.clear_cache!
   end
 end
