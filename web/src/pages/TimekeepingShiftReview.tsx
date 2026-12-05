@@ -54,6 +54,61 @@ function formatBreakMinutesInput(seconds: number): string {
   return String(Number((seconds / 60).toFixed(4)));
 }
 
+function derivePairedShiftId(
+  exc: { shift_id?: string | null; related_shift_id?: string | null },
+  selectedShiftId: string,
+): string {
+  const anchorId = exc.shift_id?.trim() || '';
+  const relatedId = exc.related_shift_id?.trim() || '';
+  if (anchorId && anchorId !== selectedShiftId && relatedId === selectedShiftId) {
+    return anchorId;
+  }
+  if (relatedId && relatedId !== selectedShiftId && (!anchorId || anchorId === selectedShiftId)) {
+    return relatedId;
+  }
+  return '';
+}
+
+function findPendingSplitPairedShiftId(shift: TimekeepingShiftReviewItem): string {
+  const attestedPairs = new Set(
+    shift.exceptions
+      .filter((exc) => exc.exception_type === 'split_shift_emergency' && exc.authority_kind === 'employer_attestation')
+      .map((exc) => derivePairedShiftId(exc, shift.id))
+      .filter(Boolean),
+  );
+  const workerReports = shift.exceptions.filter(
+    (exc) => exc.exception_type === 'split_shift_emergency' && exc.authority_kind === 'worker_report',
+  );
+  const unattested = workerReports.find((exc) => {
+    const otherId = derivePairedShiftId(exc, shift.id);
+    return Boolean(otherId) && !attestedPairs.has(otherId);
+  });
+  const candidate = unattested ?? workerReports.find((exc) => Boolean(derivePairedShiftId(exc, shift.id)));
+  return candidate ? derivePairedShiftId(candidate, shift.id) : '';
+}
+
+interface StaleDecisionDraft {
+  shiftId: string;
+  staleRevisionToken: string;
+  reviewStatus: ShiftDecisionStatus;
+  otStatus: OvertimeAuthorizationStatus;
+  reason: string;
+}
+
+interface StaleCorrectionDraft {
+  shiftId: string;
+  staleRevisionToken: string;
+  clockIn: string;
+  clockOut: string;
+  paidBreakMins: string;
+  unpaidBreakMins: string;
+  clockInEdited: boolean;
+  clockOutEdited: boolean;
+  paidBreakEdited: boolean;
+  unpaidBreakEdited: boolean;
+  reason: string;
+}
+
 export default function TimekeepingShiftReview() {
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
@@ -94,8 +149,12 @@ export default function TimekeepingShiftReview() {
   const [attestReason, setAttestReason] = useState('');
   const [attestEvidence, setAttestEvidence] = useState('');
 
+  const [staleDecisionDraft, setStaleDecisionDraft] = useState<StaleDecisionDraft | null>(null);
+  const [staleCorrectionDraft, setStaleCorrectionDraft] = useState<StaleCorrectionDraft | null>(null);
+  const [refreshBlockedShiftId, setRefreshBlockedShiftId] = useState<string | null>(null);
+
   const selectedShiftIdRef = useRef<string | null>(null);
-  selectedShiftIdRef.current = selectedShift?.id ?? null;
+  const selectionSeqRef = useRef(0);
 
   const hydrateFormsFromShift = useCallback((shift: TimekeepingShiftReviewItem) => {
     setDecisionStatus(
@@ -116,10 +175,7 @@ export default function TimekeepingShiftReview() {
     setCorrUnpaidBreakEdited(false);
     setCorrReason('');
     setAttestWorkDate(shift.effective.clock_in_work_date);
-    const pendingSplit = shift.exceptions.find(
-      (exc) => exc.exception_type === 'split_shift_emergency' && exc.authority_kind === 'worker_report',
-    );
-    setAttestRelatedShiftId(pendingSplit?.related_shift_id ?? '');
+    setAttestRelatedShiftId(findPendingSplitPairedShiftId(shift));
     setAttestType(
       shift.policy_summary.split_shift_emergency_pending_approval ? 'split_shift_emergency' : 'meal_waiver',
     );
@@ -128,6 +184,7 @@ export default function TimekeepingShiftReview() {
   }, []);
 
   const loadWorkspace = useCallback(async (opts?: { preserveSelection?: boolean }) => {
+    const reqSeq = ++selectionSeqRef.current;
     setLoading(true);
     setError('');
     setSwitchedOff(false);
@@ -138,14 +195,20 @@ export default function TimekeepingShiftReview() {
         status: statusFilter !== 'all' ? statusFilter : undefined,
         exceptions_only: exceptionsOnly || undefined,
       });
+      if (reqSeq !== selectionSeqRef.current) return;
       setWorkspace(data);
       const currentId = opts?.preserveSelection ? selectedShiftIdRef.current : null;
       const nextShift = (currentId ? data.shifts.find((s) => s.id === currentId) : null) ?? data.shifts[0] ?? null;
+      selectedShiftIdRef.current = nextShift?.id ?? null;
       setSelectedShift(nextShift);
+      setStaleDecisionDraft(null);
+      setStaleCorrectionDraft(null);
+      setRefreshBlockedShiftId(null);
       if (nextShift) {
         hydrateFormsFromShift(nextShift);
       }
     } catch (err) {
+      if (reqSeq !== selectionSeqRef.current) return;
       if (err instanceof ApiError && err.status === 404) {
         setSwitchedOff(true);
       } else if (err instanceof ApiError && err.status === 403) {
@@ -154,7 +217,9 @@ export default function TimekeepingShiftReview() {
         setError(err instanceof Error ? err.message : 'Failed to load shift review queue.');
       }
     } finally {
-      setLoading(false);
+      if (reqSeq === selectionSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [exceptionsOnly, groupFilter, hydrateFormsFromShift, statusFilter]);
 
@@ -163,51 +228,120 @@ export default function TimekeepingShiftReview() {
   }, [loadWorkspace]);
 
   const selectShift = async (shiftId: string) => {
+    const reqSeq = ++selectionSeqRef.current;
+    selectedShiftIdRef.current = shiftId;
     setDetailLoading(true);
     setError('');
     setConflictMessage('');
     setFeedback('');
+    setStaleDecisionDraft(null);
+    setStaleCorrectionDraft(null);
+    setRefreshBlockedShiftId(null);
     try {
       const res = await timekeepingReviewsApi.getShiftDetail(shiftId);
+      if (reqSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId) return;
       setSelectedShift(res.shift);
       hydrateFormsFromShift(res.shift);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load shift detail.');
+      if (reqSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId) return;
+      if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
+        setRefreshBlockedShiftId(shiftId);
+        setError(err.message || 'This shift is no longer accessible in your review scope.');
+      } else {
+        setRefreshBlockedShiftId(shiftId);
+        setError(err instanceof Error ? err.message : 'Failed to load shift detail.');
+      }
     } finally {
-      setDetailLoading(false);
+      if (reqSeq === selectionSeqRef.current) {
+        setDetailLoading(false);
+      }
+    }
+  };
+
+  const refreshAfterConflict = async (
+    targetShiftId: string,
+    targetSeq: number,
+    conflictErrMessage: string,
+    onFreshLoaded: (freshShift: TimekeepingShiftReviewItem) => void,
+  ) => {
+    setConflictMessage(
+      conflictErrMessage || 'This shift was updated by another reviewer. Inspect the latest evidence before saving.',
+    );
+    try {
+      const fresh = await timekeepingReviewsApi.getShiftDetail(targetShiftId);
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShiftId) {
+        return;
+      }
+      setRefreshBlockedShiftId(null);
+      setSelectedShift(fresh.shift);
+      hydrateFormsFromShift(fresh.shift);
+      onFreshLoaded(fresh.shift);
+    } catch (refreshErr) {
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShiftId) {
+        return;
+      }
+      setRefreshBlockedShiftId(targetShiftId);
+      if (refreshErr instanceof ApiError && (refreshErr.status === 403 || refreshErr.status === 404)) {
+        setError(refreshErr.message || 'This shift is no longer available in your review scope. Submission is blocked.');
+      } else {
+        setError(
+          refreshErr instanceof Error
+            ? `Unable to refresh latest shift evidence (${refreshErr.message}). Submission is blocked until refresh succeeds.`
+            : 'Unable to refresh latest shift evidence. Submission is blocked until refresh succeeds.',
+        );
+      }
     }
   };
 
   const handleDecisionSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedShift || !decisionReason.trim()) return;
+    if (refreshBlockedShiftId === selectedShift.id) return;
+
+    const targetShift = selectedShift;
+    const targetSeq = selectionSeqRef.current;
+    const submittedStatus = decisionStatus;
+    const submittedOtStatus = otStatus;
+    const submittedReason = decisionReason.trim();
+
     setSaving(true);
     setError('');
     setConflictMessage('');
     setFeedback('');
     try {
-      const res = await timekeepingReviewsApi.createDecision(selectedShift.id, {
-        action_key: generateReviewActionKey(`decide-${selectedShift.id}`),
-        review_status: decisionStatus,
-        overtime_authorization_status: otStatus,
-        reason: decisionReason.trim(),
-        expected_correction_revision: selectedShift.source_revision.correction_revision,
-        expected_decision_number: selectedShift.source_revision.decision_number,
-        expected_revision_token: selectedShift.source_revision.revision_token,
+      const res = await timekeepingReviewsApi.createDecision(targetShift.id, {
+        action_key: generateReviewActionKey(`decide-${targetShift.id}`),
+        review_status: submittedStatus,
+        overtime_authorization_status: submittedOtStatus,
+        reason: submittedReason,
+        expected_correction_revision: targetShift.source_revision.correction_revision,
+        expected_decision_number: targetShift.source_revision.decision_number,
+        expected_revision_token: targetShift.source_revision.revision_token,
       });
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
+      setStaleDecisionDraft(null);
+      setRefreshBlockedShiftId(null);
       setSelectedShift(res.shift);
       hydrateFormsFromShift(res.shift);
       setFeedback(`Recorded review decision #${res.decision.decision_number} (${res.decision.review_status}).`);
       await loadWorkspace({ preserveSelection: true });
     } catch (err) {
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       if (err instanceof ApiError && err.status === 409) {
-        setConflictMessage(err.message || 'This shift was updated by another reviewer. Refreshed to latest revision.');
-        try {
-          const fresh = await timekeepingReviewsApi.getShiftDetail(selectedShift.id);
-          setSelectedShift(fresh.shift);
-        } catch {
-          // keep conflict message visible
-        }
+        await refreshAfterConflict(
+          targetShift.id,
+          targetSeq,
+          err.message,
+          () => {
+            setStaleDecisionDraft({
+              shiftId: targetShift.id,
+              staleRevisionToken: targetShift.source_revision.revision_token,
+              reviewStatus: submittedStatus,
+              otStatus: submittedOtStatus,
+              reason: submittedReason,
+            });
+          },
+        );
       } else {
         setError(err instanceof Error ? err.message : 'Failed to save review decision.');
       }
@@ -219,48 +353,71 @@ export default function TimekeepingShiftReview() {
   const handleCorrectionSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedShift || !corrReason.trim() || !corrClockIn || !corrClockOut) return;
+    if (refreshBlockedShiftId === selectedShift.id) return;
+
+    const targetShift = selectedShift;
+    const targetSeq = selectionSeqRef.current;
+    const draftSnapshot: StaleCorrectionDraft = {
+      shiftId: targetShift.id,
+      staleRevisionToken: targetShift.source_revision.revision_token,
+      clockIn: corrClockIn,
+      clockOut: corrClockOut,
+      paidBreakMins: corrPaidBreakMins,
+      unpaidBreakMins: corrUnpaidBreakMins,
+      clockInEdited: corrClockInEdited,
+      clockOutEdited: corrClockOutEdited,
+      paidBreakEdited: corrPaidBreakEdited,
+      unpaidBreakEdited: corrUnpaidBreakEdited,
+      reason: corrReason.trim(),
+    };
+
     setSaving(true);
     setError('');
     setConflictMessage('');
     setFeedback('');
     try {
-      const submittedClockIn = (!corrClockInEdited && selectedShift.effective.clocked_in_at)
-        ? selectedShift.effective.clocked_in_at
+      const submittedClockIn = (!corrClockInEdited && targetShift.effective.clocked_in_at)
+        ? targetShift.effective.clocked_in_at
         : fromGuamLocalInput(corrClockIn);
-      const submittedClockOut = (!corrClockOutEdited && selectedShift.effective.clocked_out_at)
-        ? selectedShift.effective.clocked_out_at
+      const submittedClockOut = (!corrClockOutEdited && targetShift.effective.clocked_out_at)
+        ? targetShift.effective.clocked_out_at
         : fromGuamLocalInput(corrClockOut);
       const submittedPaidBreakSeconds = !corrPaidBreakEdited
-        ? selectedShift.effective.paid_break_seconds
+        ? targetShift.effective.paid_break_seconds
         : Math.max(0, Math.round(Number(corrPaidBreakMins || '0') * 60));
       const submittedUnpaidBreakSeconds = !corrUnpaidBreakEdited
-        ? selectedShift.effective.unpaid_break_seconds
+        ? targetShift.effective.unpaid_break_seconds
         : Math.max(0, Math.round(Number(corrUnpaidBreakMins || '0') * 60));
 
-      const res = await timekeepingReviewsApi.createCorrection(selectedShift.id, {
-        action_key: generateReviewActionKey(`correct-${selectedShift.id}`),
+      const res = await timekeepingReviewsApi.createCorrection(targetShift.id, {
+        action_key: generateReviewActionKey(`correct-${targetShift.id}`),
         corrected_clocked_in_at: submittedClockIn,
         corrected_clocked_out_at: submittedClockOut,
         corrected_paid_break_seconds: submittedPaidBreakSeconds,
         corrected_unpaid_break_seconds: submittedUnpaidBreakSeconds,
-        reason: corrReason.trim(),
-        expected_correction_revision: selectedShift.source_revision.correction_revision,
-        expected_decision_number: selectedShift.source_revision.decision_number,
-        expected_revision_token: selectedShift.source_revision.revision_token,
+        reason: draftSnapshot.reason,
+        expected_correction_revision: targetShift.source_revision.correction_revision,
+        expected_decision_number: targetShift.source_revision.decision_number,
+        expected_revision_token: targetShift.source_revision.revision_token,
       });
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
+      setStaleCorrectionDraft(null);
+      setRefreshBlockedShiftId(null);
       setSelectedShift(res.shift);
       hydrateFormsFromShift(res.shift);
       setFeedback(`Recorded shift correction revision #${res.correction.revision_number}. Original capture remains preserved.`);
       await loadWorkspace({ preserveSelection: true });
     } catch (err) {
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       if (err instanceof ApiError && err.status === 409) {
-        setConflictMessage(err.message || 'Shift revision conflict detected. Refreshed to latest state.');
-        try {
-          const fresh = await timekeepingReviewsApi.getShiftDetail(selectedShift.id);
-          setSelectedShift(fresh.shift);
-        } catch {
-          // keep conflict message visible
-        }
+        await refreshAfterConflict(
+          targetShift.id,
+          targetSeq,
+          err.message,
+          () => {
+            setStaleCorrectionDraft(draftSnapshot);
+          },
+        );
       } else {
         setError(err instanceof Error ? err.message : 'Failed to record shift correction.');
       }
@@ -272,30 +429,77 @@ export default function TimekeepingShiftReview() {
   const handleAttestSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedShift || !attestReason.trim() || !attestEvidence.trim()) return;
+    if (refreshBlockedShiftId === selectedShift.id) return;
+    if (attestType === 'split_shift_emergency' && attestRelatedShiftId.trim() === selectedShift.id) {
+      setError('Paired shift ID must be the other shift in the split-shift pair, not the selected shift itself.');
+      return;
+    }
+
+    const targetShift = selectedShift;
+    const targetSeq = selectionSeqRef.current;
+
     setSaving(true);
     setError('');
     setConflictMessage('');
     setFeedback('');
     try {
-      await timekeepingReviewsApi.attestException(selectedShift.id, {
-        action_key: generateReviewActionKey(`attest-${selectedShift.id}`),
+      await timekeepingReviewsApi.attestException(targetShift.id, {
+        action_key: generateReviewActionKey(`attest-${targetShift.id}`),
         exception_type: attestType,
         reason: attestReason.trim(),
         evidence_summary: attestEvidence.trim(),
         work_date: attestType === 'meal_waiver' ? attestWorkDate || undefined : undefined,
-        related_shift_id: attestType === 'split_shift_emergency' ? attestRelatedShiftId || undefined : undefined,
+        related_shift_id: attestType === 'split_shift_emergency' ? attestRelatedShiftId.trim() || undefined : undefined,
       });
-      const fresh = await timekeepingReviewsApi.getShiftDetail(selectedShift.id);
+      const fresh = await timekeepingReviewsApi.getShiftDetail(targetShift.id);
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setSelectedShift(fresh.shift);
       hydrateFormsFromShift(fresh.shift);
       setFeedback('Recorded employer exception attestation.');
       await loadWorkspace({ preserveSelection: true });
     } catch (err) {
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setError(err instanceof Error ? err.message : 'Failed to record employer attestation.');
     } finally {
       setSaving(false);
     }
   };
+
+  const reapplyStaleDecisionDraft = () => {
+    if (!staleDecisionDraft || !selectedShift || staleDecisionDraft.shiftId !== selectedShift.id) return;
+    setDecisionStatus(staleDecisionDraft.reviewStatus);
+    setOtStatus(staleDecisionDraft.otStatus);
+    setDecisionReason(staleDecisionDraft.reason);
+    setStaleDecisionDraft(null);
+    setConflictMessage('');
+  };
+
+  const reapplyStaleCorrectionDraft = () => {
+    if (!staleCorrectionDraft || !selectedShift || staleCorrectionDraft.shiftId !== selectedShift.id) return;
+    if (staleCorrectionDraft.clockInEdited) {
+      setCorrClockIn(staleCorrectionDraft.clockIn);
+      setCorrClockInEdited(true);
+    }
+    if (staleCorrectionDraft.clockOutEdited) {
+      setCorrClockOut(staleCorrectionDraft.clockOut);
+      setCorrClockOutEdited(true);
+    }
+    if (staleCorrectionDraft.paidBreakEdited) {
+      setCorrPaidBreakMins(staleCorrectionDraft.paidBreakMins);
+      setCorrPaidBreakEdited(true);
+    }
+    if (staleCorrectionDraft.unpaidBreakEdited) {
+      setCorrUnpaidBreakMins(staleCorrectionDraft.unpaidBreakMins);
+      setCorrUnpaidBreakEdited(true);
+    }
+    setCorrReason(staleCorrectionDraft.reason);
+    setStaleCorrectionDraft(null);
+    setConflictMessage('');
+  };
+
+  const isMutationBlocked = Boolean(
+    selectedShift && (saving || selectedShift.self_review_blocked || refreshBlockedShiftId === selectedShift.id),
+  );
 
   if (switchedOff) {
     return (
@@ -334,7 +538,24 @@ export default function TimekeepingShiftReview() {
       </div>
 
       {error && <Alert tone="error">{error}</Alert>}
-      {conflictMessage && <Alert tone="warning">{conflictMessage}</Alert>}
+      {conflictMessage && (
+        <Alert tone="warning">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{conflictMessage}</span>
+            {selectedShift && refreshBlockedShiftId === selectedShift.id && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void selectShift(selectedShift.id)}
+                disabled={detailLoading}
+              >
+                Retry refresh
+              </Button>
+            )}
+          </div>
+        </Alert>
+      )}
       {feedback && <Alert tone="success">{feedback}</Alert>}
 
       {workspace && (
@@ -564,7 +785,41 @@ export default function TimekeepingShiftReview() {
                     <CardHeader>
                       <CardTitle>Record review decision</CardTitle>
                     </CardHeader>
-                    <CardContent>
+                    <CardContent className="space-y-3">
+                      {staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id && (
+                        <Alert tone="warning">
+                          <div className="space-y-2 text-xs">
+                            <p className="font-medium">
+                              Preserved stale decision draft (from earlier revision {staleDecisionDraft.staleRevisionToken})
+                            </p>
+                            <p>
+                              Status: {staleDecisionDraft.reviewStatus} · OT: {staleDecisionDraft.otStatus} · Reason: {staleDecisionDraft.reason}
+                            </p>
+                            <p className="text-muted-foreground">
+                              Review the updated shift evidence above before reapplying or entering a new decision.
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={reapplyStaleDecisionDraft}
+                                disabled={isMutationBlocked}
+                              >
+                                Reapply decision draft to latest revision
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setStaleDecisionDraft(null)}
+                              >
+                                Dismiss draft
+                              </Button>
+                            </div>
+                          </div>
+                        </Alert>
+                      )}
                       <form className="space-y-3" onSubmit={(e) => void handleDecisionSubmit(e)}>
                         <div className="grid gap-3 sm:grid-cols-2">
                           <label className="space-y-1 text-sm">
@@ -573,7 +828,7 @@ export default function TimekeepingShiftReview() {
                               aria-label="Review decision status"
                               className="h-9 w-full rounded-md border bg-background px-2 text-sm"
                               value={decisionStatus}
-                              disabled={saving || selectedShift.self_review_blocked}
+                              disabled={isMutationBlocked}
                               onChange={(e) => setDecisionStatus(e.target.value as ShiftDecisionStatus)}
                             >
                               <option value="approved">Approved</option>
@@ -588,7 +843,7 @@ export default function TimekeepingShiftReview() {
                               aria-label="Overtime authorization status"
                               className="h-9 w-full rounded-md border bg-background px-2 text-sm"
                               value={otStatus}
-                              disabled={saving || selectedShift.self_review_blocked}
+                              disabled={isMutationBlocked}
                               onChange={(e) => setOtStatus(e.target.value as OvertimeAuthorizationStatus)}
                             >
                               <option value="not_applicable">Not applicable</option>
@@ -605,14 +860,14 @@ export default function TimekeepingShiftReview() {
                             aria-label="Decision reason"
                             placeholder="Explain the review or overtime authorization decision"
                             value={decisionReason}
-                            disabled={saving || selectedShift.self_review_blocked}
+                            disabled={isMutationBlocked}
                             onChange={(e) => setDecisionReason(e.target.value)}
                           />
                         </label>
 
                         <Button
                           type="submit"
-                          disabled={saving || selectedShift.self_review_blocked || !decisionReason.trim()}
+                          disabled={isMutationBlocked || !decisionReason.trim()}
                         >
                           Save decision
                         </Button>
@@ -625,7 +880,45 @@ export default function TimekeepingShiftReview() {
                       <CardHeader>
                         <CardTitle>Record append-only shift correction</CardTitle>
                       </CardHeader>
-                      <CardContent>
+                      <CardContent className="space-y-3">
+                        {staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id && (
+                          <Alert tone="warning">
+                            <div className="space-y-2 text-xs">
+                              <p className="font-medium">
+                                Preserved stale correction draft (from earlier revision {staleCorrectionDraft.staleRevisionToken})
+                              </p>
+                              <p>
+                                Reason: {staleCorrectionDraft.reason}
+                                {staleCorrectionDraft.clockInEdited ? ` · Clock-in: ${staleCorrectionDraft.clockIn}` : ''}
+                                {staleCorrectionDraft.clockOutEdited ? ` · Clock-out: ${staleCorrectionDraft.clockOut}` : ''}
+                                {staleCorrectionDraft.paidBreakEdited ? ` · Paid break: ${staleCorrectionDraft.paidBreakMins}m` : ''}
+                                {staleCorrectionDraft.unpaidBreakEdited ? ` · Unpaid break: ${staleCorrectionDraft.unpaidBreakMins}m` : ''}
+                              </p>
+                              <p className="text-muted-foreground">
+                                Review the updated shift evidence above before reapplying your edited fields to the latest revision.
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={reapplyStaleCorrectionDraft}
+                                  disabled={isMutationBlocked}
+                                >
+                                  Reapply correction draft to latest revision
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setStaleCorrectionDraft(null)}
+                                >
+                                  Dismiss draft
+                                </Button>
+                              </div>
+                            </div>
+                          </Alert>
+                        )}
                         <form className="space-y-3" onSubmit={(e) => void handleCorrectionSubmit(e)}>
                           <div className="grid gap-3 sm:grid-cols-2">
                             <label className="space-y-1 text-sm">
@@ -635,7 +928,7 @@ export default function TimekeepingShiftReview() {
                                 step={1}
                                 aria-label="Corrected clock-in"
                                 value={corrClockIn}
-                                disabled={saving || selectedShift.self_review_blocked}
+                                disabled={isMutationBlocked}
                                 onChange={(e) => {
                                   setCorrClockIn(e.target.value);
                                   setCorrClockInEdited(true);
@@ -649,7 +942,7 @@ export default function TimekeepingShiftReview() {
                                 step={1}
                                 aria-label="Corrected clock-out"
                                 value={corrClockOut}
-                                disabled={saving || selectedShift.self_review_blocked}
+                                disabled={isMutationBlocked}
                                 onChange={(e) => {
                                   setCorrClockOut(e.target.value);
                                   setCorrClockOutEdited(true);
@@ -664,7 +957,7 @@ export default function TimekeepingShiftReview() {
                                 step="any"
                                 aria-label="Paid break minutes"
                                 value={corrPaidBreakMins}
-                                disabled={saving || selectedShift.self_review_blocked}
+                                disabled={isMutationBlocked}
                                 onChange={(e) => {
                                   setCorrPaidBreakMins(e.target.value);
                                   setCorrPaidBreakEdited(true);
@@ -679,7 +972,7 @@ export default function TimekeepingShiftReview() {
                                 step="any"
                                 aria-label="Unpaid break minutes"
                                 value={corrUnpaidBreakMins}
-                                disabled={saving || selectedShift.self_review_blocked}
+                                disabled={isMutationBlocked}
                                 onChange={(e) => {
                                   setCorrUnpaidBreakMins(e.target.value);
                                   setCorrUnpaidBreakEdited(true);
@@ -694,7 +987,7 @@ export default function TimekeepingShiftReview() {
                               aria-label="Correction reason"
                               placeholder="Explain why the worked interval or break totals are being corrected"
                               value={corrReason}
-                              disabled={saving || selectedShift.self_review_blocked}
+                              disabled={isMutationBlocked}
                               onChange={(e) => setCorrReason(e.target.value)}
                             />
                           </label>
@@ -702,7 +995,7 @@ export default function TimekeepingShiftReview() {
                           <Button
                             type="submit"
                             variant="outline"
-                            disabled={saving || selectedShift.self_review_blocked || !corrReason.trim() || !corrClockIn || !corrClockOut}
+                            disabled={isMutationBlocked || !corrReason.trim() || !corrClockIn || !corrClockOut}
                           >
                             Record correction
                           </Button>
@@ -726,7 +1019,7 @@ export default function TimekeepingShiftReview() {
                                 aria-label="Attestation exception type"
                                 className="h-9 w-full rounded-md border bg-background px-2 text-sm"
                                 value={attestType}
-                                disabled={saving || selectedShift.self_review_blocked}
+                                disabled={isMutationBlocked}
                                 onChange={(e) => setAttestType(e.target.value as 'meal_waiver' | 'split_shift_emergency')}
                               >
                                 <option value="meal_waiver">Meal waiver</option>
@@ -739,7 +1032,7 @@ export default function TimekeepingShiftReview() {
                                 <Input
                                   aria-label="Attestation work date"
                                   value={attestWorkDate}
-                                  disabled={saving || selectedShift.self_review_blocked}
+                                  disabled={isMutationBlocked}
                                   onChange={(e) => setAttestWorkDate(e.target.value)}
                                 />
                               </label>
@@ -749,7 +1042,7 @@ export default function TimekeepingShiftReview() {
                                 <Input
                                   aria-label="Attestation paired shift ID"
                                   value={attestRelatedShiftId}
-                                  disabled={saving || selectedShift.self_review_blocked}
+                                  disabled={isMutationBlocked}
                                   onChange={(e) => setAttestRelatedShiftId(e.target.value)}
                                 />
                               </label>
@@ -759,20 +1052,20 @@ export default function TimekeepingShiftReview() {
                             aria-label="Attestation reason"
                             placeholder="Employer attestation reason"
                             value={attestReason}
-                            disabled={saving || selectedShift.self_review_blocked}
+                            disabled={isMutationBlocked}
                             onChange={(e) => setAttestReason(e.target.value)}
                           />
                           <Input
                             aria-label="Attestation evidence summary"
                             placeholder="Supporting documentation summary"
                             value={attestEvidence}
-                            disabled={saving || selectedShift.self_review_blocked}
+                            disabled={isMutationBlocked}
                             onChange={(e) => setAttestEvidence(e.target.value)}
                           />
                           <Button
                             type="submit"
                             variant="outline"
-                            disabled={saving || selectedShift.self_review_blocked || !attestReason.trim() || !attestEvidence.trim()}
+                            disabled={isMutationBlocked || !attestReason.trim() || !attestEvidence.trim()}
                           >
                             Record employer attestation
                           </Button>

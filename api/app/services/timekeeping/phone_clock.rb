@@ -2686,60 +2686,9 @@ module Timekeeping
                   accessible_related_ids << recorded_related_shift.id
                 end
 
-                current_exceptions = shift.shift_exceptions.where(company_id: locked_company.id).to_a
-                replay_effective_shift = Timekeeping::ShiftReview.effective_shift_proxy_for(
-                  shift,
-                  breaks: shift_breaks,
-                  exceptions: current_exceptions
-                )
-                replay_full_related = effective_related.map { |other| other.id == shift.id ? replay_effective_shift : other }
-                replay_scoped_related = accessible_effective_related.map { |other| other.id == shift.id ? replay_effective_shift : other }
-
-                full_workday_eval = PolicyEvaluator.workday_evaluation_for_shift(
-                  shift: replay_effective_shift,
-                  related_shifts: replay_full_related,
-                  now: now,
-                  breaks: shift_breaks
-                )
-                scoped_workday_eval = PolicyEvaluator.workday_evaluation_for_shift(
-                  shift: replay_effective_shift,
-                  related_shifts: replay_scoped_related,
-                  now: now,
-                  breaks: shift_breaks
-                )
-                full_split = PolicyEvaluator.split_shift_analysis(
-                  shift: replay_effective_shift,
-                  related_shifts: replay_full_related,
-                  now: now
-                )
-                full_summary = PolicyEvaluator.shift_policy_summary(
-                  shift: replay_effective_shift,
-                  breaks: shift_breaks,
-                  exceptions: current_exceptions,
-                  related_shifts: replay_full_related,
-                  now: now
-                )
-                scoped_summary = PolicyEvaluator.shift_policy_summary(
-                  shift: replay_effective_shift,
-                  breaks: shift_breaks,
-                  exceptions: current_exceptions.select { |exc| Timekeeping::ReviewVisibility.exception_accessible?(exc, accessible_shift_ids: accessible_related_ids) },
-                  related_shifts: replay_scoped_related,
-                  now: now
-                )
                 projected_replay = Timekeeping::ReviewVisibility.project_attestation_replay_payload(
                   cached_payload: existing_action.outcome_payload,
-                  accessible_shift_ids: accessible_related_ids,
-                  full_policy_summary: full_summary,
-                  scoped_policy_summary: scoped_summary,
-                  scoped_workday_breakdown: scoped_workday_eval[:breakdown],
-                  has_inaccessible_day_context: Timekeeping::ReviewVisibility.inaccessible_day_context?(
-                    full_workday_eval: full_workday_eval,
-                    scoped_workday_eval: scoped_workday_eval
-                  ),
-                  has_inaccessible_split_context: Timekeeping::ReviewVisibility.inaccessible_split_context?(
-                    full_split: full_split,
-                    accessible_shift_ids: accessible_related_ids
-                  )
+                  accessible_shift_ids: accessible_related_ids
                 )
 
                 next Result.new(
@@ -2899,6 +2848,8 @@ module Timekeeping
                 metadata: attestation_metadata
               )
 
+              accessible_related_ids << real_related_shift.id if real_related_shift
+
               shift.association(:shift_exceptions).reset
               refreshed_exceptions = shift.shift_exceptions.where(company_id: locked_company.id).includes(:actor_user).to_a
               refreshed_effective_shift = Timekeeping::ShiftReview.effective_shift_proxy_for(
@@ -2913,23 +2864,6 @@ module Timekeeping
                 other.id == shift.id ? refreshed_effective_shift : other
               end
 
-              full_workday_eval = PolicyEvaluator.workday_evaluation_for_shift(
-                shift: refreshed_effective_shift,
-                related_shifts: refreshed_full_related,
-                now: now,
-                breaks: shift_breaks
-              )
-              scoped_workday_eval = PolicyEvaluator.workday_evaluation_for_shift(
-                shift: refreshed_effective_shift,
-                related_shifts: refreshed_scoped_related,
-                now: now,
-                breaks: shift_breaks
-              )
-              full_split = PolicyEvaluator.split_shift_analysis(
-                shift: refreshed_effective_shift,
-                related_shifts: refreshed_full_related,
-                now: now
-              )
               full_policy_summary = PolicyEvaluator.shift_policy_summary(
                 shift: refreshed_effective_shift,
                 breaks: shift_breaks,
@@ -2940,27 +2874,7 @@ module Timekeeping
               visible_own_exceptions = refreshed_exceptions.select do |exc|
                 Timekeeping::ReviewVisibility.exception_accessible?(exc, accessible_shift_ids: accessible_related_ids)
               end
-              scoped_policy_summary = PolicyEvaluator.shift_policy_summary(
-                shift: refreshed_effective_shift,
-                breaks: shift_breaks,
-                exceptions: visible_own_exceptions,
-                related_shifts: refreshed_scoped_related,
-                now: now
-              )
-              has_inaccessible_day = Timekeeping::ReviewVisibility.inaccessible_day_context?(
-                full_workday_eval: full_workday_eval,
-                scoped_workday_eval: scoped_workday_eval
-              )
-              has_inaccessible_split = Timekeeping::ReviewVisibility.inaccessible_split_context?(
-                full_split: full_split,
-                accessible_shift_ids: accessible_related_ids
-              )
-              projected_policy_summary = Timekeeping::ReviewVisibility.project_policy_summary(
-                full_summary: full_policy_summary,
-                scoped_summary: scoped_policy_summary,
-                has_inaccessible_day_context: has_inaccessible_day,
-                has_inaccessible_split_context: has_inaccessible_split
-              )
+              sanitized_policy_summary = Timekeeping::ReviewVisibility.sanitize_historical_policy_summary(full_policy_summary)
 
               serialized_shift = serialize_shift(
                 shift,
@@ -2971,16 +2885,10 @@ module Timekeeping
                 policy_related_shifts: refreshed_scoped_related,
                 now: now
               )
-              serialized_shift["policy_summary"] = projected_policy_summary
+              serialized_shift["policy_summary"] = sanitized_policy_summary
               serialized_shift["exceptions"] = serialized_shift["exceptions"]
                 .select { |row| Timekeeping::ReviewVisibility.exception_payload_accessible?(row, accessible_shift_ids: accessible_related_ids) }
-                .map do |row|
-                  Timekeeping::ReviewVisibility.project_serialized_exception_hash(
-                    row,
-                    scoped_workday_breakdown: scoped_workday_eval[:breakdown],
-                    has_inaccessible_day_context: has_inaccessible_day
-                  )
-                end
+                .map { |row| Timekeeping::ReviewVisibility.project_serialized_exception_hash(row) }
               serialized_exception = serialized_shift["exceptions"].find { |row| row["id"] == exception_row.id.to_s }
               payload = {
                 "action" => "attest_exception",
@@ -3039,6 +2947,8 @@ module Timekeeping
           end
         end
       end
+    rescue PolicyEvaluator::AmbiguousCrossDateAllocationError => error
+      raise ConflictError.new("ambiguous_cross_date_unpaid_break", error.message)
     rescue ActiveRecord::RecordNotUnique => error
       handle_unique_or_exclusion_error!(error)
     rescue ActiveRecord::StatementInvalid => error

@@ -338,6 +338,8 @@ module Timekeeping
         },
         "shifts" => bounded_shifts
       }
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError => error
+      raise ValidationError.new("ambiguous_cross_date_unpaid_break", error.message)
     end
 
     def shift_detail_payload(company:, actor:, shift_id:)
@@ -398,6 +400,8 @@ module Timekeeping
           now: Time.current.floor(6)
         )
       }
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError => error
+      raise ValidationError.new("ambiguous_cross_date_unpaid_break", error.message)
     end
 
     def decide_shift!(
@@ -594,6 +598,8 @@ module Timekeeping
           replayed: false
         )
       end
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError => error
+      raise ValidationError.new("ambiguous_cross_date_unpaid_break", error.message)
     rescue ActiveRecord::RecordNotUnique => error
       handle_unique_constraint_error!(error)
     end
@@ -855,6 +861,8 @@ module Timekeeping
           replayed: false
         )
       end
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError => error
+      raise ValidationError.new("ambiguous_cross_date_unpaid_break", error.message)
     rescue ActiveRecord::RecordNotUnique => error
       handle_unique_constraint_error!(error)
     end
@@ -1099,11 +1107,10 @@ module Timekeeping
         self_employee_ids: self_employee_ids,
         now: now
       )
-      has_inaccessible_week = serialized_shift.dig("compensable_time", "includes_out_of_scope_shifts") == true
 
       {
         "action" => "decide_shift",
-        "decision" => serialize_decision(decision, has_inaccessible_week_context: has_inaccessible_week),
+        "decision" => serialize_decision(decision),
         "shift" => serialized_shift
       }
     end
@@ -1390,8 +1397,8 @@ module Timekeeping
           }
         end,
         "corrections" => corrections.map { |c| serialize_correction(c) },
-        "decisions" => decisions.map { |d| serialize_decision(d, has_inaccessible_week_context: has_inaccessible_week_context) },
-        "current_decision" => decision_current ? serialize_decision(latest_decision, has_inaccessible_week_context: has_inaccessible_week_context) : nil,
+        "decisions" => decisions.map { |d| serialize_decision(d) },
+        "current_decision" => decision_current ? serialize_decision(latest_decision) : nil,
         "source_revision" => {
           "shift_id" => shift.id.to_s,
           "clock_subject_id" => shift.clock_subject_id.to_s,
@@ -1496,6 +1503,25 @@ module Timekeeping
         }
       end.sort_by { |entry| entry[:id] }
 
+      workday_threshold_predicates = full_workday_eval[:dates].sort.map do |date|
+        key = date.iso8601
+        day_rational = full_workday_eval[:rationals].fetch(key, 0r)
+        [
+          key,
+          day_rational > Timekeeping::PolicyEvaluator::MEAL_REQUIRED_THRESHOLD_SECONDS,
+          day_rational <= Timekeeping::PolicyEvaluator::MEAL_WAIVER_MAX_WORKDAY_SECONDS,
+          day_rational.round > DAILY_ALERT_THRESHOLD_SECONDS
+        ]
+      end
+
+      threshold_predicates = {
+        overtime_flagged: policy_facts[:overtime_flagged],
+        workweek_overtime_crossed: policy_facts[:workweek_overtime_crossed],
+        workday_predicates: workday_threshold_predicates,
+        split_shift_exceeds_14_hours: full_split[:split_shift_exceeds_14_hours],
+        split_exceeding_pairs: full_split[:exceeding_pairs].map { |p| [ p[:first_shift].id, p[:second_shift].id ] }.sort
+      }
+
       material_fp = compute_material_evidence_fingerprint(
         shift: shift,
         latest_correction: latest_correction,
@@ -1504,7 +1530,8 @@ module Timekeeping
         recovery_events: recovery_events,
         applicable_exceptions: all_applicable_exceptions,
         material_neighbors: material_neighbors,
-        policy_facts: policy_facts
+        policy_facts: policy_facts,
+        threshold_predicates: threshold_predicates
       )
 
       corr_rev = latest_correction&.revision_number || 0
@@ -1538,7 +1565,7 @@ module Timekeeping
 
     def compute_material_evidence_fingerprint(
       shift:, latest_correction:, breaks:, punches:, recovery_events:,
-      applicable_exceptions:, material_neighbors:, policy_facts:
+      applicable_exceptions:, material_neighbors:, policy_facts:, threshold_predicates:
     )
       canonical = JSON.generate(
         shift_id: shift.id,
@@ -1570,7 +1597,8 @@ module Timekeeping
         end,
         material_neighbors: material_neighbors,
         workweek_policy: policy_facts[:workweek_policy_inputs],
-        work_profile: policy_facts[:work_profile]
+        work_profile: policy_facts[:work_profile],
+        threshold_predicates: threshold_predicates
       )
       Digest::SHA256.hexdigest(canonical)
     end
@@ -1599,7 +1627,7 @@ module Timekeeping
       }
     end
 
-    def serialize_decision(decision, has_inaccessible_week_context: false)
+    def serialize_decision(decision)
       {
         "id" => decision.id.to_s,
         "shift_id" => decision.shift_id.to_s,
@@ -1615,10 +1643,7 @@ module Timekeeping
         "compensable_worked_seconds" => decision.compensable_worked_seconds,
         "reason" => decision.reason,
         "decided_at" => self.class.format_precise_iso8601(decision.decided_at, PayrollBusinessClock::TIME_ZONE),
-        "metadata" => Timekeeping::ReviewVisibility.project_decision_metadata(
-          metadata: decision.metadata,
-          has_inaccessible_week_context: has_inaccessible_week_context
-        )
+        "metadata" => Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
       }
     end
 
@@ -1674,6 +1699,7 @@ module Timekeeping
       # shifts spanning a Guam workweek boundary allocate hours to the exact
       # workweek in which each portion was worked.
       rationals_by_workweek = Hash.new(0r)
+      contributing_dates = []
       subject_shifts.each do |other|
         other_latest = other.id == shift.id ? latest_correction : other.corrections.max_by { |c| [ c.revision_number, c.id ] }
         other_breaks = other.id == shift.id ? breaks : nil
@@ -1683,6 +1709,7 @@ module Timekeeping
           ww_start = workweek_for.call(date)[:started_on]
           next unless touched_workweeks.include?(ww_start)
 
+          contributing_dates << date
           rationals_by_workweek[ww_start] += Timekeeping::PolicyEvaluator.shift_compensable_rational_on_day(
             other_proxy,
             work_date: date,
@@ -1718,9 +1745,20 @@ module Timekeeping
       governing_ot = 0 if governing_ot < 0
 
       workweek_row = workweek_for.call(effective[:clock_in_work_date])[:row]
-      workweek_policy_inputs = touched_workweeks.sort.map do |ww_start|
-        row = CompanyWorkweek.for_date(company.id, ww_start)
-        [ ww_start.iso8601, row&.starts_on_weekday || 0, row&.confirmation_status || "needs_confirmation" ]
+      policy_dates = (shift_dates + [ effective[:clock_in_work_date] ] + touched_workweeks + contributing_dates).uniq.sort
+      workweek_policy_inputs = policy_dates.map do |date|
+        entry = workweek_for.call(date)
+        row = entry[:row]
+        [
+          date.iso8601,
+          entry[:started_on].iso8601,
+          row&.id,
+          row&.starts_on_weekday || 0,
+          row&.confirmation_status || "needs_confirmation"
+        ]
+      end
+      workweek_overtime_crossed = touched_workweeks.sort.map do |ww_start|
+        [ ww_start.iso8601, !exempt && rationals_by_workweek[ww_start].round > WEEKLY_OVERTIME_THRESHOLD_SECONDS ]
       end
 
       {
@@ -1732,6 +1770,7 @@ module Timekeeping
         touched_workweeks: touched_workweeks,
         rationals_by_workweek: touched_workweeks.each_with_object({}) { |ww, acc| acc[ww.iso8601] = rationals_by_workweek[ww] },
         workweek_policy_inputs: workweek_policy_inputs,
+        workweek_overtime_crossed: workweek_overtime_crossed,
         workweek: {
           "starts_on_weekday" => workweek_row&.starts_on_weekday || 0,
           "timezone" => PayrollBusinessClock::TIME_ZONE,

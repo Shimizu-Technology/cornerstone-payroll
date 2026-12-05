@@ -250,7 +250,7 @@ describe('TimekeepingShiftReview', () => {
     expect(screen.getByText(/OT unauthorized \(still compensable\)/)).toBeTruthy();
   });
 
-  it('surfaces stale concurrent revision conflict and refreshes without overwriting newer decision', async () => {
+  it('surfaces stale concurrent revision conflict, rehydrates live form, blocks unreviewed resubmit, and requires explicit draft reapply', async () => {
     const stale = buildShift();
     const newer = buildShift({
       current_review_status: 'approved',
@@ -283,16 +283,51 @@ describe('TimekeepingShiftReview', () => {
       },
     });
     newer.current_decision = newer.decisions[0];
+    const reapplied = buildShift({
+      ...newer,
+      current_review_status: 'denied',
+      source_revision: {
+        ...newer.source_revision,
+        decision_number: 2,
+        latest_decision_id: '503',
+        revision_token: 's101:c0:d2',
+      },
+    });
 
-    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([stale]));
-    vi.mocked(timekeepingReviewsApi.createDecision).mockRejectedValueOnce(
-      new ApiError('This shift was updated by another reviewer.', 409),
-    );
+    vi.mocked(timekeepingReviewsApi.getWorkspace)
+      .mockResolvedValueOnce(buildWorkspace([stale]))
+      .mockResolvedValueOnce(buildWorkspace([reapplied]));
+    vi.mocked(timekeepingReviewsApi.createDecision)
+      .mockRejectedValueOnce(new ApiError('This shift was updated by another reviewer.', 409))
+      .mockResolvedValueOnce({
+        action: 'decide_shift',
+        decision: {
+          id: '503',
+          shift_id: '101',
+          decision_number: 2,
+          supersedes_decision_id: '502',
+          shift_correction_id: null,
+          target_source_revision: 0,
+          review_group_id: 3,
+          actor_user_id: 7,
+          actor_name: 'Marco Manager',
+          review_status: 'denied',
+          overtime_authorization_status: 'pending',
+          compensable_worked_seconds: 36000,
+          reason: 'Stale attempt',
+          decided_at: '2026-12-05T19:05:00+10:00',
+          metadata: {},
+        },
+        shift: reapplied,
+      });
     vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValueOnce({ shift: newer });
 
     render(<TimekeepingShiftReview />);
     expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
 
+    fireEvent.change(screen.getByLabelText('Review decision status'), {
+      target: { value: 'denied' },
+    });
     fireEvent.change(screen.getByLabelText('Decision reason'), {
       target: { value: 'Stale attempt' },
     });
@@ -300,7 +335,284 @@ describe('TimekeepingShiftReview', () => {
 
     expect(await screen.findByText(/updated by another reviewer/i)).toBeTruthy();
     expect(await screen.findByText(/Approved by Nadia first/)).toBeTruthy();
-    expect((screen.getByLabelText('Decision reason') as HTMLTextAreaElement).value).toBe('Stale attempt');
+
+    // Live form is rehydrated from the newer revision; stale text is NOT bound to the new token.
+    expect((screen.getByLabelText('Decision reason') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Review decision status') as HTMLSelectElement).value).toBe('approved');
+    const saveBtn = screen.getByRole('button', { name: 'Save decision' }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+
+    // Attempting to submit without explicitly reviewing/rebasing must not fire a second POST.
+    fireEvent.click(saveBtn);
+    expect(timekeepingReviewsApi.createDecision).toHaveBeenCalledTimes(1);
+
+    // Stale draft is preserved separately and only reapplied after explicit operator action.
+    expect(screen.getByText(/Preserved stale decision draft/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reapply decision draft to latest revision' }));
+    expect((screen.getByLabelText('Decision reason') as HTMLInputElement).value).toBe('Stale attempt');
+    expect((screen.getByLabelText('Review decision status') as HTMLSelectElement).value).toBe('denied');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
+    await waitFor(() => {
+      expect(timekeepingReviewsApi.createDecision).toHaveBeenCalledTimes(2);
+      expect(timekeepingReviewsApi.createDecision).toHaveBeenLastCalledWith(
+        '101',
+        expect.objectContaining({
+          review_status: 'denied',
+          reason: 'Stale attempt',
+          expected_decision_number: 1,
+          expected_revision_token: 's101:c0:d1',
+        }),
+      );
+    });
+  });
+
+  it('rehydrates correction form after 409, blocks unreviewed resubmit, and preserves untouched precision on explicit draft reapply', async () => {
+    const stale = buildShift();
+    const newer = buildShift({
+      effective: {
+        corrected: true,
+        clocked_in_at: '2026-12-05T08:00:37.125000+10:00',
+        clocked_out_at: '2026-12-05T18:30:49.500000+10:00',
+        clock_in_work_date: '2026-12-05',
+        clock_out_work_date: '2026-12-05',
+        workweek_started_on: '2026-11-29',
+        timezone: 'Pacific/Guam',
+        worked_seconds: 36012,
+        paid_break_seconds: 930,
+        unpaid_break_seconds: 1845,
+      },
+      source_revision: {
+        ...stale.source_revision,
+        correction_revision: 1,
+        latest_correction_id: '701',
+        revision_token: 's101:c1:d0',
+      },
+    });
+    const saved = buildShift({
+      ...newer,
+      source_revision: {
+        ...newer.source_revision,
+        correction_revision: 2,
+        latest_correction_id: '702',
+        revision_token: 's101:c2:d0',
+      },
+    });
+
+    vi.mocked(timekeepingReviewsApi.getWorkspace)
+      .mockResolvedValueOnce(buildWorkspace([stale]))
+      .mockResolvedValueOnce(buildWorkspace([saved]));
+    vi.mocked(timekeepingReviewsApi.createCorrection)
+      .mockRejectedValueOnce(new ApiError('Shift revision conflict detected.', 409))
+      .mockResolvedValueOnce({
+        action: 'correct_shift',
+        correction: {
+          id: '702',
+          shift_id: '101',
+          revision_number: 2,
+          supersedes_correction_id: '701',
+          review_group_id: 3,
+          actor_user_id: 7,
+          actor_name: 'Marco Manager',
+          corrected_clocked_in_at: '2026-12-05T08:00:37.125000+10:00',
+          corrected_clocked_out_at: '2026-12-05T18:30:49.500000+10:00',
+          corrected_clock_in_work_date: '2026-12-05',
+          corrected_clock_out_work_date: '2026-12-05',
+          corrected_workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+          corrected_paid_break_seconds: 930,
+          corrected_unpaid_break_seconds: 1845,
+          corrected_worked_seconds: 36012,
+          reason: 'Rebased correction note',
+          recorded_at: '2026-12-05T19:10:00+10:00',
+          metadata: {},
+        },
+        shift: saved,
+      });
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValueOnce({ shift: newer });
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Correction reason'), {
+      target: { value: 'Rebased correction note' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Record correction' }));
+
+    expect(await screen.findByText(/Preserved stale correction draft/i)).toBeTruthy();
+    expect((screen.getByLabelText('Correction reason') as HTMLInputElement).value).toBe('');
+    const corrBtn = screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement;
+    expect(corrBtn.disabled).toBe(true);
+    fireEvent.click(corrBtn);
+    expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reapply correction draft to latest revision' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Record correction' }));
+
+    await waitFor(() => {
+      expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(2);
+      expect(timekeepingReviewsApi.createCorrection).toHaveBeenLastCalledWith(
+        '101',
+        expect.objectContaining({
+          corrected_clocked_in_at: '2026-12-05T08:00:37.125000+10:00',
+          corrected_clocked_out_at: '2026-12-05T18:30:49.500000+10:00',
+          corrected_paid_break_seconds: 930,
+          corrected_unpaid_break_seconds: 1845,
+          expected_correction_revision: 1,
+          expected_revision_token: 's101:c1:d0',
+        }),
+      );
+    });
+  });
+
+  it('keeps submission safely blocked when conflict refresh fails and ignores late refresh for a previously selected shift', async () => {
+    const shiftA = buildShift({ id: '101', employee: { id: 10, full_name: 'Ana Cruz', status: 'active' } });
+    const shiftB = buildShift({
+      id: '102',
+      employee: { id: 11, full_name: 'Ben Santos', status: 'active' },
+      source_revision: {
+        ...shiftA.source_revision,
+        shift_id: '102',
+        revision_token: 's102:c0:d0',
+      },
+    });
+
+    let resolveLateRefreshA!: (value: { shift: TimekeepingShiftReviewItem }) => void;
+    const lateRefreshAPromise = new Promise<{ shift: TimekeepingShiftReviewItem }>((resolve) => {
+      resolveLateRefreshA = resolve;
+    });
+
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([shiftA, shiftB]));
+    vi.mocked(timekeepingReviewsApi.createDecision)
+      .mockRejectedValueOnce(new ApiError('Stale revision on shift 101', 409))
+      .mockRejectedValueOnce(new ApiError('Stale revision on shift 102', 409));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail)
+      .mockReturnValueOnce(lateRefreshAPromise)
+      .mockResolvedValueOnce({ shift: shiftB })
+      .mockRejectedValueOnce(new ApiError('You are no longer assigned to this review group.', 403));
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+
+    // Trigger 409 on Shift 101 while its refresh stays in-flight
+    fireEvent.change(screen.getByLabelText('Decision reason'), { target: { value: 'Draft on A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
+
+    // Switch to Shift 102 before Shift 101's refresh resolves
+    fireEvent.click(screen.getByRole('button', { name: /Ben Santos/ }));
+    expect(await screen.findByText(/Ben Santos — Shift #102/)).toBeTruthy();
+
+    // Resolve Shift 101's late refresh — Shift 102's editor must remain active and untouched
+    resolveLateRefreshA({ shift: shiftA });
+    await waitFor(() => {
+      expect(screen.getByText(/Ben Santos — Shift #102/)).toBeTruthy();
+    });
+    expect(screen.queryByText(/Preserved stale decision draft/i)).toBeNull();
+
+    // Now trigger 409 on Shift 102 whose refresh fails with 403 -> submission stays blocked
+    fireEvent.change(screen.getByLabelText('Decision reason'), { target: { value: 'Draft on B' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
+
+    expect(await screen.findByText(/no longer assigned to this review group/i)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Save decision' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('derives the other paired shift symmetrically in both split-shift attestation orientations and never offers self', async () => {
+    const splitReportAnchoredOnA = {
+      id: '901',
+      shift_id: '101',
+      exception_type: 'split_shift_emergency' as const,
+      authority_kind: 'worker_report' as const,
+      capture_channel: 'phone',
+      work_date: '2026-12-05',
+      related_shift_id: '102',
+      worker_consented: false,
+      employer_consented: false,
+      extraordinary_emergency: true,
+      reason: 'Typhoon emergency coverage',
+      evidence_summary: 'Incident #A-B',
+      recorded_at: '2026-12-05T22:00:00+10:00',
+      actor_user_id: 22,
+      actor_name: 'Ana Cruz',
+    };
+    const splitReportAnchoredOnB = {
+      ...splitReportAnchoredOnA,
+      id: '902',
+      shift_id: '102',
+      related_shift_id: '101',
+    };
+
+    const shiftA = buildShift({
+      id: '101',
+      policy_summary: {
+        meal_waiver_pending_employer_attestation: false,
+        split_shift_emergency_pending_approval: true,
+      },
+      exceptions: [splitReportAnchoredOnB],
+    });
+    const shiftB = buildShift({
+      id: '102',
+      employee: { id: 10, full_name: 'Ana Cruz (Evening)', status: 'active' },
+      policy_summary: {
+        meal_waiver_pending_employer_attestation: false,
+        split_shift_emergency_pending_approval: true,
+      },
+      exceptions: [splitReportAnchoredOnA],
+      source_revision: {
+        ...shiftA.source_revision,
+        shift_id: '102',
+        revision_token: 's102:c0:d0',
+      },
+    });
+
+    vi.mocked(timekeepingReviewsApi.getWorkspace)
+      .mockResolvedValueOnce(buildWorkspace([shiftA, shiftB]))
+      .mockResolvedValueOnce(buildWorkspace([shiftA, shiftB]))
+      .mockResolvedValueOnce(buildWorkspace([shiftA, shiftB]));
+    vi.mocked(timekeepingReviewsApi.attestException).mockResolvedValue({ saved: true });
+    vi.mocked(timekeepingReviewsApi.getShiftDetail)
+      .mockResolvedValueOnce({ shift: shiftA })
+      .mockResolvedValueOnce({ shift: shiftB })
+      .mockResolvedValueOnce({ shift: shiftB });
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+
+    // Orientation 1: report anchored on 102 (related_shift_id: 101), viewing 101 -> offers 102, never 101!
+    expect((screen.getByLabelText('Attestation paired shift ID') as HTMLInputElement).value).toBe('102');
+    fireEvent.change(screen.getByLabelText('Attestation reason'), { target: { value: 'Confirmed emergency A->B' } });
+    fireEvent.change(screen.getByLabelText('Attestation evidence summary'), { target: { value: 'Log #1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record employer attestation' }));
+
+    await waitFor(() => {
+      expect(timekeepingReviewsApi.attestException).toHaveBeenCalledWith(
+        '101',
+        expect.objectContaining({
+          exception_type: 'split_shift_emergency',
+          related_shift_id: '102',
+        }),
+      );
+    });
+
+    // Orientation 2: report anchored on 101 (related_shift_id: 102), viewing 102 -> offers 101, never 102!
+    fireEvent.click(screen.getByRole('button', { name: /Ana Cruz \(Evening\)/ }));
+    expect(await screen.findByText(/Ana Cruz \(Evening\) — Shift #102/)).toBeTruthy();
+    expect((screen.getByLabelText('Attestation paired shift ID') as HTMLInputElement).value).toBe('101');
+
+    fireEvent.change(screen.getByLabelText('Attestation reason'), { target: { value: 'Confirmed emergency B->A' } });
+    fireEvent.change(screen.getByLabelText('Attestation evidence summary'), { target: { value: 'Log #2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record employer attestation' }));
+
+    await waitFor(() => {
+      expect(timekeepingReviewsApi.attestException).toHaveBeenLastCalledWith(
+        '102',
+        expect.objectContaining({
+          exception_type: 'split_shift_emergency',
+          related_shift_id: '101',
+        }),
+      );
+    });
   });
 
   it('blocks mutations and displays a warning when self-review is blocked', async () => {

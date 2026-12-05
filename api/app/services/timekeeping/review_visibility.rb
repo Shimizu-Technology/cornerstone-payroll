@@ -15,6 +15,32 @@ module Timekeeping
     SCOPE_COMPLETE = "complete"
     SCOPE_REVIEW_GROUPS = "review_group_scoped"
 
+    HISTORICAL_EXCEPTION_AGGREGATE_KEYS = %w[
+      workday_worked_seconds_at_capture
+      workday_worked_breakdown
+      workday_worked_seconds
+      weekly_worked_seconds
+      weekly_overtime_seconds
+      workweek_breakdown
+    ].freeze
+
+    HISTORICAL_DECISION_AGGREGATE_KEYS = %w[
+      weekly_worked_seconds
+      weekly_overtime_seconds
+      workweek_breakdown
+      workday_worked_seconds
+      workday_worked_seconds_at_capture
+      workday_worked_breakdown
+      weekly_totals_scope
+    ].freeze
+
+    HISTORICAL_POLICY_SUMMARY_AGGREGATE_KEYS = %w[
+      workday_worked_seconds
+      workday_worked_breakdown
+      split_shift_span_seconds
+      overnight_split_shift
+    ].freeze
+
     module_function
 
     def exception_accessible?(exc, accessible_shift_ids:)
@@ -82,34 +108,36 @@ module Timekeeping
       projected
     end
 
-    def project_exception_metadata(metadata:, exception_type:, work_date_key:, scoped_workday_breakdown:, has_inaccessible_day_context:)
+    # Never expose historical multi-shift aggregate fields (such as capture-time
+    # workday totals or breakdowns) on review/attestation surfaces, because
+    # original contributors may be outside the reviewer's current scope or may
+    # later move out of the date/week by correction. Live current-scope totals
+    # are supplied separately on fresh shift-review DTOs.
+    def project_exception_metadata(metadata:)
       projected = deep_dup_json(metadata.is_a?(Hash) ? metadata : {})
-
-      if exception_type == "meal_waiver" && has_inaccessible_day_context
-        scoped_day_seconds = scoped_workday_breakdown[work_date_key]
-        if scoped_day_seconds.nil?
-          projected.delete("workday_worked_seconds_at_capture")
-        else
-          projected["workday_worked_seconds_at_capture"] = scoped_day_seconds
-        end
-        projected["workday_worked_breakdown"] = deep_dup_json(scoped_workday_breakdown)
-        projected["visibility_scope"] = SCOPE_REVIEW_GROUPS
-      end
-
+      HISTORICAL_EXCEPTION_AGGREGATE_KEYS.each { |key| projected.delete(key) }
       projected
     end
 
-    def project_decision_metadata(metadata:, has_inaccessible_week_context:)
+    def project_decision_metadata(metadata:)
       projected = deep_dup_json(metadata.is_a?(Hash) ? metadata : {})
+      HISTORICAL_DECISION_AGGREGATE_KEYS.each { |key| projected.delete(key) }
+      projected
+    end
 
-      if has_inaccessible_week_context
-        projected.delete("weekly_worked_seconds")
-        projected.delete("weekly_overtime_seconds")
-        projected["weekly_totals_scope"] = SCOPE_REVIEW_GROUPS
-      else
-        projected["weekly_totals_scope"] ||= SCOPE_COMPLETE
+    def sanitize_historical_policy_summary(summary)
+      projected = deep_dup_json(summary.is_a?(Hash) ? summary : {})
+      HISTORICAL_POLICY_SUMMARY_AGGREGATE_KEYS.each { |key| projected.delete(key) }
+      if projected["workday_meal_waivers"].is_a?(Hash)
+        projected["workday_meal_waivers"].each_value do |state|
+          next unless state.is_a?(Hash)
+
+          state.delete("worked_seconds")
+          state.delete("scope")
+        end
       end
-
+      projected.delete("visibility_scope")
+      projected.delete("includes_out_of_scope_shifts")
       projected
     end
 
@@ -143,16 +171,10 @@ module Timekeeping
 
     # Safely projects a stored attestation outcome_payload for idempotent replay
     # without mutating the stored TimekeepingClockAction row. Fails closed if the
-    # primary attested exception references any shift outside current scope.
-    def project_attestation_replay_payload(
-      cached_payload:,
-      accessible_shift_ids:,
-      full_policy_summary:,
-      scoped_policy_summary:,
-      scoped_workday_breakdown:,
-      has_inaccessible_day_context:,
-      has_inaccessible_split_context:
-    )
+    # primary attested exception references any shift outside current scope,
+    # filters nested exceptions to authorized shifts only, and strips historical
+    # multi-shift aggregate fields consistently on every replay.
+    def project_attestation_replay_payload(cached_payload:, accessible_shift_ids:)
       unless cached_payload.is_a?(Hash) && cached_payload["exception"].is_a?(Hash) && cached_payload["shift"].is_a?(Hash)
         raise Timekeeping::PhoneClock::ForbiddenError.new(
           "review_group_unauthorized",
@@ -168,46 +190,25 @@ module Timekeeping
       end
 
       projected = deep_dup_json(cached_payload)
-      projected["exception"] = project_serialized_exception_hash(
-        projected["exception"],
-        scoped_workday_breakdown: scoped_workday_breakdown,
-        has_inaccessible_day_context: has_inaccessible_day_context
-      )
+      projected["exception"] = project_serialized_exception_hash(projected["exception"])
 
       shift_hash = projected["shift"]
       if shift_hash["exceptions"].is_a?(Array)
         shift_hash["exceptions"] = shift_hash["exceptions"]
           .select { |exc_row| exception_payload_accessible?(exc_row, accessible_shift_ids: accessible_shift_ids) }
-          .map do |exc_row|
-            project_serialized_exception_hash(
-              exc_row,
-              scoped_workday_breakdown: scoped_workday_breakdown,
-              has_inaccessible_day_context: has_inaccessible_day_context
-            )
-          end
+          .map { |exc_row| project_serialized_exception_hash(exc_row) }
       end
 
-      if has_inaccessible_day_context || has_inaccessible_split_context
-        shift_hash["policy_summary"] = project_policy_summary(
-          full_summary: full_policy_summary,
-          scoped_summary: scoped_policy_summary,
-          has_inaccessible_day_context: has_inaccessible_day_context,
-          has_inaccessible_split_context: has_inaccessible_split_context
-        )
+      if shift_hash["policy_summary"].is_a?(Hash)
+        shift_hash["policy_summary"] = sanitize_historical_policy_summary(shift_hash["policy_summary"])
       end
 
       projected
     end
 
-    def project_serialized_exception_hash(exc_hash, scoped_workday_breakdown:, has_inaccessible_day_context:)
+    def project_serialized_exception_hash(exc_hash)
       copy = deep_dup_json(exc_hash)
-      copy["metadata"] = project_exception_metadata(
-        metadata: copy["metadata"],
-        exception_type: copy["exception_type"],
-        work_date_key: copy["work_date"],
-        scoped_workday_breakdown: scoped_workday_breakdown,
-        has_inaccessible_day_context: has_inaccessible_day_context
-      )
+      copy["metadata"] = project_exception_metadata(metadata: copy["metadata"])
       copy
     end
 

@@ -5,6 +5,8 @@ module Timekeeping
   # and 14-hour split-shift spans) from append-only shift/break/exception evidence.
   # Supplies capture/evidence and totals only (no wage payout calculation).
   module PolicyEvaluator
+    class AmbiguousCrossDateAllocationError < StandardError; end
+
     QUALIFYING_UNPAID_MEAL_SECONDS = TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
     MEAL_REQUIRED_THRESHOLD_SECONDS = 5 * 3600
     MEAL_WAIVER_MAX_WORKDAY_SECONDS = 6 * 3600
@@ -82,15 +84,27 @@ module Timekeeping
         return 0r if corrected_worked <= 0
         return corrected_worked.to_r if clamped_start == shift.clocked_in_at && clamped_end == shift_end
 
-        matching_unpaid_breaks = break_rows.select do |brk|
-          brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? && brk.started_at && brk.ended_at &&
-            brk.started_at >= shift.clocked_in_at && brk.ended_at <= shift_end
+        # Cross-date corrected shifts allocate exact Rational interval boundaries
+        # across Pacific/Guam calendar dates and workweeks and round once per
+        # reporting policy. Stored corrected_worked_seconds uses rounded integer
+        # seconds, so exact Rational sums may differ from stored integer seconds
+        # by < 1s when timestamps have sub-second precision.
+        corrected_unpaid = shift.unpaid_break_seconds.to_i
+        # When the correction explicitly sets unpaid break seconds to 0 (e.g.
+        # restoring an interrupted meal as paid), never deduct historic meals.
+        return elapsed if corrected_unpaid <= 0
+
+        matching_unpaid_breaks = matching_corrected_unpaid_breaks(shift, shift_end: shift_end, breaks: break_rows)
+        matching_unpaid_total = matching_unpaid_breaks.sum { |b| b.duration_seconds.to_i }
+        if corrected_unpaid != matching_unpaid_total
+          raise AmbiguousCrossDateAllocationError,
+            "Corrected shift #{shift.id} has an ambiguous cross-date unpaid break deduction " \
+            "(#{corrected_unpaid}s corrected vs #{matching_unpaid_total}s recorded qualifying unpaid meals)."
         end
-        # Use exact recorded qualifying unpaid interval placement whenever it
-        # determines the deduction (including zero unpaid break seconds). Never
-        # proportionally move an aggregate-only unpaid deduction onto known paid
-        # spans across Guam dates/workweeks; preserve known paid time on each day
-        # by deducting only exact recorded qualifying unpaid intervals.
+
+        # Place matching positive corrected deductions strictly on recorded
+        # qualifying unpaid meal intervals; never assign proportionally into
+        # paid rests or other known paid spans.
         unpaid = 0r
         matching_unpaid_breaks.each do |brk|
           b_start = [ brk.started_at, clamped_start ].max
@@ -112,6 +126,13 @@ module Timekeeping
 
       net = elapsed - unpaid
       net.positive? ? net : 0r
+    end
+
+    def matching_corrected_unpaid_breaks(shift, shift_end:, breaks:)
+      breaks.select do |brk|
+        brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? && brk.started_at && brk.ended_at &&
+          brk.started_at >= shift.clocked_in_at && brk.ended_at <= shift_end
+      end
     end
 
     def affected_work_dates(shift, now:, breaks: nil)

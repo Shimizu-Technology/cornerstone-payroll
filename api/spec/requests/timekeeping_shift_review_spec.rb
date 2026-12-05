@@ -1178,8 +1178,22 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     north_dec_meta = response.parsed_body.dig("shift", "decisions", 0, "metadata")
     expect(north_dec_meta).not_to have_key("weekly_worked_seconds")
     expect(north_dec_meta).not_to have_key("weekly_overtime_seconds")
-    expect(north_dec_meta["weekly_totals_scope"]).to eq("review_group_scoped")
+    expect(north_dec_meta).not_to have_key("workweek_breakdown")
     expect(north_dec_meta["overtime_flagged"]).to be(true)
+
+    # Even for dual_manager, historical decision metadata omits multi-shift weekly aggregates (live totals live in compensable_time),
+    # while the raw append-only DB row retains the internal audit values.
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{north_shift_id}", headers: staff_headers(dual_manager)
+    expect(response).to have_http_status(:ok)
+    dual_dec_meta = response.parsed_body.dig("shift", "decisions", 0, "metadata")
+    expect(dual_dec_meta).not_to have_key("weekly_worked_seconds")
+    expect(dual_dec_meta).not_to have_key("weekly_overtime_seconds")
+    expect(dual_dec_meta["overtime_flagged"]).to be(true)
+    TenantScope.with_company(company.id) do
+      raw_dec = TimekeepingShiftReviewDecision.find_by!(company_id: company.id, action_key: "dual-dec-1")
+      expect(raw_dec.metadata["weekly_worked_seconds"]).to eq(43 * 3600)
+      expect(raw_dec.metadata["weekly_overtime_seconds"]).to eq(3 * 3600)
+    end
 
     # 4. Symmetric visibility of split-shift exception anchored on north_shift (related: north_split_b) from BOTH sides!
     post "/api/v1/admin/timekeeping_reviews/shifts/#{north_shift_id}/exceptions/attest",
@@ -1192,9 +1206,11 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       }.to_json,
       headers: staff_headers(manager_north)
     expect(response).to have_http_status(:created)
-    # Attestation response itself also scopes policy_summary and never leaks South's 3h
-    expect(response.parsed_body.dig("shift", "policy_summary", "workday_worked_seconds")).to eq(18_000)
-    expect(response.parsed_body.dig("shift", "policy_summary", "visibility_scope")).to eq("review_group_scoped")
+    # Attestation response omits historical multi-shift aggregate fields (live scoped totals come from GET shift detail)
+    expect(response.parsed_body.dig("shift", "policy_summary")).not_to have_key("workday_worked_seconds")
+    expect(response.parsed_body.dig("shift", "policy_summary")).not_to have_key("workday_worked_breakdown")
+    expect(response.parsed_body.dig("shift", "policy_summary")).not_to have_key("split_shift_span_seconds")
+    expect(response.parsed_body.dig("shift", "policy_summary", "split_shift_emergency_effective")).to be(true)
 
     [ north_shift_id, north_split_b_id ].each do |side_id|
       get "/api/v1/admin/timekeeping_reviews/shifts/#{side_id}", headers: staff_headers(manager_north)
@@ -1260,7 +1276,17 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       params: meal_payload.to_json,
       headers: staff_headers(dual_manager)
     expect(response).to have_http_status(:created)
-    expect(response.parsed_body.dig("exception", "metadata", "workday_worked_seconds_at_capture")).to eq(10_800)
+    expect(response.parsed_body.dig("exception", "metadata")).not_to have_key("workday_worked_seconds_at_capture")
+    expect(response.parsed_body.dig("exception", "metadata")).not_to have_key("workday_worked_breakdown")
+    expect(response.parsed_body.dig("shift", "policy_summary")).not_to have_key("workday_worked_seconds")
+    response.parsed_body.dig("shift", "exceptions").each do |nested_exc|
+      expect(nested_exc["metadata"]).not_to have_key("workday_worked_seconds_at_capture")
+      expect(nested_exc["metadata"]).not_to have_key("workday_worked_breakdown")
+    end
+    TenantScope.with_company(company.id) do
+      raw_exc = TimekeepingShiftException.find_by!(company_id: company.id, shift_id: dec9_north_id, exception_type: "meal_waiver")
+      expect(raw_exc.metadata["workday_worked_seconds_at_capture"]).to eq(10_800)
+    end
 
     auto_split_payload = {
       action_key: "dual-d9-split-auto",
@@ -1286,19 +1312,76 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
 
-    # Replaying meal_waiver attestation succeeds (North anchor still authorized) AND projects away South's 1h without mutating stored history!
+    # Move South shift out of Dec 9 onto Dec 10 via correction by South manager (so current Dec 9 has no inaccessible shift!)
+    dec9_south_id = nil
+    TenantScope.with_company(company.id) do
+      subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: cross_emp.id)
+      dec9_south = TimekeepingShift.where(company_id: company.id, clock_subject_id: subject.id, clock_in_work_date: Date.new(2026, 12, 9))
+        .where.not(id: dec9_north_id).first!
+      dec9_south_id = dec9_south.id.to_s
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      TimekeepingShiftCorrection.create!(
+        company: company, clock_subject: subject, employee: cross_emp, shift: dec9_south,
+        module_switch: activation, review_group_id: ctx[:south_group_id], actor_user: manager_south,
+        revision_number: 1,
+        corrected_clocked_in_at: Time.zone.parse("2026-12-10 10:00:00 +10:00").utc,
+        corrected_clocked_out_at: Time.zone.parse("2026-12-10 11:00:00 +10:00").utc,
+        corrected_clock_in_work_date: Date.new(2026, 12, 10),
+        corrected_clock_out_work_date: Date.new(2026, 12, 10),
+        corrected_workweek_started_on: Date.new(2026, 12, 6),
+        timezone: "Pacific/Guam",
+        corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 3600,
+        reason: "South shift actually occurred on Dec 10",
+        action_key: "move-d9-south-out", request_fingerprint: "c" * 64, recorded_at: Time.current
+      )
+
+      # Also verify legacy cached outcome_payload containing capture-time aggregates is sanitized on replay
+      stored_action = TimekeepingClockAction.find_by!(company_id: company.id, action_key: "dual-d9-meal-replay")
+      legacy_payload = stored_action.outcome_payload.deep_dup
+      legacy_payload["exception"]["metadata"]["workday_worked_seconds_at_capture"] = 10_800
+      legacy_payload["exception"]["metadata"]["workday_worked_breakdown"] = { "2026-12-09" => 10_800 }
+      legacy_payload["shift"]["exceptions"].each do |row|
+        row["metadata"]["workday_worked_seconds_at_capture"] = 10_800
+        row["metadata"]["workday_worked_breakdown"] = { "2026-12-09" => 10_800 }
+      end
+      legacy_payload["shift"]["policy_summary"]["workday_worked_seconds"] = 10_800
+      legacy_payload["shift"]["policy_summary"]["workday_worked_breakdown"] = { "2026-12-09" => 10_800 }
+      sanitized_legacy = Timekeeping::ReviewVisibility.project_attestation_replay_payload(
+        cached_payload: legacy_payload,
+        accessible_shift_ids: Set[dec9_north_id.to_i]
+      )
+      expect(sanitized_legacy.dig("exception", "metadata")).not_to have_key("workday_worked_seconds_at_capture")
+      expect(sanitized_legacy.dig("exception", "metadata")).not_to have_key("workday_worked_breakdown")
+      expect(sanitized_legacy.dig("shift", "policy_summary")).not_to have_key("workday_worked_seconds")
+      sanitized_legacy.dig("shift", "exceptions").each do |nested_exc|
+        expect(nested_exc["metadata"]).not_to have_key("workday_worked_seconds_at_capture")
+        expect(nested_exc["metadata"]).not_to have_key("workday_worked_breakdown")
+      end
+    end
+
+    # Replay meal_waiver after South grant revoked AND South moved out of Dec 9:
+    # MUST succeed (North anchor still authorized), NEVER leak 10_800 anywhere (top-level or nested),
+    # and NEVER label today's clamped 7200 as workday_worked_seconds_at_capture!
     post "/api/v1/admin/timekeeping_reviews/shifts/#{dec9_north_id}/exceptions/attest",
       params: meal_payload.to_json,
       headers: staff_headers(dual_manager)
     expect(response).to have_http_status(:created)
     expect(response.headers["X-Idempotent-Replay"]).to eq("true")
-    expect(response.parsed_body.dig("exception", "metadata", "workday_worked_seconds_at_capture")).to eq(7200)
-    expect(response.parsed_body.dig("shift", "policy_summary", "workday_worked_seconds")).to eq(7200)
-    expect(response.parsed_body.dig("shift", "policy_summary", "visibility_scope")).to eq("review_group_scoped")
-    TenantScope.with_company(company.id) do
-      stored_action = TimekeepingClockAction.find_by!(company_id: company.id, action_key: "dual-d9-meal-replay")
-      expect(stored_action.outcome_payload.dig("exception", "metadata", "workday_worked_seconds_at_capture")).to eq(10_800)
+    expect(response.parsed_body.dig("exception", "metadata")).not_to have_key("workday_worked_seconds_at_capture")
+    expect(response.parsed_body.dig("exception", "metadata")).not_to have_key("workday_worked_breakdown")
+    expect(response.parsed_body.dig("shift", "policy_summary")).not_to have_key("workday_worked_seconds")
+    expect(response.parsed_body.dig("shift", "policy_summary")).not_to have_key("workday_worked_breakdown")
+    response.parsed_body.dig("shift", "exceptions").each do |nested_exc|
+      expect(nested_exc["metadata"]).not_to have_key("workday_worked_seconds_at_capture")
+      expect(nested_exc["metadata"]).not_to have_key("workday_worked_breakdown")
     end
+    expect(response.body).not_to include("10800")
+    expect(response.body).not_to include(dec9_south_id)
+
+    # Live current-scope DTO on GET /shifts/:id accurately shows North's live 7200s
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{dec9_north_id}", headers: staff_headers(dual_manager)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("shift", "policy_summary", "workday_worked_seconds")).to eq(7200)
   end
 
   it "enforces effective-interval attestation context, versioned split-shift re-attestation, cross-date unpaid break guards, neighbor-OT concurrency tokens, and fractional duration bounds" do
@@ -1635,6 +1718,305 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
         }.to_json,
         headers: staff_headers(manager_north)
       expect(response).to have_http_status(:created)
+    end
+  end
+
+  it "conserves cross-workweek corrected worked time when an original qualifying meal is restored as paid, retains exact meal alongside paid rest, and fails safely on preexisting ambiguous deductions" do
+    ctx = setup_groups_and_shifts!
+
+    # Create a real Guam CompanyWorkweek starting on Sunday (weekday 0)
+    TenantScope.with_company(company.id) do
+      CompanyWorkweek.where(company_id: company.id).delete_all
+      CompanyWorkweek.create!(
+        company: company,
+        starts_on_weekday: 0,
+        starts_at_minutes: 0,
+        timezone: "Pacific/Guam",
+        effective_on: Date.new(2026, 11, 1),
+        source: "operator_confirmed",
+        confirmation_status: "confirmed",
+        confirmed_by: org_admin,
+        confirmed_at: Time.current,
+        notes: "Confirmed Guam Sunday workweek"
+      )
+    end
+
+    # Distinct Test A: Overnight shift crossing Sat Dec 12 (week 2026-12-06) -> Sun Dec 13 (week 2026-12-13)
+    # with an original 30m qualifying unpaid meal on Sat 22:00-22:30 explicitly restored as paid (unpaid_break_seconds: 0).
+    restore_shift_id = nil
+    TenantScope.with_company(company.id) do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      subject_a = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee_a.id)
+      s = TimekeepingShift.create!(
+        company: company, clock_subject: subject_a, module_switch: activation,
+        status: "completed", entry_source: "manual_recovery",
+        clocked_in_at: Time.zone.parse("2026-12-12 20:00:00 +10:00").utc,
+        clocked_out_at: Time.zone.parse("2026-12-13 04:00:00 +10:00").utc,
+        clock_in_work_date: Date.new(2026, 12, 12), clock_out_work_date: Date.new(2026, 12, 13),
+        workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam",
+        worked_seconds: 27_000, paid_break_seconds: 0, unpaid_break_seconds: 1800
+      )
+      TimekeepingBreak.create!(
+        company: company, clock_subject: subject_a, employee: employee_a, shift: s,
+        module_switch: activation, actor_user: worker_a, employee_account_link: link_a,
+        break_type: "unpaid_meal", capture_channel: "manual_recovery", status: "completed",
+        started_at: Time.zone.parse("2026-12-12 22:00:00 +10:00").utc,
+        ended_at: Time.zone.parse("2026-12-12 22:30:00 +10:00").utc,
+        start_work_date: Date.new(2026, 12, 12), end_work_date: Date.new(2026, 12, 12),
+        workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam",
+        duration_seconds: 1800, fully_relieved: true, qualifying_unpaid_meal: true, paid: false,
+        start_action_key: "restore-meal-s", end_action_key: "restore-meal-e"
+      )
+      restore_shift_id = s.id.to_s
+    end
+
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{restore_shift_id}", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    restore_token = response.parsed_body.dig("shift", "source_revision", "revision_token")
+
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{restore_shift_id}/corrections",
+      params: {
+        action_key: "restore-meal-as-paid-0",
+        corrected_clocked_in_at: "2026-12-12T20:00:00+10:00",
+        corrected_clocked_out_at: "2026-12-13T04:00:00+10:00",
+        corrected_paid_break_seconds: 1800,
+        corrected_unpaid_break_seconds: 0,
+        reason: "Worker was interrupted during meal; restored full 30m as paid compensable time",
+        expected_correction_revision: 0,
+        expected_decision_number: 0,
+        expected_revision_token: restore_token
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+    restored = response.parsed_body["shift"]
+    expect(restored.dig("effective", "worked_seconds")).to eq(28_800)
+    expect(restored.dig("policy_summary", "qualifying_unpaid_meal_taken")).to be(false)
+    # Full 4.0h (14_400s) on Saturday + full 4.0h (14_400s) on Sunday = 28_800s conserved!
+    expect(restored.dig("policy_summary", "workday_worked_breakdown", "2026-12-12")).to eq(14_400)
+    expect(restored.dig("policy_summary", "workday_worked_breakdown", "2026-12-13")).to eq(14_400)
+    # Workweek 2026-12-06 = shift_a (19_800s on Dec 6) + full Sat 4.0h (14_400s) = 34_200s; week 2026-12-13 = Sun 4.0h (14_400s)
+    expect(restored.dig("compensable_time", "workweek_breakdown", "2026-12-06", "worked_seconds")).to eq(34_200)
+    expect(restored.dig("compensable_time", "workweek_breakdown", "2026-12-13", "worked_seconds")).to eq(14_400)
+
+    # Distinct Test B: Overnight shift crossing Sat Dec 19 (week 2026-12-13) -> Sun Dec 20 (week 2026-12-20)
+    # with exact retained 30m unpaid meal on Sat 22:00-22:30 AND 15m paid rest on Sun 01:00-01:15.
+    retained_shift_id = nil
+    TenantScope.with_company(company.id) do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      subject_a = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee_a.id)
+      s = TimekeepingShift.create!(
+        company: company, clock_subject: subject_a, module_switch: activation,
+        status: "completed", entry_source: "manual_recovery",
+        clocked_in_at: Time.zone.parse("2026-12-19 20:00:00 +10:00").utc,
+        clocked_out_at: Time.zone.parse("2026-12-20 04:00:00 +10:00").utc,
+        clock_in_work_date: Date.new(2026, 12, 19), clock_out_work_date: Date.new(2026, 12, 20),
+        workweek_started_on: Date.new(2026, 12, 13), timezone: "Pacific/Guam",
+        worked_seconds: 27_000, paid_break_seconds: 900, unpaid_break_seconds: 1800
+      )
+      TimekeepingBreak.create!(
+        company: company, clock_subject: subject_a, employee: employee_a, shift: s,
+        module_switch: activation, actor_user: worker_a, employee_account_link: link_a,
+        break_type: "unpaid_meal", capture_channel: "manual_recovery", status: "completed",
+        started_at: Time.zone.parse("2026-12-19 22:00:00 +10:00").utc,
+        ended_at: Time.zone.parse("2026-12-19 22:30:00 +10:00").utc,
+        start_work_date: Date.new(2026, 12, 19), end_work_date: Date.new(2026, 12, 19),
+        workweek_started_on: Date.new(2026, 12, 13), timezone: "Pacific/Guam",
+        duration_seconds: 1800, fully_relieved: true, qualifying_unpaid_meal: true, paid: false,
+        start_action_key: "retain-meal-s", end_action_key: "retain-meal-e"
+      )
+      TimekeepingBreak.create!(
+        company: company, clock_subject: subject_a, employee: employee_a, shift: s,
+        module_switch: activation, actor_user: worker_a, employee_account_link: link_a,
+        break_type: "paid_rest", capture_channel: "manual_recovery", status: "completed",
+        started_at: Time.zone.parse("2026-12-20 01:00:00 +10:00").utc,
+        ended_at: Time.zone.parse("2026-12-20 01:15:00 +10:00").utc,
+        start_work_date: Date.new(2026, 12, 20), end_work_date: Date.new(2026, 12, 20),
+        workweek_started_on: Date.new(2026, 12, 20), timezone: "Pacific/Guam",
+        duration_seconds: 900, fully_relieved: nil, qualifying_unpaid_meal: false, paid: true,
+        start_action_key: "retain-rest-s", end_action_key: "retain-rest-e"
+      )
+      retained_shift_id = s.id.to_s
+    end
+
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{retained_shift_id}", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    retain_token = response.parsed_body.dig("shift", "source_revision", "revision_token")
+
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{retained_shift_id}/corrections",
+      params: {
+        action_key: "retain-meal-and-paid-rest",
+        corrected_clocked_in_at: "2026-12-19T20:00:00+10:00",
+        corrected_clocked_out_at: "2026-12-20T04:30:00+10:00",
+        corrected_paid_break_seconds: 900,
+        corrected_unpaid_break_seconds: 1800,
+        reason: "Extended Sunday clock-out by 30m; kept exact meal and paid rest",
+        expected_correction_revision: 0,
+        expected_decision_number: 0,
+        expected_revision_token: retain_token
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+    retained = response.parsed_body["shift"]
+    expect(retained.dig("effective", "worked_seconds")).to eq(28_800)
+    # Sat gets 3.5h (12_600s) with exact meal deduction; Sun gets full 4.5h (16_200s) with paid rest untouched!
+    expect(retained.dig("policy_summary", "workday_worked_breakdown", "2026-12-19")).to eq(12_600)
+    expect(retained.dig("policy_summary", "workday_worked_breakdown", "2026-12-20")).to eq(16_200)
+    # Week 2026-12-13 = Sun Dec 13 (14_400s) + Sat Dec 19 (12_600s) = 27_000s; Week 2026-12-20 = Sun Dec 20 (16_200s)
+    expect(retained.dig("compensable_time", "workweek_breakdown", "2026-12-13", "worked_seconds")).to eq(27_000)
+    expect(retained.dig("compensable_time", "workweek_breakdown", "2026-12-20", "worked_seconds")).to eq(16_200)
+
+    # Preexisting ambiguous cross-date corrected deduction in DB fails safely (422) without contradictory allocation
+    TenantScope.with_company(company.id) do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      s = TimekeepingShift.find(retained_shift_id)
+      prior_corr = s.corrections.latest_first.first!
+      TimekeepingShiftCorrection.create!(
+        company: company, clock_subject: s.clock_subject, employee: employee_a, shift: s,
+        module_switch: activation, review_group_id: ctx[:north_group_id], actor_user: manager_north,
+        revision_number: 2, supersedes_correction: prior_corr,
+        corrected_clocked_in_at: Time.zone.parse("2026-12-19 20:00:00 +10:00").utc,
+        corrected_clocked_out_at: Time.zone.parse("2026-12-20 04:30:00 +10:00").utc,
+        corrected_clock_in_work_date: Date.new(2026, 12, 19),
+        corrected_clock_out_work_date: Date.new(2026, 12, 20),
+        corrected_workweek_started_on: Date.new(2026, 12, 13),
+        timezone: "Pacific/Guam",
+        corrected_paid_break_seconds: 900, corrected_unpaid_break_seconds: 2400, corrected_worked_seconds: 28_200,
+        reason: "Legacy ambiguous cross-date unpaid deduction",
+        action_key: "legacy-ambiguous-corr", request_fingerprint: "d" * 64, recorded_at: Time.current
+      )
+    end
+
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{retained_shift_id}", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("ambiguous_cross_date_unpaid_break")
+  end
+
+  it "invalidates revision tokens on midweek workweek policy confirmation and open-neighbor overtime crossing without DB write, without churning on unrelated time passage" do
+    ctx = setup_groups_and_shifts!
+
+    # Set up unconfirmed Sunday-start workweek effective 2026-12-13
+    target_shift_id = nil
+    TenantScope.with_company(company.id) do
+      CompanyWorkweek.where(company_id: company.id).delete_all
+      CompanyWorkweek.create!(
+        company: company,
+        starts_on_weekday: 0,
+        starts_at_minutes: 0,
+        timezone: "Pacific/Guam",
+        effective_on: Date.new(2026, 12, 13),
+        source: "production_inferred",
+        confirmation_status: "needs_confirmation"
+      )
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      subject_a = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee_a.id)
+      # 4 x 9h = 36h completed shifts in week 2026-12-13 (Mon-Thu Dec 14-17)
+      [ 14, 15, 16, 17 ].each do |day|
+        s = TimekeepingShift.create!(
+          company: company, clock_subject: subject_a, module_switch: activation,
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: Time.zone.parse("2026-12-#{day} 08:00:00 +10:00").utc,
+          clocked_out_at: Time.zone.parse("2026-12-#{day} 17:00:00 +10:00").utc,
+          clock_in_work_date: Date.new(2026, 12, day), clock_out_work_date: Date.new(2026, 12, day),
+          workweek_started_on: Date.new(2026, 12, 13), timezone: "Pacific/Guam",
+          worked_seconds: 9 * 3600
+        )
+        target_shift_id = s.id.to_s if day == 17
+      end
+      # Open neighbor shift started Friday Dec 18 at 08:00 (no clock-out!)
+      TimekeepingShift.create!(
+        company: company, clock_subject: subject_a, module_switch: activation,
+        status: "working", entry_source: "phone",
+        clocked_in_at: Time.zone.parse("2026-12-18 08:00:00 +10:00").utc,
+        clocked_out_at: nil,
+        clock_in_work_date: Date.new(2026, 12, 18), clock_out_work_date: nil,
+        workweek_started_on: Date.new(2026, 12, 13), timezone: "Pacific/Guam",
+        worked_seconds: nil
+      )
+    end
+
+    token_before_midweek_confirm = nil
+    travel_to Time.zone.parse("2026-12-18 11:00:00 +10:00") do
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{target_shift_id}", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "pay_policy", "workweek", "confirmation_status")).to eq("needs_confirmation")
+      expect(response.parsed_body.dig("shift", "compensable_time", "overtime_flagged")).to be(false)
+      token_before_midweek_confirm = response.parsed_body.dig("shift", "source_revision", "revision_token")
+    end
+
+    # 1. Midweek workweek policy confirmation with the SAME starts_on_weekday (0) effective Wed Dec 16 -> MUST invalidate stale token!
+    TenantScope.with_company(company.id) do
+      CompanyWorkweek.where(company_id: company.id, ends_on: nil).update_all(ends_on: Date.new(2026, 12, 15))
+      CompanyWorkweek.create!(
+        company: company,
+        starts_on_weekday: 0,
+        starts_at_minutes: 0,
+        timezone: "Pacific/Guam",
+        effective_on: Date.new(2026, 12, 16),
+        source: "operator_confirmed",
+        confirmation_status: "confirmed",
+        confirmed_by: org_admin,
+        confirmed_at: Time.current,
+        notes: "Midweek workweek confirmation"
+      )
+    end
+
+    token_under_ot = nil
+    travel_to Time.zone.parse("2026-12-18 11:00:00 +10:00") do
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{target_shift_id}/decisions",
+        params: {
+          action_key: "stale-before-midweek-confirm",
+          review_status: "approved",
+          reason: "Stale before midweek confirmation",
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: token_before_midweek_confirm
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("stale_review_revision")
+
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{target_shift_id}", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "pay_policy", "workweek", "confirmation_status")).to eq("confirmed")
+      token_under_ot = response.parsed_body.dig("shift", "source_revision", "revision_token")
+      expect(token_under_ot).not_to eq(token_before_midweek_confirm)
+    end
+
+    # 2. Unrelated time passage (11:00 -> 11:20, total 39h -> 39h20m, still < 40h, NO DB write) -> MUST NOT churn revision token!
+    travel_to Time.zone.parse("2026-12-18 11:20:00 +10:00") do
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{target_shift_id}", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "source_revision", "revision_token")).to eq(token_under_ot)
+    end
+
+    # 3. Open neighbor accrues past 40h OT threshold (12:30 => 36h + 4.5h = 40.5h, NO DB write) -> MUST invalidate stale token!
+    token_over_ot = nil
+    travel_to Time.zone.parse("2026-12-18 12:30:00 +10:00") do
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{target_shift_id}/decisions",
+        params: {
+          action_key: "stale-before-open-ot-crossing",
+          review_status: "approved",
+          reason: "Stale token from before open neighbor crossed 40h",
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: token_under_ot
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("stale_review_revision")
+
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{target_shift_id}", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "compensable_time", "overtime_flagged")).to be(true)
+      token_over_ot = response.parsed_body.dig("shift", "source_revision", "revision_token")
+      expect(token_over_ot).not_to eq(token_under_ot)
+    end
+
+    # 4. Further unrelated time passage after crossing (12:30 -> 12:45, 40.5h -> 40.75h, NO DB write) -> MUST NOT churn token!
+    travel_to Time.zone.parse("2026-12-18 12:45:00 +10:00") do
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{target_shift_id}", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "source_revision", "revision_token")).to eq(token_over_ot)
     end
   end
 end
