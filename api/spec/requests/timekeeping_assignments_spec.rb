@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Timekeeping schedules and allowed work categories", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
   include EmployeeLinkHelpers
   let!(:organization) { create(:organization) }
   let!(:demo_company) do
@@ -302,13 +303,38 @@ RSpec.describe "Timekeeping schedules and allowed work categories", type: :reque
     expect(response.parsed_body.dig("shift", "id")).to eq(shift_id)
     expect(response.parsed_body.dig("shift", "work_choice", "id")).to eq(evidence_id.to_s)
 
-    # 11. Open shift remains closable via clock-out even though assignment changed & original site/category archived!
-    post "/api/v1/employee/clock/out",
-      params: { action_key: "ck-a-out-1", shift_id: shift_id },
-      as: :json, headers: worker_headers(worker_user_a, link_a)
-    expect(response).to have_http_status(:ok)
-    expect(response.parsed_body.dig("shift", "status")).to eq("completed")
-    expect(response.parsed_body.dig("shift", "work_choice", "site_name")).to eq("North Yard")
+    # 11. A break and clock-out keep the original work choice after reassignment.
+    break_started_at = 1.minute.from_now.change(usec: 0)
+    break_id = nil
+    travel_to(break_started_at) do
+      post "/api/v1/employee/clock/breaks/start",
+        params: { action_key: "ck-a-rest-start", shift_id: shift_id, break_type: "paid_rest" },
+        as: :json, headers: worker_headers(worker_user_a, link_a)
+      expect(response).to have_http_status(:created)
+      break_id = response.parsed_body.dig("break", "id")
+
+      get "/api/v1/employee/clock", headers: worker_headers(worker_user_a, link_a)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["status"]).to eq("on_break")
+      expect(response.parsed_body.dig("active_shift", "active_break", "id")).to eq(break_id)
+      expect(response.parsed_body.dig("active_shift", "work_choice", "id")).to eq(evidence_id.to_s)
+      expect(response.parsed_body.dig("work_choices", "assignment_version")).to eq(2)
+    end
+
+    travel_to(break_started_at + 15.minutes) do
+      post "/api/v1/employee/clock/breaks/end",
+        params: { action_key: "ck-a-rest-end", shift_id: shift_id, break_id: break_id },
+        as: :json, headers: worker_headers(worker_user_a, link_a)
+      expect(response).to have_http_status(:ok)
+
+      post "/api/v1/employee/clock/out",
+        params: { action_key: "ck-a-out-1", shift_id: shift_id },
+        as: :json, headers: worker_headers(worker_user_a, link_a)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "status")).to eq("completed")
+      expect(response.parsed_body.dig("shift", "work_choice", "site_name")).to eq("North Yard")
+      expect(response.parsed_body.dig("shift", "break_totals", "paid_rest_seconds")).to eq(900)
+    end
 
     # 12. Fresh clock-in with stale version 1 is rejected with 409 assignment_changed.
     post "/api/v1/employee/clock/in",

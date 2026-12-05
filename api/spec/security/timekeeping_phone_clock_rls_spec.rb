@@ -62,12 +62,15 @@ RSpec.describe "Timekeeping phone clock RLS isolation", :rls, type: :model do
     enforce_as_runtime_role!
   end
 
-  it "registers all four phone clock tables as direct-protected in RlsTables" do
+  it "registers all seven timekeeping phone clock, break, exception, and recovery tables as direct-protected in RlsTables" do
     %w[
       timekeeping_clock_subjects
       timekeeping_shifts
       timekeeping_punches
       timekeeping_clock_actions
+      timekeeping_breaks
+      timekeeping_shift_exceptions
+      timekeeping_recovery_events
     ].each do |table|
       expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
       expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key(table)
@@ -166,5 +169,74 @@ RSpec.describe "Timekeeping phone clock RLS isolation", :rls, type: :model do
     expect { TimekeepingPunch.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_punches/)
     expect { TimekeepingClockAction.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_clock_actions/)
     expect { TimekeepingClockSubject.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_clock_subjects/)
+    expect { TimekeepingBreak.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_breaks/)
+    expect { TimekeepingShiftException.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_shift_exceptions/)
+    expect { TimekeepingRecoveryEvent.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_recovery_events/)
+  end
+
+  it "isolates breaks, shift exceptions, and recovery events by company_id under enforced runtime RLS" do
+    records = TenantScope.with_company(company_a.id) do
+      company_a.client_operating_profiles.create!(
+        effective_on: PayrollBusinessClock.today,
+        version: 1,
+        offering: "payroll_service",
+        hours_source: "manual",
+        employee_portal_enabled: true
+      )
+      activate_employee_app!(company_a, actor: admin_a)
+      ModuleSwitch.turn_on_for_demo!(
+        company_a,
+        Timekeeping::PhoneClock::SWITCH_KEY,
+        actor: admin_a,
+        expected_id: nil
+      )
+
+      clock = Timekeeping::PhoneClock.new(context: link_a, actor: worker_a, link: link_a)
+      rec_in = 4.hours.ago.floor(6)
+      rec_out = 1.hour.ago.floor(6)
+      result = clock.recover!(
+        action_key: "rls-rec-a",
+        recovery_kind: "outage_shift",
+        recovery_source: "outage",
+        reason: "RLS isolation test outage",
+        clocked_in_at: rec_in,
+        clocked_out_at: rec_out,
+        breaks: [
+          {
+            break_type: "paid_rest",
+            started_at: rec_in + 1.hour,
+            ended_at: rec_in + 75.minutes
+          }
+        ],
+        exceptions: [
+          {
+            exception_type: "meal_waiver",
+            worker_consented: true,
+            employer_consented: true,
+            reason: "Short 3h recovered shift",
+            evidence_summary: "Signed mutual waiver"
+          }
+        ]
+      )
+      expect(result.status_code).to eq(201)
+
+      {
+        break_id: TimekeepingBreak.sole.id,
+        exception_id: TimekeepingShiftException.sole.id,
+        recovery_id: TimekeepingRecoveryEvent.sole.id
+      }
+    end
+
+    TenantScope.with_company(company_a.id) do
+      expect(TimekeepingBreak.where(id: records[:break_id]).count).to eq(1)
+      expect(TimekeepingShiftException.where(id: records[:exception_id]).count).to eq(1)
+      expect(TimekeepingRecoveryEvent.where(id: records[:recovery_id]).count).to eq(1)
+    end
+
+    TenantScope.with_company(company_b.id) do
+      expect(TimekeepingBreak.where(id: records[:break_id]).count).to eq(0)
+      expect(TimekeepingShiftException.where(id: records[:exception_id]).count).to eq(0)
+      expect(TimekeepingRecoveryEvent.where(id: records[:recovery_id]).count).to eq(0)
+    end
   end
 end
