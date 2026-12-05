@@ -60,6 +60,8 @@ RSpec.describe "Timekeeping shift review RLS isolation", :rls, type: :model do
         assigned_at: Time.current
       )
       subject = TimekeepingClockSubject.create!(company: company_a, employee: employee_a, subject_kind: "employee")
+      in_at = Time.zone.parse("2026-12-05 08:00:00 +10:00").utc
+      out_at = Time.zone.parse("2026-12-05 16:00:00 +10:00").utc
       TimekeepingWorkerAssignment.create!(
         company: company_a,
         clock_subject: subject,
@@ -68,7 +70,7 @@ RSpec.describe "Timekeeping shift review RLS isolation", :rls, type: :model do
         version: 1,
         status: "active",
         assigned_by_user: admin_a,
-        assigned_at: Time.current
+        assigned_at: in_at - 1.hour
       )
       shift = TimekeepingShift.create!(
         company: company_a,
@@ -76,8 +78,8 @@ RSpec.describe "Timekeeping shift review RLS isolation", :rls, type: :model do
         module_switch: activation,
         status: "completed",
         entry_source: "phone",
-        clocked_in_at: Time.zone.parse("2026-12-05 08:00:00 +10:00").utc,
-        clocked_out_at: Time.zone.parse("2026-12-05 16:00:00 +10:00").utc,
+        clocked_in_at: in_at,
+        clocked_out_at: out_at,
         clock_in_work_date: Date.new(2026, 12, 5),
         clock_out_work_date: Date.new(2026, 12, 5),
         workweek_started_on: Date.new(2026, 11, 29),
@@ -159,6 +161,34 @@ RSpec.describe "Timekeeping shift review RLS isolation", :rls, type: :model do
           connection.execute("DELETE FROM timekeeping_review_group_reviewers WHERE id = #{ids[:reviewer_id]}")
         end
       }.to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
+      # Revision/lineage DB constraints prevent skipping prior revisions or mismatched target_source_revision
+      corr_row = TimekeepingShiftCorrection.find(ids[:correction_id])
+      expect do
+        TimekeepingShiftCorrection.transaction(requires_new: true) do
+          TimekeepingShiftCorrection.insert_all!([
+            corr_row.attributes.except("id").merge(
+              "revision_number" => 3,
+              "supersedes_correction_id" => corr_row.id,
+              "action_key" => "skip-rev-attempt"
+            )
+          ])
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /immediate prior revision/)
+
+      dec_row = TimekeepingShiftReviewDecision.find(ids[:decision_id])
+      expect do
+        TimekeepingShiftReviewDecision.transaction(requires_new: true) do
+          TimekeepingShiftReviewDecision.insert_all!([
+            dec_row.attributes.except("id").merge(
+              "decision_number" => 2,
+              "supersedes_decision_id" => dec_row.id,
+              "target_source_revision" => 2,
+              "shift_correction_id" => corr_row.id,
+              "action_key" => "mismatch-target-rev"
+            )
+          ])
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /fk_tk_shift_review_decisions_correction/)
     end
   end
 end

@@ -109,6 +109,8 @@ export interface TimekeepingSourceRevision {
   latest_decision_id: string | null;
   target_source_revision: number | null;
   decision_covers_latest_correction: boolean;
+  decision_covers_current_material?: boolean;
+  material_evidence_fingerprint?: string;
   effective_work_date: string;
   effective_workweek_started_on: string;
   timezone: string;
@@ -159,6 +161,7 @@ export interface TimekeepingShiftReviewItem {
     weekly_worked_seconds: number;
     weekly_overtime_threshold_seconds: number | null;
     weekly_overtime_seconds: number;
+    workweek_breakdown?: Record<string, { worked_seconds: number; overtime_seconds: number }>;
     daily_over_8h: boolean;
     overtime_flagged: boolean;
     overtime_authorization_status: OvertimeAuthorizationStatus;

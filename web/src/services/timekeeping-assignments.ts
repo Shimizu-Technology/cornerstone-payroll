@@ -120,6 +120,7 @@ export interface TimekeepingAssignmentsWorkspace {
   company_id: number;
   timezone: string;
   workweek_starts_on_weekday: number;
+  can_manage_reviewers?: boolean;
   sites: TimekeepingSite[];
   review_groups: TimekeepingReviewGroup[];
   eligible_reviewers?: TimekeepingEligibleReviewer[];

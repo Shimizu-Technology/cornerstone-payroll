@@ -31,6 +31,8 @@ class CreateTimekeepingShiftReviewTables < ActiveRecord::Migration[8.1]
     drop_table :timekeeping_review_group_reviewers
     execute "DROP FUNCTION IF EXISTS prevent_timekeeping_shift_review_evidence_mutation()"
     execute "DROP FUNCTION IF EXISTS protect_timekeeping_review_group_reviewer_lifecycle()"
+    execute "DROP FUNCTION IF EXISTS enforce_timekeeping_shift_correction_lineage()"
+    execute "DROP FUNCTION IF EXISTS enforce_timekeeping_shift_review_decision_lineage()"
   end
 
   private
@@ -95,7 +97,12 @@ class CreateTimekeepingShiftReviewTables < ActiveRecord::Migration[8.1]
       t.datetime :created_at, null: false
 
       t.index %i[id company_id shift_id], unique: true, name: :idx_tk_shift_corrections_tenant_shift_key
+      t.index %i[id company_id shift_id revision_number], unique: true, name: :idx_tk_shift_corrections_tenant_shift_rev_key
       t.index %i[company_id shift_id revision_number], unique: true, name: :idx_tk_shift_corrections_shift_revision
+      t.index %i[company_id shift_id supersedes_correction_id],
+        unique: true,
+        where: "supersedes_correction_id IS NOT NULL",
+        name: :idx_tk_shift_corrections_supersedes_unique
       t.index %i[company_id clock_subject_id action_key], unique: true, name: :idx_tk_shift_corrections_action_key
       t.index %i[company_id clock_subject_id corrected_workweek_started_on],
         name: :idx_tk_shift_corrections_subject_workweek
@@ -168,6 +175,10 @@ class CreateTimekeepingShiftReviewTables < ActiveRecord::Migration[8.1]
 
       t.index %i[id company_id shift_id], unique: true, name: :idx_tk_shift_review_decisions_tenant_shift_key
       t.index %i[company_id shift_id decision_number], unique: true, name: :idx_tk_shift_review_decisions_shift_number
+      t.index %i[company_id shift_id supersedes_decision_id],
+        unique: true,
+        where: "supersedes_decision_id IS NOT NULL",
+        name: :idx_tk_shift_review_decisions_supersedes_unique
       t.index %i[company_id clock_subject_id action_key], unique: true, name: :idx_tk_shift_review_decisions_action_key
       t.index %i[company_id review_group_id decided_at],
         order: { decided_at: :desc },
@@ -205,7 +216,8 @@ class CreateTimekeepingShiftReviewTables < ActiveRecord::Migration[8.1]
       column: %i[review_group_id company_id], primary_key: %i[id company_id],
       name: :fk_tk_shift_review_decisions_review_group, on_delete: :restrict
     add_foreign_key :timekeeping_shift_review_decisions, :timekeeping_shift_corrections,
-      column: %i[shift_correction_id company_id shift_id], primary_key: %i[id company_id shift_id],
+      column: %i[shift_correction_id company_id shift_id target_source_revision],
+      primary_key: %i[id company_id shift_id revision_number],
       name: :fk_tk_shift_review_decisions_correction, on_delete: :restrict
     add_foreign_key :timekeeping_shift_review_decisions, :timekeeping_shift_review_decisions,
       column: %i[supersedes_decision_id company_id shift_id], primary_key: %i[id company_id shift_id],

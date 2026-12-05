@@ -69,6 +69,8 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
       TimekeepingReviewGroupReviewer.create!(company: company, review_group: group, user: reviewer_2, status: "active", assigned_by_user: org_admin, assigned_at: Time.current)
 
       subject = TimekeepingClockSubject.create!(company: company, employee: employee, subject_kind: "employee")
+      in_at = Time.zone.parse("2026-12-05 08:00:00 +10:00").utc
+      out_at = Time.zone.parse("2026-12-05 16:00:00 +10:00").utc
       TimekeepingWorkerAssignment.create!(
         company: company,
         clock_subject: subject,
@@ -77,11 +79,8 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
         version: 1,
         status: "active",
         assigned_by_user: org_admin,
-        assigned_at: Time.current
+        assigned_at: in_at - 1.hour
       )
-
-      in_at = Time.zone.parse("2026-12-05 08:00:00 +10:00").utc
-      out_at = Time.zone.parse("2026-12-05 16:00:00 +10:00").utc
       TimekeepingShift.create!(
         company: company,
         clock_subject: subject,

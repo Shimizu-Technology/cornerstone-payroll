@@ -321,4 +321,77 @@ describe('TimekeepingShiftReview', () => {
 
     expect(await screen.findByText(/not assigned to any timekeeping review group/i)).toBeTruthy();
   });
+
+  it('preserves full sub-minute timestamp and break-second precision when only changing the correction reason or one field', async () => {
+    const preciseShift = buildShift({
+      effective: {
+        corrected: false,
+        clocked_in_at: '2026-12-05T08:00:37.125000+10:00',
+        clocked_out_at: '2026-12-05T13:30:49.500000+10:00',
+        clock_in_work_date: '2026-12-05',
+        clock_out_work_date: '2026-12-05',
+        workweek_started_on: '2026-11-29',
+        timezone: 'Pacific/Guam',
+        worked_seconds: 17967,
+        paid_break_seconds: 930,
+        unpaid_break_seconds: 1845,
+      },
+    });
+    const correctedShift = buildShift({
+      effective: {
+        ...preciseShift.effective,
+        corrected: true,
+      },
+    });
+
+    vi.mocked(timekeepingReviewsApi.getWorkspace)
+      .mockResolvedValueOnce(buildWorkspace([preciseShift]))
+      .mockResolvedValueOnce(buildWorkspace([correctedShift]));
+    vi.mocked(timekeepingReviewsApi.createCorrection).mockResolvedValueOnce({
+      action: 'correct_shift',
+      correction: {
+        id: '701',
+        shift_id: '101',
+        revision_number: 1,
+        supersedes_correction_id: null,
+        review_group_id: 3,
+        actor_user_id: 7,
+        actor_name: 'Marco Manager',
+        corrected_clocked_in_at: '2026-12-05T08:00:37.125000+10:00',
+        corrected_clocked_out_at: '2026-12-05T13:30:49.500000+10:00',
+        corrected_clock_in_work_date: '2026-12-05',
+        corrected_clock_out_work_date: '2026-12-05',
+        corrected_workweek_started_on: '2026-11-29',
+        timezone: 'Pacific/Guam',
+        corrected_paid_break_seconds: 930,
+        corrected_unpaid_break_seconds: 1845,
+        corrected_worked_seconds: 17967,
+        reason: 'Documented precision check without altering times',
+        recorded_at: '2026-12-05T14:00:00+10:00',
+        metadata: {},
+      },
+      shift: correctedShift,
+    });
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Correction reason'), {
+      target: { value: 'Documented precision check without altering times' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Record correction' }));
+
+    await waitFor(() => {
+      expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledWith(
+        '101',
+        expect.objectContaining({
+          corrected_clocked_in_at: '2026-12-05T08:00:37.125000+10:00',
+          corrected_clocked_out_at: '2026-12-05T13:30:49.500000+10:00',
+          corrected_paid_break_seconds: 930,
+          corrected_unpaid_break_seconds: 1845,
+          reason: 'Documented precision check without altering times',
+        }),
+      );
+    });
+  });
 });

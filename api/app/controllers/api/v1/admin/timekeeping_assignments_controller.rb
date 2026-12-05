@@ -11,7 +11,7 @@ module Api
 
         def index
           response.headers["Cache-Control"] = "private, no-store"
-          render json: service.workspace_payload(company: current_company)
+          render json: service.workspace_payload(company: current_company, actor: current_user)
         end
 
         def show_worker
@@ -54,6 +54,7 @@ module Api
             company: current_company,
             review_group_id: params[:id],
             user_id: params[:user_id],
+            actor: current_user,
             authorize: write_authorizer
           )
           render json: { reviewer: reviewer }, status: :created
@@ -65,6 +66,7 @@ module Api
             company: current_company,
             review_group_id: params[:id],
             user_id: params[:user_id],
+            actor: current_user,
             authorize: write_authorizer
           )
           render json: { reviewer: reviewer }

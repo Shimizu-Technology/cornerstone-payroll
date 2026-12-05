@@ -25,6 +25,12 @@ module Timekeeping
       end
     end
 
+    class ForbiddenError < Error
+      def initialize(code = "forbidden", message = "You are not authorized to perform this action.")
+        super(code, message, status: :forbidden)
+      end
+    end
+
     class NotFoundError < Error
       def initialize(code = "not_found", message = "Record not found.")
         super(code, message, status: :not_found)
@@ -191,7 +197,7 @@ module Timekeeping
       end
     end
 
-    def workspace_payload(company:)
+    def workspace_payload(company:, actor: nil)
       require_module_on!(company)
 
       sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
@@ -204,7 +210,7 @@ module Timekeeping
       work_categories = TimekeepingWorkCategory.where(company_id: company.id).ordered.to_a
       schedules = TimekeepingSchedule.where(company_id: company.id).ordered.to_a
 
-      eligible_reviewers = eligible_reviewers_for(company)
+      eligible_reviewers = eligible_reviewers_for(company, exclude_user_id: actor&.id)
 
       employees = Employee.where(company_id: company.id)
         .order(Arel.sql("lower(last_name) ASC, lower(first_name) ASC, id ASC"))
@@ -225,6 +231,7 @@ module Timekeeping
         company_id: company.id,
         timezone: workweek&.timezone || PayrollBusinessClock::TIME_ZONE,
         workweek_starts_on_weekday: workweek&.starts_on_weekday || 0,
+        can_manage_reviewers: actor.present? && StaffRolePolicy.allowed?(actor, :manage_organization),
         sites: sites.map { |s| serialize_site(s) },
         review_groups: review_groups.map { |g| serialize_review_group(g, reviewers: active_reviewers_by_group[g.id] || []) },
         eligible_reviewers: eligible_reviewers,
@@ -320,14 +327,30 @@ module Timekeeping
       end
     end
 
-    def assign_reviewer!(company:, review_group_id:, user_id:, authorize:)
-      with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
+    def assign_reviewer!(company:, review_group_id:, user_id:, authorize:, actor: nil)
+      parsed_user_id = self.class.parse_positive_id(user_id, code: "invalid_reviewer", message: "Choose a valid staff reviewer.")
+      lock_user_ids = [ actor&.id, parsed_user_id ].compact.uniq.sort
+
+      with_operator_write_lock(company: company, authorize: authorize, lock_user_ids: lock_user_ids) do |locked_company, locked_actor|
+        unless StaffRolePolicy.allowed?(locked_actor, :manage_organization)
+          raise ForbiddenError.new(
+            "reviewer_grant_unauthorized",
+            "Only organization or platform admins can assign timekeeping review group reviewers."
+          )
+        end
+
+        if parsed_user_id == locked_actor.id
+          raise ForbiddenError.new(
+            "self_reviewer_grant_forbidden",
+            "You cannot assign yourself to a timekeeping review group."
+          )
+        end
+
         group = find_catalog_record!(TimekeepingReviewGroup, locked_company, review_group_id, "review_group")
         if group.archived?
           raise ValidationError.new("review_group_archived", "Archived review groups cannot accept new reviewer assignments.")
         end
 
-        parsed_user_id = self.class.parse_positive_id(user_id, code: "invalid_reviewer", message: "Choose a valid staff reviewer.")
         reviewer_user = User.lock("FOR SHARE").find_by(id: parsed_user_id)
         unless reviewer_user && Timekeeping::ShiftReview.can_review_company?(user: reviewer_user, company: locked_company)
           raise ValidationError.new(
@@ -367,10 +390,19 @@ module Timekeeping
       end
     end
 
-    def revoke_reviewer!(company:, review_group_id:, user_id:, authorize:)
-      with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
+    def revoke_reviewer!(company:, review_group_id:, user_id:, authorize:, actor: nil)
+      parsed_user_id = self.class.parse_positive_id(user_id, code: "invalid_reviewer", message: "Choose a valid staff reviewer.")
+      lock_user_ids = [ actor&.id, parsed_user_id ].compact.uniq.sort
+
+      with_operator_write_lock(company: company, authorize: authorize, lock_user_ids: lock_user_ids) do |locked_company, locked_actor|
+        unless StaffRolePolicy.allowed?(locked_actor, :manage_organization)
+          raise ForbiddenError.new(
+            "reviewer_grant_unauthorized",
+            "Only organization or platform admins can revoke timekeeping review group reviewers."
+          )
+        end
+
         group = find_catalog_record!(TimekeepingReviewGroup, locked_company, review_group_id, "review_group")
-        parsed_user_id = self.class.parse_positive_id(user_id, code: "invalid_reviewer", message: "Choose a valid staff reviewer.")
         row = TimekeepingReviewGroupReviewer.active
           .where(company_id: locked_company.id, review_group_id: group.id, user_id: parsed_user_id)
           .lock("FOR UPDATE")
@@ -602,7 +634,7 @@ module Timekeeping
     #     -> CompanyModuleSwitch (FOR SHARE via ModuleSwitch.with_open!)
     #     -> User + CompanyAssignment revalidation (authorize.call)
     #     -> target TimekeepingClockSubject / TimekeepingWorkerAssignment / catalog rows (FOR UPDATE)
-    def with_operator_write_lock(company:, authorize:)
+    def with_operator_write_lock(company:, authorize:, lock_user_ids: [])
       raise ArgumentError, "authorize callable required" unless authorize
 
       result = nil
@@ -621,6 +653,14 @@ module Timekeeping
           locked_company.association(:organization).target = locked_organization
 
           ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |_activation|
+            ordered_user_ids = Array(lock_user_ids).compact.uniq.sort
+            if ordered_user_ids.any?
+              User.where(id: ordered_user_ids).order(:id).lock("FOR SHARE").load
+              CompanyAssignment.where(company_id: locked_company.id, user_id: ordered_user_ids)
+                .order(:user_id, :id)
+                .lock("FOR SHARE")
+                .load
+            end
             locked_actor = authorize.call(locked_company)
             result = yield(locked_company, locked_actor)
           end
@@ -809,11 +849,12 @@ module Timekeeping
       }
     end
 
-    def eligible_reviewers_for(company)
+    def eligible_reviewers_for(company, exclude_user_id: nil)
       candidates = User.where(organization_id: company.organization_id, active: true)
         .where(role: %w[super_admin org_admin admin manager accountant])
         .order(Arel.sql("lower(name) ASC, id ASC"))
-        .to_a
+      candidates = candidates.where.not(id: exclude_user_id) if exclude_user_id.present?
+      candidates = candidates.to_a
 
       candidates.select do |candidate|
         Timekeeping::ShiftReview.can_review_company?(user: candidate, company: company)

@@ -419,24 +419,26 @@ export default function TimekeepingAssignments() {
                               className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs"
                             >
                               <span>{rev.user_name || rev.user_email || `User #${rev.user_id}`}</span>
-                              <button
-                                type="button"
-                                className="text-muted-foreground hover:text-destructive"
-                                disabled={saving}
-                                aria-label={`Revoke ${rev.user_name || rev.user_id} from ${group.name}`}
-                                onClick={() => {
-                                  void runCatalogAction(async () => {
-                                    await timekeepingAssignmentsApi.revokeReviewer(group.id, rev.user_id);
-                                  }, `Revoked reviewer access for ${rev.user_name || 'reviewer'} on ${group.name}.`);
-                                }}
-                              >
-                                ×
-                              </button>
+                              {workspace.can_manage_reviewers !== false && (
+                                <button
+                                  type="button"
+                                  className="text-muted-foreground hover:text-destructive"
+                                  disabled={saving}
+                                  aria-label={`Revoke ${rev.user_name || rev.user_id} from ${group.name}`}
+                                  onClick={() => {
+                                    void runCatalogAction(async () => {
+                                      await timekeepingAssignmentsApi.revokeReviewer(group.id, rev.user_id);
+                                    }, `Revoked reviewer access for ${rev.user_name || 'reviewer'} on ${group.name}.`);
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              )}
                             </span>
                           ))}
                         </div>
                       )}
-                      {group.status === 'active' && availableReviewers.length > 0 && (
+                      {workspace.can_manage_reviewers !== false && group.status === 'active' && availableReviewers.length > 0 && (
                         <div className="flex items-center gap-2 pt-1">
                           <select
                             aria-label={`Select reviewer for ${group.name}`}

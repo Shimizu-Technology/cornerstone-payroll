@@ -315,6 +315,8 @@ class StaffRolePolicy
     "api/v1/admin/employee_tipped_occupations#update" => :manage_client_configuration,
     "api/v1/admin/employee_tipped_occupations#destroy" => :manage_client_configuration,
     "api/v1/admin/employee_tipped_occupations#bulk_set" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_assignments#assign_reviewer" => :manage_organization,
+    "api/v1/admin/timekeeping_assignments#revoke_reviewer" => :manage_organization,
     "api/v1/admin/timekeeping_exception_attestations#create" => :manage_client_configuration,
     "api/v1/admin/employees#review_intake_exception" => :manage_client_configuration,
     "api/v1/admin/employees#terminate" => :manage_client_configuration,

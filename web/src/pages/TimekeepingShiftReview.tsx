@@ -34,14 +34,24 @@ const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', '
 function toGuamLocalInput(iso: string | null): string {
   if (!iso) return '';
   // ISO strings returned by the backend are already in Pacific/Guam (+10:00)
-  // e.g. "2026-12-05T08:00:00+10:00" -> "2026-12-05T08:00"
-  const match = iso.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
-  return match ? match[1] : '';
+  // Preserve seconds when present so editing another field never truncates them.
+  const secMatch = iso.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/);
+  if (secMatch) return secMatch[1];
+  const minMatch = iso.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
+  return minMatch ? minMatch[1] : '';
 }
 
 function fromGuamLocalInput(localValue: string): string {
   if (!localValue) return '';
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(localValue)) {
+    return `${localValue}+10:00`;
+  }
   return `${localValue}:00+10:00`;
+}
+
+function formatBreakMinutesInput(seconds: number): string {
+  if (seconds % 60 === 0) return String(seconds / 60);
+  return String(Number((seconds / 60).toFixed(4)));
 }
 
 export default function TimekeepingShiftReview() {
@@ -71,6 +81,10 @@ export default function TimekeepingShiftReview() {
   const [corrClockOut, setCorrClockOut] = useState('');
   const [corrPaidBreakMins, setCorrPaidBreakMins] = useState('0');
   const [corrUnpaidBreakMins, setCorrUnpaidBreakMins] = useState('0');
+  const [corrClockInEdited, setCorrClockInEdited] = useState(false);
+  const [corrClockOutEdited, setCorrClockOutEdited] = useState(false);
+  const [corrPaidBreakEdited, setCorrPaidBreakEdited] = useState(false);
+  const [corrUnpaidBreakEdited, setCorrUnpaidBreakEdited] = useState(false);
   const [corrReason, setCorrReason] = useState('');
 
   // Exception attestation form state
@@ -85,7 +99,7 @@ export default function TimekeepingShiftReview() {
 
   const hydrateFormsFromShift = useCallback((shift: TimekeepingShiftReviewItem) => {
     setDecisionStatus(
-      shift.current_decision?.review_status ?? 'approved',
+      shift.current_decision?.review_status ?? (shift.status === 'completed' ? 'approved' : 'needs_correction'),
     );
     setOtStatus(
       shift.current_decision?.overtime_authorization_status
@@ -94,8 +108,12 @@ export default function TimekeepingShiftReview() {
     setDecisionReason('');
     setCorrClockIn(toGuamLocalInput(shift.effective.clocked_in_at));
     setCorrClockOut(toGuamLocalInput(shift.effective.clocked_out_at));
-    setCorrPaidBreakMins(String(Math.round(shift.effective.paid_break_seconds / 60)));
-    setCorrUnpaidBreakMins(String(Math.round(shift.effective.unpaid_break_seconds / 60)));
+    setCorrPaidBreakMins(formatBreakMinutesInput(shift.effective.paid_break_seconds));
+    setCorrUnpaidBreakMins(formatBreakMinutesInput(shift.effective.unpaid_break_seconds));
+    setCorrClockInEdited(false);
+    setCorrClockOutEdited(false);
+    setCorrPaidBreakEdited(false);
+    setCorrUnpaidBreakEdited(false);
     setCorrReason('');
     setAttestWorkDate(shift.effective.clock_in_work_date);
     const pendingSplit = shift.exceptions.find(
@@ -206,12 +224,25 @@ export default function TimekeepingShiftReview() {
     setConflictMessage('');
     setFeedback('');
     try {
+      const submittedClockIn = (!corrClockInEdited && selectedShift.effective.clocked_in_at)
+        ? selectedShift.effective.clocked_in_at
+        : fromGuamLocalInput(corrClockIn);
+      const submittedClockOut = (!corrClockOutEdited && selectedShift.effective.clocked_out_at)
+        ? selectedShift.effective.clocked_out_at
+        : fromGuamLocalInput(corrClockOut);
+      const submittedPaidBreakSeconds = !corrPaidBreakEdited
+        ? selectedShift.effective.paid_break_seconds
+        : Math.max(0, Math.round(Number(corrPaidBreakMins || '0') * 60));
+      const submittedUnpaidBreakSeconds = !corrUnpaidBreakEdited
+        ? selectedShift.effective.unpaid_break_seconds
+        : Math.max(0, Math.round(Number(corrUnpaidBreakMins || '0') * 60));
+
       const res = await timekeepingReviewsApi.createCorrection(selectedShift.id, {
         action_key: generateReviewActionKey(`correct-${selectedShift.id}`),
-        corrected_clocked_in_at: fromGuamLocalInput(corrClockIn),
-        corrected_clocked_out_at: fromGuamLocalInput(corrClockOut),
-        corrected_paid_break_seconds: Math.max(0, Math.round(Number(corrPaidBreakMins || '0') * 60)),
-        corrected_unpaid_break_seconds: Math.max(0, Math.round(Number(corrUnpaidBreakMins || '0') * 60)),
+        corrected_clocked_in_at: submittedClockIn,
+        corrected_clocked_out_at: submittedClockOut,
+        corrected_paid_break_seconds: submittedPaidBreakSeconds,
+        corrected_unpaid_break_seconds: submittedUnpaidBreakSeconds,
         reason: corrReason.trim(),
         expected_correction_revision: selectedShift.source_revision.correction_revision,
         expected_decision_number: selectedShift.source_revision.decision_number,
@@ -601,20 +632,28 @@ export default function TimekeepingShiftReview() {
                               <span>Corrected clock-in (Pacific/Guam)</span>
                               <Input
                                 type="datetime-local"
+                                step={1}
                                 aria-label="Corrected clock-in"
                                 value={corrClockIn}
                                 disabled={saving || selectedShift.self_review_blocked}
-                                onChange={(e) => setCorrClockIn(e.target.value)}
+                                onChange={(e) => {
+                                  setCorrClockIn(e.target.value);
+                                  setCorrClockInEdited(true);
+                                }}
                               />
                             </label>
                             <label className="space-y-1 text-sm">
                               <span>Corrected clock-out (Pacific/Guam)</span>
                               <Input
                                 type="datetime-local"
+                                step={1}
                                 aria-label="Corrected clock-out"
                                 value={corrClockOut}
                                 disabled={saving || selectedShift.self_review_blocked}
-                                onChange={(e) => setCorrClockOut(e.target.value)}
+                                onChange={(e) => {
+                                  setCorrClockOut(e.target.value);
+                                  setCorrClockOutEdited(true);
+                                }}
                               />
                             </label>
                             <label className="space-y-1 text-sm">
@@ -622,10 +661,14 @@ export default function TimekeepingShiftReview() {
                               <Input
                                 type="number"
                                 min={0}
+                                step="any"
                                 aria-label="Paid break minutes"
                                 value={corrPaidBreakMins}
                                 disabled={saving || selectedShift.self_review_blocked}
-                                onChange={(e) => setCorrPaidBreakMins(e.target.value)}
+                                onChange={(e) => {
+                                  setCorrPaidBreakMins(e.target.value);
+                                  setCorrPaidBreakEdited(true);
+                                }}
                               />
                             </label>
                             <label className="space-y-1 text-sm">
@@ -633,10 +676,14 @@ export default function TimekeepingShiftReview() {
                               <Input
                                 type="number"
                                 min={0}
+                                step="any"
                                 aria-label="Unpaid break minutes"
                                 value={corrUnpaidBreakMins}
                                 disabled={saving || selectedShift.self_review_blocked}
-                                onChange={(e) => setCorrUnpaidBreakMins(e.target.value)}
+                                onChange={(e) => {
+                                  setCorrUnpaidBreakMins(e.target.value);
+                                  setCorrUnpaidBreakEdited(true);
+                                }}
                               />
                             </label>
                           </div>

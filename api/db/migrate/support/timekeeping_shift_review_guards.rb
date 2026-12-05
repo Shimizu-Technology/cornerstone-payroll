@@ -83,6 +83,62 @@ module TimekeepingShiftReviewGuards
       CREATE TRIGGER timekeeping_shift_review_decisions_no_truncate
         BEFORE TRUNCATE ON timekeeping_shift_review_decisions
         FOR EACH STATEMENT EXECUTE FUNCTION prevent_timekeeping_shift_review_evidence_mutation();
+
+      CREATE OR REPLACE FUNCTION enforce_timekeeping_shift_correction_lineage() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      DECLARE
+        prior_revision integer;
+      BEGIN
+        IF NEW.revision_number > 1 THEN
+          SELECT revision_number INTO prior_revision
+            FROM timekeeping_shift_corrections
+           WHERE id = NEW.supersedes_correction_id
+             AND company_id = NEW.company_id
+             AND shift_id = NEW.shift_id
+           FOR SHARE;
+
+          IF prior_revision IS NULL OR prior_revision <> NEW.revision_number - 1 THEN
+            RAISE EXCEPTION 'Shift correction revision must supersede the immediate prior revision for the same tenant and shift'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+
+        RETURN NEW;
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS timekeeping_shift_corrections_lineage ON timekeeping_shift_corrections;
+      CREATE TRIGGER timekeeping_shift_corrections_lineage
+        BEFORE INSERT ON timekeeping_shift_corrections
+        FOR EACH ROW EXECUTE FUNCTION enforce_timekeeping_shift_correction_lineage();
+
+      CREATE OR REPLACE FUNCTION enforce_timekeeping_shift_review_decision_lineage() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      DECLARE
+        prior_decision integer;
+      BEGIN
+        IF NEW.decision_number > 1 THEN
+          SELECT decision_number INTO prior_decision
+            FROM timekeeping_shift_review_decisions
+           WHERE id = NEW.supersedes_decision_id
+             AND company_id = NEW.company_id
+             AND shift_id = NEW.shift_id
+           FOR SHARE;
+
+          IF prior_decision IS NULL OR prior_decision <> NEW.decision_number - 1 THEN
+            RAISE EXCEPTION 'Shift review decision must supersede the immediate prior decision for the same tenant and shift'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+
+        RETURN NEW;
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS timekeeping_shift_review_decisions_lineage ON timekeeping_shift_review_decisions;
+      CREATE TRIGGER timekeeping_shift_review_decisions_lineage
+        BEFORE INSERT ON timekeeping_shift_review_decisions
+        FOR EACH ROW EXECUTE FUNCTION enforce_timekeeping_shift_review_decision_lineage();
     SQL
   end
 end

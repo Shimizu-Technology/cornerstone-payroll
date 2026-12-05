@@ -44,6 +44,8 @@ class TimekeepingShiftReviewDecision < ApplicationRecord
       errors.add(:supersedes_decision, "must be blank for decision 1")
     elsif decision_number.to_i > 1 && supersedes_decision_id.blank?
       errors.add(:supersedes_decision, "must reference the prior decision")
+    elsif supersedes_decision && supersedes_decision.decision_number != decision_number.to_i - 1
+      errors.add(:supersedes_decision, "must reference the immediate prior decision")
     end
   end
 
@@ -52,6 +54,8 @@ class TimekeepingShiftReviewDecision < ApplicationRecord
       errors.add(:shift_correction, "must be blank when targeting revision 0")
     elsif target_source_revision.to_i.positive? && shift_correction_id.blank?
       errors.add(:shift_correction, "must reference the target correction revision")
+    elsif shift_correction && shift_correction.revision_number != target_source_revision.to_i
+      errors.add(:shift_correction, "must match target_source_revision")
     end
   end
 

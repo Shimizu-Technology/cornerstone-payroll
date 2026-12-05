@@ -433,18 +433,37 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(cross_org_admin, target_company: company)
     expect(response).to have_http_status(:forbidden)
 
-    # Even if cross_org_admin has a review group in other_demo_company, probing shift_a_id returns 404 (no cross-tenant leakage)
+    # Even if another org reviewer has a review group in other_demo_company, probing shift_a_id returns 404 (no cross-tenant leakage)
+    cross_org_reviewer = create(
+      :user,
+      role: :manager,
+      organization: other_organization,
+      company: other_demo_company,
+      explicit_company_assignments: true,
+      name: "Cross Org Reviewer",
+      clerk_id: "user_rev_cross_org_reviewer"
+    )
+    CompanyAssignment.create!(user: cross_org_reviewer, company: other_demo_company, granted_by: cross_org_admin)
+
     post "/api/v1/admin/timekeeping_assignments/review_groups",
       params: { name: "Other Org Group" }.to_json,
       headers: staff_headers(cross_org_admin, target_company: other_demo_company)
     other_group_id = response.parsed_body.dig("review_group", "id")
+
+    # Self-grant is denied even for an org_admin
     post "/api/v1/admin/timekeeping_assignments/review_groups/#{other_group_id}/reviewers",
       params: { user_id: cross_org_admin.id }.to_json,
+      headers: staff_headers(cross_org_admin, target_company: other_demo_company)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("self_reviewer_grant_forbidden")
+
+    post "/api/v1/admin/timekeeping_assignments/review_groups/#{other_group_id}/reviewers",
+      params: { user_id: cross_org_reviewer.id }.to_json,
       headers: staff_headers(cross_org_admin, target_company: other_demo_company)
     expect(response).to have_http_status(:created)
 
     get "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}",
-      headers: staff_headers(cross_org_admin, target_company: other_demo_company)
+      headers: staff_headers(cross_org_reviewer, target_company: other_demo_company)
     expect(response).to have_http_status(:not_found)
 
     # Worker self-review limit: link manager_north to employee_a's employee record (dual-role manager) -> self-review blocked!
@@ -487,5 +506,478 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager_north, target_company: real_company)
     expect(response).to have_http_status(:not_found)
     expect(response.parsed_body["code"]).to eq("module_switched_off")
+  end
+
+  it "restricts reviewer grant administration to org admins, denies self-grants, and fences #910 employer attestation and split pairs by review scope" do
+    ctx = setup_groups_and_shifts!
+    delegated_accountant = create(
+      :user,
+      role: :accountant,
+      organization: organization,
+      company: home_company,
+      explicit_company_assignments: true,
+      name: "Dan Delegated",
+      clerk_id: "user_rev_delegated_acct"
+    )
+    CompanyAssignment.create!(user: delegated_accountant, company: company, granted_by: org_admin, client_management: true)
+
+    # Manager and delegated accountant CANNOT assign themselves or revoke another reviewer
+    [ manager_north, delegated_accountant ].each do |non_admin|
+      post "/api/v1/admin/timekeeping_assignments/review_groups/#{ctx[:south_group_id]}/reviewers",
+        params: { user_id: non_admin.id }.to_json,
+        headers: staff_headers(non_admin)
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/admin/timekeeping_assignments/review_groups/#{ctx[:south_group_id]}/reviewers/#{manager_south.id}/revoke",
+        params: {}.to_json,
+        headers: staff_headers(non_admin)
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    # Org admin CANNOT self-grant either
+    post "/api/v1/admin/timekeeping_assignments/review_groups/#{ctx[:north_group_id]}/reviewers",
+      params: { user_id: org_admin.id }.to_json,
+      headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("self_reviewer_grant_forbidden")
+
+    # Existing #910 employer attestation endpoint honors the exact same review-group scope
+    post "/api/v1/admin/timekeeping/shifts/#{ctx[:shift_a_id]}/exceptions/attest",
+      params: {
+        action_key: "legacy-cross-group-attest",
+        exception_type: "meal_waiver",
+        work_date: ctx[:shift_date],
+        reason: "Cross-group attempt",
+        evidence_summary: "Should be denied"
+      }.to_json,
+      headers: staff_headers(manager_south)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+    expect(response.parsed_body).not_to have_key("shift")
+
+    # Org admin without North review-group assignment is also denied on #910 endpoint for a North-routed shift
+    post "/api/v1/admin/timekeeping/shifts/#{ctx[:shift_a_id]}/exceptions/attest",
+      params: {
+        action_key: "legacy-org-admin-unscoped-attest",
+        exception_type: "meal_waiver",
+        work_date: ctx[:shift_date],
+        reason: "Unscoped org admin attempt",
+        evidence_summary: "Should be denied"
+      }.to_json,
+      headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+
+    # Split-shift pair spanning North (shift_a) and South (shift_a_evening) -> Manager North denied before write!
+    put "/api/v1/admin/timekeeping_assignments/workers/#{employee_a.id}",
+      params: { review_group_id: ctx[:south_group_id], site_ids: [ ctx[:site_id] ], primary_site_id: ctx[:site_id], work_category_ids: [ ctx[:category_id] ] }.to_json,
+      headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok)
+
+    shift_a_south_id = nil
+    travel_to Time.zone.parse("#{ctx[:shift_date]} 21:00:00 +10:00") do
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "rev-a-south-in", site_id: ctx[:site_id], work_category_id: ctx[:category_id] }.to_json,
+        headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:created)
+      shift_a_south_id = response.parsed_body.dig("shift", "id")
+    end
+    travel_to Time.zone.parse("#{ctx[:shift_date]} 23:00:00 +10:00") do
+      post "/api/v1/employee/clock/out",
+        params: { action_key: "rev-a-south-out" }.to_json,
+        headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok)
+    end
+
+    # Manager North cannot attest split-shift emergency spanning into South (explicit or omitted related_shift_id)
+    [
+      "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/exceptions/attest",
+      "/api/v1/admin/timekeeping/shifts/#{ctx[:shift_a_id]}/exceptions/attest"
+    ].each_with_index do |path, idx|
+      post path,
+        params: {
+          action_key: "split-cross-group-deny-#{idx}",
+          exception_type: "split_shift_emergency",
+          related_shift_id: shift_a_south_id,
+          reason: "Cross-group split attempt",
+          evidence_summary: "Ref"
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+      expect(response.body).not_to include(shift_a_south_id.to_s)
+    end
+
+    # Omitting related_shift_id also denies without disclosing inaccessible paired shift ID
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/exceptions/attest",
+      params: {
+        action_key: "split-cross-group-auto-deny",
+        exception_type: "split_shift_emergency",
+        reason: "Auto-pair cross-group attempt",
+        evidence_summary: "Ref"
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+    expect(response.body).not_to include(shift_a_south_id.to_s)
+
+    # Correcting North shift A to overlap South shift does NOT disclose South shift ID
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/corrections",
+      params: {
+        action_key: "overlap-cross-group-corr",
+        corrected_clocked_in_at: "#{ctx[:shift_date]}T08:00:00+10:00",
+        corrected_clocked_out_at: "#{ctx[:shift_date]}T22:00:00+10:00",
+        reason: "Overlap test",
+        expected_correction_revision: 0,
+        expected_decision_number: 0
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("overlapping_shift")
+    expect(response.parsed_body).not_to have_key("conflicting_shift_id")
+  end
+
+  it "filters authorization and facets before pagination, routes by historical assignment without work choice, and excludes unassigned shifts" do
+    ctx = setup_groups_and_shifts!
+
+    post "/api/v1/admin/timekeeping_assignments/review_groups",
+      params: { name: "East High-Volume Group", code: "EAST" }.to_json,
+      headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:created)
+    east_group_id = response.parsed_body.dig("review_group", "id")
+
+    employee_c = create(:employee, company: company, department: nil, first_name: "Cara", last_name: "Diaz", employment_type: "hourly")
+
+    unassigned_shift_id = nil
+    prior_north_shift_id = nil
+    newer_south_shift_id = nil
+
+    TenantScope.with_company(company.id) do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      subject_c = TimekeepingClockSubject.create!(company: company, employee: employee_c, subject_kind: "employee")
+      east_subject = TimekeepingClockSubject.create!(company: company, employee: create(:employee, company: company, department: nil, first_name: "Eli", last_name: "East"), subject_kind: "employee")
+
+      t0 = Time.zone.parse("2026-11-10 08:00:00 +10:00").utc
+      # Unassigned shift BEFORE any worker assignment existed
+      unassigned_shift = TimekeepingShift.create!(
+        company: company, clock_subject: subject_c, module_switch: activation,
+        status: "completed", entry_source: "manual_recovery",
+        clocked_in_at: t0 - 2.days, clocked_out_at: t0 - 2.days + 4.hours,
+        clock_in_work_date: Date.new(2026, 11, 8), clock_out_work_date: Date.new(2026, 11, 8),
+        workweek_started_on: Date.new(2026, 11, 8), timezone: "Pacific/Guam", worked_seconds: 14_400
+      )
+      unassigned_shift_id = unassigned_shift.id.to_s
+
+      # Historical Assignment v1: North [t0, t0 + 5 days)
+      TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: subject_c, employee: employee_c,
+        review_group_id: ctx[:north_group_id], version: 1, status: "superseded",
+        assigned_by_user: org_admin, assigned_at: t0,
+        superseded_at: t0 + 5.days, superseded_by_user: org_admin
+      )
+      # Historical shift WITHOUT work_choice_record during v1 (North)
+      prior_north_shift = TimekeepingShift.create!(
+        company: company, clock_subject: subject_c, module_switch: activation,
+        status: "completed", entry_source: "manual_recovery",
+        clocked_in_at: t0 + 1.day, clocked_out_at: t0 + 1.day + 6.hours,
+        clock_in_work_date: Date.new(2026, 11, 11), clock_out_work_date: Date.new(2026, 11, 11),
+        workweek_started_on: Date.new(2026, 11, 8), timezone: "Pacific/Guam", worked_seconds: 21_600
+      )
+      prior_north_shift_id = prior_north_shift.id.to_s
+
+      # Current Assignment v2: South [t0 + 5 days, nil)
+      TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: subject_c, employee: employee_c,
+        review_group_id: ctx[:south_group_id], version: 2, status: "active",
+        assigned_by_user: org_admin, assigned_at: t0 + 5.days
+      )
+      # Newer shift WITHOUT work_choice_record during v2 (South)
+      newer_south_shift = TimekeepingShift.create!(
+        company: company, clock_subject: subject_c, module_switch: activation,
+        status: "completed", entry_source: "manual_recovery",
+        clocked_in_at: t0 + 6.days, clocked_out_at: t0 + 6.days + 6.hours,
+        clock_in_work_date: Date.new(2026, 11, 16), clock_out_work_date: Date.new(2026, 11, 16),
+        workweek_started_on: Date.new(2026, 11, 15), timezone: "Pacific/Guam", worked_seconds: 21_600
+      )
+      newer_south_shift_id = newer_south_shift.id.to_s
+
+      # Seed 105 newer unrelated shifts in East group (exceeding SHIFTS_LIMIT = 100)
+      east_start = Time.zone.parse("2026-11-20 08:00:00 +10:00").utc
+      TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: east_subject, employee: east_subject.employee,
+        review_group_id: east_group_id, version: 1, status: "active",
+        assigned_by_user: org_admin, assigned_at: east_start - 1.day
+      )
+      105.times do |i|
+        s_in = east_start + (i * 3).hours
+        s_out = s_in + 2.hours
+        d = PayrollBusinessClock.date_for(s_in)
+        TimekeepingShift.create!(
+          company: company, clock_subject: east_subject, module_switch: activation,
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: s_in, clocked_out_at: s_out,
+          clock_in_work_date: d, clock_out_work_date: PayrollBusinessClock.date_for(s_out),
+          workweek_started_on: d - d.wday.days, timezone: "Pacific/Guam", worked_seconds: 7200
+        )
+      end
+    end
+
+    # Manager North sees historical North shift (NOT pushed out by 105 East shifts, NOT reassigned to South!)
+    get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    north_ids = response.parsed_body["shifts"].map { |s| s["id"] }
+    expect(north_ids).to include(prior_north_shift_id)
+    expect(north_ids).not_to include(newer_south_shift_id, unassigned_shift_id)
+
+    # Manager South sees newer South shift (NOT pushed out by 105 East shifts, NOT seeing historical North shift!)
+    get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager_south)
+    expect(response).to have_http_status(:ok)
+    south_ids = response.parsed_body["shifts"].map { |s| s["id"] }
+    expect(south_ids).to include(newer_south_shift_id)
+    expect(south_ids).not_to include(prior_north_shift_id, unassigned_shift_id)
+
+    # Unassigned shift is explicitly denied on detail view for group-scoped reviewers
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{unassigned_shift_id}", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+  end
+
+  it "invalidates stale approvals after correction or attestation, blocks open-shift approval, respects Guam workweek boundaries, confirmed exempt profiles, and stable retry fingerprints" do
+    ctx = setup_groups_and_shifts!
+
+    # 1. Approve shift A (rev 0), then correct it -> status reverts to pending in filters & summary while retaining decision #1
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+      params: {
+        action_key: "stale-test-dec-1",
+        review_status: "approved",
+        reason: "Initial approval of 5.5h shift",
+        expected_correction_revision: 0,
+        expected_decision_number: 0
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+
+    # Correction expands shift A from 5.5h to 7.0h (>6h meal waiver cap!)
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/corrections",
+      params: {
+        action_key: "stale-test-corr-1",
+        corrected_clocked_in_at: "#{ctx[:shift_date]}T08:00:00+10:00",
+        corrected_clocked_out_at: "#{ctx[:shift_date]}T15:00:00+10:00",
+        reason: "Worker worked 7h total",
+        expected_correction_revision: 0,
+        expected_decision_number: 1
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body.dig("shift", "current_review_status")).to eq("pending")
+    expect(response.parsed_body.dig("shift", "current_decision")).to be_nil
+    expect(response.parsed_body.dig("shift", "decisions").length).to eq(1)
+    expect(response.parsed_body.dig("shift", "source_revision", "decision_covers_current_material")).to be(false)
+
+    # Pending filter includes invalidated shift; approved filter excludes it
+    get "/api/v1/admin/timekeeping_reviews?status=pending", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["shifts"].map { |s| s["id"] }).to include(ctx[:shift_a_id])
+    expect(response.parsed_body.dig("summary", "pending_count")).to eq(1)
+    expect(response.parsed_body.dig("summary", "approved_count")).to eq(0)
+
+    get "/api/v1/admin/timekeeping_reviews?status=approved", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["shifts"].map { |s| s["id"] }).not_to include(ctx[:shift_a_id])
+
+    # Attestation uses corrected 7.0h interval -> meal waiver rejected as >6h!
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/exceptions/attest",
+      params: {
+        action_key: "attest-after-7h-corr",
+        exception_type: "meal_waiver",
+        work_date: ctx[:shift_date],
+        reason: "Trying waiver on corrected 7h shift",
+        evidence_summary: "Should fail because corrected shift is 7h"
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("meal_waiver_ineligible_duration")
+
+    # Correct back to 5.5h with different break seconds, then test stable retry of stale-test-corr-1 (which omitted breaks!)
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/corrections",
+      params: {
+        action_key: "stale-test-corr-2",
+        corrected_clocked_in_at: "#{ctx[:shift_date]}T08:00:00+10:00",
+        corrected_clocked_out_at: "#{ctx[:shift_date]}T13:30:00+10:00",
+        corrected_paid_break_seconds: 900,
+        corrected_unpaid_break_seconds: 0,
+        reason: "Back to 5.5h with 15m paid break",
+        expected_correction_revision: 1,
+        expected_decision_number: 1
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+
+    # Identical retry of stale-test-corr-1 (omitted breaks) STILL replays prior rev 1 even after rev 2 changed breaks!
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/corrections",
+      params: {
+        action_key: "stale-test-corr-1",
+        corrected_clocked_in_at: "#{ctx[:shift_date]}T08:00:00+10:00",
+        corrected_clocked_out_at: "#{ctx[:shift_date]}T15:00:00+10:00",
+        reason: "Worker worked 7h total",
+        expected_correction_revision: 0,
+        expected_decision_number: 1
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+    expect(response.parsed_body.dig("correction", "revision_number")).to eq(1)
+
+    # Approve rev 2, then record employer attestation -> approval becomes stale/pending!
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+      params: {
+        action_key: "stale-test-dec-2",
+        review_status: "approved",
+        reason: "Approved rev 2 before attestation",
+        expected_correction_revision: 2,
+        expected_decision_number: 1
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body.dig("shift", "current_review_status")).to eq("approved")
+
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/exceptions/attest",
+      params: {
+        action_key: "attest-invalidates-dec-2",
+        exception_type: "meal_waiver",
+        work_date: ctx[:shift_date],
+        reason: "Attesting meal waiver on 5.5h shift",
+        evidence_summary: "Signed waiver"
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("shift", "current_review_status")).to eq("pending")
+    expect(response.parsed_body.dig("shift", "source_revision", "decision_covers_current_material")).to be(false)
+
+    # 2. Open shift cannot be approved as final
+    open_shift_id = nil
+    travel_to Time.zone.parse("#{ctx[:shift_date]} 18:00:00 +10:00") do
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "open-shift-in-1", site_id: ctx[:site_id], work_category_id: ctx[:category_id] }.to_json,
+        headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:created)
+      open_shift_id = response.parsed_body.dig("shift", "id")
+    end
+
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{open_shift_id}/decisions",
+      params: {
+        action_key: "open-shift-approve-blocked",
+        review_status: "approved",
+        reason: "Cannot approve open shift",
+        expected_correction_revision: 0,
+        expected_decision_number: 0
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("shift_not_completed")
+
+    # 3. Guam workweek boundary overnight split + confirmed vs unconfirmed exempt profile
+    salaried_emp = create(:employee, company: company, department: nil, first_name: "Sal", last_name: "Exempt", employment_type: "salary")
+    overnight_shift_id = nil
+    TenantScope.with_company(company.id) do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      sal_subject = TimekeepingClockSubject.create!(company: company, employee: salaried_emp, subject_kind: "employee")
+      # Unconfirmed exempt profile MUST NOT suppress OT!
+      profile = EmployeeWorkProfile.create!(
+        company: company,
+        employee: salaried_emp,
+        effective_on: Date.new(2026, 1, 1),
+        pay_basis: "salary",
+        overtime_status: "exempt",
+        timekeeping_mode: "manual",
+        standard_weekly_hours: 40,
+        exemption_reason: "Executive duties pending confirmation",
+        source: "imported",
+        confirmation_status: "needs_confirmation"
+      )
+      TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: sal_subject, employee: salaried_emp,
+        review_group_id: ctx[:north_group_id], version: 1, status: "active",
+        assigned_by_user: org_admin, assigned_at: Time.zone.parse("2026-11-01 00:00:00 +10:00").utc
+      )
+      # Week starting Sun 2026-11-29: 39h Mon-Thu (3 x 13h)
+      [ Date.new(2026, 11, 30), Date.new(2026, 12, 1), Date.new(2026, 12, 2) ].each do |d|
+        TimekeepingShift.create!(
+          company: company, clock_subject: sal_subject, module_switch: activation,
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: Time.zone.parse("#{d.iso8601} 07:00:00 +10:00").utc,
+          clocked_out_at: Time.zone.parse("#{d.iso8601} 20:00:00 +10:00").utc,
+          clock_in_work_date: d, clock_out_work_date: d,
+          workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam", worked_seconds: 46_800
+        )
+      end
+      # Overnight shift Sat 2026-12-05 22:00 -> Sun 2026-12-06 06:00 ChST (2h in Week 1 -> 41h = 1h OT; 6h in Week 2 -> 0h OT)
+      overnight = TimekeepingShift.create!(
+        company: company, clock_subject: sal_subject, module_switch: activation,
+        status: "completed", entry_source: "manual_recovery",
+        clocked_in_at: Time.zone.parse("2026-12-05 22:00:00 +10:00").utc,
+        clocked_out_at: Time.zone.parse("2026-12-06 06:00:00 +10:00").utc,
+        clock_in_work_date: Date.new(2026, 12, 5), clock_out_work_date: Date.new(2026, 12, 6),
+        workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam", worked_seconds: 28_800
+      )
+      overnight_shift_id = overnight.id.to_s
+      @sal_profile_id = profile.id
+    end
+
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{overnight_shift_id}", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    comp = response.parsed_body.dig("shift", "compensable_time")
+    # Unconfirmed exempt does NOT suppress OT; Guam workweek split allocates 2h to Week 1 (41h total, 1h OT) and 6h to Week 2!
+    expect(comp["overtime_flagged"]).to be(true)
+    expect(comp["weekly_worked_seconds"]).to eq(41 * 3600)
+    expect(comp["weekly_overtime_seconds"]).to eq(1 * 3600)
+    expect(comp.dig("workweek_breakdown", "2026-11-29", "worked_seconds")).to eq(41 * 3600)
+    expect(comp.dig("workweek_breakdown", "2026-12-06", "worked_seconds")).to eq(6 * 3600)
+
+    # Confirming the exempt profile now suppresses OT evidence
+    TenantScope.with_company(company.id) do
+      EmployeeWorkProfile.find(@sal_profile_id).update!(
+        confirmation_status: "confirmed",
+        confirmed_by: org_admin,
+        confirmed_at: Time.current
+      )
+    end
+
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{overnight_shift_id}", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("shift", "compensable_time", "overtime_flagged")).to be(false)
+    expect(response.parsed_body.dig("shift", "compensable_time", "weekly_overtime_seconds")).to eq(0)
+
+    # 4. Identical retry of stale-test-dec-1 (omitted OT status) still succeeds, and revoking reviewer denies retry!
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+      params: {
+        action_key: "stale-test-dec-1",
+        review_status: "approved",
+        reason: "Initial approval of 5.5h shift",
+        expected_correction_revision: 0,
+        expected_decision_number: 0
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+
+    post "/api/v1/admin/timekeeping_assignments/review_groups/#{ctx[:north_group_id]}/reviewers/#{manager_north.id}/revoke",
+      params: {}.to_json,
+      headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok)
+
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+      params: {
+        action_key: "stale-test-dec-1",
+        review_status: "approved",
+        reason: "Initial approval of 5.5h shift",
+        expected_correction_revision: 0,
+        expected_decision_number: 0
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:forbidden)
   end
 end

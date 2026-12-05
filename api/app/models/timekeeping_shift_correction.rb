@@ -42,6 +42,8 @@ class TimekeepingShiftCorrection < ApplicationRecord
       errors.add(:supersedes_correction, "must be blank for revision 1")
     elsif revision_number.to_i > 1 && supersedes_correction_id.blank?
       errors.add(:supersedes_correction, "must reference the prior correction revision")
+    elsif supersedes_correction && supersedes_correction.revision_number != revision_number.to_i - 1
+      errors.add(:supersedes_correction, "must reference the immediate prior correction revision")
     end
   end
 
