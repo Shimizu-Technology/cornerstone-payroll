@@ -64,8 +64,11 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
     ENV[DemoOutbound::ENV_KEY] = "ana.rev@demo-clock.example,ben.rev@demo-clock.example,carla.rev@demo-clock.example,maya.cross@demo-clock.example"
+    # Install the portal profile and module before the fixed Guam scenarios.
+    travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 6, 7, 30))
     example.run
   ensure
+    travel_back
     ENV[DemoOutbound::ENV_KEY] = saved
   end
 

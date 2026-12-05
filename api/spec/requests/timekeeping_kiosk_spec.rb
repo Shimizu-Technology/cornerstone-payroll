@@ -39,8 +39,10 @@ RSpec.describe "Shared site kiosk", type: :request do
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
     ENV[DemoOutbound::ENV_KEY] = "ana.kiosk.phone@demo-clock.example"
+    travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 5, 7)) if example.metadata[:pinned_guam_clock]
     example.run
   ensure
+    travel_back if example.metadata[:pinned_guam_clock]
     ENV[DemoOutbound::ENV_KEY] = saved
   end
 
@@ -745,30 +747,33 @@ RSpec.describe "Shared site kiosk", type: :request do
       end
     end
 
-    it "rejects kiosk clock-in and clock-out that overlap a reviewer-corrected effective interval while allowing exact touching boundaries" do
+    it "rejects kiosk clock-in and clock-out that overlap a reviewer-corrected effective interval while allowing exact touching boundaries",
+      :pinned_guam_clock do
       _device_id, device_token = pair_site_a_kiosk!
+      work_date = PayrollBusinessClock.today
+      guam = Time.find_zone("Pacific/Guam")
+      at = ->(hour, minute = 0) { guam.local(work_date.year, work_date.month, work_date.day, hour, minute) }
+      workweek_started_on = work_date.beginning_of_week(:sunday)
 
-      # Raw shift [08:00, 10:00) on 2026-12-05
+      # Raw shift [08:00, 10:00) on the demo company's current workday.
       shift_id = nil
       TenantScope.with_company(company.id) do
         activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
         subject = TimekeepingClockSubject.find_or_create_by!(company: company, employee: employee_a) do |row|
           row.subject_kind = "employee"
         end
-        raw_in = Time.zone.parse("2026-12-05 08:00:00 +10:00").utc
-        raw_out = Time.zone.parse("2026-12-05 10:00:00 +10:00").utc
         shift = TimekeepingShift.create!(
           company: company, clock_subject: subject, module_switch: activation,
           status: "completed", entry_source: "phone",
-          clocked_in_at: raw_in, clocked_out_at: raw_out,
-          clock_in_work_date: Date.new(2026, 12, 5), clock_out_work_date: Date.new(2026, 12, 5),
-          workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam", worked_seconds: 7200
+          clocked_in_at: at.call(8), clocked_out_at: at.call(10),
+          clock_in_work_date: work_date, clock_out_work_date: work_date,
+          workweek_started_on: workweek_started_on, timezone: "Pacific/Guam", worked_seconds: 7200
         )
         shift_id = shift.id
       end
 
       # Kiosk clock-in at 11:00 succeeds while prior shift ends at 10:00
-      travel_to Time.zone.parse("2026-12-05 11:00:00 +10:00") do
+      travel_to at.call(11) do
         session = kiosk_session!(device_token)
         kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "kiosk-in-1100" }, session_token: session)
         expect(response).to have_http_status(:created)
@@ -784,20 +789,20 @@ RSpec.describe "Shared site kiosk", type: :request do
           company: company, clock_subject: subject, employee: employee_a, shift: shift,
           module_switch: activation, review_group: group, actor_user: admin,
           revision_number: 1,
-          corrected_clocked_in_at: Time.zone.parse("2026-12-05 12:00:00 +10:00").utc,
-          corrected_clocked_out_at: Time.zone.parse("2026-12-05 14:00:00 +10:00").utc,
-          corrected_clock_in_work_date: Date.new(2026, 12, 5),
-          corrected_clock_out_work_date: Date.new(2026, 12, 5),
-          corrected_workweek_started_on: Date.new(2026, 11, 29),
+          corrected_clocked_in_at: at.call(12),
+          corrected_clocked_out_at: at.call(14),
+          corrected_clock_in_work_date: work_date,
+          corrected_clock_out_work_date: work_date,
+          corrected_workweek_started_on: workweek_started_on,
           timezone: "Pacific/Guam",
           corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 7200,
           reason: "Moved to afternoon", action_key: "kiosk-eff-corr-1",
-          request_fingerprint: "f" * 64, recorded_at: Time.zone.parse("2026-12-05 14:05:00 +10:00").utc
+          request_fingerprint: "f" * 64, recorded_at: at.call(14, 5)
         )
       end
 
       # Kiosk clock-out at 12:30 overlaps corrected [12:00, 14:00) -> 409 overlapping_shift!
-      travel_to Time.zone.parse("2026-12-05 12:30:00 +10:00") do
+      travel_to at.call(12, 30) do
         session = kiosk_session!(device_token)
         kiosk_post("/api/v1/kiosk/clock/out", device_token, { action_key: "kiosk-out-hits-corr" }, session_token: session)
         expect(response).to have_http_status(:conflict)
@@ -805,14 +810,14 @@ RSpec.describe "Shared site kiosk", type: :request do
       end
 
       # Clock-out at exact touching boundary 12:00 succeeds!
-      travel_to Time.zone.parse("2026-12-05 12:00:00 +10:00") do
+      travel_to at.call(12) do
         session = kiosk_session!(device_token)
         kiosk_post("/api/v1/kiosk/clock/out", device_token, { action_key: "kiosk-out-touching-1200" }, session_token: session)
         expect(response).to have_http_status(:ok)
       end
 
       # Kiosk clock-in at 13:00 (inside corrected [12:00, 14:00), outside raw [08:00, 10:00)) -> 409 overlapping_shift!
-      travel_to Time.zone.parse("2026-12-05 13:00:00 +10:00") do
+      travel_to at.call(13) do
         session = kiosk_session!(device_token)
         kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "kiosk-in-hits-corr" }, session_token: session)
         expect(response).to have_http_status(:conflict)
@@ -820,7 +825,7 @@ RSpec.describe "Shared site kiosk", type: :request do
       end
 
       # Kiosk clock-in at exact touching boundary 14:00 succeeds!
-      travel_to Time.zone.parse("2026-12-05 14:00:00 +10:00") do
+      travel_to at.call(14) do
         session = kiosk_session!(device_token)
         kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "kiosk-in-touching-1400" }, session_token: session)
         expect(response).to have_http_status(:created)
