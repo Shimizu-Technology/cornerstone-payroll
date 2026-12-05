@@ -865,19 +865,35 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
           end
         end
       end
+    ensure
+      remove_committed_clock_role!
       EmployeeAppSwitch::Enforcement.reset_cache!
     end
 
     def prepare_demo_enforcement!
       @original_rls_tables = RlsDatabase.table_status(connection)
-      connection.transaction { enforce_as_runtime_role! }
+      # PostgreSQL roles span databases. This group commits setup and therefore
+      # needs a unique role that cannot affect another CI shard's payroll_app.
+      role = "phone_clock_spec_#{SecureRandom.hex(12)}"
+      connection.transaction { enforce_as_runtime_role!(role: role) }
+      @committed_clock_role = role
+    end
+
+    def remove_committed_clock_role!
+      return unless @committed_clock_role
+
+      role = connection.quote_column_name(@committed_clock_role)
+      connection.transaction do
+        connection.execute("DROP OWNED BY #{role} RESTRICT")
+        connection.execute("DROP ROLE #{role}")
+      end
     end
 
     # A real request uses the restricted role for every query, with no outer
     # transaction, so Phase A commits before the injected Clerk call starts.
     def runtime_request
       ActiveRecord::Base.connection_pool.with_connection do |db|
-        db.execute("SET ROLE payroll_app")
+        db.execute("SET ROLE #{db.quote_column_name(@committed_clock_role)}")
         session = ActionDispatch::Integration::Session.new(Rails.application)
         session.https!
         yield session, db
@@ -964,7 +980,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
           expect(EmployeeW4AssistedSession.where(company_id: other_company.id).sole.redemption_attempted_at).to be_present
         end
         runtime_request do |_http, db|
-          expect(db.select_value("SELECT current_user")).to eq("payroll_app")
+          expect(db.select_value("SELECT current_user")).to eq(@committed_clock_role)
           TenantScope.with_company(company.id) do
             expect(EmployeeW4AssistedSession.where(company_id: other_company.id).exists?).to be(false)
           end
