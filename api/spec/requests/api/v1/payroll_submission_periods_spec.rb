@@ -702,4 +702,30 @@ RSpec.describe "Pay-period submissions", type: :request do
       expect(default.reload).to be_active
     end
   end
+
+  describe "organization transfer between authorization and lock acquisition" do
+    it "returns 409 organization_changed with zero persisted submission or document rows and discards uploaded files" do
+      destination_org = create(:organization)
+      discard_called = false
+      allow_any_instance_of(PayrollSubmissions::FileSet).to receive(:upload!).and_wrap_original do |original, *args|
+        result = original.call(*args)
+        Company.where(id: company.id).update_all(organization_id: destination_org.id)
+        result
+      end
+      allow_any_instance_of(PayrollSubmissions::FileSet).to receive(:discard!).and_wrap_original do |original, *args|
+        discard_called = true
+        original.call(*args)
+      end
+
+      expect do
+        send_package(workbook_choice: "none")
+      end.not_to change {
+        [ PayrollSubmission.count, PayrollSubmissionPeriod.count, PayrollSubmissionDocument.count, ClientDocument.count ]
+      }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("organization_changed")
+      expect(discard_called).to be(true)
+    end
+  end
 end

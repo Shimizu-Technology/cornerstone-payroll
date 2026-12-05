@@ -243,6 +243,33 @@ RSpec.describe "Api::V1::Admin::ClientDocuments", type: :request do
     ).to eq(destroy_audit_count)
   end
 
+  it "returns 409 organization_changed with zero persisted document or audit rows when company transfers before upload lock" do
+    destination_org = create(:organization)
+    expect(ClientDocumentUploadService).not_to receive(:new)
+    allow(AuditedClientDocumentUpload).to receive(:call).and_wrap_original do |original, **kwargs, &block|
+      Company.where(id: company.id).update_all(organization_id: destination_org.id)
+      original.call(**kwargs, &block)
+    end
+
+    expect do
+      post "/api/v1/admin/client_documents",
+        params: {
+          title: "Transferred company packet",
+          category: "payroll_source",
+          visible_to_client: "true",
+          file: upload
+        }
+    end.not_to change {
+      [
+        ClientDocument.count,
+        AuditLog.where(company_id: company.id).count,
+        AuditLog.where.not(action: %w[authentication#signed_in portal_access#failed]).count
+      ]
+    }
+
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("code")).to eq("organization_changed")
+  end
 
   def expect_readiness_storage_to_exist(retained_document)
     storage = R2StorageService.new

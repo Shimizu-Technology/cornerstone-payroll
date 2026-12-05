@@ -50,7 +50,11 @@ module Api
             return render json: { error: "A foreground display is required" }, status: :unprocessable_entity
           end
 
-          saved_period!.mark_seen_through!(current_user, event_id: params.require(:displayed_event_id))
+          event_id = params.require(:displayed_event_id)
+          period = saved_period!
+          ModuleSwitch.with_open_locks(payroll_catalog_company, [], expected_organization_id: authorized_company_organization_id) do
+            period.mark_seen_through!(current_user, event_id: event_id)
+          end
           head :no_content
         rescue ArgumentError, ActionController::ParameterMissing
           render json: { error: "A displayed update is required" }, status: :unprocessable_entity

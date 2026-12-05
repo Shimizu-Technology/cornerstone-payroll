@@ -40,7 +40,8 @@ module Api
         def create
           result = AuditedClientDocumentUpload.call(
             company_id: current_company_id, current_user: current_user,
-            params: params.merge(visible_to_client: true)
+            params: params.merge(visible_to_client: true),
+            expected_organization_id: authorized_company_organization_id
           ) do |uploaded|
             next if uploaded.replayed
 

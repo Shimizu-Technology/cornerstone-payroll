@@ -153,9 +153,10 @@ class ApplicationController < ActionController::API
   end
 
   def resolve_authorized_company_organization_id(user)
-    if Current.view_as_grant
-      Current.organization_id
-    elsif user.is_a?(User) && !user.super_admin?
+    return Current.organization_id if Current.view_as_grant
+    return current_company&.organization_id if auth_disabled?
+
+    if user.is_a?(User) && !user.super_admin?
       user.organization_id
     elsif current_company_id
       current_company&.organization_id

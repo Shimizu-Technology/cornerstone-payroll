@@ -60,7 +60,8 @@ module Api
           result = PayrollSubmissions::CreateRevision.new(
             company: payroll_catalog_company, actor: current_user, entry: @entry, catalog: payroll_catalog,
             params: params.permit(*permitted_keys, attachments: [], keep_document_ids: []).to_h.merge(changes: params[:changes]),
-            request_context: payroll_request_context
+            request_context: payroll_request_context,
+            expected_organization_id: authorized_company_organization_id
           ).call
           @entry = payroll_catalog.resolve(result.submission.payroll_submission_period_id)
           render json: { data: payroll_serializer.detail(@entry), outcome: result.outcome, notices: result.notices },

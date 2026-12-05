@@ -61,7 +61,8 @@ module Api
         def create
           result = AuditedClientDocumentUpload.call(
             company_id: current_company_id, current_user: current_user,
-            params: params
+            params: params,
+            expected_organization_id: authorized_company_organization_id
           ) do |uploaded|
             next if uploaded.replayed
 

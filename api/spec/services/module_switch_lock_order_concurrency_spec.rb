@@ -138,6 +138,7 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
             User.where(id: user_ids).delete_all
             Organization.where(id: org_ids).update_all(primary_company_id: nil)
             FinanceBook.where(organization_id: org_ids).delete_all
+            Company.where(id: company_ids).where.not(migration_source_company_id: nil).delete_all
             Company.where(id: company_ids).delete_all
             Organization.where(id: org_ids).delete_all
           end
@@ -1289,6 +1290,290 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
     TenantScope.as_system(reason: "Verify Ordering 2 transfer result") do
       expect(Company.find(transfer_co_b.id).organization_id).to eq(dest_org_b.id)
       expect(CompanyAssignment.where(user_id: staff_b.id, company_id: transfer_co_b.id)).to be_empty
+    end
+  ensure
+    release1 << true if defined?(release1) && release1
+    release2 << true if defined?(release2) && release2
+  end
+
+  it "serializes CompanyAssignmentsController#bulk_update removing a grant against OrganizationCompanyTransfer#transfer! in both orderings without deadlocking" do
+    transfer_co_a, transfer_co_b, staff_a, staff_b = TenantScope.as_system(reason: "Create bulk_update transfer race fixtures") do
+      @organization.update!(primary_company: @live_company)
+      co_a = create(:company, organization: @organization, name: "Bulk Transfer Race A #{@token}", payroll_environment: "live", demo: false, auto_create_fit_check: false)
+      co_b = create(:company, organization: @organization, name: "Bulk Transfer Race B #{@token}", payroll_environment: "live", demo: false, auto_create_fit_check: false)
+      u_a = create(:user, company: @live_company, organization: @organization, role: "accountant",
+        email: "bulk-transfer-a-#{@token}@example.test", clerk_id: "bulk_transfer_a_#{@token}")
+      u_b = create(:user, company: @live_company, organization: @organization, role: "accountant",
+        email: "bulk-transfer-b-#{@token}@example.test", clerk_id: "bulk_transfer_b_#{@token}")
+      CompanyAssignment.create!(user: u_a, company: @live_company, granted_by: @actor)
+      CompanyAssignment.create!(user: u_a, company: co_a, granted_by: @actor)
+      CompanyAssignment.create!(user: u_b, company: @live_company, granted_by: @actor)
+      CompanyAssignment.create!(user: u_b, company: co_b, granted_by: @actor)
+      [ co_a, co_b, u_a, u_b ]
+    end
+    @extra_company_ids.concat([ transfer_co_a.id, transfer_co_b.id ])
+    @extra_user_ids.concat([ staff_a.id, staff_b.id ])
+
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:current_user) { User.find(@actor.id) }
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:current_user_id).and_return(@actor.id)
+
+    headers = { "X-Company-Id" => @live_company.id.to_s }
+    bulk_update_worker = lambda do |user_id:, company_ids:, pid_queue: nil|
+      thread_worker = Thread.new do
+        pool.with_connection do |conn|
+          pid_queue << conn.select_value("SELECT pg_backend_pid()").to_i if pid_queue
+          session = ActionDispatch::Integration::Session.new(Rails.application)
+          session.put("/api/v1/admin/company_assignments/bulk_update",
+            params: { user_id: user_id, company_ids: company_ids },
+            headers: headers, as: :json)
+          [ session.response.status, session.response.parsed_body ]
+        end
+      end
+      @workers << thread_worker
+      thread_worker
+    end
+
+    # Ordering 1: bulk_update holds Organization -> Company (FOR KEY SHARE) -> User (FOR UPDATE) first;
+    # OrganizationCompanyTransfer#transfer! blocks on Organization FOR UPDATE and completes cleanly after commit.
+    holding1, release1, transferring1 = Array.new(3) { Queue.new }
+    paused1 = false
+    allow(User).to receive(:lock).and_wrap_original do |original|
+      relation = original.call
+      allow(relation).to receive(:find).and_wrap_original do |find_original, id|
+        locked = find_original.call(id)
+        if !paused1 && id.to_i == staff_a.id
+          paused1 = true
+          holding1 << pg_pid
+          pop(release1)
+        end
+        locked
+      end
+      relation
+    end
+
+    bulker1 = bulk_update_worker.call(user_id: staff_a.id, company_ids: [ @live_company.id ])
+    holder1 = pop(holding1)
+
+    transfer1 = Thread.new do
+      pool.with_connection do |conn|
+        transferring1 << conn.select_value("SELECT pg_backend_pid()").to_i
+        TenantScope.as_system(reason: "Concurrent transfer after bulk_update grant removal") do
+          OrganizationCompanyTransfer.new(company: Company.find(transfer_co_a.id)).transfer!(
+            name: "Bulk Transferred Org A #{@token}",
+            slug: "bulk-transferred-org-a-#{@token}",
+            expected_source_organization_id: @organization.id,
+            actor: User.find(@actor.id)
+          )
+        end
+      end
+    end
+    @workers << transfer1
+
+    wait_until_blocked(pop(transferring1), holder1)
+    release1 << true
+
+    status1, _body1 = outcome(bulker1)
+    dest_org_a = outcome(transfer1)
+    @extra_org_ids << dest_org_a.id
+    expect(status1).to eq(200)
+    expect(dest_org_a).to be_persisted
+    TenantScope.as_system(reason: "Verify Ordering 1 bulk_update transfer result") do
+      expect(Company.find(transfer_co_a.id).organization_id).to eq(dest_org_a.id)
+      expect(CompanyAssignment.where(user_id: staff_a.id).pluck(:company_id)).to eq([ @live_company.id ])
+    end
+
+    # Ordering 2: OrganizationCompanyTransfer#transfer! holds Organization -> Company FOR UPDATE first;
+    # bulk_update (whose pre-lock company list includes transfer_co_b) blocks on Organization FOR KEY SHARE
+    # and returns 409 organization_changed cleanly after transfer commits.
+    holding2, release2, bulking2 = Array.new(3) { Queue.new }
+    paused2 = false
+    allow_any_instance_of(Company).to receive(:lock!).and_wrap_original do |original, *args|
+      locked = original.call(*args)
+      if !paused2 && locked.id == transfer_co_b.id
+        paused2 = true
+        holding2 << pg_pid
+        pop(release2)
+      end
+      locked
+    end
+
+    transfer2 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Concurrent transfer before bulk_update grant removal") do
+          OrganizationCompanyTransfer.new(company: Company.find(transfer_co_b.id)).transfer!(
+            name: "Bulk Transferred Org B #{@token}",
+            slug: "bulk-transferred-org-b-#{@token}",
+            expected_source_organization_id: @organization.id,
+            actor: User.find(@actor.id)
+          )
+        end
+      end
+    end
+    @workers << transfer2
+
+    holder2 = pop(holding2)
+    bulker2 = bulk_update_worker.call(user_id: staff_b.id, company_ids: [ @live_company.id ], pid_queue: bulking2)
+    wait_until_blocked(pop(bulking2), holder2)
+    release2 << true
+
+    dest_org_b = outcome(transfer2)
+    @extra_org_ids << dest_org_b.id
+    status2, body2 = outcome(bulker2)
+    expect(dest_org_b).to be_persisted
+    expect(status2).to eq(409)
+    expect(body2["code"]).to eq("organization_changed")
+    TenantScope.as_system(reason: "Verify Ordering 2 bulk_update transfer result") do
+      expect(Company.find(transfer_co_b.id).organization_id).to eq(dest_org_b.id)
+      expect(CompanyAssignment.where(user_id: staff_b.id).pluck(:company_id)).to eq([ @live_company.id ])
+    end
+  ensure
+    release1 << true if defined?(release1) && release1
+    release2 << true if defined?(release2) && release2
+  end
+
+  it "serializes TestWorkspace::MovePracticeLogin against CompanyAssignmentsController#create in both orderings without deadlocking" do
+    old_copy_a, new_copy_a, user_a, old_copy_b, new_copy_b, user_b = TenantScope.as_system(reason: "Create MovePracticeLogin concurrency fixtures") do
+      build_practice_pair = lambda do |label|
+        old_copy = create(:company,
+          organization: @organization,
+          name: "Old Practice #{label} #{@token}",
+          payroll_environment: "migration_rehearsal",
+          test_workspace_purpose: "sandbox",
+          migration_source_company: @live_company,
+          migration_rehearsal_status: "ready",
+          test_workspace_expires_at: 90.days.from_now)
+        new_copy = create(:company,
+          organization: @organization,
+          name: "New Practice #{label} #{@token}",
+          payroll_environment: "migration_rehearsal",
+          test_workspace_purpose: "sandbox",
+          migration_source_company: @live_company,
+          migration_rehearsal_status: "ready",
+          test_workspace_expires_at: 90.days.from_now)
+        practice_user = create(:user,
+          company: old_copy,
+          practice_company: old_copy,
+          organization: @organization,
+          role: "client",
+          email: "practice-move-#{label}-#{@token}@example.test",
+          clerk_id: "practice_move_#{label}_#{@token}")
+        CompanyAssignment.create!(user: practice_user, company: old_copy, granted_by: @actor)
+        TestWorkspace::Lifecycle.new(company: old_copy, actor: @actor).archive!
+        [ old_copy, new_copy, practice_user.reload ]
+      end
+
+      build_practice_pair.call("a") + build_practice_pair.call("b")
+    end
+    @extra_company_ids.concat([ old_copy_a.id, new_copy_a.id, old_copy_b.id, new_copy_b.id ])
+    @extra_user_ids.concat([ user_a.id, user_b.id ])
+
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:current_user) { User.find(@actor.id) }
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:current_user_id).and_return(@actor.id)
+
+    headers = { "X-Company-Id" => @live_company.id.to_s }
+    create_assignment_worker = lambda do |user_id:, company_id:, pid_queue: nil|
+      thread_worker = Thread.new do
+        pool.with_connection do |conn|
+          pid_queue << conn.select_value("SELECT pg_backend_pid()").to_i if pid_queue
+          session = ActionDispatch::Integration::Session.new(Rails.application)
+          session.post("/api/v1/admin/company_assignments",
+            params: { company_assignment: { user_id: user_id, company_id: company_id } },
+            headers: headers, as: :json)
+          session.response.status
+        end
+      end
+      @workers << thread_worker
+      thread_worker
+    end
+
+    # Ordering 1: MovePracticeLogin holds Organization (FOR KEY SHARE) -> target_company (FOR UPDATE) -> User (FOR UPDATE) first;
+    # CompanyAssignmentsController#create blocks on target_company (FOR KEY SHARE) and returns 422 (already assigned) cleanly after commit.
+    holding1, release1, creating1 = Array.new(3) { Queue.new }
+    paused1 = false
+    allow_any_instance_of(User).to receive(:lock!).and_wrap_original do |original, *args|
+      locked = original.call(*args)
+      if !paused1 && locked.id == user_a.id
+        paused1 = true
+        holding1 << pg_pid
+        pop(release1)
+      end
+      locked
+    end
+
+    mover1 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "MovePracticeLogin first against CompanyAssignmentsController#create") do
+          TestWorkspace::MovePracticeLogin.new(
+            user: User.find(user_a.id),
+            target_company: Company.find(new_copy_a.id),
+            actor: User.find(@actor.id),
+            activate: true
+          ).call
+        end
+      end
+    end
+    @workers << mover1
+
+    holder1 = pop(holding1)
+    creator1 = create_assignment_worker.call(user_id: user_a.id, company_id: new_copy_a.id, pid_queue: creating1)
+    wait_until_blocked(pop(creating1), holder1)
+    release1 << true
+
+    expect(outcome(mover1).practice_company_id).to eq(new_copy_a.id)
+    expect(outcome(creator1)).to eq(422)
+    TenantScope.as_system(reason: "Verify Ordering 1 MovePracticeLogin result") do
+      reloaded_a = User.find(user_a.id)
+      expect(reloaded_a).to have_attributes(company_id: new_copy_a.id, practice_company_id: new_copy_a.id, active: true)
+      expect(CompanyAssignment.where(user_id: user_a.id).pluck(:company_id)).to eq([ new_copy_a.id ])
+    end
+
+    # Ordering 2: CompanyAssignmentsController#create holds Organization -> Company (FOR KEY SHARE) -> User (FOR UPDATE) first;
+    # MovePracticeLogin blocks on target_company (FOR UPDATE) — never inverting User -> Company — then completes the move cleanly.
+    holding2, release2, moving2 = Array.new(3) { Queue.new }
+    paused2 = false
+    allow(User).to receive(:lock).and_wrap_original do |original|
+      relation = original.call
+      allow(relation).to receive(:find).and_wrap_original do |find_original, id|
+        locked = find_original.call(id)
+        if !paused2 && id.to_i == user_b.id
+          paused2 = true
+          holding2 << pg_pid
+          pop(release2)
+        end
+        locked
+      end
+      relation
+    end
+
+    creator2 = create_assignment_worker.call(user_id: user_b.id, company_id: new_copy_b.id)
+    holder2 = pop(holding2)
+
+    mover2 = Thread.new do
+      pool.with_connection do |conn|
+        moving2 << conn.select_value("SELECT pg_backend_pid()").to_i
+        TenantScope.as_system(reason: "MovePracticeLogin second against CompanyAssignmentsController#create") do
+          TestWorkspace::MovePracticeLogin.new(
+            user: User.find(user_b.id),
+            target_company: Company.find(new_copy_b.id),
+            actor: User.find(@actor.id),
+            activate: true
+          ).call
+        end
+      end
+    end
+    @workers << mover2
+
+    wait_until_blocked(pop(moving2), holder2)
+    release2 << true
+
+    expect(outcome(creator2)).to eq(422)
+    expect(outcome(mover2).practice_company_id).to eq(new_copy_b.id)
+    TenantScope.as_system(reason: "Verify Ordering 2 MovePracticeLogin result") do
+      reloaded_b = User.find(user_b.id)
+      expect(reloaded_b).to have_attributes(company_id: new_copy_b.id, practice_company_id: new_copy_b.id, active: true)
+      expect(CompanyAssignment.where(user_id: user_b.id).pluck(:company_id)).to eq([ new_copy_b.id ])
     end
   ensure
     release1 << true if defined?(release1) && release1
