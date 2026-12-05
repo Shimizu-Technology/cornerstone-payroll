@@ -382,7 +382,7 @@ module Api
           skip_default_audit_log!
           return if reject_two_step_reset!
 
-          render json: { data: TwoStepSignInReset.current_setup(@user) }
+          render json: { data: TwoStepSignInReset.current_setup(@user, actor: current_user) }
         rescue TwoStepSignInReset::Refused => e
           render_two_step_reset_refusal(e, user_display_name(@user))
         end
@@ -430,7 +430,8 @@ module Api
           return render_two_step_reset_step_up unless own_second_factor_fresh?
           return if reject_ended_admin_session!
 
-          result = TwoStepSignInReset.new(actor: current_user, user: @user, operation_id: operation_id, **options).call
+          result = TwoStepSignInReset.new(actor: current_user, user: @user, operation_id: operation_id,
+            actor_session_id: @clerk_token_payload["sid"], **options).call
           if result.completed?
             render json: { data: result.as_json }
           else
@@ -520,6 +521,14 @@ module Api
             [ "#{name} hasn't set up two-step sign-in or a passkey yet. Nothing was changed.", :unprocessable_entity ]
           when :setup_changed
             [ "#{name}'s setup changed since you checked. Nothing was changed. Here's what's there now.", :conflict ]
+          when :setup_stale
+            [ "What you were shown for #{name} is more than 5 minutes old or wasn't checked by you. Nothing was changed. " \
+              "Here's their setup now; check it before you reset.", :conflict ]
+          when :admin_session_ended
+            [ "Your sign-in has ended. Sign in again, then reset it. Nothing was changed.", :forbidden ]
+          when :admin_session_unverified
+            [ "Payroll couldn't confirm your own sign-in with the sign-in service, so nothing was changed. " \
+              "Try again in a few minutes.", :service_unavailable ]
           when :setup_unreadable
             [ "Payroll couldn't read all of #{name}'s setup from the sign-in service, so nothing was changed. " \
               "Choose Check again in a few minutes.", :bad_gateway ]

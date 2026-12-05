@@ -12,7 +12,8 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
   let(:super_admin) { create(:user, company: company, role: "super_admin", clerk_id: "user_super_admin") }
   let(:target) { create(:user, company: company, role: "accountant", clerk_id: "user_target", email: "target@example.test") }
   let(:enrolled) do
-    { "id" => "user_target", "two_factor_enabled" => true, "totp_enabled" => true, "backup_code_enabled" => true,
+    { "id" => "user_target", "updated_at" => 1_764_900_000_000, "two_factor_enabled" => true, "totp_enabled" => true,
+      "backup_code_enabled" => true,
       "phone_numbers" => [ { "id" => "idn_phone", "reserved_for_second_factor" => true } ],
       "passkeys" => [ { "id" => "pk_one" }, { "id" => "pk_two" } ] }
   end
@@ -31,7 +32,7 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
   end
 
   # Clerk's view of each person, changed by the reset's calls the way Clerk
-  # changes it. @clerk_down makes every lookup fail, @on_lookup runs before
+  # changes it, updated_at included. @clerk_down makes every lookup fail, @on_lookup runs before
   # each lookup, and Clerk refuses to delete the passkeys in @kept_passkeys.
   let(:accounts) { {} }
 
@@ -39,7 +40,11 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
     accounts[subject] = account.deep_dup.merge("id" => subject)
   end
 
+  # Clerk moves updated_at whenever it changes someone's factors.
+  def touch(account) = account["updated_at"] += 1_000
+
   def second_factors_off(account, keep_backup_codes: false)
+    touch(account)
     account.merge!("two_factor_enabled" => false, "totp_enabled" => false)
     account["backup_code_enabled"] = false unless keep_backup_codes
     account["phone_numbers"].each { |phone| phone["reserved_for_second_factor"] = false }
@@ -56,11 +61,14 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
     allow(clerk).to receive(:disable_mfa) { |subject| second_factors_off(accounts[subject]) && true }
     allow(clerk).to receive(:delete_passkey) do |subject, id|
       next false if @kept_passkeys&.include?(id)
+      next :absent unless accounts[subject]["passkeys"].any? { |passkey| passkey["id"] == id }
 
+      touch(accounts[subject])
       accounts[subject]["passkeys"].reject! { |passkey| passkey["id"] == id }
-      true
+      :deleted
     end
     allow(clerk).to receive(:delete_backup_codes) do |subject|
+      touch(accounts[subject])
       accounts[subject]["backup_code_enabled"] = false
       true
     end
@@ -76,15 +84,21 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
     bearer(actor.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true, **claims)
   end
 
-  # The setup_token of what Clerk shows for this person right now, as the
-  # dialog gets it before the admin confirms.
-  def shown(user = target)
+  # The setup_token Payroll gives this admin for what Clerk shows the person
+  # right now, as the dialog gets it before the admin confirms.
+  def shown(user = target, as: org_admin, organization_id: user.organization_id)
     return "never-shown" unless accounts[user.clerk_id]
 
-    TwoStepSignInReset.setup_token(user.clerk_id, TwoStepSignInReset.inventory(accounts[user.clerk_id]))
+    bound_to = Struct.new(:id, :organization_id).new(user.id, organization_id)
+    TwoStepSignInReset.setup_token(as, bound_to, user.clerk_id, TwoStepSignInReset.factor_revision(accounts[user.clerk_id]))
   end
 
-  def reset(user = target, as: org_admin, headers: stepped_up(as), operation_id: SecureRandom.uuid, setup_token: shown(user), **params)
+  def revision(user = target) = TwoStepSignInReset.factor_revision(accounts[user.clerk_id])
+
+  def token_claims(token) = TwoStepSignInReset.verified_setup_claims(token)
+
+  def reset(user = target, as: org_admin, headers: stepped_up(as), operation_id: SecureRandom.uuid, setup_token: shown(user, as: as),
+    **params)
     post "/api/v1/admin/users/#{user.id}/reset_two_step",
       params: confirmation.merge(operation_id: operation_id, setup_token: setup_token, **params), headers: headers, as: :json
   end
@@ -248,7 +262,8 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       reset
 
       expect(response).to have_http_status(:ok)
-      expect(clerk).to have_received(:session_active_for?).with("sess_user_org_admin", "user_org_admin")
+      # Before touching the person, and again right before the first Clerk change.
+      expect(clerk).to have_received(:session_active_for?).with("sess_user_org_admin", "user_org_admin").twice
     end
 
     it "refuses a token whose session was revoked or signed out, before touching the person" do
@@ -306,7 +321,10 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       )
       expect(data.fetch("sessions")).to include("state" => "known")
       expect(data.dig("sessions", "items").pluck("id", "status")).to eq([ %w[sess_phone active], %w[sess_task pending] ])
-      expect(data.fetch("setup_token")).to eq(shown)
+      expect(token_claims(data.fetch("setup_token"))).to eq(
+        "actor_id" => org_admin.id, "user_id" => target.id, "organization_id" => organization.id, "subject" => "user_target",
+        "revision" => revision
+      )
       expect(clerk).not_to have_received(:disable_mfa)
       expect(clerk).not_to have_received(:end_live_sessions)
       expect(all_events).to be_empty
@@ -390,7 +408,8 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
         "identity_verified" => true, "identity_check_method" => "in_person", "actor_session_check" => "clerk_backend_api",
         "sign_out_requested" => true,
         "confirmed_setup" => { "text_codes" => [ "idn_phone" ], "authenticator_app" => true, "backup_codes" => true,
-                               "passkeys" => %w[pk_one pk_two] }
+                               "passkeys" => %w[pk_one pk_two] },
+        "confirmed_factor_revision" => TwoStepSignInReset.factor_revision(enrolled)
       )
       expect(outcome.action).to eq(outcome_action)
       expect(outcome.metadata).to include(
@@ -399,6 +418,21 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
         "session_results" => [ { "id" => "sess_phone", "status" => "active", "result" => "ended" },
                                { "id" => "sess_task", "status" => "pending", "result" => "ended" } ]
       )
+    end
+
+    it "commits the intent's own transaction before the first Clerk change, which runs in a later one" do
+      intent_transaction = nil
+      after_intent { intent_transaction = ActiveRecord::Base.connection.current_transaction }
+      allow(clerk).to receive(:disable_mfa) do |subject|
+        expect(intent_transaction.state).to be_committed
+        expect(ActiveRecord::Base.connection.current_transaction).not_to equal(intent_transaction)
+        second_factors_off(accounts[subject]) && true
+      end
+
+      reset
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(clerk).to have_received(:disable_mfa).once
     end
 
     it "keeps their sessions when the admin unticks sign out everywhere" do
@@ -492,21 +526,72 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "setup_changed", "nothing_changed" => true)
       expect(response.parsed_body.dig("setup", "factors", "passkeys")).to eq("state" => "set_up", "count" => 3)
-      expect(response.parsed_body.dig("setup", "setup_token")).to eq(shown)
+      expect(token_claims(response.parsed_body.dig("setup", "setup_token"))).to include("revision" => revision)
       expect(clerk).not_to have_received(:disable_mfa)
       expect(clerk).not_to have_received(:delete_passkey)
       expect(clerk).not_to have_received(:end_live_sessions)
       expect(all_events).to be_empty
     end
 
-    it "refuses without a token, or with another person's" do
+    it "refuses without a token, or with one given for another person, admin or organization, or tampered with" do
       other = create(:user, company: company, role: "accountant", clerk_id: "user_other")
+      other_admin = create(:user, company: company, role: "org_admin", clerk_id: "user_other_admin")
       clerk_account("user_other")
-      [ nil, "", shown(other) ].each do |token|
+      genuine = shown
+      payload, digest = genuine.split("--")
+      [
+        nil, "",
+        shown(other),
+        shown(as: other_admin),
+        shown(organization_id: create(:organization).id),
+        "#{payload.reverse}--#{digest}",
+        "#{payload}--#{digest.reverse}",
+        Rails.application.message_verifier("other").generate(token_claims(genuine))
+      ].each do |token|
         reset(setup_token: token)
         expect(response).to have_http_status(:conflict), token.inspect
+        expect(response.parsed_body).to include("code" => "setup_stale", "nothing_changed" => true)
+        expect(token_claims(response.parsed_body.dig("setup", "setup_token"))).to include("actor_id" => org_admin.id)
       end
       expect(clerk).not_to have_received(:disable_mfa)
+      expect(all_events).to be_empty
+    end
+
+    it "refuses a token more than five minutes old" do
+      token = shown
+      travel(TwoStepSignInReset::SETUP_TOKEN_LIFETIME + 1.second) do
+        reset(setup_token: token)
+      end
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "setup_stale", "nothing_changed" => true)
+      expect(clerk).not_to have_received(:disable_mfa)
+      expect(all_events).to be_empty
+    end
+
+    it "refuses after an authenticator was replaced, even though every factor reads the same" do
+      token = shown
+      # Another admin reset them and they set up a new authenticator app:
+      # the same flags, a new revision.
+      touch(accounts["user_target"])
+
+      reset(setup_token: token)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "setup_changed", "nothing_changed" => true)
+      expect(token_claims(response.parsed_body.dig("setup", "setup_token"))).to include("revision" => revision)
+      expect(clerk).not_to have_received(:disable_mfa)
+      expect(clerk).not_to have_received(:delete_passkey)
+      expect(all_events).to be_empty
+    end
+
+    it "gives no token when Clerk's answer lacks the factor revision" do
+      clerk_account("user_target", enrolled.except("updated_at"))
+
+      current_setup
+      expect(response.parsed_body.dig("data", "setup_token")).to be_nil
+      reset(setup_token: "anything")
+      expect(response.parsed_body).to include("code" => "setup_unreadable")
     end
 
     it "changes nothing when part of the setup can't be read" do
@@ -520,16 +605,19 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(all_events).to be_empty
     end
 
-    it "changes nothing when the setup changes between the intent and the first change" do
-      after_intent { accounts["user_target"]["totp_enabled"] = false }
+    it "changes nothing when the setup or its revision changes between the intent and the first change" do
+      [ -> { accounts["user_target"]["totp_enabled"] = false }, -> { touch(accounts["user_target"]) } ].each do |change|
+        clerk_account("user_target")
+        after_intent(&change)
 
-      reset
+        reset
 
-      expect(response).to have_http_status(:conflict)
-      expect(response.parsed_body).to include("code" => "setup_changed")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body).to include("code" => "setup_changed")
+        expect(events(outcome_action).last.metadata).to include("outcome" => "refused", "refusal" => "setup_changed")
+      end
       expect(clerk).not_to have_received(:disable_mfa)
       expect(clerk).not_to have_received(:delete_passkey)
-      expect(events(outcome_action).last.metadata).to include("outcome" => "refused", "refusal" => "setup_changed")
     end
   end
 
@@ -542,6 +630,7 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(response).to have_http_status(:bad_gateway)
 
       # They set up an authenticator again before the admin tries again.
+      touch(accounts["user_target"])
       accounts["user_target"]["totp_enabled"] = true
 
       # What the admin confirmed the first time no longer matches.
@@ -668,19 +757,29 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
   end
 
   describe "the organization the events are filed under" do
-    it "is the person's organization read under the lock, not the one at the start of the request" do
-      foreign = create(:user, company: create(:company), role: "accountant", clerk_id: "user_foreign")
+    it "is the person's organization read under the lock, which must be the one the setup was shown for" do
+      foreign_company = create(:company)
+      foreign = create(:user, company: foreign_company, role: "accountant", clerk_id: "user_foreign")
       clerk_account("user_foreign")
-      moved_to = create(:organization)
-      @on_lookup = -> { foreign.update_columns(organization_id: moved_to.id) }
 
       reset(foreign, as: super_admin)
 
       expect(response).to have_http_status(:ok), response.body
       logs = AuditLog.where(record_type: "users", record_id: foreign.id)
       expect(logs.pluck(:action)).to contain_exactly(intent_action, outcome_action)
-      expect(logs.pluck(:organization_id).uniq).to eq([ moved_to.id ])
-      expect(logs.find_by(action: intent_action).metadata).to include("target_organization_id" => moved_to.id)
+      expect(logs.pluck(:organization_id).uniq).to eq([ foreign_company.organization_id ])
+      expect(logs.find_by(action: intent_action).metadata).to include("target_organization_id" => foreign_company.organization_id)
+
+      # Moved to another organization after the admin was shown their setup.
+      AuditLog.where(record_type: "users", record_id: foreign.id).count.then do |before|
+        moved_to = create(:organization)
+        @on_lookup = -> { foreign.update_columns(organization_id: moved_to.id) }
+        reset(foreign, as: super_admin)
+
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body).to include("code" => "changed", "nothing_changed" => true)
+        expect(AuditLog.where(record_type: "users", record_id: foreign.id).count).to eq(before)
+      end
     end
 
     it "writes nothing when the person moved out of the admin's organization before the intent" do
@@ -745,6 +844,64 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(clerk).not_to have_received(:disable_mfa)
       expect(clerk).not_to have_received(:delete_passkey)
       expect(clerk).not_to have_received(:end_live_sessions)
+    end
+
+    it "stops right before the first Clerk change when the admin's own session ended or can't be confirmed while the request waited" do
+      { false => [ :forbidden, "admin_session_ended" ], nil => [ :service_unavailable, "admin_session_unverified" ] }
+        .each do |answer, (status, code)|
+          # Live for the controller's check, then not under the lock.
+          allow(clerk).to receive(:session_active_for?).and_return(true, answer)
+          clerk_account("user_target")
+          reset
+          expect(response).to have_http_status(status), response.body
+          expect(response.parsed_body).to include("code" => code, "nothing_changed" => true)
+          expect(events(outcome_action).last.metadata).to include("outcome" => "refused", "refusal" => code)
+
+          allow(clerk).to receive(:session_active_for?).and_return(true, answer)
+          sign_out_everywhere
+          expect(response).to have_http_status(status), response.body
+          expect(response.parsed_body).to include("code" => code)
+          expect(events(TwoStepSignInReset::SIGN_OUT_OUTCOME_ACTION).last.metadata).to include("refusal" => code)
+        end
+      expect(clerk).to have_received(:session_active_for?).with("sess_user_org_admin", "user_org_admin").exactly(8).times
+      expect(clerk).not_to have_received(:disable_mfa)
+      expect(clerk).not_to have_received(:delete_passkey)
+      expect(clerk).not_to have_received(:end_live_sessions)
+    end
+
+    it "locks the organizations before the users, in the order a company transfer takes them" do
+      foreign = create(:user, company: create(:company), role: "accountant", clerk_id: "user_foreign")
+      clerk_account("user_foreign")
+      locks = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+        sql = payload[:sql]
+        locks << :organizations if sql.include?('FROM "organizations"') && sql.include?("FOR SHARE")
+        locks << :users if sql.include?('FROM "users"') && sql.include?("FOR NO KEY UPDATE")
+      end
+
+      reset(foreign, as: super_admin)
+
+      expect(response).to have_http_status(:ok), response.body
+      # Once for the intent, once for the Clerk changes.
+      expect(locks).to eq(%i[organizations users organizations users])
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
+    end
+
+    it "answers a deadlock or lock timeout with a clean busy refusal and no Clerk change" do
+      [ ActiveRecord::Deadlocked, ActiveRecord::LockWaitTimeout ].each do |error|
+        allow_any_instance_of(Organization.all.class).to receive(:lock).and_wrap_original do |original, *args|
+          raise error, "simulated" if args == [ "FOR SHARE" ]
+
+          original.call(*args)
+        end
+
+        reset
+        expect(response).to have_http_status(:conflict), "#{error}: #{response.body}"
+        expect(response.parsed_body).to include("code" => "busy", "nothing_changed" => true)
+      end
+      expect(clerk).not_to have_received(:disable_mfa)
+      expect(all_events).to be_empty
     end
 
     it "lets a super admin reset while their own organization is inactive" do

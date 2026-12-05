@@ -40,8 +40,9 @@ RSpec.describe ClerkInvitationService do
       expect(service.disable_mfa("user_target")).to be(true)
       expect(mfa).to have_been_made.once
       expect(service.delete_backup_codes("user_target")).to be(false)
-      expect(service.delete_passkey("user_target", "pk_gone")).to be(true)
-      expect(service.delete_passkey("user_target", "pk_live")).to be(true)
+      # An already-absent passkey isn't counted as deleted by this call.
+      expect(service.delete_passkey("user_target", "pk_gone")).to eq(:absent)
+      expect(service.delete_passkey("user_target", "pk_live")).to eq(:deleted)
       expect(service.delete_passkey("user_target", "../mfa")).to be(false)
       expect(service.disable_mfa("not-a-user")).to be(false)
     end
@@ -104,16 +105,47 @@ RSpec.describe ClerkInvitationService do
       it "ends active and pending sessions and confirms each one" do
         listings(active: [ { id: "sess_live", status: "active", last_active_at: 1_765_000_000_000 } ],
           pending: [ { id: "sess_task", status: "pending" } ])
-        revoke_stub("sess_live")
-        revoke_stub("sess_task")
+        live = revoke_stub("sess_live")
+        task = revoke_stub("sess_task")
 
         expect(described_class.new.end_live_sessions("user_reset")).to eq(
           listed: true, complete: true,
           sessions: [
-            { id: "sess_live", status: "active", last_active_at: Time.zone.at(1_765_000_000).iso8601, result: "ended" },
-            { id: "sess_task", status: "pending", last_active_at: nil, result: "ended" }
+            { id: "sess_task", status: "pending", last_active_at: nil, result: "ended" },
+            { id: "sess_live", status: "active", last_active_at: Time.zone.at(1_765_000_000).iso8601, result: "ended" }
           ]
         )
+        expect(live).to have_been_made.once
+        expect(task).to have_been_made.once
+      end
+
+      it "lists pending before active, so a session that finishes its task between the two listings is still seen" do
+        listings(active: [], pending: [])
+        service = described_class.new
+        allow(service).to receive(:sessions_with_status).and_call_original
+
+        service.list_live_sessions("user_reset")
+
+        expect(service).to have_received(:sessions_with_status).with("user_reset", "pending").ordered
+        expect(service).to have_received(:sessions_with_status).with("user_reset", "active").ordered
+      end
+
+      it "reads a session whose revoke failed by its ID before reporting it ended, even when the confirming listing misses it" do
+        stub_const("#{described_class}::SESSION_PAGE_CAP", 1)
+        stuck = Array.new(3) { |index| { id: "sess_stuck#{index}", status: "active" } }
+        # The confirming listing is cut off at the cap, so none of them is in it.
+        filler = Array.new(100) { |index| { id: "sess_other#{index}", status: "revoked" } }
+        listings(active: stuck, pending: [], active_after: [], pending_after: filler)
+        stuck.each { |session| revoke_stub(session[:id], status: 500) }
+        stub_request(:get, "#{sessions_url}/sess_stuck0").to_return(status: 200, body: { id: "sess_stuck0", status: "active" }.to_json)
+        stub_request(:get, "#{sessions_url}/sess_stuck1").to_return(status: 200, body: { id: "sess_stuck1", status: "revoked" }.to_json)
+        stub_request(:get, "#{sessions_url}/sess_stuck2").to_return(status: 503, body: "{}")
+
+        result = described_class.new.end_live_sessions("user_reset")
+
+        expect(result[:sessions].to_h { |session| [ session[:id], session[:result] ] })
+          .to eq("sess_stuck0" => "still_live", "sess_stuck1" => "ended", "sess_stuck2" => "unknown")
+        expect(result[:complete]).to be(false)
       end
 
       it "keeps going after one session can't be ended, and reports each one" do
@@ -140,7 +172,7 @@ RSpec.describe ClerkInvitationService do
         )
 
         WebMock.reset!
-        session_page("user_reset", [], status: "active").to_return(status: 503, body: "{}")
+        session_page("user_reset", [], status: "pending").to_return(status: 503, body: "{}")
         expect(described_class.new.end_live_sessions("user_reset")).to include(listed: false)
         expect(a_request(:post, %r{/revoke\z})).not_to have_been_made
       end

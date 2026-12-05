@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { CheckCircle2, CircleHelp, XCircle } from 'lucide-react';
 import { ActionFeedback } from '@/components/ui/action-feedback';
@@ -76,6 +76,7 @@ function resultLines(result: TwoStepActionResult): Line[] {
   if (status === 'signed_out') lines.push({ state: 'done', text: sessions.length ? 'Signed out on every device' : 'No open sign-ins to end' });
   if (status === 'kept') lines.push({ state: 'done', text: 'Left signed in where they already were' });
   if (status === 'failed') lines.push({ state: 'not_done', text: "Couldn't reach the sign-in service to sign them out. No sign-in was ended" });
+  if (status === 'unknown') lines.push({ state: 'unknown', text: "Couldn't confirm that every sign-in ended" });
   if (status === 'incomplete' || status === 'unknown') {
     sessions.forEach((session, index) => {
       const { state, text } = SESSION_RESULT[session.result];
@@ -176,16 +177,22 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
   const afterAction = Boolean(result) || unknown;
   const ready = Boolean(method) && confirmed && !busy && !loadingSetup && Boolean(setup?.setup_token);
 
+  // Bumped by each read and each action, so a read that an action or a newer read overtook is dropped.
+  const setupRead = useRef(0);
+
   const loadSetup = useCallback(async () => {
+    const read = ++setupRead.current;
     setLoadingSetup(true);
     setSetupError(null);
     try {
-      setSetup((await fetchTwoStepSetup(user.id)).data);
+      const { data } = await fetchTwoStepSetup(user.id);
+      if (read === setupRead.current) setSetup(data);
     } catch (caught) {
+      if (read !== setupRead.current) return;
       setSetup(null);
       setSetupError(caught instanceof Error && caught.message ? caught.message : "Couldn't read their setup. Try again in a few minutes.");
     } finally {
-      setLoadingSetup(false);
+      if (read === setupRead.current) setLoadingSetup(false);
     }
   }, [user.id]);
 
@@ -193,6 +200,9 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
 
   // Every action is new: a fresh operation id, and a reset only against the setup just shown.
   async function run(kind: 'reset' | 'sign_out') {
+    // A read already in flight may predate what this action changes.
+    setupRead.current += 1;
+    setLoadingSetup(false);
     setBusy(kind);
     setError(null);
     try {
@@ -277,7 +287,7 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
             {finished && result?.action === 'reset' && (
               <div className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-950">
                 <p className="font-semibold">What to tell {name}</p>
-                <p className="mt-1">Ask them to sign in again. Payroll will walk them through setting up text codes.</p>
+                <p className="mt-1">Ask them to sign in again. If two-step sign-in is required, Payroll will walk them through setting up text codes.</p>
               </div>
             )}
             {!finished && (
@@ -314,8 +324,8 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
         <form onSubmit={submit} className="mt-4 space-y-4">
           <SetupPanel setup={setup} loading={loadingSetup} error={setupError} onCheckAgain={() => void loadSetup()} />
           <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-            Resetting removes what’s listed above: text codes, the authenticator app, backup codes and passkeys. They’ll set
-            up two-step sign-in again the next time they sign in.
+            Resetting removes what’s listed above: text codes, the authenticator app, backup codes and passkeys. If two-step
+            sign-in is required, they’ll set it up again the next time they sign in.
           </p>
           <fieldset className="min-w-0 space-y-1" disabled={Boolean(busy)}>
             <legend className="text-sm font-semibold text-neutral-900">How did you check it’s really them?</legend>

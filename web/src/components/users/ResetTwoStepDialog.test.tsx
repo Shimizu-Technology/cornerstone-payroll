@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { ClerkInstanceContext } from '@clerk/shared/react';
-import { cleanup, render as renderBase, screen, within } from '@testing-library/react';
+import { act, cleanup, render as renderBase, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ContextType, PropsWithChildren, ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -142,7 +142,7 @@ describe('ResetTwoStepDialog', () => {
     for (const text of ['Text codes removed', 'Authenticator app removed', 'Backup codes removed', '2 passkeys removed', 'Signed out on every device']) {
       expect(done.getByText(text)).toBeTruthy();
     }
-    expect(done.getByText('Ask them to sign in again. Payroll will walk them through setting up text codes.')).toBeTruthy();
+    expect(done.getByText('Ask them to sign in again. If two-step sign-in is required, Payroll will walk them through setting up text codes.')).toBeTruthy();
     await user.click(done.getByRole('button', { name: 'Done' }));
     expect(onClose).toHaveBeenCalled();
   });
@@ -318,6 +318,38 @@ describe('ResetTwoStepDialog', () => {
     const ids = vi.mocked(sendSignOutEverywhere).mock.calls.map(call => call[2].operation_id);
     expect(ids[0]).toMatch(UUID);
     expect(ids[1]).not.toBe(ids[0]);
+  });
+
+  it('says it could not confirm every sign-in ended when the sign-out is unknown, above each session', async () => {
+    vi.mocked(sendSignOutEverywhere).mockResolvedValueOnce(incomplete({
+      operation_id: 'op', action: 'sign_out', outcome: 'incomplete', factors: null, passkeys_removed: 0,
+      sign_out: { status: 'unknown', sessions: [ended[0]] },
+    }));
+    const { user, dialog } = await openDialog();
+
+    await user.click(dialog.getByRole('button', { name: 'Sign them out everywhere' }));
+
+    const partial = within(await screen.findByRole('dialog', { name: 'Not everything finished for Pat Example' }));
+    const lines = partial.getAllByRole('listitem').map(item => item.textContent);
+    expect(lines).toEqual(["Unknown: Couldn't confirm that every sign-in ended", 'Signed-in device 1: signed out']);
+  });
+
+  it('drops a setup read that started before an action finished', async () => {
+    let finishRead: (value: { data: TwoStepSetup }) => void = () => {};
+    const { user, dialog } = await openDialog();
+    vi.mocked(fetchTwoStepSetup).mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
+    vi.mocked(sendSignOutEverywhere).mockResolvedValueOnce(incomplete({
+      operation_id: 'op', action: 'sign_out', outcome: 'incomplete', factors: null, passkeys_removed: 0,
+      sign_out: { status: 'incomplete', sessions: [{ ...ended[0], result: 'still_live' }] },
+    }));
+
+    await user.click(dialog.getByRole('button', { name: 'Check again' }));
+    await user.click(dialog.getByRole('button', { name: 'Sign them out everywhere' }));
+    const partial = within(await screen.findByRole('dialog', { name: 'Not everything finished for Pat Example' }));
+    await act(async () => { finishRead({ data: enrolled }); });
+
+    expect(partial.getByText('Choose Check again to read their setup now.')).toBeTruthy();
+    expect(partial.queryByText('Set up (2)')).toBeNull();
   });
 
   it('shows why nothing was changed and keeps the form usable', async () => {

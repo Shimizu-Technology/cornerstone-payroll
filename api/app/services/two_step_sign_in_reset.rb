@@ -7,8 +7,10 @@
 #
 # The admin first sees the person's live setup (.current_setup): text codes,
 # authenticator app, backup codes, passkeys and open sessions, read from
-# Clerk. A reset carries the setup_token of what they were shown and runs
-# only while Clerk still shows exactly that. A reset is one shot: nothing
+# Clerk. A reset carries the setup_token of what they were shown: signed,
+# good for SETUP_TOKEN_LIFETIME, and bound to the actor, the person, their
+# organization, their Clerk login and the factor revision Clerk showed. It
+# runs only while Clerk still shows exactly that revision. A reset is one shot: nothing
 # looks up an earlier attempt to decide what to delete, so a second reset is
 # a new, explicitly confirmed action against freshly read state. Signing out
 # everywhere (the default inside a reset, or on its own) tries every active
@@ -21,12 +23,15 @@
 # organization as read and validated under the first row lock. A refusal
 # before the intent writes no event.
 #
-# One action per person at a time (a session advisory lock). The actor's and
-# the person's rows are locked and re-read twice: for the intent, and again
-# right before the first Clerk change, which then runs under that lock. Each
-# time the actor must still be an active admin allowed to do this, in an
-# active organization, and the person the same Clerk login in the same
-# organization.
+# One action per person at a time (a session advisory lock). Their
+# organizations' rows and then the actor's and the person's rows are locked
+# and re-read twice (organizations first, as OrganizationCompanyTransfer
+# locks them): for the intent, and again right before the first Clerk
+# change, which then runs under that lock. Each time the actor must still be
+# an active admin allowed to do this, in an active organization, and the
+# person the same Clerk login in the same organization. Right before the
+# first Clerk change, Clerk must also say the actor's own session is still
+# live.
 class TwoStepSignInReset
   IDENTITY_CHECK_METHODS = {
     "phone_call_on_file" => "Phone call to a number already on file",
@@ -45,6 +50,8 @@ class TwoStepSignInReset
   CATEGORIES = (SECOND_FACTORS + %w[passkeys]).freeze
   # The Clerk IDs of phone numbers and passkeys.
   CLERK_ID_PATTERN = /\A[a-zA-Z0-9_-]+\z/
+  SETUP_TOKEN_LIFETIME = 5.minutes
+  SETUP_TOKEN_PURPOSE = "two_step_sign_in_reset_setup"
 
   # Nothing was changed in this attempt. setup: the person's live setup when
   # it changed since the admin was shown it.
@@ -84,14 +91,15 @@ class TwoStepSignInReset
     actor.super_admin? || (user.organization_id == actor.organization_id && !user.super_admin?)
   end
 
-  # What the admin is shown before acting, read from Clerk now:
+  # What the actor is shown before acting, read from Clerk now:
   # { factors:, sessions:, setup_token:, read_at: }. setup_token is nil when
-  # a category couldn't be read, and a reset then can't run.
-  def self.current_setup(user, clerk: ClerkInvitationService.new)
+  # a category or the factor revision couldn't be read, and a reset then
+  # can't run.
+  def self.current_setup(user, actor:, clerk: ClerkInvitationService.new)
     raise Refused, :impersonated if Current.view_as_grant
 
     subject = clerk_subject!(user)
-    describe(subject, inventory(read_account!(clerk, subject)), clerk.list_live_sessions(subject))
+    describe(actor, user, subject, read_account!(clerk, subject), clerk.list_live_sessions(subject))
   end
 
   # What Clerk shows for each category: the sorted Clerk IDs (text-code
@@ -106,7 +114,24 @@ class TwoStepSignInReset
     }
   end
 
-  def self.describe(subject, inventory, sessions)
+  # Changes whenever Clerk changes the person's factors: their updated_at,
+  # each factor flag, and the IDs and timestamps of their phone numbers and
+  # passkeys. A replaced authenticator keeps totp_enabled true but moves
+  # updated_at. nil when Clerk's answer lacks updated_at or either list.
+  def self.factor_revision(account)
+    return unless account["updated_at"].is_a?(Integer) && account["phone_numbers"].is_a?(Array) && account["passkeys"].is_a?(Array)
+
+    entries = ->(list, keys) { list.map { |entry| entry.is_a?(Hash) ? entry.values_at(*keys) : entry }.sort_by(&:to_s) }
+    Digest::SHA256.hexdigest(JSON.generate([
+      account.values_at("updated_at", "two_factor_enabled", "totp_enabled", "backup_code_enabled"),
+      entries.call(account["phone_numbers"], %w[id reserved_for_second_factor default_second_factor created_at updated_at]),
+      entries.call(account["passkeys"], %w[id created_at updated_at])
+    ]))
+  end
+
+  def self.describe(actor, user, subject, account, sessions)
+    inventory = inventory(account)
+    revision = factor_revision(account)
     {
       factors: CATEGORIES.index_with { |category| factor_state(inventory[category]) },
       sessions: if sessions[:error]
@@ -114,13 +139,35 @@ class TwoStepSignInReset
                 else
                   { state: sessions[:complete] ? "known" : "partial", items: sessions[:sessions] }
                 end,
-      setup_token: (setup_token(subject, inventory) if inventory.values.none?(&:nil?)),
+      setup_token: (setup_token(actor, user, subject, revision) if revision && inventory.values.none?(&:nil?)),
       read_at: Time.current.iso8601
     }
   end
 
-  def self.setup_token(subject, inventory)
-    Digest::SHA256.hexdigest(JSON.generate([ subject, CATEGORIES.map { |category| inventory[category] } ]))
+  # Signed with a key derived from secret_key_base, so the browser can only
+  # hand back what Payroll gave this actor for this person in the last
+  # SETUP_TOKEN_LIFETIME.
+  def self.setup_token(actor, user, subject, revision)
+    setup_verifier.generate(setup_claims(actor, user, subject, revision), expires_in: SETUP_TOKEN_LIFETIME,
+      purpose: SETUP_TOKEN_PURPOSE)
+  end
+
+  # The token's claims, or nil when it's missing, tampered with or expired.
+  def self.verified_setup_claims(token)
+    setup_verifier.verified(token, purpose: SETUP_TOKEN_PURPOSE) if token.is_a?(String) && token.present?
+  rescue ActiveSupport::MessageVerifier::InvalidSignature, JSON::ParserError, ArgumentError
+    nil
+  end
+
+  def self.setup_claims(actor, user, subject, revision)
+    { "actor_id" => actor.id, "user_id" => user.id, "organization_id" => user.organization_id, "subject" => subject,
+      "revision" => revision }
+  end
+
+  def self.setup_verifier
+    @setup_verifier ||= ActiveSupport::MessageVerifier.new(
+      Rails.application.key_generator.generate_key("two_step_sign_in_reset/setup_token"), digest: "SHA256", serializer: JSON
+    )
   end
 
   def self.factor_state(value)
@@ -167,11 +214,13 @@ class TwoStepSignInReset
     lookup.fetch(:user)
   end
 
-  private_class_method :factor_state, :boolean, :listed_ids
+  private_class_method :factor_state, :boolean, :listed_ids, :setup_verifier
 
   # action: :reset (with identity_check_method and setup_token) or :sign_out.
-  def initialize(actor:, user:, operation_id:, action: :reset, sign_out: true, identity_check_method: nil, setup_token: nil,
-    clerk: ClerkInvitationService.new)
+  # actor_session_id: the sid of the actor's token, checked with Clerk again
+  # right before the first Clerk change.
+  def initialize(actor:, user:, operation_id:, actor_session_id:, action: :reset, sign_out: true, identity_check_method: nil,
+    setup_token: nil, clerk: ClerkInvitationService.new)
     @actor = actor
     @user = user
     @operation_id = operation_id
@@ -181,6 +230,7 @@ class TwoStepSignInReset
     @setup_token = setup_token
     @clerk = clerk
     @actor_subject = actor.clerk_id.to_s
+    @actor_session_id = actor_session_id
   end
 
   def call
@@ -204,23 +254,28 @@ class TwoStepSignInReset
 
   def reset? = @action == :reset
 
-  # The live setup, when it's still what the admin was shown.
+  # The live setup, when it's still what the actor was shown: a valid token
+  # Payroll gave this actor for this person, organization and Clerk login,
+  # and the same factor revision.
   def confirmed_setup!
-    live = self.class.inventory(self.class.read_account!(@clerk, @subject))
-    raise Refused, :setup_unreadable if live.values.any?(&:nil?)
-    raise Refused.new(:setup_changed, setup: fresh_setup(live)) unless setup_matches?(live)
+    account = self.class.read_account!(@clerk, @subject)
+    live = self.class.inventory(account)
+    @revision = self.class.factor_revision(account)
+    raise Refused, :setup_unreadable if @revision.nil? || live.values.any?(&:nil?)
+
+    claims = self.class.verified_setup_claims(@setup_token)
+    unless claims.is_a?(Hash) && claims.except("revision") == self.class.setup_claims(@actor, @user, @subject, nil).except("revision")
+      raise Refused.new(:setup_stale, setup: fresh_setup(account))
+    end
+    raise Refused.new(:setup_changed, setup: fresh_setup(account)) unless claims["revision"] == @revision
     raise Refused, :nothing_enrolled if live.values.none? { |value| self.class.present?(value) } && !@sign_out
 
+    @confirmed_organization_id = claims["organization_id"]
     live
   end
 
-  def setup_matches?(live)
-    @setup_token.is_a?(String) &&
-      ActiveSupport::SecurityUtils.secure_compare(@setup_token, self.class.setup_token(@subject, live))
-  end
-
-  def fresh_setup(live)
-    self.class.describe(@subject, live, @clerk.list_live_sessions(@subject))
+  def fresh_setup(account)
+    self.class.describe(@actor, @user, @subject, account, @clerk.list_live_sessions(@subject))
   end
 
   def attempt!(intent, confirmed)
@@ -240,18 +295,33 @@ class TwoStepSignInReset
   end
 
   # The Clerk changes, under the row locks. A reset first re-reads Clerk and
-  # removes only what the admin confirmed: if anything differs, nothing is
-  # changed.
+  # removes only what the admin confirmed: if anything or the factor
+  # revision differs, nothing is changed. Then Clerk must say the actor's
+  # own session is still live.
   def change!(confirmed)
     passkeys_removed = 0
     if reset?
-      now = self.class.inventory(self.class.read_account!(@clerk, @subject))
-      raise Refused.new(:setup_changed, setup: fresh_setup(now)) unless now == confirmed
-
+      account = self.class.read_account!(@clerk, @subject)
+      unless self.class.inventory(account) == confirmed && self.class.factor_revision(account) == @revision
+        raise Refused.new(:setup_changed, setup: fresh_setup(account))
+      end
+    end
+    actor_session_live!
+    if reset?
       clear_second_factors!(confirmed) if SECOND_FACTORS.any? { |category| self.class.present?(confirmed[category]) }
-      confirmed["passkeys"].each { |id| passkeys_removed += 1 if @clerk.delete_passkey(@subject, id) }
+      confirmed["passkeys"].each { |id| passkeys_removed += 1 if @clerk.delete_passkey(@subject, id) == :deleted }
     end
     { passkeys_removed: passkeys_removed, sign_out: (@clerk.end_live_sessions(@subject) if @sign_out) }
+  end
+
+  # The actor's session may have ended while this request waited. Fails
+  # closed when Clerk can't be asked.
+  def actor_session_live!
+    case @clerk.session_active_for?(@actor_session_id, @actor_subject)
+    when true then nil
+    when nil then raise Refused, :admin_session_unverified
+    else raise Refused, :admin_session_ended
+    end
   end
 
   # Clerk removes text codes, the authenticator app and backup codes in one call.
@@ -302,31 +372,40 @@ class TwoStepSignInReset
     { status: status, sessions: sessions }
   end
 
-  # The actor's and the person's rows, locked and re-read: the actor is still
-  # an active admin who may do this, in an active organization, and the
-  # person is still the same Clerk login. Yields the person's locked row.
+  # The organizations' and then the actor's and the person's rows, locked
+  # and re-read: the actor is still an active admin who may do this, in an
+  # active organization, and the person is still the same Clerk login (and,
+  # for a reset, in the organization the token was given for). Yields the
+  # person's locked row.
   def with_records_locked
     User.transaction do
       User.connection.execute("SET LOCAL lock_timeout = #{User.connection.quote(LOCK_TIMEOUT)}")
+      # Organizations before users, the order OrganizationCompanyTransfer
+      # takes them in, so a transfer and a reset wait for each other instead
+      # of deadlocking. A user who moved since this read is refused below.
+      organization_ids = User.where(id: [ @actor.id, @user.id ]).pluck(:organization_id).compact.uniq
+      statuses = Organization.where(id: organization_ids).order(:id).lock("FOR SHARE").pluck(:id, :status).to_h
       # FOR NO KEY UPDATE blocks role, status, organization and Clerk binding
       # changes, but not other requests' rows that merely reference these.
       rows = User.where(id: [ @actor.id, @user.id ]).order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)
       actor = rows[@actor.id]
       user = rows[@user.id]
-      unless actor && user && actor_still_allowed?(actor) && self.class.resettable_by?(actor, user) &&
-          actor.clerk_id.to_s == @actor_subject && user.clerk_id.to_s == @subject
+      unless actor && user && rows.values.all? { |row| row.organization_id.nil? || statuses.key?(row.organization_id) } &&
+          actor_still_allowed?(actor, statuses) && self.class.resettable_by?(actor, user) &&
+          actor.clerk_id.to_s == @actor_subject && user.clerk_id.to_s == @subject &&
+          (!reset? || user.organization_id == @confirmed_organization_id)
         raise Refused, :changed
       end
 
       yield user
     end
-  rescue ActiveRecord::LockWaitTimeout
+  rescue ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked
     raise Refused, :busy
   end
 
-  def actor_still_allowed?(actor)
+  def actor_still_allowed?(actor, statuses)
     actor.active? && StaffRolePolicy.allowed?(actor, :reset_two_step_sign_in) &&
-      (actor.super_admin? || Organization.where(id: actor.organization_id).lock("FOR SHARE").pick(:status) == "active")
+      (actor.super_admin? || statuses[actor.organization_id] == "active")
   end
 
   def with_operation_lock
@@ -359,7 +438,8 @@ class TwoStepSignInReset
       identity_check_method: @identity_check_method,
       actor_session_check: "clerk_backend_api",
       sign_out_requested: @sign_out,
-      confirmed_setup: confirmed
+      confirmed_setup: confirmed,
+      confirmed_factor_revision: @revision
     }.compact)
   rescue StandardError => e
     Rails.logger.error("[TwoStepSignInReset] Intent for #{@action} #{@operation_id} wasn't recorded for user #{@user.id}: #{e.class}")

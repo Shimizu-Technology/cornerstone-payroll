@@ -129,7 +129,9 @@ class ClerkInvitationService
 
   # Sessions that can still be used or finished: active ones, and pending
   # ones (signed in, with a task such as setting up two-step sign-in left).
-  LIVE_SESSION_STATUSES = %w[active pending].freeze
+  # Listed pending first: a session that finishes its task between the two
+  # listings moves to active and is still caught by the second.
+  LIVE_SESSION_STATUSES = %w[pending active].freeze
 
   # Ends a user's active Clerk sessions (D12): every one, or with
   # created_before only those Clerk reports as created at or before that time
@@ -191,8 +193,11 @@ class ClerkInvitationService
   # Signs a user out everywhere (Users > Sign them out everywhere): tries to
   # end every active and pending session, carrying on past any that fails,
   # then lists them again. Each listed session, and any that appeared since,
-  # gets a result: "ended" (gone from the fresh listing), "still_live" (in
-  # it), or "unknown" (the fresh listing failed). Safe to run again.
+  # gets a result: "still_live" (in the fresh listing), "ended", or
+  # "unknown". A session Clerk revoked is "ended" once it's gone from the
+  # fresh listing. One whose revoke failed is read by its ID instead, since
+  # a listing can miss it: "ended" only when Clerk shows it ended, "unknown"
+  # when it can't be read. Safe to run again.
   # { listed: false, error: } when the sessions couldn't be listed at all;
   # otherwise { listed: true, sessions:, complete: } where complete means
   # both listings read every page.
@@ -203,7 +208,7 @@ class ClerkInvitationService
     listing = live_sessions(subject, LIVE_SESSION_STATUSES)
     return { listed: false, error: listing[:error] } if listing[:error]
 
-    listing[:sessions].each { |session| end_session_quietly(session["id"]) }
+    failed = listing[:sessions].reject { |session| end_session_quietly(session["id"]) }.pluck("id")
     recheck = begin
       live_sessions(subject, LIVE_SESSION_STATUSES)
     rescue *REQUEST_ERRORS => e
@@ -211,7 +216,11 @@ class ClerkInvitationService
     end
     live = recheck[:error] ? nil : recheck[:sessions].index_by { |session| session["id"] }
     results = listing[:sessions].map do |session|
-      result = if live.nil? then "unknown" elsif live.key?(session["id"]) then "still_live" else "ended" end
+      result = if live&.key?(session["id"]) then "still_live"
+      elsif failed.include?(session["id"]) then confirmed_session_result(session["id"])
+      elsif live.nil? then "unknown"
+      else "ended"
+      end
       session_summary(session).merge(result: result)
     end
     added = live ? live.except(*listing[:sessions].pluck("id")).values : []
@@ -346,9 +355,9 @@ class ClerkInvitationService
     delete_user_part(subject, "/backup_code")
   end
 
-  # A passkey already gone counts as deleted.
   PASSKEY_PATTERN = /\A[a-zA-Z0-9_-]+\z/
 
+  # :deleted, :absent (already gone, so not deleted by this call), or false.
   def delete_passkey(subject, passkey_id)
     return false unless passkey_id.is_a?(String) && PASSKEY_PATTERN.match?(passkey_id)
 
@@ -391,7 +400,9 @@ class ClerkInvitationService
     return false unless valid_subject?(subject) && configured?
 
     response = request_json("/users/#{subject}#{suffix}", Net::HTTP::Delete)
-    response.is_a?(Net::HTTPSuccess) || (gone_ok && response.code.to_i == 404)
+    return (gone_ok ? :deleted : true) if response.is_a?(Net::HTTPSuccess)
+
+    gone_ok && response.code.to_i == 404 ? :absent : false
   rescue *REQUEST_ERRORS => e
     Rails.logger.warn("[ClerkInvitation] Clerk two-step reset call failed: #{e.class}")
     false
@@ -442,6 +453,18 @@ class ClerkInvitationService
     Rails.logger.error("[ClerkInvitation] SESSION PAGE CAP HIT: Clerk user #{subject} has more than " \
       "#{SESSION_PAGE_CAP * SESSION_PAGE_LIMIT} #{status} sessions; revoking these and retrying")
     { sessions: sessions.uniq { |session| session["id"] }, complete: false }
+  end
+
+  # A session whose revoke failed, read by its ID: "ended", "still_live", or
+  # "unknown" when Clerk can't say.
+  def confirmed_session_result(session_id)
+    status = fetch_session(session_id)&.dig("status")
+    return "unknown" unless status.is_a?(String)
+
+    LIVE_SESSION_STATUSES.include?(status) ? "still_live" : "ended"
+  rescue *REQUEST_ERRORS => e
+    Rails.logger.warn("[ClerkInvitation] Clerk session read failed: #{e.class}")
+    "unknown"
   end
 
   def end_session_quietly(session_id)

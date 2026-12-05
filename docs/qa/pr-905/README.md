@@ -120,3 +120,32 @@ Not run in the browser: text codes, backup codes and passkeys (off in the dev in
 - Payroll users 15–17 were deactivated and unbound (`clerk_id` set to a `pending_` placeholder) because their audit rows have to be kept. The pending invitation fixture (user 18) was deleted, and the QA organization was set inactive.
 - The temporary claim initializer and the ticket files were deleted before any commit.
 - The local API, Vite and the preview tab were stopped and released (`dev-lifecycle status`: no owned resources).
+
+## Round 3 QA (signed setup token, sign-out confirmation, race fixes)
+
+Tested on Dec 5, 2026 on the round 3 working tree (committed right after as the round 3 commit), locally in Chromium (T3 preview, **incognito** profile) at 1280×800, against the same Clerk **development** instance (`sk_test_`/`pk_test_` keys). No production or production Clerk call was made.
+
+### Setup
+
+- Two new throwaway Clerk users, `r3-admin-…+clerk_test@example.com` (Payroll `org_admin`, user 19) and `r3-target-…+clerk_test@example.com` (Payroll `accountant`, user 20), in a new throwaway organization (8) in `cornerstone_payroll_development`.
+- Sign-in tickets went through a temporary file in `web/public/`, deleted after use. Each user enrolled an authenticator app from inside the page; the seeds stayed in the tab's sessionStorage and were never printed. The admin's step-up (fresh second factor) was done the same way.
+- Stand-in sessions for the target were made with the Backend API (`POST /v1/sessions`).
+- The same **uncommitted** `two_factor_enabled` claim initializer as earlier rounds, deleted after QA.
+
+### Scenarios
+
+| # | Scenario | Result | Evidence |
+|---|---|---|---|
+| R3-1 | Stale confirmation: the dialog showed the target's setup (authenticator, 2 sign-ins), then the target's Clerk user changed without any factor flag changing (`updated_at` moved via a metadata update, the same marker a replaced authenticator moves). Reset submitted with the token from the dialog | Passed. 409 "R3 Target's setup changed since you checked. Nothing was changed. Here's what's there now."; the panel showed the fresh setup. No audit event (refused before the intent), no Clerk change | [r3-1](r3-1-stale-token-refused.webp) |
+| R3-2 | Full reset (in person, sign-out on) against the fresh setup | Passed. "Authenticator app removed / Signed out on every device". Clerk afterwards: `totp_enabled: false`, `two_factor_enabled: false`, both sessions `revoked`. `users#two_step_reset_requested` (with `confirmed_factor_revision`) then `users#two_step_reset` (`completed`, `ended/ended`), organization 8, one operation id. The new "If two-step sign-in is required" wording shows | [r3-2](r3-2-reset-done.webp) |
+| R3-3 | **Sign them out everywhere** on its own, with 2 new sessions | Passed. "R3 Target is signed out everywhere"; both sessions `revoked`; `users#sign_out_everywhere_requested` then `users#signed_out_everywhere` (`completed`, `ended/ended`), organization 8 | [r3-3](r3-3-sign-out-everywhere.webp) |
+| R3-4 | The Clerk secret key never appears in the API log | Passed (0 matches for `sk_test`) | Checked locally |
+
+Not run in the browser: an expired, tampered or other-admin token, a failed revoke confirmed by reading the session, the actor's session ending under the lock, and the lock-order and invitation races. Request, service and concurrency specs cover each one.
+
+### Cleanup
+
+- Both Clerk development users were deleted.
+- Payroll users 19 and 20 were deactivated and unbound (`clerk_id` set to a `pending_` placeholder) because their audit rows have to be kept, and organization 8 was set inactive.
+- The temporary claim initializer and the ticket file were deleted before any commit.
+- The local API, Vite and the preview tab were stopped and released.
