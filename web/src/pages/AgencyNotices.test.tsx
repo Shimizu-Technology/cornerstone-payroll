@@ -1,0 +1,1012 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AGENCY_NOTICE_SCOPE_CUE,
+  EASTERN_TIME_CUTOFF_MESSAGE,
+  hasPayrollTaxRoutingWarning,
+} from '@/lib/agency-notice-routing';
+import type { AgencyNoticeDetail, AgencyNoticeQueueResponse } from '@/services/agency-notices';
+import { AgencyNotices } from './AgencyNotices';
+
+const apiMocks = vi.hoisted(() => ({
+  list: vi.fn(),
+  show: vi.fn(),
+  create: vi.fn(),
+  update: vi.fn(),
+  addNote: vi.fn(),
+  uploadDocument: vi.fn(),
+  linkDocument: vi.fn(),
+  unlinkDocument: vi.fn(),
+  downloadDocument: vi.fn(),
+  assignees: vi.fn(),
+  linkableDocuments: vi.fn(),
+  filingRecords: vi.fn(),
+}));
+
+vi.mock('@/services/agency-notices', () => ({
+  agencyNoticesApi: apiMocks,
+}));
+
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({ activeOrganizationId: 1 }),
+}));
+
+vi.mock('@/components/layout/Header', () => ({
+  Header: ({ title, description }: { title: string; description?: string }) => (
+    <header>
+      <h1>{title}</h1>
+      {description && <p>{description}</p>}
+    </header>
+  ),
+}));
+
+const sampleQueue: AgencyNoticeQueueResponse = {
+  data: [
+    {
+      id: 101,
+      company_id: 10,
+      company_name: 'Coral Reef Demo Co',
+      is_demo: true,
+      module_enabled: true,
+      agency: 'irs',
+      agency_label: 'IRS',
+      notice_code: 'CP161',
+      title: 'Demo Form 941 overdue penalty notice',
+      tax_year: 2026,
+      quarter: 2,
+      notice_date: '2026-11-20',
+      received_on: '2026-11-25',
+      response_due_on: '2026-12-01',
+      overdue: true,
+      due_soon: false,
+      eastern_time_cutoff_warning: true,
+      eastern_time_cutoff_message: EASTERN_TIME_CUTOFF_MESSAGE,
+      routing_warning: false,
+      routing_warning_message: null,
+      status: 'open',
+      disposition: null,
+      resolution_summary: null,
+      receipt_reference: null,
+      assigned_to_id: null,
+      assigned_to_name: null,
+      created_by_id: 1,
+      created_by_name: 'Admin Operator',
+      resolved_by_id: null,
+      resolved_by_name: null,
+      resolved_at: null,
+      linked_filing_record_id: null,
+      linked_w2c_batch_id: null,
+      linked_form_941x_id: null,
+      active_document_count: 1,
+      proof_document_count: 1,
+      lock_version: 0,
+      created_at: '2026-11-25T02:00:00Z',
+      updated_at: '2026-11-25T02:00:00Z',
+    },
+    {
+      id: 102,
+      company_id: 20,
+      company_name: 'Pacific Crest Builders',
+      is_demo: false,
+      module_enabled: false,
+      agency: 'guam_drt',
+      agency_label: 'Guam DRT',
+      notice_code: 'DRT-W1',
+      title: 'Guam W-1 income tax withheld inquiry',
+      tax_year: 2026,
+      quarter: 3,
+      notice_date: '2026-12-01',
+      received_on: '2026-12-04',
+      response_due_on: '2026-12-15',
+      overdue: false,
+      due_soon: true,
+      eastern_time_cutoff_warning: false,
+      eastern_time_cutoff_message: null,
+      routing_warning: false,
+      routing_warning_message: null,
+      status: 'in_progress',
+      disposition: null,
+      resolution_summary: null,
+      receipt_reference: null,
+      assigned_to_id: 2,
+      assigned_to_name: 'Assigned Accountant',
+      created_by_id: 1,
+      created_by_name: 'Admin Operator',
+      resolved_by_id: null,
+      resolved_by_name: null,
+      resolved_at: null,
+      linked_filing_record_id: null,
+      linked_w2c_batch_id: null,
+      linked_form_941x_id: null,
+      active_document_count: 1,
+      proof_document_count: 2,
+      lock_version: 1,
+      created_at: '2026-12-04T02:00:00Z',
+      updated_at: '2026-12-04T02:00:00Z',
+    },
+  ],
+  summary: {
+    overdue_count: 0,
+    due_soon_count: 1,
+    open_count: 1,
+    demo_open_count: 1,
+  },
+  meta: {
+    total_count: 2,
+    page: 1,
+    per_page: 50,
+    total_pages: 1,
+    as_of_chst: '2026-12-10',
+    timezone: 'Pacific/Guam',
+    scope_cue: AGENCY_NOTICE_SCOPE_CUE,
+    eastern_time_cutoff_message: EASTERN_TIME_CUTOFF_MESSAGE,
+    eligible_companies: [
+      { id: 20, name: 'Pacific Crest Builders', is_demo: false },
+      { id: 10, name: 'Coral Reef Demo Co', is_demo: true },
+    ],
+    filter_companies: [
+      { id: 20, name: 'Pacific Crest Builders', is_demo: false, module_enabled: false },
+      { id: 10, name: 'Coral Reef Demo Co', is_demo: true, module_enabled: true },
+    ],
+    filter_assignees: [
+      { id: 2, name: 'Assigned Accountant', role: 'accountant' },
+    ],
+  },
+};
+
+const switchOffDetail: AgencyNoticeDetail = {
+  ...sampleQueue.data[1],
+  linked_filing_record: null,
+  documents: [
+    {
+      id: 501,
+      client_document_id: 901,
+      role: 'response_packet',
+      title: 'DRT W-1 Response Packet',
+      file_name: 'w1-response.pdf',
+      content_type: 'application/pdf',
+      file_size: 4096,
+      category: 'tax_notice',
+      visible_to_client: false,
+      evidence_retained: true,
+      scan_status: 'clean',
+      attached_by_id: 1,
+      attached_by_name: 'Admin Operator',
+      attached_at: '2026-12-05T01:00:00Z',
+    },
+  ],
+  proof_history_documents: [
+    {
+      client_document_id: 900,
+      title: 'Initial Notice Scan',
+      file_name: 'initial-scan.pdf',
+      content_type: 'application/pdf',
+      file_size: 2048,
+      category: 'tax_notice',
+      visible_to_client: false,
+      evidence_retained: true,
+      scan_status: 'clean',
+      role: 'notice_copy',
+      active: false,
+      first_attached_at: '2026-12-04T02:00:00Z',
+      last_unlinked_at: '2026-12-05T00:30:00Z',
+    },
+    {
+      client_document_id: 901,
+      title: 'DRT W-1 Response Packet',
+      file_name: 'w1-response.pdf',
+      content_type: 'application/pdf',
+      file_size: 4096,
+      category: 'tax_notice',
+      visible_to_client: false,
+      evidence_retained: true,
+      scan_status: 'clean',
+      role: 'response_packet',
+      active: true,
+      first_attached_at: '2026-12-05T01:00:00Z',
+      last_unlinked_at: null,
+    },
+  ],
+  events: [
+    {
+      id: 1,
+      event_type: 'created',
+      actor_id: 1,
+      actor_name: 'Admin Operator',
+      client_document_id: null,
+      document_file_name: null,
+      document_title: null,
+      from_status: null,
+      to_status: 'open',
+      note: null,
+      metadata: {},
+      occurred_at: '2026-12-04T02:00:00Z',
+      created_at: '2026-12-04T02:00:00Z',
+    },
+    {
+      id: 2,
+      event_type: 'document_unlinked',
+      actor_id: 1,
+      actor_name: 'Admin Operator',
+      client_document_id: 900,
+      document_file_name: 'initial-scan.pdf',
+      document_title: 'Initial Notice Scan',
+      from_status: null,
+      to_status: null,
+      note: 'Replaced with clean scan',
+      metadata: { role: 'notice_copy' },
+      occurred_at: '2026-12-05T00:30:00Z',
+      created_at: '2026-12-05T00:30:00Z',
+    },
+  ],
+};
+
+describe('hasPayrollTaxRoutingWarning', () => {
+  it('warns on income-tax and GRT notices when payroll withholding terms are absent', () => {
+    expect(hasPayrollTaxRoutingWarning('CP2000', 'Form 1040 notice')).toBe(true);
+    expect(hasPayrollTaxRoutingWarning('CP2000', '1120-S CP2000')).toBe(true);
+    expect(hasPayrollTaxRoutingWarning('CP2000', '1120-S notice')).toBe(true);
+    expect(hasPayrollTaxRoutingWarning('LTR', '1120S adjustment')).toBe(true);
+    expect(hasPayrollTaxRoutingWarning('CP162', '1065 penalty')).toBe(true);
+    expect(hasPayrollTaxRoutingWarning('DRT', 'Guam GRT deficiency')).toBe(true);
+    expect(hasPayrollTaxRoutingWarning('LTR', '²1040')).toBe(true);
+  });
+
+  it('does not false-positive on payroll withholding notices or Unicode whitespace / letter boundaries', () => {
+    expect(hasPayrollTaxRoutingWarning('DRT-W1', 'Guam W-1 income tax withheld')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('CP210', 'Form 941-X withholding adjustment')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('SSA', 'W-2GU mismatch')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('DRT-500', 'Form 500 withholding deposit')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('DRT', 'SWICA notice')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('CP161', 'FICA penalty')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('CP2000', '1040 Form\u00A0500')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('CP2000', '1040 Form\u0085500')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('CP2000', '1040 Form\uFEFF500')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('LTR', 'é1040')).toBe(false);
+  });
+});
+
+describe('AgencyNotices page', () => {
+  beforeEach(() => {
+    Object.values(apiMocks).forEach(mock => mock.mockReset());
+    apiMocks.list.mockResolvedValue(sampleQueue);
+    apiMocks.assignees.mockResolvedValue({ data: [{ id: 2, name: 'Assigned Accountant', role: 'accountant' }] });
+    apiMocks.filingRecords.mockResolvedValue({ data: [] });
+    apiMocks.linkableDocuments.mockResolvedValue({ data: [] });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('renders scope cue, live counters excluding demo rows, Demo badge, ChST urgency, and IRS/SSA ET cutoff only', async () => {
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/Log employer payroll notices here: IRS 941\/940\/FTD/)).toBeTruthy();
+    expect(screen.getByTestId('summary-overdue-count').textContent).toBe('0');
+    expect(screen.getByTestId('summary-open-count').textContent).toBe('1');
+    expect(screen.getByText(/\+1 demo active \(excluded from live overdue counts\)/)).toBeTruthy();
+
+    // Demo badge appears once (only on demo row)
+    expect(screen.getAllByText('Demo')).toHaveLength(1);
+    // ET cutoff warning appears once (only on IRS row, NOT Guam DRT row)
+    expect(screen.getAllByText(EASTERN_TIME_CUTOFF_MESSAGE)).toHaveLength(1);
+    expect(screen.getByText('Overdue (ChST)')).toBeTruthy();
+  });
+
+  it('shows non-blocking routing warning for 1120-S and allows saving, while not warning for Guam W-1', async () => {
+    apiMocks.create.mockResolvedValue({ data: switchOffDetail });
+    apiMocks.show.mockResolvedValue({ data: switchOffDetail });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const openBtn = await screen.findByRole('button', { name: /Log Agency Notice/i });
+    fireEvent.click(openBtn);
+
+    const codeInput = await screen.findByLabelText(/Notice code/i);
+    const titleInput = screen.getByLabelText(/Title \/ subject/i);
+
+    // Guam W-1 should NOT trigger warning
+    fireEvent.change(codeInput, { target: { value: 'DRT-W1' } });
+    fireEvent.change(titleInput, { target: { value: 'Guam W-1 income tax withheld' } });
+    expect(screen.queryByTestId('routing-warning-banner')).toBeNull();
+
+    // 1120-S SHOULD trigger non-blocking warning and STILL allow form submission
+    fireEvent.change(codeInput, { target: { value: 'CP2000' } });
+    fireEvent.change(titleInput, { target: { value: '1120-S CP2000 combined notice' } });
+    expect(screen.getByTestId('routing-warning-banner')).toBeTruthy();
+
+    const saveBtn = screen.getByRole('button', { name: /Save Agency Notice/i });
+    expect((saveBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledTimes(1));
+  });
+
+  it('displays retained proof history including unlinked documents and downloads proof when switch is off', async () => {
+    apiMocks.show.mockResolvedValue({ data: switchOffDetail });
+    apiMocks.downloadDocument.mockResolvedValue({
+      blob: new Blob(['proof bytes'], { type: 'application/pdf' }),
+      filename: 'initial-scan.pdf',
+    });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:proof');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const noticeTitleBtn = await screen.findByRole('button', { name: 'Guam W-1 income tax withheld inquiry' });
+    fireEvent.click(noticeTitleBtn);
+
+    expect(await screen.findByTestId('read-only-history-banner')).toBeTruthy();
+    expect(screen.getByText('Unlinked · Retained proof')).toBeTruthy();
+    expect(screen.getByText('Initial Notice Scan')).toBeTruthy();
+    expect(screen.getAllByText('DRT W-1 Response Packet')).toHaveLength(2);
+    // Write controls hidden/disabled in read-only mode
+    expect(screen.queryByRole('button', { name: /Save changes/i })).toBeNull();
+
+    // Unlinked proof download still works when module switch is off!
+    const downloadUnlinkedBtn = screen.getByRole('button', { name: 'Download proof initial-scan.pdf' });
+    fireEvent.click(downloadUnlinkedBtn);
+
+    await waitFor(() => expect(apiMocks.downloadDocument).toHaveBeenCalledWith(102, 900));
+  });
+
+  it('paginates the queue, resets to page 1 on filter changes, and gives each row a unique accessible button name', async () => {
+    const pagedQueue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      meta: {
+        ...sampleQueue.meta,
+        total_count: 75,
+        page: 1,
+        per_page: 50,
+        total_pages: 2,
+      },
+    };
+    apiMocks.list.mockResolvedValue(pagedQueue);
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Page 1 of 2 (75 notices)')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open notice #102 (DRT-W1 for Pacific Crest Builders)' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open notice #101 (CP161 for Coral Reef Demo Co)' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenCalledWith(expect.objectContaining({ page: 2 }), expect.any(AbortSignal)),
+    );
+
+    // Changing a filter resets page back to 1
+    fireEvent.change(screen.getByLabelText('Agency'), { target: { value: 'irs' } });
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenCalledWith(
+        expect.objectContaining({ agency: 'irs', page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it('preserves unsaved workflow edits and original lock_version during proof upload, and surfaces picker search & errors', async () => {
+    const editableDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 101,
+      company_id: 20,
+      module_enabled: true,
+      status: 'open',
+      receipt_reference: null,
+      lock_version: 3,
+    };
+    const afterUploadDetail: AgencyNoticeDetail = {
+      ...editableDetail,
+      documents: [
+        ...editableDetail.documents,
+        {
+          id: 502,
+          client_document_id: 902,
+          role: 'response_packet',
+          title: 'Fax Confirmation',
+          file_name: 'fax-receipt.pdf',
+          content_type: 'application/pdf',
+          file_size: 1024,
+          category: 'tax_notice',
+          visible_to_client: false,
+          evidence_retained: true,
+          scan_status: 'clean',
+          attached_by_id: 1,
+          attached_by_name: 'Admin Operator',
+          attached_at: '2026-12-06T01:00:00Z',
+        },
+      ],
+    };
+
+    apiMocks.show.mockResolvedValue({ data: editableDetail });
+    apiMocks.linkableDocuments.mockRejectedValueOnce(new Error('Could not load client documents'));
+    apiMocks.uploadDocument.mockResolvedValue({ data: afterUploadDetail });
+    apiMocks.update.mockResolvedValue({
+      data: { ...afterUploadDetail, status: 'response_sent', receipt_reference: 'IRS-EFX-555', lock_version: 4 },
+    });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const openBtn = await screen.findByRole('button', { name: 'Open notice #101 (CP161 for Coral Reef Demo Co)' });
+    fireEvent.click(openBtn);
+
+    // Picker error is shown visibly & upload title has a persistent label
+    expect(await screen.findByText('Could not load client documents')).toBeTruthy();
+    expect(screen.getByLabelText('Document title (optional)')).toBeTruthy();
+
+    // Searching client documents triggers server-backed search
+    apiMocks.linkableDocuments.mockResolvedValue({
+      data: [
+        {
+          id: 999,
+          title: 'Q3 941 Receipt',
+          file_name: 'q3-941.pdf',
+          category: 'filing_evidence',
+          visible_to_client: true,
+          evidence_retained: false,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 },
+    });
+    fireEvent.change(screen.getByLabelText('Search client documents'), { target: { value: 'Q3 941' } });
+    await waitFor(() =>
+      expect(apiMocks.linkableDocuments).toHaveBeenCalledWith(
+        20,
+        { search: 'Q3 941', page: 1 },
+        expect.any(AbortSignal),
+      ),
+    );
+
+    // Edit workflow draft fields BEFORE uploading proof
+    const dialog = screen.getByRole('dialog');
+    const detailStatus = within(dialog).getByLabelText('Status') as HTMLSelectElement;
+    const detailReceipt = within(dialog).getByLabelText('Receipt / confirmation reference') as HTMLInputElement;
+    fireEvent.change(detailStatus, { target: { value: 'response_sent' } });
+    fireEvent.change(detailReceipt, { target: { value: 'IRS-EFX-555' } });
+
+    // Upload proof document while draft edits are unsaved
+    const fileInput = within(dialog).getByLabelText('Upload notice file');
+    const proofFile = new File(['proof'], 'fax-receipt.pdf', { type: 'application/pdf' });
+    fireEvent.change(fileInput, { target: { files: [proofFile] } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Upload & retain' }));
+
+    await waitFor(() => expect(apiMocks.uploadDocument).toHaveBeenCalledTimes(1));
+
+    // Unsaved draft edits MUST stay intact after proof upload!
+    expect(detailStatus.value).toBe('response_sent');
+    expect(detailReceipt.value).toBe('IRS-EFX-555');
+
+    // Saving changes submits preserved edits AND original lock_version (3)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(apiMocks.update).toHaveBeenCalledWith(
+        101,
+        expect.objectContaining({
+          status: 'response_sent',
+          receipt_reference: 'IRS-EFX-555',
+          lock_version: 3,
+        }),
+      ),
+    );
+  });
+
+  it('clamps out-of-range page back to page 1 when the last notice on page 2 is closed', async () => {
+    const page1Queue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      meta: { ...sampleQueue.meta, total_count: 51, page: 1, per_page: 50, total_pages: 2 },
+    };
+    const page2Queue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      data: [sampleQueue.data[0]],
+      meta: { ...sampleQueue.meta, total_count: 51, page: 2, per_page: 50, total_pages: 2 },
+    };
+    const page2EmptyAfterClose: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      data: [],
+      meta: { ...sampleQueue.meta, total_count: 50, page: 2, per_page: 50, total_pages: 1 },
+    };
+    const page1AfterClose: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      meta: { ...sampleQueue.meta, total_count: 50, page: 1, per_page: 50, total_pages: 1 },
+    };
+
+    apiMocks.list
+      .mockResolvedValueOnce(page1Queue)
+      .mockResolvedValueOnce(page2Queue)
+      .mockResolvedValueOnce(page2EmptyAfterClose)
+      .mockResolvedValueOnce(page1AfterClose);
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Page 1 of 2 (51 notices)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Page 2 of 2 (51 notices)')).toBeTruthy();
+
+    // Refreshing on page 2 after the last item was closed returns empty data with total_pages=1 -> auto-clamps to page 1
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(await screen.findByText('Guam W-1 income tax withheld inquiry')).toBeTruthy();
+  });
+
+  it('preserves visible selected options across picker searches/pages in both filing and existing-document pickers', async () => {
+    const filingA = {
+      id: 701,
+      filing_type: 'w1',
+      display_name: 'Guam DRT W-1',
+      agency: 'guam_drt',
+      agency_label: 'Guam DRT',
+      tax_year: 2026,
+      quarter: 1,
+      filing_kind: 'original',
+      sequence_number: 1,
+      status: 'submitted',
+      confirmation_number: 'CONF-701',
+      submitted_at: '2026-04-15T00:00:00Z',
+    };
+    const filingB = {
+      ...filingA,
+      id: 702,
+      quarter: 2,
+      confirmation_number: 'CONF-702',
+    };
+    apiMocks.filingRecords
+      .mockResolvedValueOnce({ data: [filingA], meta: { total_count: 2, page: 1, per_page: 25, total_pages: 2 } })
+      .mockResolvedValueOnce({ data: [filingB], meta: { total_count: 2, page: 2, per_page: 25, total_pages: 2 } });
+    apiMocks.create.mockResolvedValue({ data: switchOffDetail });
+    apiMocks.show.mockResolvedValue({ data: { ...switchOffDetail, module_enabled: true } });
+
+    const docA = {
+      id: 801,
+      title: 'Q1 Proof Packet',
+      file_name: 'q1-proof.pdf',
+      category: 'tax_notice',
+      visible_to_client: false,
+      evidence_retained: false,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+    const docB = {
+      id: 802,
+      title: 'Q2 Proof Packet',
+      file_name: 'q2-proof.pdf',
+      category: 'tax_notice',
+      visible_to_client: false,
+      evidence_retained: false,
+      created_at: '2026-12-02T00:00:00Z',
+    };
+    apiMocks.linkableDocuments
+      .mockResolvedValueOnce({ data: [docA], meta: { total_count: 2, page: 1, per_page: 25, total_pages: 2 } })
+      .mockResolvedValueOnce({ data: [docB], meta: { total_count: 2, page: 1, per_page: 25, total_pages: 1 } });
+    apiMocks.linkDocument.mockResolvedValue({ data: { ...switchOffDetail, module_enabled: true } });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    // 1. Filing picker in Log Agency Notice dialog
+    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    const filingSelect = (await screen.findByLabelText(/Linked payroll filing/i)) as HTMLSelectElement;
+    await waitFor(() => expect(filingSelect.querySelector('option[value="701"]')).toBeTruthy());
+    fireEvent.change(filingSelect, { target: { value: '701' } });
+    expect(filingSelect.value).toBe('701');
+
+    // Page to page 2 (which only returns filingB): filingA MUST stay visibly selected in the <select>
+    const createDialog = screen.getByRole('dialog');
+    fireEvent.click(within(createDialog).getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(filingSelect.querySelector('option[value="702"]')).toBeTruthy());
+    expect(filingSelect.value).toBe('701');
+    expect(filingSelect.selectedOptions[0]?.textContent).toContain('CONF-701');
+
+    // Submitting sends the visibly selected ID (701)
+    fireEvent.change(within(createDialog).getByLabelText(/Notice code/i), { target: { value: 'DRT-W1' } });
+    fireEvent.change(within(createDialog).getByLabelText(/Title \/ subject/i), { target: { value: 'W-1 inquiry' } });
+    fireEvent.click(within(createDialog).getByRole('button', { name: /Save Agency Notice/i }));
+    await waitFor(() =>
+      expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({ linked_filing_record_id: 701 })),
+    );
+
+    // 2. Existing document picker in Detail dialog (auto-opened after create)
+    const docSelect = (await screen.findByLabelText('Existing client document')) as HTMLSelectElement;
+    await waitFor(() => expect(docSelect.querySelector('option[value="801"]')).toBeTruthy());
+    fireEvent.change(docSelect, { target: { value: '801' } });
+    expect(docSelect.value).toBe('801');
+
+    // Search for Q2 (returns only docB): docA MUST stay visibly selected in the <select>
+    fireEvent.change(screen.getByLabelText('Search client documents'), { target: { value: 'Q2' } });
+    await waitFor(() => expect(docSelect.querySelector('option[value="802"]')).toBeTruthy());
+    expect(docSelect.value).toBe('801');
+    expect(docSelect.selectedOptions[0]?.textContent).toContain('Q1 Proof Packet');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    await waitFor(() => expect(apiMocks.linkDocument).toHaveBeenCalledWith(102, 801, 'supporting_evidence'));
+  });
+
+  it('keeps Previous visible on an empty page 2 even after a refresh error so users can step back to page 1', async () => {
+    const page1Queue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      meta: { ...sampleQueue.meta, total_count: 51, page: 1, per_page: 50, total_pages: 2 },
+    };
+    const page2EmptyQueue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      data: [],
+      meta: { ...sampleQueue.meta, total_count: 51, page: 2, per_page: 50, total_pages: 2 },
+    };
+
+    apiMocks.list
+      .mockResolvedValueOnce(page1Queue)
+      .mockResolvedValueOnce(page2EmptyQueue)
+      .mockRejectedValueOnce(new Error('Temporary queue outage'))
+      .mockResolvedValueOnce(page1Queue);
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Page 1 of 2 (51 notices)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('No agency notices match these filters')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Temporary queue outage')).toBeTruthy();
+
+    // Previous MUST stay visible despite the refresh error on an empty page 2
+    const previousButton = screen.getByRole('button', { name: 'Previous' });
+    expect(previousButton).toBeTruthy();
+    fireEvent.click(previousButton);
+
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(await screen.findByText('Guam W-1 income tax withheld inquiry')).toBeTruthy();
+  });
+
+  it('clears filing options immediately on company switch and ignores stale in-flight responses for the previous company', async () => {
+    const filingA = {
+      id: 711,
+      filing_type: 'w1',
+      display_name: 'Guam DRT W-1',
+      agency: 'guam_drt',
+      agency_label: 'Guam DRT',
+      tax_year: 2026,
+      quarter: 1,
+      filing_kind: 'original',
+      sequence_number: 1,
+      status: 'submitted',
+      confirmation_number: 'CO-A-711',
+      submitted_at: '2026-04-15T00:00:00Z',
+    };
+    const filingAStale = {
+      ...filingA,
+      id: 712,
+      confirmation_number: 'CO-A-STALE-712',
+    };
+    const filingB = {
+      ...filingA,
+      id: 721,
+      confirmation_number: 'CO-B-721',
+    };
+
+    let resolveSlowCompanyA: ((value: { data: (typeof filingA)[]; meta: { total_count: number; page: number; per_page: number; total_pages: number } }) => void) | null = null;
+    let resolveCompanyB: ((value: { data: (typeof filingA)[]; meta: { total_count: number; page: number; per_page: number; total_pages: number } }) => void) | null = null;
+
+    apiMocks.filingRecords
+      .mockResolvedValueOnce({ data: [filingA], meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 } })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveSlowCompanyA = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveCompanyB = resolve;
+          }),
+      );
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    const dialog = screen.getByRole('dialog');
+    const filingSelect = (await within(dialog).findByLabelText(/Linked payroll filing/i)) as HTMLSelectElement;
+    await waitFor(() => expect(filingSelect.querySelector('option[value="711"]')).toBeTruthy());
+
+    // Start a slow search for Company A (id=10) so a Company A request is in-flight
+    fireEvent.change(within(dialog).getByLabelText(/Search payroll filings/i), { target: { value: 'STALE' } });
+    await waitFor(() => expect(resolveSlowCompanyA).toBeTruthy());
+
+    // Switch company to Company B (id=20) while Company A's slow request is still pending
+    const companySelect = within(dialog).getByLabelText(/Client company/i) as HTMLSelectElement;
+    fireEvent.change(companySelect, { target: { value: '20' } });
+
+    // Company A's filing option MUST disappear synchronously (before Company B resolves)
+    expect(filingSelect.querySelector('option[value="711"]')).toBeNull();
+
+    // Even if the slow Company A promise resolves late (ignoring AbortSignal), it MUST NOT repopulate
+    resolveSlowCompanyA!({
+      data: [filingAStale],
+      meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 },
+    });
+    await Promise.resolve();
+    expect(filingSelect.querySelector('option[value="712"]')).toBeNull();
+
+    // When Company B resolves, ONLY Company B's filing option appears
+    await waitFor(() => expect(resolveCompanyB).toBeTruthy());
+    resolveCompanyB!({
+      data: [filingB],
+      meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 },
+    });
+    await waitFor(() => expect(filingSelect.querySelector('option[value="721"]')).toBeTruthy());
+    expect(filingSelect.querySelector('option[value="711"]')).toBeNull();
+    expect(filingSelect.querySelector('option[value="712"]')).toBeNull();
+  });
+
+  it('displays an unavailable current notice owner explicitly in detail select, omits unchanged assigned_to_id on save, and sends assigned_to_id when changed or cleared', async () => {
+    const unavailableOwnerDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 101,
+      company_id: 10,
+      company_name: 'Coral Reef Demo Co',
+      module_enabled: true,
+      status: 'open',
+      response_due_on: '2026-12-15',
+      assigned_to_id: 77,
+      assigned_to_name: 'Former Specialist',
+      lock_version: 2,
+    };
+    const afterDeadlineEdit: AgencyNoticeDetail = {
+      ...unavailableOwnerDetail,
+      response_due_on: '2026-12-22',
+      lock_version: 3,
+    };
+    const afterReassign: AgencyNoticeDetail = {
+      ...afterDeadlineEdit,
+      assigned_to_id: 2,
+      assigned_to_name: 'Assigned Accountant',
+      lock_version: 4,
+    };
+    const afterClear: AgencyNoticeDetail = {
+      ...afterReassign,
+      assigned_to_id: null,
+      assigned_to_name: null,
+      lock_version: 5,
+    };
+
+    apiMocks.show.mockResolvedValue({ data: unavailableOwnerDetail });
+    apiMocks.assignees.mockResolvedValue({
+      data: [{ id: 2, name: 'Assigned Accountant', role: 'accountant' }],
+    });
+    apiMocks.update
+      .mockResolvedValueOnce({ data: afterDeadlineEdit })
+      .mockResolvedValueOnce({ data: afterReassign })
+      .mockResolvedValueOnce({ data: afterClear });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const openButtons = await screen.findAllByRole('button', { name: /Open/i });
+    fireEvent.click(openButtons[0]);
+
+    const dialog = await screen.findByRole('dialog');
+    const assigneeSelect = (await within(dialog).findByLabelText(/Assigned staff owner/i)) as HTMLSelectElement;
+
+    await waitFor(() => {
+      expect(assigneeSelect.value).toBe('77');
+      const selectedOption = assigneeSelect.selectedOptions[0];
+      expect(selectedOption?.textContent).toBe('Former Specialist (unavailable — select a new owner)');
+    });
+
+    // 1. Editing response deadline without touching the unavailable owner omits assigned_to_id from PATCH body
+    const dueInput = within(dialog).getByLabelText(/Response due \(ChST\)/i) as HTMLInputElement;
+    fireEvent.change(dueInput, { target: { value: '2026-12-22' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiMocks.update).toHaveBeenCalledTimes(1));
+    const [firstId, firstPayload] = apiMocks.update.mock.calls[0];
+    expect(firstId).toBe(101);
+    expect(firstPayload).toEqual(
+      expect.objectContaining({
+        response_due_on: '2026-12-22',
+        lock_version: 2,
+      }),
+    );
+    expect('assigned_to_id' in firstPayload).toBe(false);
+
+    // 2. Selecting a different eligible owner includes assigned_to_id in PATCH body
+    fireEvent.change(assigneeSelect, { target: { value: '2' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiMocks.update).toHaveBeenCalledTimes(2));
+    expect(apiMocks.update).toHaveBeenNthCalledWith(
+      2,
+      101,
+      expect.objectContaining({
+        assigned_to_id: 2,
+        lock_version: 3,
+      }),
+    );
+
+    // 3. Explicitly clearing to Unassigned includes assigned_to_id: null in PATCH body
+    fireEvent.change(assigneeSelect, { target: { value: '' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiMocks.update).toHaveBeenCalledTimes(3));
+    expect(apiMocks.update).toHaveBeenNthCalledWith(
+      3,
+      101,
+      expect.objectContaining({
+        assigned_to_id: null,
+        lock_version: 4,
+      }),
+    );
+  });
+
+  it('keeps Previous visible and clickable on the filing picker when page 2 fails and clamps when page 2 shrinks to 1 page', async () => {
+    const filingPage1 = {
+      id: 801,
+      filing_type: 'w1',
+      display_name: 'Guam DRT W-1',
+      agency: 'guam_drt',
+      agency_label: 'Guam DRT',
+      tax_year: 2026,
+      quarter: 1,
+      filing_kind: 'original',
+      sequence_number: 1,
+      status: 'submitted',
+      confirmation_number: 'FILING-P1',
+      submitted_at: '2026-04-15T00:00:00Z',
+    };
+
+    apiMocks.filingRecords
+      // Initial page 1 load (2 total pages)
+      .mockResolvedValueOnce({ data: [filingPage1], meta: { total_count: 26, page: 1, per_page: 25, total_pages: 2 } })
+      // Page 2 fails
+      .mockRejectedValueOnce(new Error('Filing page 2 failed'))
+      // Clicking Previous recovers page 1 (2 total pages)
+      .mockResolvedValueOnce({ data: [filingPage1], meta: { total_count: 26, page: 1, per_page: 25, total_pages: 2 } })
+      // Next page 2 shrinks to 1 page with empty data -> auto-clamps back to page 1
+      .mockResolvedValueOnce({ data: [], meta: { total_count: 1, page: 2, per_page: 25, total_pages: 1 } })
+      // Auto-clamped page 1 load
+      .mockResolvedValueOnce({ data: [filingPage1], meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 } });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    const dialog = screen.getByRole('dialog');
+
+    const nextBtn = await within(dialog).findByRole('button', { name: /^Next$/i });
+    fireEvent.click(nextBtn);
+
+    // Page 2 failed, but Previous MUST remain visible and clickable
+    expect(await within(dialog).findByText('Filing page 2 failed')).toBeTruthy();
+    const prevBtn = within(dialog).getByRole('button', { name: /^Previous$/i }) as HTMLButtonElement;
+    expect(prevBtn.disabled).toBe(false);
+
+    // Clicking Previous recovers page 1
+    fireEvent.click(prevBtn);
+    await waitFor(() => expect(within(dialog).getByText('Page 1 of 2')).toBeTruthy());
+
+    // Advance to page 2 again where total_pages shrinks to 1 with empty data -> auto-clamps to page 1
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Next$/i }));
+    await waitFor(() => expect(apiMocks.filingRecords).toHaveBeenCalledTimes(5));
+    expect(apiMocks.filingRecords).toHaveBeenLastCalledWith(
+      20,
+      { search: undefined, page: 1 },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('keeps Previous visible and clickable on the existing-document picker when page 2 fails and clamps when page 2 shrinks to 1 page', async () => {
+    const activeNoticeDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 101,
+      company_id: 10,
+      company_name: 'Coral Reef Demo Co',
+      module_enabled: true,
+    };
+    const docPage1 = {
+      id: 951,
+      title: 'Q1 Notice Scan',
+      file_name: 'q1-scan.pdf',
+      category: 'tax_notice',
+      visible_to_client: false,
+      evidence_retained: false,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+
+    apiMocks.show.mockResolvedValue({ data: activeNoticeDetail });
+    apiMocks.linkableDocuments
+      // Initial page 1 load (2 total pages)
+      .mockResolvedValueOnce({ data: [docPage1], meta: { total_count: 26, page: 1, per_page: 25, total_pages: 2 } })
+      // Page 2 fails
+      .mockRejectedValueOnce(new Error('Document page 2 failed'))
+      // Clicking Previous recovers page 1 (2 total pages)
+      .mockResolvedValueOnce({ data: [docPage1], meta: { total_count: 26, page: 1, per_page: 25, total_pages: 2 } })
+      // Next page 2 shrinks to 1 page with empty data -> auto-clamps back to page 1
+      .mockResolvedValueOnce({ data: [], meta: { total_count: 1, page: 2, per_page: 25, total_pages: 1 } })
+      // Auto-clamped page 1 load
+      .mockResolvedValueOnce({ data: [docPage1], meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 } });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const openButtons = await screen.findAllByRole('button', { name: /Open/i });
+    fireEvent.click(openButtons[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    const nextBtn = await within(dialog).findByRole('button', { name: /^Next$/i });
+    fireEvent.click(nextBtn);
+
+    // Page 2 failed, but Previous MUST remain visible and clickable
+    expect(await within(dialog).findByText('Document page 2 failed')).toBeTruthy();
+    const prevBtn = within(dialog).getByRole('button', { name: /^Previous$/i }) as HTMLButtonElement;
+    expect(prevBtn.disabled).toBe(false);
+
+    // Clicking Previous recovers page 1
+    fireEvent.click(prevBtn);
+    await waitFor(() => expect(within(dialog).getByText('Page 1 of 2')).toBeTruthy());
+
+    // Advance to page 2 again where total_pages shrinks to 1 with empty data -> auto-clamps to page 1
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Next$/i }));
+    await waitFor(() => expect(apiMocks.linkableDocuments).toHaveBeenCalledTimes(5));
+    expect(apiMocks.linkableDocuments).toHaveBeenLastCalledWith(
+      10,
+      { search: undefined, page: 1 },
+      expect.any(AbortSignal),
+    );
+  });
+});

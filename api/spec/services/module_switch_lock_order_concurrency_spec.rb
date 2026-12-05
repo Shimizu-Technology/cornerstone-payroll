@@ -915,8 +915,8 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
     # Ordering 1: standalone create locks User first -> bulk_update waits on User lock and retains the created grant.
     holding1, release1, bulking1 = Array.new(3) { Queue.new }
     paused1 = false
-    allow(User).to receive(:lock).and_wrap_original do |original|
-      relation = original.call
+    allow(User).to receive(:lock).and_wrap_original do |original, *args|
+      relation = original.call(*args)
       allow(relation).to receive(:find).and_wrap_original do |find_original, id|
         locked = find_original.call(id)
         if !paused1 && id.to_i == target_a.id
@@ -947,8 +947,8 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
     # Ordering 2: bulk_update locks User first -> standalone create waits on User lock and returns 422 cleanly.
     holding2, release2, creating2 = Array.new(3) { Queue.new }
     paused2 = false
-    allow(User).to receive(:lock).and_wrap_original do |original|
-      relation = original.call
+    allow(User).to receive(:lock).and_wrap_original do |original, *args|
+      relation = original.call(*args)
       allow(relation).to receive(:find).and_wrap_original do |find_original, id|
         locked = find_original.call(id)
         if !paused2 && id.to_i == target_b.id
@@ -1210,8 +1210,8 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
     # OrganizationCompanyTransfer#transfer! blocks on Organization FOR UPDATE and completes cleanly after commit.
     holding1, release1, transferring1 = Array.new(3) { Queue.new }
     paused1 = false
-    allow(User).to receive(:lock).and_wrap_original do |original|
-      relation = original.call
+    allow(User).to receive(:lock).and_wrap_original do |original, *args|
+      relation = original.call(*args)
       allow(relation).to receive(:find).and_wrap_original do |find_original, id|
         locked = find_original.call(id)
         if !paused1 && id.to_i == staff_a.id
@@ -1345,8 +1345,8 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
     # OrganizationCompanyTransfer#transfer! blocks on Organization FOR UPDATE and completes cleanly after commit.
     holding1, release1, transferring1 = Array.new(3) { Queue.new }
     paused1 = false
-    allow(User).to receive(:lock).and_wrap_original do |original|
-      relation = original.call
+    allow(User).to receive(:lock).and_wrap_original do |original, *args|
+      relation = original.call(*args)
       allow(relation).to receive(:find).and_wrap_original do |find_original, id|
         locked = find_original.call(id)
         if !paused1 && id.to_i == staff_a.id
@@ -1540,8 +1540,8 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
     # MovePracticeLogin blocks on target_company (FOR UPDATE) — never inverting User -> Company — then completes the move cleanly.
     holding2, release2, moving2 = Array.new(3) { Queue.new }
     paused2 = false
-    allow(User).to receive(:lock).and_wrap_original do |original|
-      relation = original.call
+    allow(User).to receive(:lock).and_wrap_original do |original, *args|
+      relation = original.call(*args)
       allow(relation).to receive(:find).and_wrap_original do |find_original, id|
         locked = find_original.call(id)
         if !paused2 && id.to_i == user_b.id

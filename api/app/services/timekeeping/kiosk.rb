@@ -1,0 +1,1725 @@
+# frozen_string_literal: true
+
+require "digest"
+require "json"
+
+module Timekeeping
+  class Kiosk
+    SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
+    PAIRING_CODE_TTL = 15.minutes
+    DEFAULT_DEVICE_TTL_DAYS = 30
+    SESSION_TTL = 2.minutes
+    CREDENTIAL_MAX_FAILED_ATTEMPTS = 5
+    DEVICE_MAX_FAILED_ATTEMPTS = 10
+    PIN_ATTEMPT_WINDOW = 15.minutes
+    PIN_LOCKOUT_DURATION = 15.minutes
+    MAX_ACTION_KEY_LENGTH = Timekeeping::PhoneClock::MAX_ACTION_KEY_LENGTH
+    ACTION_KEY_PATTERN = Timekeeping::PhoneClock::ACTION_KEY_PATTERN
+    POSITIVE_ID_PATTERN = Timekeeping::PhoneClock::POSITIVE_ID_PATTERN
+
+    class Error < StandardError
+      attr_reader :code, :status, :details, :retry_after
+
+      def initialize(code, message, status:, details: {}, retry_after: nil)
+        @code = code
+        @status = status
+        @details = details
+        @retry_after = retry_after
+        super(message)
+      end
+    end
+
+    class UnauthorizedError < Error
+      def initialize(code = "kiosk_unauthorized", message = "Kiosk authorization failed.")
+        super(code, message, status: :unauthorized)
+      end
+    end
+
+    class ForbiddenError < Error
+      def initialize(code = "kiosk_forbidden", message = "You are not authorized to use this site kiosk.")
+        super(code, message, status: :forbidden)
+      end
+    end
+
+    class NotFoundError < Error
+      def initialize(code = "not_found", message = "Record not found.")
+        super(code, message, status: :not_found)
+      end
+    end
+
+    class ValidationError < Error
+      def initialize(code, message, details: {})
+        super(code, message, status: :unprocessable_entity, details: details)
+      end
+    end
+
+    class ConflictError < Error
+      def initialize(code, message, details: {})
+        super(code, message, status: :conflict, details: details)
+      end
+    end
+
+    class RateLimitError < Error
+      def initialize(code = "pin_attempts_limited", message = "Too many incorrect PIN attempts. Try again later.", retry_after: 900)
+        super(code, message, status: :too_many_requests, details: { "retry_after_seconds" => retry_after }, retry_after: retry_after)
+      end
+    end
+
+    Result = Data.define(:status_code, :payload, :replayed)
+
+    class << self
+      # Demo companies that have turned the switch on at least once keep
+      # listing and revocation after a pause.
+      def manageable_while_paused?(company)
+        ModuleSwitch.key_allowed_for_company?(company, SWITCH_KEY) &&
+          CompanyModuleSwitch.where(company_id: company.id, key: SWITCH_KEY).exists?
+      end
+
+      # Narrow system lookup returning only [id, company_id] so all real work
+      # runs inside TenantScope.with_company(company_id) under enforced RLS.
+      def resolve_company_for_pairing_code(raw_code)
+        digest = KioskPinVerifier.digest_pairing_code(raw_code)
+        return nil unless digest
+
+        TenantScope.as_system(reason: "Resolve kiosk company for pairing code") do
+          TimekeepingKioskDevice.where(pairing_code_digest: digest).pick(:id, :company_id)
+        end
+      end
+
+      def resolve_company_for_device_token(raw_token)
+        digest = KioskPinVerifier.digest_token(raw_token)
+        return nil unless digest
+
+        TenantScope.as_system(reason: "Resolve kiosk company for device token") do
+          TimekeepingKioskDevice.where(device_token_digest: digest).pick(:id, :company_id)
+        end
+      end
+    end
+
+    # --- Admin / Operator Operations ---
+
+    # Staff can still list and revoke kiosks while the switch is paused; only
+    # new devices and credentials need it open.
+    def workspace_payload(company:)
+      raise ModuleSwitch::Off, "This module is off" unless self.class.manageable_while_paused?(company)
+
+      # Devices paired or issued under any other activation never work again.
+      open_activation_id = CompanyModuleSwitch.open.where(company_id: company.id, key: SWITCH_KEY).pick(:id)
+      module_open = open_activation_id.present?
+
+      sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
+      devices = TimekeepingKioskDevice.where(company_id: company.id)
+        .includes(:site, :created_by_user, :revoked_by_user)
+        .ordered
+        .to_a
+      active_session_device_ids = TimekeepingKioskSession.where(company_id: company.id)
+        .active
+        .where("expires_at > ?", Time.current)
+        .distinct
+        .pluck(:kiosk_device_id)
+        .to_set
+
+      employees = Employee.where(company_id: company.id)
+        .order(Arel.sql("lower(last_name) ASC, lower(first_name) ASC, id ASC"))
+        .to_a
+      credentials_by_emp = TimekeepingKioskWorkerCredential.where(company_id: company.id)
+        .index_by(&:employee_id)
+      assignments_by_emp = TimekeepingWorkerAssignment.active
+        .where(company_id: company.id)
+        .includes(assignment_sites: :site)
+        .index_by(&:employee_id)
+
+      {
+        company_id: company.id,
+        module_open: module_open,
+        sites: sites.map do |site|
+          {
+            id: site.id.to_s,
+            name: site.name,
+            code: site.code,
+            timezone: site.timezone,
+            status: site.status
+          }
+        end,
+        devices: devices.map do |device|
+          serialize_admin_device(
+            device,
+            active_session: active_session_device_ids.include?(device.id),
+            current_activation_id: open_activation_id
+          )
+        end,
+        workers: employees.map do |emp|
+          cred = credentials_by_emp[emp.id]
+          assignment = assignments_by_emp[emp.id]
+          assigned_sites = assignment ? assignment.assignment_sites.select { |as| as.site&.active? }.map(&:site) : []
+          {
+            employee_id: emp.id.to_s,
+            full_name: emp.full_name,
+            status: emp.status,
+            credential: cred ? serialize_admin_credential(cred) : nil,
+            assigned_sites: assigned_sites.sort_by { |s| [ s.name.downcase, s.id ] }.map do |s|
+              { id: s.id.to_s, name: s.name }
+            end
+          }
+        end
+      }
+    end
+
+    def create_device!(company:, site_id:, name:, authorize:)
+      parsed_site_id = parse_positive_id!(site_id, code: "invalid_site", message: "Choose a valid active site.")
+      clean_name = name.to_s.strip
+      unless clean_name.present? && clean_name.length <= 120
+        raise ValidationError.new("invalid_device_name", "Enter a kiosk name between 1 and 120 characters.")
+      end
+
+      with_admin_locked_company(company, authorize: authorize) do |locked_company, activation, actor|
+        site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: parsed_site_id)
+        unless site&.active?
+          raise ValidationError.new("site_unavailable", "Choose an active site in this company.")
+        end
+
+        now = Time.current
+        raw_code = KioskPinVerifier.generate_pairing_code
+        code_digest = KioskPinVerifier.digest_pairing_code(raw_code)
+
+        device = TimekeepingKioskDevice.create!(
+          company: locked_company,
+          site: site,
+          module_switch: activation,
+          name: clean_name,
+          status: "pending_pairing",
+          pairing_code_digest: code_digest,
+          pairing_expires_at: now + PAIRING_CODE_TTL,
+          created_by_user: actor
+        )
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#device_created",
+          record_type: "TimekeepingKioskDevice",
+          record_id: device.id,
+          event_category: "configuration",
+          metadata: {
+            kiosk_device_id: device.id,
+            site_id: site.id,
+            site_name: site.name,
+            name: device.name,
+            pairing_expires_at: device.pairing_expires_at.iso8601
+          }
+        )
+
+        {
+          device: serialize_admin_device(device, active_session: false, current_activation_id: activation.id),
+          pairing_code: raw_code,
+          pairing_expires_at: device.pairing_expires_at.iso8601
+        }
+      end
+    end
+
+    def revoke_device!(company:, device_id:, reason: nil, authorize:)
+      parsed_device_id = parse_positive_id!(device_id, code: "invalid_device", message: "Invalid kiosk device ID.")
+      clean_reason = reason.is_a?(String) ? reason.strip.presence : nil
+      if clean_reason && clean_reason.length > 240
+        raise ValidationError.new("invalid_reason", "Revocation reason must be 240 characters or fewer.")
+      end
+
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, activation, actor|
+        device = TimekeepingKioskDevice.where(company_id: locked_company.id)
+          .lock("FOR UPDATE")
+          .find_by(id: parsed_device_id)
+        raise NotFoundError.new("device_not_found", "Kiosk device not found.") unless device
+        if device.revoked?
+          raise ConflictError.new("already_revoked", "This kiosk device has already been revoked.")
+        end
+
+        now = Time.current
+        closed_count = close_active_sessions_for_device!(
+          company_id: locked_company.id,
+          device_id: device.id,
+          status: "revoked",
+          reason: "device_revoked",
+          now: now
+        )
+
+        device.update!(
+          status: "revoked",
+          pairing_code_digest: nil,
+          device_token_digest: nil,
+          revoked_at: now,
+          revoked_by_user: actor,
+          revocation_reason: clean_reason
+        )
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#device_revoked",
+          record_type: "TimekeepingKioskDevice",
+          record_id: device.id,
+          event_category: "configuration",
+          metadata: {
+            kiosk_device_id: device.id,
+            site_id: device.site_id,
+            name: device.name,
+            closed_sessions_count: closed_count,
+            reason: clean_reason
+          }
+        )
+
+        serialize_admin_device(device, active_session: false, current_activation_id: activation&.id)
+      end
+    end
+
+    def configure_worker_credential!(company:, employee_id:, worker_code:, pin:, authorize:)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
+      clean_code = worker_code.to_s.strip.upcase
+      unless clean_code.match?(TimekeepingKioskWorkerCredential::WORKER_CODE_PATTERN)
+        raise ValidationError.new(
+          "invalid_worker_code",
+          "Worker code must be 2 to 24 uppercase letters, numbers, or hyphens."
+        )
+      end
+      unless KioskPinVerifier.valid_pin_format?(pin)
+        raise ValidationError.new("invalid_pin", "PIN must be 4 to 8 digits.")
+      end
+
+      verifier = KioskPinVerifier.hash_pin(pin)
+
+      with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: parsed_employee_id)
+        raise NotFoundError.new("employee_not_found", "Worker not found.") unless employee
+        unless employee_eligible_for_kiosk?(employee, Time.current)
+          raise ValidationError.new("employee_ineligible", "Only active non-terminated workers can be configured for kiosk clock-in.")
+        end
+
+        subject = lock_clock_subject!(locked_company, employee, create_if_missing: true)
+        now = Time.current
+
+        credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id)
+          .lock("FOR UPDATE")
+          .first
+
+        if credential
+          credential.update!(
+            worker_code: clean_code,
+            pin_verifier: verifier,
+            status: "active",
+            failed_attempts: 0,
+            failed_window_started_at: nil,
+            locked_until: nil,
+            configured_by_user: actor,
+            configured_at: now,
+            disabled_at: nil,
+            disabled_by_user: nil
+          )
+        else
+          credential = TimekeepingKioskWorkerCredential.create!(
+            company: locked_company,
+            clock_subject: subject,
+            employee: employee,
+            worker_code: clean_code,
+            pin_verifier: verifier,
+            status: "active",
+            configured_by_user: actor,
+            configured_at: now
+          )
+        end
+
+        close_active_sessions_for_subject!(
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          status: "revoked",
+          reason: "credential_updated",
+          now: now
+        )
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#worker_credential_configured",
+          record_type: "TimekeepingKioskWorkerCredential",
+          record_id: credential.id,
+          event_category: "configuration",
+          metadata: {
+            employee_id: employee.id,
+            clock_subject_id: subject.id,
+            worker_code: credential.worker_code
+          }
+        )
+
+        serialize_admin_credential(credential)
+      end
+    rescue ActiveRecord::RecordNotUnique => error
+      if error.message.to_s.include?("idx_tk_kiosk_creds_company_code")
+        raise ConflictError.new("worker_code_taken", "That worker code is already assigned to another worker in this company.")
+      end
+
+      raise
+    end
+
+    def disable_worker_credential!(company:, employee_id:, authorize:)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
+
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
+        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: parsed_employee_id)
+        raise NotFoundError.new("employee_not_found", "Worker not found.") unless employee
+
+        # Worker lock order: Employee -> ClockSubject -> credential -> sessions,
+        # the same order kiosk sign-in and punches use.
+        subject = lock_clock_subject!(locked_company, employee, create_if_missing: false)
+        credential = if subject
+          TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id, clock_subject_id: subject.id)
+            .lock("FOR UPDATE")
+            .first
+        end
+        raise NotFoundError.new("credential_not_found", "Kiosk credential not found for this worker.") unless credential
+
+        now = Time.current
+        credential.update!(
+          status: "disabled",
+          disabled_at: now,
+          disabled_by_user: actor
+        )
+
+        close_active_sessions_for_subject!(
+          company_id: locked_company.id,
+          clock_subject_id: credential.clock_subject_id,
+          status: "revoked",
+          reason: "credential_disabled",
+          now: now
+        )
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#worker_credential_disabled",
+          record_type: "TimekeepingKioskWorkerCredential",
+          record_id: credential.id,
+          event_category: "configuration",
+          metadata: {
+            employee_id: employee.id,
+            clock_subject_id: credential.clock_subject_id,
+            worker_code: credential.worker_code
+          }
+        )
+
+        serialize_admin_credential(credential)
+      end
+    end
+
+    # --- Kiosk Tablet Operations (employee_web only) ---
+
+    def pair_device!(company_id:, device_id:, pairing_code:)
+      code_digest = KioskPinVerifier.digest_pairing_code(pairing_code)
+      raise UnauthorizedError.new("invalid_pairing_code", "Invalid or expired pairing code.") unless code_digest
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = TimekeepingKioskDevice.where(company_id: locked_company.id)
+          .lock("FOR UPDATE")
+          .find_by(id: device_id)
+        unless device&.pending_pairing? && device.module_switch_id == activation.id && device.pairing_code_digest.present? &&
+            ActiveSupport::SecurityUtils.secure_compare(device.pairing_code_digest, code_digest)
+          raise UnauthorizedError.new("invalid_pairing_code", "Invalid or expired pairing code.")
+        end
+
+        now = Time.current
+        if device.pairing_expired?(now)
+          raise UnauthorizedError.new("pairing_code_expired", "This pairing code has expired. Ask a site manager for a new one.")
+        end
+
+        site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: device.site_id)
+        unless site&.active?
+          raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.")
+        end
+
+        # The site lock can wait past the code's expiry; recheck before issuing a token.
+        now = Time.current
+        if device.pairing_expired?(now)
+          raise UnauthorizedError.new("pairing_code_expired", "This pairing code has expired. Ask a site manager for a new one.")
+        end
+
+        raw_token = KioskPinVerifier.generate_device_token
+        token_digest = KioskPinVerifier.digest_token(raw_token)
+        expires_at = now + DEFAULT_DEVICE_TTL_DAYS.days
+
+        device.update!(
+          status: "paired",
+          pairing_code_digest: nil,
+          device_token_digest: token_digest,
+          paired_at: now,
+          expires_at: expires_at,
+          last_seen_at: now
+        )
+
+        audit_kiosk_event!(
+          company: locked_company,
+          device: device,
+          action: "timekeeping_kiosk#device_paired",
+          record_type: "TimekeepingKioskDevice",
+          record_id: device.id,
+          metadata: {
+            kiosk_device_id: device.id,
+            site_id: site.id,
+            site_name: site.name,
+            expires_at: expires_at.iso8601
+          }
+        )
+
+        {
+          "device_token" => raw_token,
+          "device" => serialize_public_device(locked_company, device, site)
+        }
+      end
+    end
+
+    def device_status(company_id:, device_id:, device_token:)
+      token_digest = KioskPinVerifier.digest_token(device_token)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless token_digest
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(
+          company: locked_company,
+          activation: activation,
+          device_id: device_id,
+          token_digest: token_digest,
+          lock_mode: "FOR SHARE"
+        )
+        site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+
+        # The site lock can wait past the pairing's expiry.
+        now = Time.current
+        assert_device_current!(device, now)
+        calendar = resolve_calendar(locked_company.id, now)
+        {
+          "device" => serialize_public_device(locked_company, device, site),
+          "timezone" => calendar[:timezone],
+          "server_now" => format_instant(now, calendar[:timezone]),
+          "local_date" => calendar[:work_date].iso8601
+        }
+      end
+    end
+
+    def start_worker_session!(company_id:, device_id:, device_token:, worker_code:, pin:)
+      token_digest = KioskPinVerifier.digest_token(device_token)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless token_digest
+
+      clean_code = worker_code.to_s.strip.upcase
+      unless clean_code.present? && KioskPinVerifier.valid_pin_format?(pin)
+        raise ValidationError.new("invalid_credentials_format", "Enter your worker code and 4 to 8 digit PIN.")
+      end
+
+      failure_to_raise = nil
+      response_payload = nil
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(
+          company: locked_company,
+          activation: activation,
+          device_id: device_id,
+          token_digest: token_digest,
+          lock_mode: "FOR UPDATE"
+        )
+        site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+        now = Time.current
+        assert_device_current!(device, now)
+
+        if device.pin_locked?(now)
+          retry_after = [ (device.pin_locked_until - now).ceil, 1 ].max
+          raise RateLimitError.new(
+            "pin_attempts_limited",
+            "Too many incorrect PIN attempts on this kiosk. Try again later.",
+            retry_after: retry_after
+          )
+        end
+
+        credential, employee, subject = lock_worker_by_code(locked_company, clean_code)
+        assignment = lock_site_assignment(company: locked_company, clock_subject: subject, site_id: site.id) if subject && credential&.active?
+        now = Time.current
+        assert_device_current!(device, now)
+
+        # Only a kiosk authorized for this worker can check their PIN or affect
+        # their credential. All other attempts go through the device limit.
+        unless assignment && employee_eligible_for_kiosk?(employee, now)
+          failure_to_raise = record_failed_pin_attempt!(device: device, credential: nil, now: now)
+          next
+        end
+
+        if credential.locked?(now)
+          retry_after = [ (credential.locked_until - now).ceil, 1 ].max
+          raise RateLimitError.new(
+            "pin_attempts_limited",
+            "Too many incorrect PIN attempts. Try again later.",
+            retry_after: retry_after
+          )
+        end
+
+        pin_valid = KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
+        now = Time.current
+        assert_device_current!(device, now)
+        site_credential = credential if employee_eligible_for_kiosk?(employee, now)
+        unless pin_valid && site_credential
+          failure_to_raise = record_failed_pin_attempt!(device: device, credential: site_credential, now: now)
+          next
+        end
+
+        # Reset failure counters on valid sign-in.
+        credential.update!(failed_attempts: 0, failed_window_started_at: nil, locked_until: nil)
+        device.update!(failed_pin_attempts: 0, failed_pin_window_started_at: nil, pin_locked_until: nil, last_seen_at: now)
+
+        # End any prior open session on this kiosk so no two worker sessions ever overlap.
+        close_active_sessions_for_device!(
+          company_id: locked_company.id,
+          device_id: device.id,
+          status: "ended",
+          reason: "superseded_by_next_worker",
+          now: now
+        )
+
+        # Closing the prior session can wait on a staff PIN change that holds
+        # its row. Recheck with fresh time; raising rolls back the whole sign-in.
+        now = Time.current
+        assert_device_current!(device, now)
+        assert_worker_eligible_for_sign_in!(employee, now)
+
+        raw_session_token = KioskPinVerifier.generate_session_token
+        session = TimekeepingKioskSession.create!(
+          company: locked_company,
+          kiosk_device: device,
+          site: site,
+          clock_subject: subject,
+          employee: employee,
+          module_switch: activation,
+          session_token_digest: KioskPinVerifier.digest_token(raw_session_token),
+          status: "active",
+          started_at: now,
+          expires_at: [ now + SESSION_TTL, device.expires_at ].min
+        )
+
+        active_shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .active
+          .includes(:punches, work_choice_record: %i[site work_category schedule review_group])
+          .first
+
+        allowed_categories = assignment.assignment_categories
+          .includes(:work_category)
+          .select { |ac| ac.work_category&.active? }
+          .sort_by { |ac| [ ac.work_category.name.downcase, ac.work_category.id ] }
+          .map { |ac| { "id" => ac.work_category.id.to_s, "name" => ac.work_category.name, "code" => ac.work_category.code } }
+
+        calendar = resolve_calendar(locked_company.id, now)
+
+        audit_kiosk_event!(
+          company: locked_company,
+          device: device,
+          action: "timekeeping_kiosk#session_started",
+          record_type: "TimekeepingKioskSession",
+          record_id: session.id,
+          metadata: {
+            kiosk_device_id: device.id,
+            kiosk_session_id: session.id,
+            site_id: site.id,
+            employee_id: employee.id,
+            clock_subject_id: subject.id,
+            expires_at: session.expires_at.iso8601
+          }
+        )
+
+        response_at = Time.current
+        assert_worker_session_current!(device, session, response_at)
+        assert_worker_eligible_for_sign_in!(employee, response_at)
+        response_payload = {
+          "session_token" => raw_session_token,
+          "expires_at" => session.expires_at.in_time_zone(calendar[:timezone]).iso8601(3),
+          "ttl_seconds" => (session.expires_at - now).floor,
+          "timezone" => calendar[:timezone],
+          "server_now" => now.in_time_zone(calendar[:timezone]).iso8601(3),
+          "local_date" => calendar[:work_date].iso8601,
+          "site" => {
+            "id" => site.id.to_s,
+            "name" => site.name,
+            "timezone" => site.timezone
+          },
+          "worker" => {
+            "display_name" => worker_display_name(employee),
+            "status" => active_shift ? active_shift.status : "clocked_out",
+            "active_shift" => active_shift ? serialize_shift(active_shift) : nil,
+            "assignment_version" => assignment.version,
+            "allowed_work_categories" => allowed_categories
+          }
+        }
+      end
+
+      raise failure_to_raise if failure_to_raise
+
+      response_payload
+    end
+
+    def end_worker_session!(company_id:, device_id:, device_token:, session_token:)
+      device_digest = KioskPinVerifier.digest_token(device_token)
+      session_digest = KioskPinVerifier.digest_token(session_token)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless device_digest
+      raise UnauthorizedError.new("kiosk_session_unauthorized", "No active worker session.") unless session_digest
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(
+          company: locked_company,
+          activation: activation,
+          device_id: device_id,
+          token_digest: device_digest,
+          lock_mode: "FOR SHARE"
+        )
+        session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
+          .where(session_token_digest: session_digest)
+          .lock("FOR UPDATE")
+          .first
+        raise UnauthorizedError.new("kiosk_session_unauthorized", "Worker session is no longer active.") unless session&.active?
+
+        now = Time.current
+        final_status = session.expired?(now) ? "expired" : "ended"
+        session.update!(
+          status: final_status,
+          session_token_digest: nil,
+          ended_at: now,
+          ended_reason: final_status == "expired" ? "session_expired" : "worker_done"
+        )
+
+        { "ended" => true }
+      end
+    end
+
+    def clock_in!(company_id:, device_id:, device_token:, session_token:, action_key:, work_category_id: nil, assignment_version: nil)
+      key = normalize_action_key!(action_key)
+      parsed_category_id = normalize_optional_positive_id!(
+        work_category_id,
+        code: "invalid_work_category",
+        message: "Choose a valid assigned work category."
+      )
+      parsed_version = normalize_optional_positive_id!(
+        assignment_version,
+        code: "invalid_assignment_version",
+        message: "Supply a valid assignment version."
+      )
+
+      with_fenced_kiosk_punch_locks(
+        company_id: company_id,
+        device_id: device_id,
+        device_token: device_token,
+        session_token: session_token
+      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck|
+        fingerprint = build_fingerprint(
+          action_type: "clock_in",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          kiosk_device_id: device.id,
+          site_id: site.id,
+          shift_id: nil,
+          work_category_id: parsed_category_id,
+          assignment_version: parsed_version
+        )
+
+        # Replay check happens ONLY AFTER full org/company/switch/device/session/site/worker/assignment revalidation.
+        if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_in", fingerprint))
+          next replayed
+        end
+
+        validated_choice = if parsed_category_id
+          validate_kiosk_work_choice!(
+            company: locked_company,
+            subject: subject,
+            site_id: site.id,
+            work_category_id: parsed_category_id,
+            assignment_version: parsed_version
+          )
+        end
+
+        active = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .active
+          .includes(:punches, work_choice_record: %i[site work_category schedule review_group])
+          .first
+        if active
+          next record_rejected_outcome!(
+            action_type: "clock_in",
+            code: "already_clocked_in",
+            message: "You are already clocked in.",
+            details: { "active_shift" => serialize_shift(active) },
+            company: locked_company,
+            subject: subject,
+            employee: employee,
+            device: device,
+            session: session,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        occurred_at = recheck.call(capture_punch_at!(employee))
+        calendar = resolve_calendar(locked_company.id, occurred_at)
+
+        overlapping = subject.shifts.where(company_id: locked_company.id)
+          .overlapping_interval(occurred_at, nil)
+          .includes(:punches, work_choice_record: %i[site work_category schedule review_group])
+          .first
+        if overlapping
+          next record_rejected_outcome!(
+            action_type: "clock_in",
+            code: "overlapping_shift",
+            message: "This clock-in overlaps an existing shift.",
+            details: { "conflicting_shift" => serialize_shift(overlapping) },
+            company: locked_company,
+            subject: subject,
+            employee: employee,
+            device: device,
+            session: session,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        shift = TimekeepingShift.create!(
+          company: locked_company,
+          clock_subject: subject,
+          module_switch: activation,
+          status: "working",
+          timezone: calendar[:timezone],
+          clocked_in_at: occurred_at,
+          clock_in_work_date: calendar[:work_date],
+          workweek_started_on: calendar[:workweek_started_on]
+        )
+
+        record_kiosk_clock_evidence!(
+          action_type: "clock_in",
+          response_status: 201,
+          company: locked_company,
+          activation: activation,
+          subject: subject,
+          employee: employee,
+          shift: shift,
+          device: device,
+          session: session,
+          site: site,
+          occurred_at: occurred_at,
+          calendar: calendar,
+          action_key: key,
+          fingerprint: fingerprint,
+          existing_punches: [],
+          validated_choice: validated_choice
+        )
+      end
+    end
+
+    def clock_out!(company_id:, device_id:, device_token:, session_token:, action_key:, shift_id: nil)
+      key = normalize_action_key!(action_key)
+      requested_shift_id = normalize_optional_positive_id!(
+        shift_id,
+        code: "invalid_shift_id",
+        message: "Supply a valid shift ID."
+      )
+
+      with_fenced_kiosk_punch_locks(
+        company_id: company_id,
+        device_id: device_id,
+        device_token: device_token,
+        session_token: session_token
+      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck|
+        fingerprint = build_fingerprint(
+          action_type: "clock_out",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          kiosk_device_id: device.id,
+          site_id: site.id,
+          shift_id: requested_shift_id
+        )
+
+        if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_out", fingerprint))
+          next replayed
+        end
+
+        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .active
+          .lock("FOR UPDATE")
+          .first
+        occurred_at = recheck.call(capture_punch_at!(employee))
+
+        unless shift
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "not_clocked_in",
+            message: "You are not currently clocked in.",
+            company: locked_company,
+            subject: subject,
+            employee: employee,
+            device: device,
+            session: session,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if shift.on_break?
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "shift_on_break",
+            message: "End your break before clocking out.",
+            details: { "active_shift" => serialize_shift(shift) },
+            company: locked_company,
+            subject: subject,
+            employee: employee,
+            device: device,
+            session: session,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if requested_shift_id && shift.id != requested_shift_id
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "shift_mismatch",
+            message: "Your active shift changed. Refresh and try again.",
+            details: { "active_shift" => serialize_shift(shift) },
+            company: locked_company,
+            subject: subject,
+            employee: employee,
+            device: device,
+            session: session,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if occurred_at < shift.clocked_in_at
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "invalid_clock_out_time",
+            message: "Clock-out time cannot be earlier than clock-in time.",
+            company: locked_company,
+            subject: subject,
+            employee: employee,
+            device: device,
+            session: session,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        calendar = resolve_calendar(locked_company.id, occurred_at)
+        overlapping = subject.shifts.where(company_id: locked_company.id)
+          .where.not(id: shift.id)
+          .overlapping_interval(shift.clocked_in_at, occurred_at)
+          .includes(:punches)
+          .first
+        if overlapping
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "overlapping_shift",
+            message: "This clock-out overlaps an existing shift.",
+            details: { "conflicting_shift" => serialize_shift(overlapping) },
+            company: locked_company,
+            subject: subject,
+            employee: employee,
+            device: device,
+            session: session,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        # Same policy totals as phone clock-out, including breaks taken by phone.
+        completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
+        computed = PolicyEvaluator.worked_seconds_for(
+          clocked_in_at: shift.clocked_in_at,
+          clocked_out_at: occurred_at,
+          breaks: completed_breaks
+        )
+
+        shift.update!(
+          status: "completed",
+          clocked_out_at: occurred_at,
+          clock_out_work_date: calendar[:work_date],
+          worked_seconds: computed[:worked_seconds],
+          paid_break_seconds: computed[:paid_break_seconds],
+          unpaid_break_seconds: computed[:unpaid_break_seconds]
+        )
+
+        record_kiosk_clock_evidence!(
+          action_type: "clock_out",
+          response_status: 200,
+          company: locked_company,
+          activation: activation,
+          subject: subject,
+          employee: employee,
+          shift: shift,
+          device: device,
+          session: session,
+          site: site,
+          occurred_at: occurred_at,
+          calendar: calendar,
+          action_key: key,
+          fingerprint: fingerprint,
+          existing_punches: nil
+        )
+      end
+    end
+
+    private
+
+    # Canonical parent lock order for admin mutations:
+    #   Organization (FOR SHARE) -> Company (FOR SHARE) -> CompanyModuleSwitch (FOR SHARE)
+    #   -> authorize.call(locked_company)
+    #   (require_open: false skips the switch so staff can revoke while paused)
+    def with_admin_locked_company(company, authorize:, require_open: true)
+      Current.prevent_view_as_side_effects!
+
+      TimekeepingKioskDevice.transaction do
+        ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache do
+            locked_org = Organization.lock("FOR SHARE").find(company.organization_id)
+            locked_company = Company.lock("FOR SHARE").find(company.id)
+            unless locked_company.organization_id == locked_org.id && locked_org.active? &&
+                locked_company.active? && locked_company.operating? && locked_company.demo? && !locked_company.practice_copy?
+              raise ModuleSwitch::Off, "This module is off"
+            end
+
+            locked_company.association(:organization).target = locked_org
+            if require_open
+              ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+                actor = authorize.call(locked_company)
+                yield locked_company, activation, actor
+              end
+            else
+              raise ModuleSwitch::Off, "This module is off" unless self.class.manageable_while_paused?(locked_company)
+
+              actor = authorize.call(locked_company)
+              yield locked_company, nil, actor
+            end
+          end
+        end
+      end
+    end
+
+    # Canonical parent lock order for kiosk tablet requests:
+    #   Organization (FOR SHARE) -> Company (FOR SHARE) -> CompanyModuleSwitch (FOR SHARE)
+    def with_kiosk_company_lock(company_id)
+      TimekeepingKioskDevice.transaction do
+        ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache do
+            company_row = Company.find_by(id: company_id)
+            raise ModuleSwitch::Off, "This module is off" unless company_row
+
+            locked_org = Organization.lock("FOR SHARE").find(company_row.organization_id)
+            locked_company = Company.lock("FOR SHARE").find(company_row.id)
+            unless locked_company.organization_id == locked_org.id && locked_org.active? &&
+                locked_company.active? && locked_company.operating? && locked_company.demo? && !locked_company.practice_copy?
+              raise ModuleSwitch::Off, "This module is off"
+            end
+
+            locked_company.association(:organization).target = locked_org
+            ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              yield locked_company, activation
+            end
+          end
+        end
+      end
+    rescue ActiveRecord::RecordNotUnique => error
+      handle_unique_or_exclusion_error!(error)
+    rescue ActiveRecord::StatementInvalid => error
+      raise unless error.cause.is_a?(PG::ExclusionViolation) || error.cause.is_a?(PG::UniqueViolation)
+
+      handle_unique_or_exclusion_error!(error)
+    end
+
+    # Canonical lock order for kiosk punches (both new punches and idempotent replays):
+    #   Organization (FOR SHARE)
+    #     -> Company (FOR SHARE)
+    #     -> CompanyModuleSwitch (FOR SHARE)
+    #     -> TimekeepingKioskDevice (FOR SHARE)
+    #     -> TimekeepingSite (FOR SHARE)
+    #     -> Employee (FOR SHARE)
+    #     -> TimekeepingClockSubject (FOR UPDATE)
+    #     -> TimekeepingKioskWorkerCredential (FOR SHARE)
+    #     -> TimekeepingKioskSession (FOR UPDATE)
+    #     -> TimekeepingWorkerAssignment (FOR SHARE) & site membership
+    #     -> time recheck -> replay check -> TimekeepingShift (FOR UPDATE) -> time recheck
+    # Employee -> ClockSubject -> credential -> session is the same worker order
+    # sign-in and staff credential changes use, so they serialize on the
+    # clock subject instead of deadlocking. The yielded recheck re-reads the
+    # clock after any later lock wait.
+    def with_fenced_kiosk_punch_locks(company_id:, device_id:, device_token:, session_token:)
+      device_digest = KioskPinVerifier.digest_token(device_token)
+      session_digest = KioskPinVerifier.digest_token(session_token)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless device_digest
+      raise UnauthorizedError.new("kiosk_session_unauthorized", "Sign in with your worker code and PIN first.") unless session_digest
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(
+          company: locked_company,
+          activation: activation,
+          device_id: device_id,
+          token_digest: device_digest,
+          lock_mode: "FOR SHARE"
+        )
+
+        # Unlocked probe for the worker identity; the session row is locked
+        # and re-verified after the worker locks below.
+        probe = TimekeepingKioskSession
+          .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
+          .pick(:id, :employee_id, :clock_subject_id)
+        unless probe
+          raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
+        end
+        probed_session_id, probed_employee_id, probed_subject_id = probe
+
+        site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+
+        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: probed_employee_id)
+        subject = TimekeepingClockSubject
+          .where(company_id: locked_company.id, employee_id: probed_employee_id)
+          .lock("FOR UPDATE")
+          .find_by(id: probed_subject_id)
+        credential = TimekeepingKioskWorkerCredential
+          .where(company_id: locked_company.id, employee_id: probed_employee_id, clock_subject_id: probed_subject_id)
+          .lock("FOR SHARE")
+          .first
+
+        session = TimekeepingKioskSession
+          .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
+          .lock("FOR UPDATE")
+          .find_by(id: probed_session_id)
+        unless session&.active? && session.module_switch_id == activation.id && session.site_id == site.id
+          raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
+        end
+
+        unless employee && employee_eligible_for_kiosk?(employee, Time.current)
+          raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
+        end
+        unless credential&.active? && !credential.locked?
+          raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.")
+        end
+        raise ForbiddenError.new("worker_ineligible", "Worker clock profile is unavailable.") unless subject
+
+        assignment = lock_and_verify_site_assignment!(
+          company: locked_company,
+          clock_subject: subject,
+          site_id: site.id
+        )
+
+        recheck = lambda do |at|
+          assert_worker_session_current!(device, session, at)
+          unless employee_eligible_for_kiosk?(employee, at)
+            raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
+          end
+          raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.") if credential.locked?(at)
+
+          at
+        end
+        recheck.call(Time.current)
+
+        yield locked_company, activation, device, session, site, employee, subject, assignment, recheck
+      end
+    end
+
+    # A device paired under an earlier activation stays unusable after the
+    # switch is paused and reopened; it must be paired again.
+    def lock_and_verify_device!(company:, activation:, device_id:, token_digest:, lock_mode:)
+      device = TimekeepingKioskDevice.where(company_id: company.id).lock(lock_mode).find_by(id: device_id)
+      unless device&.paired? && device.module_switch_id == activation.id && device.device_token_digest.present? &&
+          ActiveSupport::SecurityUtils.secure_compare(device.device_token_digest, token_digest)
+        raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired or has been revoked.")
+      end
+
+      assert_device_current!(device, Time.current)
+      device
+    end
+
+    def assert_device_current!(device, now)
+      return unless device.expired?(now)
+
+      raise UnauthorizedError.new("kiosk_device_expired", "This kiosk pairing has expired. Ask a site manager to pair it again.")
+    end
+
+    def assert_worker_session_current!(device, session, now)
+      assert_device_current!(device, now)
+      return unless session.expired?(now)
+
+      raise UnauthorizedError.new("kiosk_session_expired", "Your kiosk session expired. Sign in again.")
+    end
+
+    def assert_worker_eligible_for_sign_in!(employee, now)
+      return if employee_eligible_for_kiosk?(employee, now)
+
+      raise invalid_credentials_error
+    end
+
+    # Resolves the credential by code without a lock, then takes the worker
+    # locks in canonical order and re-reads the credential so a concurrent
+    # code change cannot slip through.
+    def lock_worker_by_code(locked_company, clean_code)
+      candidate = TimekeepingKioskWorkerCredential
+        .where(company_id: locked_company.id)
+        .where("lower(btrim(worker_code)) = ?", clean_code.downcase)
+        .pick(:id, :employee_id, :clock_subject_id)
+      return [ nil, nil, nil ] unless candidate
+
+      credential_id, employee_id, subject_id = candidate
+      employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: employee_id)
+      subject = TimekeepingClockSubject.where(company_id: locked_company.id, employee_id: employee_id)
+        .lock("FOR UPDATE")
+        .find_by(id: subject_id)
+      credential = TimekeepingKioskWorkerCredential
+        .where(company_id: locked_company.id, id: credential_id)
+        .where("lower(btrim(worker_code)) = ?", clean_code.downcase)
+        .lock("FOR UPDATE")
+        .first
+      [ credential, employee, subject ]
+    end
+
+    def lock_and_verify_active_site!(company:, site_id:)
+      site = TimekeepingSite.where(company_id: company.id).lock("FOR SHARE").find_by(id: site_id)
+      unless site&.active?
+        raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.")
+      end
+
+      site
+    end
+
+    def lock_and_verify_site_assignment!(company:, clock_subject:, site_id:)
+      lock_site_assignment(company: company, clock_subject: clock_subject, site_id: site_id) ||
+        raise(ForbiddenError.new("site_access_denied", "You are not assigned to this site kiosk."))
+    end
+
+    def lock_site_assignment(company:, clock_subject:, site_id:)
+      assignment = TimekeepingWorkerAssignment.active
+        .where(company_id: company.id, clock_subject_id: clock_subject.id)
+        .lock("FOR SHARE")
+        .first
+      assignment if assignment&.assignment_sites&.exists?(company_id: company.id, site_id: site_id)
+    end
+
+    def employee_eligible_for_kiosk?(employee, instant)
+      return false unless employee&.active?
+      return false if employee.termination_date.present? && employee.termination_date <= PayrollBusinessClock.date_for(instant)
+
+      true
+    end
+
+    def capture_punch_at!(employee)
+      occurred_at = Time.current.floor(6)
+      unless employee_eligible_for_kiosk?(employee, occurred_at)
+        raise ForbiddenError.new("worker_ineligible", "You are not authorized to clock in or out.")
+      end
+
+      occurred_at
+    end
+
+    def record_failed_pin_attempt!(device:, credential:, now:)
+      device_locked_retry = increment_device_failures!(device, now)
+      cred_locked_retry = credential ? increment_credential_failures!(credential, now) : nil
+
+      retry_after = [ device_locked_retry, cred_locked_retry ].compact.max
+      if retry_after
+        RateLimitError.new(
+          "pin_attempts_limited",
+          "Too many incorrect PIN attempts. Try again later.",
+          retry_after: retry_after
+        )
+      else
+        invalid_credentials_error
+      end
+    end
+
+    def invalid_credentials_error
+      UnauthorizedError.new("invalid_credentials", "Invalid worker code or PIN.")
+    end
+
+    def increment_device_failures!(device, now)
+      in_window = device.failed_pin_window_started_at.present? &&
+        (now - device.failed_pin_window_started_at) < PIN_ATTEMPT_WINDOW
+      attempts = in_window ? device.failed_pin_attempts + 1 : 1
+      window_start = in_window ? device.failed_pin_window_started_at : now
+
+      if attempts >= DEVICE_MAX_FAILED_ATTEMPTS
+        locked_until = now + PIN_LOCKOUT_DURATION
+        device.update!(
+          failed_pin_attempts: attempts,
+          failed_pin_window_started_at: window_start,
+          pin_locked_until: locked_until
+        )
+        PIN_LOCKOUT_DURATION.to_i
+      else
+        device.update!(
+          failed_pin_attempts: attempts,
+          failed_pin_window_started_at: window_start,
+          pin_locked_until: nil
+        )
+        nil
+      end
+    end
+
+    def increment_credential_failures!(credential, now)
+      in_window = credential.failed_window_started_at.present? &&
+        (now - credential.failed_window_started_at) < PIN_ATTEMPT_WINDOW
+      attempts = in_window ? credential.failed_attempts + 1 : 1
+      window_start = in_window ? credential.failed_window_started_at : now
+
+      if attempts >= CREDENTIAL_MAX_FAILED_ATTEMPTS
+        locked_until = now + PIN_LOCKOUT_DURATION
+        credential.update!(
+          failed_attempts: attempts,
+          failed_window_started_at: window_start,
+          locked_until: locked_until
+        )
+        PIN_LOCKOUT_DURATION.to_i
+      else
+        credential.update!(
+          failed_attempts: attempts,
+          failed_window_started_at: window_start,
+          locked_until: nil
+        )
+        nil
+      end
+    end
+
+    def close_active_sessions_for_device!(company_id:, device_id:, status:, reason:, now:)
+      sessions = TimekeepingKioskSession
+        .where(company_id: company_id, kiosk_device_id: device_id)
+        .active
+        .order(:id)
+        .lock("FOR UPDATE")
+        .to_a
+      sessions.each do |session|
+        session.update!(
+          status: status,
+          session_token_digest: nil,
+          ended_at: now,
+          ended_reason: reason
+        )
+      end
+      sessions.size
+    end
+
+    def close_active_sessions_for_subject!(company_id:, clock_subject_id:, status:, reason:, now:)
+      sessions = TimekeepingKioskSession
+        .where(company_id: company_id, clock_subject_id: clock_subject_id)
+        .active
+        .order(:id)
+        .lock("FOR UPDATE")
+        .to_a
+      sessions.each do |session|
+        session.update!(
+          status: status,
+          session_token_digest: nil,
+          ended_at: now,
+          ended_reason: reason
+        )
+      end
+      sessions.size
+    end
+
+    def lock_clock_subject!(locked_company, employee, create_if_missing:)
+      subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by(
+        company_id: locked_company.id,
+        subject_kind: "employee",
+        employee_id: employee.id
+      )
+      return subject if subject || !create_if_missing
+
+      now = Time.current
+      TimekeepingClockSubject.connection.exec_insert(
+        <<~SQL.squish,
+          INSERT INTO timekeeping_clock_subjects (company_id, subject_kind, employee_id, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5)
+          ON CONFLICT (company_id, employee_id) WHERE employee_id IS NOT NULL DO NOTHING
+        SQL
+        "EnsureTimekeepingClockSubject",
+        [
+          ActiveRecord::Relation::QueryAttribute.new("company_id", locked_company.id, ActiveRecord::Type::Integer.new(limit: 8)),
+          ActiveRecord::Relation::QueryAttribute.new("subject_kind", "employee", ActiveRecord::Type::String.new),
+          ActiveRecord::Relation::QueryAttribute.new("employee_id", employee.id, ActiveRecord::Type::Integer.new(limit: 8)),
+          ActiveRecord::Relation::QueryAttribute.new("created_at", now, ActiveRecord::Type::DateTime.new),
+          ActiveRecord::Relation::QueryAttribute.new("updated_at", now, ActiveRecord::Type::DateTime.new)
+        ]
+      )
+
+      TimekeepingClockSubject.lock("FOR UPDATE").find_by!(
+        company_id: locked_company.id,
+        subject_kind: "employee",
+        employee_id: employee.id
+      )
+    end
+
+    def validate_kiosk_work_choice!(company:, subject:, site_id:, work_category_id:, assignment_version:)
+      Timekeeping::Assignments.validate_selection!(
+        company: company,
+        clock_subject: subject,
+        site_id: site_id,
+        work_category_id: work_category_id,
+        expected_assignment_version: assignment_version
+      )
+    rescue Timekeeping::Assignments::ConflictError => error
+      raise ConflictError.new(error.code, error.message, details: error.details)
+    rescue Timekeeping::Assignments::ValidationError => error
+      raise ValidationError.new(error.code, error.message, details: error.details)
+    end
+
+    def record_kiosk_clock_evidence!(
+      action_type:, response_status:, company:, activation:, subject:, employee:, shift:,
+      device:, session:, site:, occurred_at:, calendar:, action_key:, fingerprint:,
+      existing_punches:, validated_choice: nil
+    )
+      punch = TimekeepingPunch.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        shift: shift,
+        module_switch: activation,
+        actor_user: nil,
+        employee_account_link: nil,
+        kiosk_device: device,
+        kiosk_session: session,
+        punch_type: action_type,
+        capture_channel: "kiosk",
+        occurred_at: occurred_at,
+        work_date: calendar[:work_date],
+        workweek_started_on: calendar[:workweek_started_on],
+        timezone: calendar[:timezone],
+        client_action_key: action_key,
+        metadata: {
+          "site_id" => site.id,
+          "site_name" => site.name,
+          "kiosk_device_name" => device.name
+        }
+      )
+
+      work_choice_record = if validated_choice
+        TimekeepingWorkChoiceRecord.create!(
+          company: company,
+          clock_subject: subject,
+          employee: employee,
+          shift: shift,
+          punch: punch,
+          punch_type: punch.punch_type,
+          capture_channel: "kiosk",
+          client_action_key: punch.client_action_key,
+          worker_assignment: validated_choice.assignment,
+          assignment_version: validated_choice.assignment.version,
+          module_switch: activation,
+          site: validated_choice.site,
+          work_category: validated_choice.work_category,
+          schedule: validated_choice.schedule,
+          review_group: validated_choice.review_group,
+          actor_user: nil,
+          employee_account_link: nil,
+          kiosk_device: device,
+          kiosk_session: session,
+          site_name_snapshot: validated_choice.site.name,
+          work_category_name_snapshot: validated_choice.work_category.name,
+          schedule_name_snapshot: validated_choice.schedule&.name,
+          review_group_name_snapshot: validated_choice.review_group&.name,
+          recorded_at: occurred_at,
+          work_date: calendar[:work_date],
+          timezone: calendar[:timezone],
+          created_at: occurred_at
+        )
+      else
+        shift.work_choice_record
+      end
+
+      punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a
+      payload = {
+        "action" => action_type,
+        "action_key" => action_key,
+        "saved" => true,
+        "status" => shift.status,
+        "timezone" => shift.timezone,
+        "site" => { "id" => site.id.to_s, "name" => site.name },
+        "punch" => serialize_punch(punch),
+        "shift" => serialize_shift(shift, punches: punches, work_choice: work_choice_record)
+      }
+
+      TimekeepingClockAction.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        shift: shift,
+        punch: punch,
+        actor_user: nil,
+        employee_account_link: nil,
+        kiosk_device: device,
+        kiosk_session: session,
+        capture_channel: "kiosk",
+        action_type: action_type,
+        action_key: action_key,
+        request_fingerprint: fingerprint,
+        outcome_kind: "succeeded",
+        response_status: response_status,
+        outcome_payload: payload
+      )
+
+      audit_metadata = {
+        shift_id: shift.id,
+        punch_id: punch.id,
+        punch_type: punch.punch_type,
+        clock_subject_id: shift.clock_subject_id,
+        employee_id: employee.id,
+        kiosk_device_id: device.id,
+        kiosk_session_id: session.id,
+        site_id: site.id,
+        work_date: punch.work_date.iso8601,
+        timezone: punch.timezone
+      }
+      if work_choice_record
+        audit_metadata[:work_choice_record_id] = work_choice_record.id
+        audit_metadata[:work_category_id] = work_choice_record.work_category_id
+      end
+
+      audit_kiosk_event!(
+        company: company,
+        device: device,
+        action: "timekeeping_kiosk##{action_type}",
+        record_type: "TimekeepingShift",
+        record_id: shift.id,
+        metadata: audit_metadata
+      )
+
+      Result.new(status_code: response_status, payload: payload, replayed: false)
+    end
+
+    def record_rejected_outcome!(
+      action_type:, code:, message:, company:, subject:, employee:, device:, session:,
+      action_key:, fingerprint:, details: {}
+    )
+      payload = { "code" => code, "error" => message }.merge(details)
+
+      TimekeepingClockAction.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        shift: nil,
+        punch: nil,
+        actor_user: nil,
+        employee_account_link: nil,
+        kiosk_device: device,
+        kiosk_session: session,
+        capture_channel: "kiosk",
+        action_type: action_type,
+        action_key: action_key,
+        request_fingerprint: fingerprint,
+        outcome_kind: "rejected",
+        response_status: 409,
+        outcome_payload: payload
+      )
+
+      Result.new(status_code: 409, payload: payload, replayed: false)
+    end
+
+    def replay_or_conflict!(locked_company, subject, action_key, expected_action_type, expected_fingerprint)
+      existing = TimekeepingClockAction.find_by(
+        company_id: locked_company.id,
+        clock_subject_id: subject.id,
+        action_key: action_key
+      )
+      return nil unless existing
+
+      unless existing.action_type == expected_action_type &&
+          ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, expected_fingerprint)
+        raise ConflictError.new(
+          "clock_action_key_reused",
+          "This action key was already used for a different clock action."
+        )
+      end
+
+      Result.new(
+        status_code: existing.response_status,
+        payload: existing.outcome_payload,
+        replayed: true
+      )
+    end
+
+    def build_fingerprint(action_type:, company_id:, clock_subject_id:, kiosk_device_id:, site_id:, shift_id:,
+                          work_category_id: nil, assignment_version: nil)
+      payload = {
+        version: 1,
+        channel: "kiosk",
+        action_type: action_type,
+        company_id: company_id,
+        clock_subject_id: clock_subject_id,
+        kiosk_device_id: kiosk_device_id,
+        site_id: site_id,
+        shift_id: shift_id
+      }
+      if work_category_id
+        payload[:work_category_id] = work_category_id
+        payload[:assignment_version] = assignment_version
+      end
+      Digest::SHA256.hexdigest(JSON.generate(payload))
+    end
+
+    def resolve_calendar(company_id, instant)
+      work_date = PayrollBusinessClock.date_for(instant)
+      workweek = CompanyWorkweek.for_date(company_id, work_date)
+      start_weekday = workweek&.starts_on_weekday || 0
+      workweek_started_on = work_date - ((work_date.wday - start_weekday) % 7).days
+
+      {
+        timezone: PayrollBusinessClock::TIME_ZONE,
+        work_date: work_date,
+        workweek_started_on: workweek_started_on
+      }
+    end
+
+    def audit_kiosk_event!(company:, device:, action:, record_type:, record_id:, metadata:)
+      actor = AuditActor.kiosk(id: device.id, name: device.name)
+      Current.set(actor: actor) do
+        AuditLog.record!(
+          user: nil,
+          organization_id: company.organization_id,
+          company_id: company.id,
+          action: action,
+          record_type: record_type,
+          record_id: record_id,
+          event_category: "employee_portal",
+          metadata: metadata
+        )
+      end
+    end
+
+    def serialize_admin_device(device, active_session:, current_activation_id:)
+      re_pair_required = !device.revoked? && device.module_switch_id != current_activation_id
+      expired = device.expired?
+      {
+        id: device.id.to_s,
+        name: device.name,
+        site_id: device.site_id.to_s,
+        site_name: device.site&.name,
+        status: device.status,
+        expired: expired,
+        pairing_expired: device.pairing_expired?,
+        pairing_expires_at: device.pairing_expires_at&.iso8601,
+        paired_at: device.paired_at&.iso8601,
+        expires_at: device.expires_at&.iso8601,
+        last_seen_at: device.last_seen_at&.iso8601,
+        revoked_at: device.revoked_at&.iso8601,
+        revocation_reason: device.revocation_reason,
+        pin_locked_until: device.pin_locked? ? device.pin_locked_until.iso8601 : nil,
+        re_pair_required: re_pair_required,
+        # A session issued under an earlier activation can no longer punch.
+        active_session_present: active_session && device.paired? && !expired && !re_pair_required && device.site.active?
+      }
+    end
+
+    def serialize_admin_credential(credential)
+      {
+        id: credential.id.to_s,
+        employee_id: credential.employee_id.to_s,
+        worker_code: credential.worker_code,
+        status: credential.status,
+        configured_at: credential.configured_at.iso8601,
+        disabled_at: credential.disabled_at&.iso8601,
+        locked_until: credential.locked? ? credential.locked_until.iso8601 : nil
+      }
+    end
+
+    def serialize_public_device(company, device, site)
+      {
+        "id" => device.id.to_s,
+        "name" => device.name,
+        "company_name" => company.name,
+        "site_id" => site.id.to_s,
+        "site_name" => site.name,
+        "timezone" => site.timezone,
+        "paired_at" => device.paired_at&.iso8601,
+        "expires_at" => device.expires_at&.iso8601
+      }
+    end
+
+    def serialize_shift(shift, punches: nil, work_choice: :load)
+      punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
+      choice_row = work_choice == :load ? shift.work_choice_record : work_choice
+      {
+        "id" => shift.id.to_s,
+        "status" => shift.status,
+        "timezone" => shift.timezone,
+        "clocked_in_at" => format_instant(shift.clocked_in_at, shift.timezone),
+        "clocked_out_at" => shift.clocked_out_at ? format_instant(shift.clocked_out_at, shift.timezone) : nil,
+        "clock_in_work_date" => shift.clock_in_work_date.iso8601,
+        "clock_out_work_date" => shift.clock_out_work_date&.iso8601,
+        "workweek_started_on" => shift.workweek_started_on.iso8601,
+        "crosses_midnight" => shift.crosses_midnight?,
+        "worked_seconds" => shift.worked_seconds,
+        "work_choice" => choice_row ? Timekeeping::Assignments.serialize_shift_work_choice(choice_row) : nil,
+        "punches" => punch_rows.map { |punch| serialize_punch(punch) }
+      }
+    end
+
+    def serialize_punch(punch)
+      {
+        "id" => punch.id.to_s,
+        "punch_type" => punch.punch_type,
+        "capture_channel" => punch.capture_channel,
+        "occurred_at" => format_instant(punch.occurred_at, punch.timezone),
+        "work_date" => punch.work_date.iso8601,
+        "workweek_started_on" => punch.workweek_started_on.iso8601,
+        "timezone" => punch.timezone
+      }
+    end
+
+    def worker_display_name(employee)
+      first = employee.first_name.to_s.strip
+      last_initial = employee.last_name.to_s.strip[0]
+      return [ first, last_initial ? "#{last_initial}." : nil ].compact.join(" ") if first.present?
+
+      "Worker"
+    end
+
+    def format_instant(instant, timezone)
+      instant.in_time_zone(timezone).iso8601
+    end
+
+    def normalize_action_key!(raw)
+      value = raw.is_a?(String) ? raw.strip : ""
+      unless value.present? && value.length <= MAX_ACTION_KEY_LENGTH && value.match?(ACTION_KEY_PATTERN)
+        raise ValidationError.new(
+          "invalid_action_key",
+          "Supply a valid action key (1 to 128 letters, numbers, dots, underscores, colons, or hyphens)."
+        )
+      end
+
+      value
+    end
+
+    def normalize_optional_positive_id!(raw, code:, message:)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+
+      parse_positive_id!(raw, code: code, message: message)
+    end
+
+    def parse_positive_id!(raw, code:, message:)
+      text = raw.is_a?(Integer) ? raw.to_s : raw.to_s.strip
+      unless text.match?(POSITIVE_ID_PATTERN) && text.to_i <= 2**63 - 1
+        raise ValidationError.new(code, message)
+      end
+
+      text.to_i
+    end
+
+
+    def handle_unique_or_exclusion_error!(error)
+      message = error.message.to_s
+      if message.include?("idx_timekeeping_shifts_one_active_per_subject")
+        raise ConflictError.new("already_clocked_in", "You are already clocked in.")
+      elsif message.include?("timekeeping_shifts_no_overlapping_intervals")
+        raise ConflictError.new("overlapping_shift", "This punch overlaps an existing shift.")
+      elsif message.include?("idx_timekeeping_clock_actions_scoped_key") ||
+          message.include?("idx_timekeeping_punches_scoped_action_key")
+        raise ConflictError.new("clock_action_key_reused", "This action key was already used for another clock action.")
+      end
+
+      raise error
+    end
+  end
+end

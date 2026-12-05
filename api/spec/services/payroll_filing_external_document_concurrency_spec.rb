@@ -87,6 +87,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
           quarterly_compliance_packet_id: QuarterlyCompliancePacket.where(company_id: @company.id).select(:id)
         ).delete_all
         QuarterlyCompliancePacket.where(company_id: @company.id).delete_all
+        PortalMessageAttachment.where(company_id: @company.id).delete_all
       end
       ClientPortalMessage.where(id: @portal_message.id).delete_all if @portal_message
       ClientPortalThread.where(id: @portal_thread.id).delete_all if @portal_thread

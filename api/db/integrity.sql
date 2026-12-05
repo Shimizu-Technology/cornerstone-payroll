@@ -855,10 +855,13 @@ FOR EACH ROW EXECUTE FUNCTION protect_aire_payroll_cutoff_override();
 -- 20261111120000_add_client_document_safety_and_archival.rb
 -- 20261205120200_add_evidence_retained_to_client_documents.rb
 -- 20261205130100_validate_and_swap_payroll_filing_record_lineage.rb
+-- 20261205170100_protect_agency_notice_retained_documents.rb
 CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$
 BEGIN
   IF OLD.evidence_retained = true OR
-    EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) THEN
+    EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
     RAISE EXCEPTION 'Retained compliance evidence cannot be deleted';
   END IF;
   IF OLD.archived_at IS NOT NULL OR
@@ -884,7 +887,9 @@ BEGIN
     PERFORM 1 FROM client_documents WHERE id = OLD.id FOR UPDATE;
     IF OLD.evidence_retained = true OR NEW.evidence_retained = true OR
       EXISTS (SELECT 1 FROM payroll_filing_events WHERE company_id = OLD.company_id AND evidence_document_id = OLD.id) OR
-      EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) THEN
+      EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
       RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
     END IF;
   END IF;
@@ -3007,3 +3012,181 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS payroll_filing_events_document_guard ON payroll_filing_events;
 CREATE TRIGGER payroll_filing_events_document_guard BEFORE INSERT ON payroll_filing_events
   FOR EACH ROW EXECUTE FUNCTION protect_payroll_filing_events_document();
+
+-- 20261205170000_create_agency_notices.rb
+CREATE OR REPLACE FUNCTION prevent_agency_notice_event_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'agency_notice_events are append-only'
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_events_append_only ON agency_notice_events;
+CREATE TRIGGER agency_notice_events_append_only
+  BEFORE UPDATE OR DELETE ON agency_notice_events
+  FOR EACH ROW EXECUTE FUNCTION prevent_agency_notice_event_mutation();
+
+DROP TRIGGER IF EXISTS agency_notice_events_no_truncate ON agency_notice_events;
+CREATE TRIGGER agency_notice_events_no_truncate
+  BEFORE TRUNCATE ON agency_notice_events
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_agency_notice_event_mutation();
+
+CREATE OR REPLACE FUNCTION validate_agency_notice_event_document() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  doc_archived_at timestamp without time zone;
+  doc_scan_status varchar;
+  doc_evidence_retained boolean;
+BEGIN
+  IF NEW.event_type NOT IN ('document_attached', 'document_unlinked') THEN
+    IF NEW.client_document_id IS NOT NULL THEN
+      RAISE EXCEPTION 'Only document_attached and document_unlinked agency notice events may reference a client document'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.client_document_id IS NULL THEN
+    RAISE EXCEPTION 'Agency notice document proof events require a client_document_id'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+
+  IF NEW.event_type = 'document_unlinked' THEN
+    PERFORM 1
+    FROM client_documents
+    WHERE id = NEW.client_document_id
+      AND company_id = NEW.company_id
+    FOR SHARE;
+
+    IF NOT EXISTS (
+      SELECT 1
+      FROM agency_notice_events e
+      WHERE e.company_id = NEW.company_id
+        AND e.agency_notice_id = NEW.agency_notice_id
+        AND e.client_document_id = NEW.client_document_id
+        AND e.event_type = 'document_attached'
+    ) THEN
+      RAISE EXCEPTION 'Agency notice unlink event requires a prior document_attached event for the same notice and document'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  SELECT archived_at, scan_status, evidence_retained
+  INTO doc_archived_at, doc_scan_status, doc_evidence_retained
+  FROM client_documents
+  WHERE id = NEW.client_document_id
+    AND company_id = NEW.company_id
+  FOR UPDATE;
+
+  IF FOUND THEN
+    IF doc_archived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'Agency notice proof event document must be active and unarchived'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF doc_scan_status IN ('infected', 'error', 'pending') THEN
+      RAISE EXCEPTION 'Agency notice proof event document cannot use a file with blocked scan status'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF doc_evidence_retained IS DISTINCT FROM true THEN
+      UPDATE client_documents
+      SET evidence_retained = true
+      WHERE id = NEW.client_document_id
+        AND company_id = NEW.company_id
+        AND evidence_retained = false;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_events_validate_document ON agency_notice_events;
+CREATE TRIGGER agency_notice_events_validate_document
+  BEFORE INSERT ON agency_notice_events
+  FOR EACH ROW EXECUTE FUNCTION validate_agency_notice_event_document();
+
+CREATE OR REPLACE FUNCTION validate_agency_notice_document_active() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  doc_archived_at timestamp without time zone;
+  doc_scan_status varchar;
+  doc_evidence_retained boolean;
+BEGIN
+  PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+  SELECT archived_at, scan_status, evidence_retained
+  INTO doc_archived_at, doc_scan_status, doc_evidence_retained
+  FROM client_documents
+  WHERE id = NEW.client_document_id
+    AND company_id = NEW.company_id
+  FOR UPDATE;
+
+  IF FOUND THEN
+    IF doc_archived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'Agency notice document must be active and unarchived'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF doc_scan_status IN ('infected', 'error', 'pending') THEN
+      RAISE EXCEPTION 'Agency notice document cannot use a file with blocked scan status'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF NOT EXISTS (
+      SELECT 1
+      FROM agency_notice_events e
+      WHERE e.id = NEW.attached_event_id
+        AND e.company_id = NEW.company_id
+        AND e.agency_notice_id = NEW.agency_notice_id
+        AND e.client_document_id = NEW.client_document_id
+        AND e.event_type = 'document_attached'
+    ) THEN
+      RAISE EXCEPTION 'Agency notice document link requires a matching document_attached event'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1
+      FROM agency_notice_events u
+      WHERE u.company_id = NEW.company_id
+        AND u.agency_notice_id = NEW.agency_notice_id
+        AND u.client_document_id = NEW.client_document_id
+        AND u.event_type = 'document_unlinked'
+        AND u.id > NEW.attached_event_id
+    ) THEN
+      RAISE EXCEPTION 'Agency notice document link requires a fresh document_attached event after the latest unlink'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF doc_evidence_retained IS DISTINCT FROM true THEN
+      UPDATE client_documents
+      SET evidence_retained = true
+      WHERE id = NEW.client_document_id
+        AND company_id = NEW.company_id
+        AND evidence_retained = false;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_documents_validate_active ON agency_notice_documents;
+CREATE TRIGGER agency_notice_documents_validate_active
+  BEFORE INSERT ON agency_notice_documents
+  FOR EACH ROW EXECUTE FUNCTION validate_agency_notice_document_active();
+
+CREATE OR REPLACE FUNCTION prevent_agency_notice_document_update() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'Agency notice document links are immutable'
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_documents_immutable_update ON agency_notice_documents;
+CREATE TRIGGER agency_notice_documents_immutable_update
+  BEFORE UPDATE ON agency_notice_documents
+  FOR EACH ROW EXECUTE FUNCTION prevent_agency_notice_document_update();

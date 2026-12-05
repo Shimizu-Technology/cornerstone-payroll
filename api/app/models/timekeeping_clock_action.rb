@@ -3,7 +3,7 @@
 class TimekeepingClockAction < ApplicationRecord
   ACTION_TYPES = %w[clock_in clock_out break_start break_end record_exception manual_recovery attest_exception].freeze
   PUNCH_REQUIRED_ACTION_TYPES = %w[clock_in clock_out].freeze
-  CAPTURE_CHANNELS = %w[phone manual_recovery employer_review].freeze
+  CAPTURE_CHANNELS = %w[phone manual_recovery employer_review kiosk].freeze
   OUTCOME_KINDS = %w[succeeded rejected].freeze
   DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
 
@@ -12,8 +12,10 @@ class TimekeepingClockAction < ApplicationRecord
   belongs_to :employee, optional: true
   belongs_to :shift, class_name: "TimekeepingShift", optional: true
   belongs_to :punch, class_name: "TimekeepingPunch", optional: true
-  belongs_to :actor_user, class_name: "User"
+  belongs_to :actor_user, class_name: "User", optional: true
   belongs_to :employee_account_link, optional: true
+  belongs_to :kiosk_device, class_name: "TimekeepingKioskDevice", optional: true
+  belongs_to :kiosk_session, class_name: "TimekeepingKioskSession", optional: true
 
   before_validation :assign_employee_from_subject
 
@@ -23,10 +25,13 @@ class TimekeepingClockAction < ApplicationRecord
   validates :action_key, presence: true, length: { maximum: 128 }
   validates :request_fingerprint, format: { with: DIGEST_PATTERN }
   validates :response_status, numericality: { only_integer: true }
-  validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :actor_user, :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :actor_user, presence: true, if: -> { %w[manual_recovery employer_review].include?(capture_channel) }
+  validates :kiosk_device, :kiosk_session, :employee, presence: true, if: -> { capture_channel == "kiosk" }
   validates :employee_account_link, absence: true, if: -> { capture_channel == "employer_review" }
   validates :punch, absence: true, if: -> { capture_channel == "employer_review" }
   validates :employee, presence: true, if: -> { employee_account_link_id.present? }
+  validate :channel_actor_fields_consistent
   validate :attestation_channel_matches_action
   validate :outcome_fields_consistent
   validate :tenant_relations_match
@@ -35,6 +40,16 @@ class TimekeepingClockAction < ApplicationRecord
 
   def assign_employee_from_subject
     self.employee_id ||= clock_subject&.employee_id
+  end
+
+  def channel_actor_fields_consistent
+    if capture_channel == "kiosk"
+      errors.add(:actor_user, "must be blank for kiosk actions") if actor_user_id.present?
+      errors.add(:employee_account_link, "must be blank for kiosk actions") if employee_account_link_id.present?
+    else
+      errors.add(:kiosk_device, "must be blank for non-kiosk actions") if kiosk_device_id.present?
+      errors.add(:kiosk_session, "must be blank for non-kiosk actions") if kiosk_session_id.present?
+    end
   end
 
   def attestation_channel_matches_action
@@ -73,8 +88,19 @@ class TimekeepingClockAction < ApplicationRecord
     if punch && (punch.company_id != company_id || punch.shift_id != shift_id ||
         punch.clock_subject_id != clock_subject_id || punch.punch_type != action_type ||
         punch.capture_channel != capture_channel || punch.client_action_key != action_key ||
-        punch.actor_user_id != actor_user_id || punch.employee_account_link_id != employee_account_link_id)
+        punch.actor_user_id != actor_user_id || punch.employee_account_link_id != employee_account_link_id ||
+        punch.kiosk_device_id != kiosk_device_id || punch.kiosk_session_id != kiosk_session_id)
       errors.add(:punch, "must match company, shift, clock subject, action type, channel, key, actor, and link")
+    end
+    if kiosk_device && company_id && kiosk_device.company_id != company_id
+      errors.add(:kiosk_device, "must belong to the same company")
+    end
+    if kiosk_session && company_id
+      if kiosk_session.company_id != company_id ||
+          (kiosk_device_id && kiosk_session.kiosk_device_id != kiosk_device_id) ||
+          (clock_subject_id && kiosk_session.clock_subject_id != clock_subject_id)
+        errors.add(:kiosk_session, "must match company, kiosk device, and clock subject")
+      end
     end
     if employee_account_link && company_id
       if employee_account_link.company_id != company_id

@@ -145,7 +145,15 @@ Rails.application.routes.draw do
         post "links/reactivate", to: "reactivations#create", format: false
       end if employee_routes
 
-      # Mount future kiosk routes under this same employee_routes guard.
+      # Mount kiosk routes under this same employee_routes guard (employee_web / all; refused in payroll_web).
+      namespace :kiosk, format: false do
+        post :pair, to: "kiosks#pair"
+        get :status, to: "kiosks#status"
+        post :sessions, to: "kiosks#create_session"
+        post "sessions/end", to: "kiosks#end_session"
+        post "clock/in", to: "kiosks#clock_in"
+        post "clock/out", to: "kiosks#clock_out"
+      end if employee_routes
 
       namespace :client do
         resources :support_access_logs, only: :index
@@ -306,6 +314,19 @@ Rails.application.routes.draw do
         get "client_inbox", to: "client_inbox#index"
         get "client_inbox/counts", to: "client_inbox#counts"
         get "client_inbox/hr_tasks", to: "client_inbox#hr_tasks"
+        resources :agency_notices, only: %i[index show create update] do
+          collection do
+            get :assignees
+            get :linkable_documents
+            get :filing_records
+          end
+          member do
+            post :notes, action: :create_note
+            post :documents, action: :attach_document
+            delete "documents/:document_id", action: :unlink_document, as: :document
+            get "documents/:document_id/download", action: :download_document, as: :download_document
+          end
+        end
         patch "employees/:id/intake_exception", to: "employees#review_intake_exception"
         resource :employee_intake_settings, only: [ :show, :update ]
         patch "payroll_standing_changes/rule", to: "payroll_standing_changes#rule"
@@ -667,6 +688,11 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
+        post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
+        post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
+        put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
+        post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
 
         post "timekeeping/shifts/:shift_id/exceptions/attest",
              to: "timekeeping_exception_attestations#create",

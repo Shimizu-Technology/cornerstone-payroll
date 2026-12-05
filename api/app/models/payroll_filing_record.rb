@@ -72,6 +72,10 @@ class PayrollFilingRecord < ApplicationRecord
            class_name: "PayrollFilingEvent",
            dependent: :restrict_with_error,
            inverse_of: :payroll_filing_record
+  has_many :agency_notices,
+           foreign_key: :linked_filing_record_id,
+           dependent: :restrict_with_error,
+           inverse_of: :linked_filing_record
 
   scope :originals, -> { where(filing_kind: "original") }
   scope :amendments, -> { where(filing_kind: "amendment") }

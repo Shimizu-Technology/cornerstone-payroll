@@ -46,6 +46,8 @@ class ClientDocument < ApplicationRecord
   has_many :employee_document_requirement_events, dependent: :restrict_with_error
   has_many :payroll_filing_events, foreign_key: :evidence_document_id, dependent: :restrict_with_error
   has_many :external_original_filing_records, class_name: "PayrollFilingRecord", foreign_key: :external_original_document_id, dependent: :restrict_with_error
+  has_many :agency_notice_documents, dependent: :restrict_with_error
+  has_many :agency_notice_events, dependent: :restrict_with_error
   has_many :payroll_submission_documents, dependent: :restrict_with_error
   has_many :employee_credentials, dependent: :restrict_with_error
 
@@ -95,13 +97,14 @@ class ClientDocument < ApplicationRecord
   def hard_retained_evidence?
     evidence_retained? ||
       PayrollFilingEvent.where(company_id: company_id, evidence_document_id: id).exists? ||
-      PayrollFilingRecord.where(company_id: company_id, external_original_document_id: id).exists?
+      PayrollFilingRecord.where(company_id: company_id, external_original_document_id: id).exists? ||
+      AgencyNoticeDocument.where(company_id: company_id, client_document_id: id).exists? ||
+      AgencyNoticeEvent.where(company_id: company_id, client_document_id: id).exists?
   end
 
   def retained_evidence?
-    evidence_retained? || archived? || client_portal_messages.exists? || portal_message_attachments.exists? ||
+    hard_retained_evidence? || archived? || client_portal_messages.exists? || portal_message_attachments.exists? ||
       employee_document_requirements.exists? || employee_document_requirement_events.exists? ||
-      payroll_filing_events.exists? || external_original_filing_records.exists? ||
       payroll_submission_documents.exists? || payroll_submission_draft? || employee_credentials.exists?
   end
 
