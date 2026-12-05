@@ -7,6 +7,10 @@ module Timekeeping
   module PolicyEvaluator
     class AmbiguousCrossDateAllocationError < StandardError; end
 
+    AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE =
+      "A cross-date corrected shift has an unpaid break deduction that does not match recorded qualifying unpaid meal intervals. " \
+      "Review and reconcile the cross-date unpaid break deduction before continuing."
+
     QUALIFYING_UNPAID_MEAL_SECONDS = TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
     MEAL_REQUIRED_THRESHOLD_SECONDS = 5 * 3600
     MEAL_WAIVER_MAX_WORKDAY_SECONDS = 6 * 3600
@@ -97,19 +101,27 @@ module Timekeeping
         matching_unpaid_breaks = matching_corrected_unpaid_breaks(shift, shift_end: shift_end, breaks: break_rows)
         matching_unpaid_total = matching_unpaid_breaks.sum { |b| b.duration_seconds.to_i }
         if corrected_unpaid != matching_unpaid_total
-          raise AmbiguousCrossDateAllocationError,
-            "Corrected shift #{shift.id} has an ambiguous cross-date unpaid break deduction " \
-            "(#{corrected_unpaid}s corrected vs #{matching_unpaid_total}s recorded qualifying unpaid meals)."
+          raise AmbiguousCrossDateAllocationError, AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
         end
 
-        # Place matching positive corrected deductions strictly on recorded
-        # qualifying unpaid meal intervals; never assign proportionally into
-        # paid rests or other known paid spans.
+        # Place each authoritative stored whole-second deduction strictly inside
+        # that meal's own recorded interval, anchored deterministically at
+        # brk.started_at (leaving any sub-second floor residue at the end of the
+        # meal rather than spreading debt into paid intervals). This guarantees
+        # cross-date Guam day/workweek slices conserve stored corrected_worked_seconds
+        # at reporting precision even when multiple meals have fractional seconds.
         unpaid = 0r
+        clamped_start_r = clamped_start.to_r
+        clamped_end_r = clamped_end.to_r
         matching_unpaid_breaks.each do |brk|
-          b_start = [ brk.started_at, clamped_start ].max
-          b_end = [ brk.ended_at, clamped_end ].min
-          unpaid += (b_end.to_r - b_start.to_r) if b_end > b_start
+          deduction_r = brk.duration_seconds.to_i.to_r
+          next unless deduction_r.positive?
+
+          meal_start_r = brk.started_at.to_r
+          meal_end_r = [ meal_start_r + deduction_r, brk.ended_at.to_r ].min
+          b_start = [ meal_start_r, clamped_start_r ].max
+          b_end = [ meal_end_r, clamped_end_r ].min
+          unpaid += (b_end - b_start) if b_end > b_start
         end
         net = elapsed - unpaid
         return net.positive? ? net : 0r
@@ -326,7 +338,7 @@ module Timekeeping
       true
     end
 
-    def applicable_exceptions_for_shift(shift:, own_exceptions:, related_shifts:, affected_dates:, split_pairs:)
+    def applicable_exceptions_for_shift(shift:, own_exceptions:, related_shifts:, affected_dates:, split_pairs:, extra_exceptions: nil)
       date_set = affected_dates.each_with_object({}) { |d, acc| acc[d] = true }
       pair_id_sets = split_pairs.map do |pair|
         [ pair[:first_shift].id, pair[:second_shift].id ].compact.sort
@@ -346,6 +358,15 @@ module Timekeeping
         end
       end
 
+      Array(extra_exceptions).each do |exc|
+        if exc.exception_type == "meal_waiver"
+          collected << exc if date_set[exc.work_date]
+        elsif exc.exception_type == "split_shift_emergency" && exc.shift_id.present? && exc.related_shift_id.present?
+          exc_pair = [ exc.shift_id, exc.related_shift_id ].sort
+          collected << exc if pair_id_sets.include?(exc_pair)
+        end
+      end
+
       seen = {}
       collected.each_with_object([]) do |exc, list|
         key = exc.id.present? ? [ :id, exc.id ] : [ :obj, exc.object_id ]
@@ -356,7 +377,7 @@ module Timekeeping
       end.sort_by { |row| [ row.recorded_at || Time.at(0), row.id.to_i ] }
     end
 
-    def shift_policy_summary(shift:, breaks:, exceptions:, related_shifts:, now:)
+    def shift_policy_summary(shift:, breaks:, exceptions:, related_shifts:, now:, extra_exceptions: nil)
       totals = break_totals(breaks)
       end_instant = shift.clocked_out_at || now
       elapsed_seconds = end_instant >= shift.clocked_in_at ? TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, end_instant) : 0
@@ -373,7 +394,8 @@ module Timekeeping
         own_exceptions: exceptions,
         related_shifts: related_shifts,
         affected_dates: workday_eval[:dates],
-        split_pairs: split[:pairs]
+        split_pairs: split[:pairs],
+        extra_exceptions: extra_exceptions
       )
 
       day_worked = workday_eval[:max_workday_seconds]

@@ -86,7 +86,8 @@ module Api
             reason: input["reason"],
             evidence_summary: input["evidence_summary"],
             work_date: input["work_date"],
-            related_shift_id: input["related_shift_id"]
+            related_shift_id: input["related_shift_id"],
+            expected_revision_token: input["expected_revision_token"]
           )
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
           render json: result.payload, status: result.status_code

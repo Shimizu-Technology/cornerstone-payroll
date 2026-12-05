@@ -91,7 +91,7 @@ module Timekeeping
 
       def attest_exception!(
         company:, actor:, shift_id:, exception_type:, action_key:, reason:, evidence_summary:,
-        work_date: nil, related_shift_id: nil,
+        work_date: nil, related_shift_id: nil, expected_revision_token: nil,
         controller_path: "api/v1/admin/timekeeping_exception_attestations", action_name: "create"
       )
         raise ForbiddenError unless company.is_a?(Company) && actor.is_a?(User)
@@ -106,6 +106,7 @@ module Timekeeping
           evidence_summary: evidence_summary,
           work_date: work_date,
           related_shift_id: related_shift_id,
+          expected_revision_token: expected_revision_token,
           controller_path: controller_path,
           action_name: action_name
         )
@@ -254,7 +255,10 @@ module Timekeeping
         calendar = resolve_calendar(locked_company.id, occurred_at)
 
         overlapping = subject.shifts.where(company_id: locked_company.id)
-          .overlapping_interval(occurred_at, nil).includes(:punches, work_choice_record: %i[site work_category schedule review_group]).first
+          .overlapping_raw_or_effective_interval(occurred_at, nil)
+          .includes(:punches, work_choice_record: %i[site work_category schedule review_group])
+          .order(:id)
+          .first
         if overlapping
           next record_rejected_outcome!(
             action_type: "clock_in",
@@ -385,7 +389,10 @@ module Timekeeping
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
         overlapping = subject.shifts.where(company_id: locked_company.id).where.not(id: shift.id)
-          .overlapping_interval(shift.clocked_in_at, occurred_at).includes(:punches).first
+          .overlapping_raw_or_effective_interval(shift.clocked_in_at, occurred_at)
+          .includes(:punches)
+          .order(:id)
+          .first
         if overlapping
           next record_rejected_outcome!(
             action_type: "clock_out",
@@ -1484,7 +1491,10 @@ module Timekeeping
       parsed_breaks:, parsed_exceptions:, now:
     )
       overlapping = subject.shifts.where(company_id: locked_company.id)
-        .overlapping_interval(clocked_in_at, clocked_out_at).includes(:punches).first
+        .overlapping_raw_or_effective_interval(clocked_in_at, clocked_out_at)
+        .includes(:punches)
+        .order(:id)
+        .first
       if overlapping
         return record_rejected_outcome!(
           action_type: "manual_recovery",
@@ -1992,7 +2002,10 @@ module Timekeeping
       end
 
       overlapping = subject.shifts.where(company_id: locked_company.id).where.not(id: shift.id)
-        .overlapping_interval(shift.clocked_in_at, clocked_out_at).includes(:punches).first
+        .overlapping_raw_or_effective_interval(shift.clocked_in_at, clocked_out_at)
+        .includes(:punches)
+        .order(:id)
+        .first
       if overlapping
         return record_rejected_outcome!(
           action_type: "manual_recovery",
@@ -2471,7 +2484,7 @@ module Timekeeping
     #     -> TimekeepingShift (FOR UPDATE, ordered by id)
     def perform_employer_attestation!(
       shift_id:, exception_type:, action_key:, reason:, evidence_summary:,
-      work_date: nil, related_shift_id: nil,
+      work_date: nil, related_shift_id: nil, expected_revision_token: nil,
       controller_path: "api/v1/admin/timekeeping_exception_attestations", action_name: "create"
     )
       key = normalize_action_key!(action_key)
@@ -2481,6 +2494,7 @@ module Timekeeping
       normalized_type = normalize_exception_type!(exception_type)
       normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this attestation.", max: MAX_REASON_LENGTH)
       normalized_evidence = normalize_required_text!(evidence_summary, code: "invalid_evidence_summary", message: "Provide supporting documentation for this attestation.", max: MAX_REASON_LENGTH)
+      normalized_revision_token = normalize_optional_revision_token!(expected_revision_token)
 
       TimekeepingShift.transaction do
         ActiveRecord::Base.uncached do
@@ -2607,6 +2621,7 @@ module Timekeeping
               }
               fp_params[:work_date] = requested_work_date.iso8601 if normalized_type == "meal_waiver" && requested_work_date
               fp_params[:related_shift_id] = requested_related_shift_id if normalized_type == "split_shift_emergency" && requested_related_shift_id
+              fp_params[:expected_revision_token] = normalized_revision_token if normalized_revision_token.present?
               fingerprint = build_extended_fingerprint(
                 channel: "employer_review",
                 action_type: "attest_exception",
@@ -2615,36 +2630,16 @@ module Timekeeping
                 params: fp_params
               )
 
-              now = Time.current.floor(6)
-              shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
-              effective_shift = Timekeeping::ShiftReview.effective_shift_proxy_for(shift, breaks: shift_breaks)
-              related = load_effective_related_shifts(locked_company, subject, shift, effective_shift, now)
-
               historical_assignments = TimekeepingWorkerAssignment
                 .where(company_id: locked_company.id, clock_subject_id: subject.id)
                 .to_a
                 .group_by(&:clock_subject_id)
 
-              accessible_related = related.select do |other|
-                other.id == shift.id || Timekeeping::ShiftReview.shift_accessible_to_reviewer?(
-                  shift: other,
-                  assigned_group_ids: assigned_group_ids,
-                  allow_unassigned: false,
-                  historical_assignments_by_subject: historical_assignments
-                )
-              end
-              accessible_related_ids = accessible_related.map(&:id).to_set
-
-              effective_related = related.map do |other|
-                other.id == shift.id ? effective_shift : Timekeeping::ShiftReview.effective_shift_proxy_for(other)
-              end
-              accessible_effective_related = accessible_related.map do |other|
-                other.id == shift.id ? effective_shift : Timekeeping::ShiftReview.effective_shift_proxy_for(other)
-              end
-
               # Idempotent retry: verify request binding, re-authorize any recorded
               # paired shift (including auto-resolved pairs) under held locks, and
               # apply the central visibility projector without mutating history.
+              # Runs BEFORE checking mutable revision/policy facts so exact replays
+              # with original inputs/tokens succeed even if evidence subsequently changes.
               existing_action = TimekeepingClockAction.find_by(
                 company_id: locked_company.id,
                 clock_subject_id: subject.id,
@@ -2659,6 +2654,7 @@ module Timekeeping
                   )
                 end
 
+                replay_accessible_ids = Set.new([ shift.id ])
                 recorded_exc = TimekeepingShiftException.find_by(
                   company_id: locked_company.id,
                   clock_subject_id: subject.id,
@@ -2683,12 +2679,38 @@ module Timekeeping
                       "You are not assigned to the review group for the paired shift."
                     )
                   end
-                  accessible_related_ids << recorded_related_shift.id
+                  replay_accessible_ids << recorded_related_shift.id
+                end
+
+                cached_exc_shift_ids = Array(existing_action.outcome_payload&.dig("shift", "exceptions")).flat_map do |row|
+                  next [] unless row.is_a?(Hash)
+
+                  [ row["shift_id"], row["related_shift_id"] ].filter_map do |val|
+                    str = val.to_s.strip
+                    str.to_i if str.match?(/\A[1-9]\d*\z/)
+                  end
+                end.uniq - replay_accessible_ids.to_a
+
+                if cached_exc_shift_ids.any?
+                  TimekeepingShift.where(
+                    company_id: locked_company.id,
+                    clock_subject_id: subject.id,
+                    id: cached_exc_shift_ids
+                  ).includes(:work_choice_record).each do |cached_shift|
+                    if Timekeeping::ShiftReview.shift_accessible_to_reviewer?(
+                      shift: cached_shift,
+                      assigned_group_ids: assigned_group_ids,
+                      allow_unassigned: false,
+                      historical_assignments_by_subject: historical_assignments
+                    )
+                      replay_accessible_ids << cached_shift.id
+                    end
+                  end
                 end
 
                 projected_replay = Timekeeping::ReviewVisibility.project_attestation_replay_payload(
                   cached_payload: existing_action.outcome_payload,
-                  accessible_shift_ids: accessible_related_ids
+                  accessible_shift_ids: replay_accessible_ids
                 )
 
                 next Result.new(
@@ -2696,6 +2718,66 @@ module Timekeeping
                   payload: projected_replay,
                   replayed: true
                 )
+              end
+
+              if normalized_revision_token.nil?
+                raise ValidationError.new(
+                  "invalid_expected_revision",
+                  "Supply expected_revision_token from the current shift source_revision."
+                )
+              end
+
+              now = Time.current.floor(6)
+              shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
+              snapshot = Timekeeping::ShiftReview.new.material_snapshot_for_shift(
+                company: locked_company,
+                shift: shift,
+                now: now,
+                breaks: shift_breaks
+              )
+              if normalized_revision_token != snapshot[:revision_token]
+                raise ConflictError.new(
+                  "stale_review_revision",
+                  "This shift or its review evidence was updated. Refresh to inspect the latest evidence before attesting.",
+                  details: {
+                    "current_correction_revision" => snapshot[:correction_revision],
+                    "current_decision_number" => snapshot[:decision_number],
+                    "current_revision_token" => snapshot[:revision_token],
+                    "expected_revision_token" => normalized_revision_token
+                  }
+                )
+              end
+
+              effective_shift = snapshot[:effective_proxy]
+              dated_meal_waivers = snapshot[:dated_meal_waivers]
+              related = load_effective_related_shifts(locked_company, subject, shift, effective_shift, now)
+
+              accessible_related = related.select do |other|
+                other.id == shift.id || Timekeeping::ShiftReview.shift_accessible_to_reviewer?(
+                  shift: other,
+                  assigned_group_ids: assigned_group_ids,
+                  allow_unassigned: false,
+                  historical_assignments_by_subject: historical_assignments
+                )
+              end
+              accessible_related_ids = accessible_related.map(&:id).to_set
+              dated_meal_waivers.each do |exc|
+                next if accessible_related_ids.include?(exc.shift_id)
+                next unless exc.shift.present? && Timekeeping::ShiftReview.shift_accessible_to_reviewer?(
+                  shift: exc.shift,
+                  assigned_group_ids: assigned_group_ids,
+                  allow_unassigned: false,
+                  historical_assignments_by_subject: historical_assignments
+                )
+
+                accessible_related_ids << exc.shift_id
+              end
+
+              effective_related = related.map do |other|
+                other.id == shift.id ? effective_shift : Timekeeping::ShiftReview.effective_shift_proxy_for(other)
+              end
+              accessible_effective_related = accessible_related.map do |other|
+                other.id == shift.id ? effective_shift : Timekeeping::ShiftReview.effective_shift_proxy_for(other)
               end
 
               exc_spec = {
@@ -2872,6 +2954,7 @@ module Timekeeping
                 related_shifts: accessible_related,
                 policy_shift: refreshed_effective_shift,
                 policy_related_shifts: refreshed_full_related,
+                extra_exceptions: dated_meal_waivers,
                 now: now
               )
               serialized_shift["policy_summary"] = Timekeeping::ReviewVisibility.sanitize_historical_policy_summary(
@@ -2938,8 +3021,11 @@ module Timekeeping
           end
         end
       end
-    rescue PolicyEvaluator::AmbiguousCrossDateAllocationError => error
-      raise ConflictError.new("ambiguous_cross_date_unpaid_break", error.message)
+    rescue PolicyEvaluator::AmbiguousCrossDateAllocationError
+      raise ConflictError.new(
+        "ambiguous_cross_date_unpaid_break",
+        PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+      )
     rescue ActiveRecord::RecordNotUnique => error
       handle_unique_or_exclusion_error!(error)
     rescue ActiveRecord::StatementInvalid => error
@@ -3088,6 +3174,27 @@ module Timekeeping
         payload: existing.outcome_payload,
         replayed: true
       )
+    end
+
+    def normalize_optional_revision_token!(raw)
+      return nil if raw.nil?
+      unless raw.is_a?(String)
+        raise ValidationError.new(
+          "invalid_expected_revision",
+          "Supply expected_revision_token from the current shift source_revision."
+        )
+      end
+
+      token = raw.strip
+      return nil if token.empty?
+      if token.length > 160
+        raise ValidationError.new(
+          "invalid_expected_revision",
+          "Supply expected_revision_token from the current shift source_revision."
+        )
+      end
+
+      token
     end
 
     def normalize_action_key!(raw)
@@ -3470,7 +3577,7 @@ module Timekeeping
       }
     end
 
-    def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: Time.current, work_choice: :load, policy_shift: nil, policy_related_shifts: nil)
+    def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: Time.current, work_choice: :load, policy_shift: nil, policy_related_shifts: nil, extra_exceptions: nil)
       punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
       choice_row = work_choice == :load ? shift.work_choice_record : work_choice
       break_rows = breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }
@@ -3486,6 +3593,7 @@ module Timekeeping
         breaks: break_rows,
         exceptions: own_exception_rows,
         related_shifts: eval_related_list,
+        extra_exceptions: extra_exceptions,
         now: now
       )
       split_analysis = PolicyEvaluator.split_shift_analysis(
@@ -3499,7 +3607,8 @@ module Timekeeping
         own_exceptions: own_exception_rows,
         related_shifts: eval_related_list,
         affected_dates: affected_dates,
-        split_pairs: split_analysis[:pairs]
+        split_pairs: split_analysis[:pairs],
+        extra_exceptions: extra_exceptions
       )
 
       {

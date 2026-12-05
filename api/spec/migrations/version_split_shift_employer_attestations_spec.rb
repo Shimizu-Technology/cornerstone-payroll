@@ -26,7 +26,7 @@ RSpec.describe VersionSplitShiftEmployerAttestations, :rls, type: :model do
     expect(names).not_to include(described_class::LEGACY_INDEX.to_s)
   end
 
-  it "upgrades legacy #910 reverse-direction worker reports under RLS, permits safe opposite-direction down, and refuses same-direction v2 down before DDL" do
+  it "upgrades legacy #910 reverse-direction worker reports and employer attestations under RLS, permits safe opposite-direction down, and refuses same-direction v2 down before DDL" do
     organization = create(:organization, slug: "mig-split-org-#{SecureRandom.hex(4)}")
     company = create(:company,
       organization: organization,
@@ -118,30 +118,10 @@ RSpec.describe VersionSplitShiftEmployerAttestations, :rls, type: :model do
           capture_channel: "employer_review", work_date: Date.new(2026, 12, 5),
           workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam",
           worker_consented: false, employer_consented: true, extraordinary_emergency: true,
-          reason: "Legacy employer attestation v1", evidence_summary: "Ref E1",
+          reason: "Legacy employer attestation v1 (A->B)", evidence_summary: "Ref E1",
           client_action_key: "mig-att-ab-v1", recorded_at: b_out + 3.minutes, metadata: v1_meta
         )
-      end
-
-      # 1. Upgrade under RLS preserves ALL 3 retained rows including reverse-direction worker reports!
-      TenantScope.as_system(reason: "Migration up under RLS") { migration.suppress_messages { migration.up } }
-      expect(index_names).to include(described_class::WORKER_REPORT_INDEX.to_s)
-      expect(index_names).to include(described_class::ATTESTATION_V2_INDEX.to_s)
-      expect(index_names).not_to include(described_class::LEGACY_INDEX.to_s)
-
-      TenantScope.with_company(company.id) do
-        expect(TimekeepingShiftException.where(company_id: company.id).count).to eq(3)
-
-        # 2. Safe opposite-direction employer attestation (B->A with updated v2 metadata):
-        # legacy directional index CAN hold both (A->B) and (B->A), so down MUST succeed!
-        v2_meta = {
-          "originating_shift_id" => shift_a.id.to_s,
-          "originating_shift_clocked_in_at" => shift_a.clocked_in_at.utc.iso8601(6),
-          "originating_shift_clocked_out_at" => shift_a.clocked_out_at.utc.iso8601(6),
-          "paired_shift_id" => shift_b.id.to_s,
-          "paired_shift_clocked_in_at" => shift_b.clocked_in_at.utc.iso8601(6),
-          "paired_shift_clocked_out_at" => (shift_b.clocked_out_at + 15.minutes).utc.iso8601(6)
-        }
+        # Opposite-direction legacy #910 employer attestation (B->A) with identical canonical pair metadata
         TimekeepingShiftException.create!(
           company: company, clock_subject: subject, employee: employee,
           shift: shift_b, related_shift: shift_a, module_switch: activation,
@@ -150,22 +130,33 @@ RSpec.describe VersionSplitShiftEmployerAttestations, :rls, type: :model do
           capture_channel: "employer_review", work_date: Date.new(2026, 12, 5),
           workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam",
           worker_consented: false, employer_consented: true, extraordinary_emergency: true,
-          reason: "Opposite-direction employer attestation v2", evidence_summary: "Ref E2",
-          client_action_key: "mig-att-ba-v2", recorded_at: shift_b.clocked_out_at + 4.minutes, metadata: v2_meta
+          reason: "Legacy employer attestation v1 (B->A)", evidence_summary: "Ref E1-rev",
+          client_action_key: "mig-att-ba-v1", recorded_at: b_out + 3.minutes + 30.seconds, metadata: v1_meta
         )
       end
 
+      # 1. Upgrade under RLS preserves ALL 4 retained rows including opposite-direction worker reports and employer attestations!
+      TenantScope.as_system(reason: "Migration up under RLS") { migration.suppress_messages { migration.up } }
+      expect(index_names).to include(described_class::WORKER_REPORT_INDEX.to_s)
+      expect(index_names).to include(described_class::ATTESTATION_V2_INDEX.to_s)
+      expect(index_names).not_to include(described_class::LEGACY_INDEX.to_s)
+
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShiftException.where(company_id: company.id).count).to eq(4)
+      end
+
+      # 2. Safe opposite-direction down succeeds because legacy directional index holds both (A->B) and (B->A) once each.
       TenantScope.as_system(reason: "Safe opposite-direction migration down") { migration.suppress_messages { migration.down } }
       expect(index_names).to include(described_class::LEGACY_INDEX.to_s)
       TenantScope.with_company(company.id) do
         expect(TimekeepingShiftException.where(company_id: company.id).count).to eq(4)
       end
 
-      # 3. Re-upgrade, then add a SAME-direction v2 employer attestation (A->B):
+      # 3. Re-upgrade, then add a SAME-direction v2 employer attestation (A->B) with updated pair metadata:
       # down MUST refuse with IrreversibleMigration BEFORE any DDL!
       TenantScope.as_system(reason: "Re-upgrade to v2") { migration.suppress_messages { migration.up } }
       TenantScope.with_company(company.id) do
-        v3_meta = {
+        v2_meta = {
           "originating_shift_id" => shift_a.id.to_s,
           "originating_shift_clocked_in_at" => shift_a.clocked_in_at.utc.iso8601(6),
           "originating_shift_clocked_out_at" => shift_a.clocked_out_at.utc.iso8601(6),
@@ -181,8 +172,8 @@ RSpec.describe VersionSplitShiftEmployerAttestations, :rls, type: :model do
           capture_channel: "employer_review", work_date: Date.new(2026, 12, 5),
           workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam",
           worker_consented: false, employer_consented: true, extraordinary_emergency: true,
-          reason: "Same-direction employer attestation v3", evidence_summary: "Ref E3",
-          client_action_key: "mig-att-ab-v3", recorded_at: shift_b.clocked_out_at + 5.minutes, metadata: v3_meta
+          reason: "Same-direction employer attestation v2", evidence_summary: "Ref E2",
+          client_action_key: "mig-att-ab-v2", recorded_at: shift_b.clocked_out_at + 5.minutes, metadata: v2_meta
         )
       end
 

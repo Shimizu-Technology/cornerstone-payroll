@@ -761,8 +761,9 @@ module Timekeeping
         calendar = resolve_calendar(locked_company.id, occurred_at)
 
         overlapping = subject.shifts.where(company_id: locked_company.id)
-          .overlapping_interval(occurred_at, nil)
+          .overlapping_raw_or_effective_interval(occurred_at, nil)
           .includes(:punches, work_choice_record: %i[site work_category schedule review_group])
+          .order(:id)
           .first
         if overlapping
           next record_rejected_outcome!(
@@ -910,8 +911,9 @@ module Timekeeping
         calendar = resolve_calendar(locked_company.id, occurred_at)
         overlapping = subject.shifts.where(company_id: locked_company.id)
           .where.not(id: shift.id)
-          .overlapping_interval(shift.clocked_in_at, occurred_at)
+          .overlapping_raw_or_effective_interval(shift.clocked_in_at, occurred_at)
           .includes(:punches)
+          .order(:id)
           .first
         if overlapping
           next record_rejected_outcome!(

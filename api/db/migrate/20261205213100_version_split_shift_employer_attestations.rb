@@ -18,12 +18,18 @@ class VersionSplitShiftEmployerAttestations < ActiveRecord::Migration[8.1]
       where: "related_shift_id IS NOT NULL AND authority_kind = 'worker_report'",
       name: WORKER_REPORT_INDEX
 
+    # Keep original directional orientation (shift_id, related_shift_id) on the
+    # versioned employer attestation index so legitimate #910 directional
+    # employer attestations in opposite orientations with the same canonical pair
+    # metadata are preserved without mutating or deleting append-only evidence,
+    # while permitting successive material revisions. Application writes continue
+    # unordered exact-revision deduplication under the clock-subject FOR UPDATE lock.
     execute <<~SQL
       CREATE UNIQUE INDEX #{ATTESTATION_V2_INDEX}
         ON timekeeping_shift_exceptions (
           company_id,
-          LEAST(shift_id, related_shift_id),
-          GREATEST(shift_id, related_shift_id),
+          shift_id,
+          related_shift_id,
           exception_type,
           (COALESCE(metadata->>'originating_shift_id', '')),
           (COALESCE(metadata->>'originating_shift_clocked_in_at', '')),

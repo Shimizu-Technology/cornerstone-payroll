@@ -744,6 +744,88 @@ RSpec.describe "Shared site kiosk", type: :request do
         end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_tk_work_choice_records_kiosk_session_site/)
       end
     end
+
+    it "rejects kiosk clock-in and clock-out that overlap a reviewer-corrected effective interval while allowing exact touching boundaries" do
+      _device_id, device_token = pair_site_a_kiosk!
+
+      # Raw shift [08:00, 10:00) on 2026-12-05
+      shift_id = nil
+      TenantScope.with_company(company.id) do
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        subject = TimekeepingClockSubject.find_or_create_by!(company: company, employee: employee_a) do |row|
+          row.subject_kind = "employee"
+        end
+        raw_in = Time.zone.parse("2026-12-05 08:00:00 +10:00").utc
+        raw_out = Time.zone.parse("2026-12-05 10:00:00 +10:00").utc
+        shift = TimekeepingShift.create!(
+          company: company, clock_subject: subject, module_switch: activation,
+          status: "completed", entry_source: "phone",
+          clocked_in_at: raw_in, clocked_out_at: raw_out,
+          clock_in_work_date: Date.new(2026, 12, 5), clock_out_work_date: Date.new(2026, 12, 5),
+          workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam", worked_seconds: 7200
+        )
+        shift_id = shift.id
+      end
+
+      # Kiosk clock-in at 11:00 succeeds while prior shift ends at 10:00
+      travel_to Time.zone.parse("2026-12-05 11:00:00 +10:00") do
+        session = kiosk_session!(device_token)
+        kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "kiosk-in-1100" }, session_token: session)
+        expect(response).to have_http_status(:created)
+      end
+
+      # Reviewer corrects raw [08:00, 10:00) shift to effective [12:00, 14:00)
+      TenantScope.with_company(company.id) do
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        subject = TimekeepingClockSubject.find_by!(company: company, employee: employee_a)
+        group = TimekeepingReviewGroup.create!(company: company, name: "Kiosk Ops", status: "active", created_by_user: admin)
+        shift = TimekeepingShift.find(shift_id)
+        TimekeepingShiftCorrection.create!(
+          company: company, clock_subject: subject, employee: employee_a, shift: shift,
+          module_switch: activation, review_group: group, actor_user: admin,
+          revision_number: 1,
+          corrected_clocked_in_at: Time.zone.parse("2026-12-05 12:00:00 +10:00").utc,
+          corrected_clocked_out_at: Time.zone.parse("2026-12-05 14:00:00 +10:00").utc,
+          corrected_clock_in_work_date: Date.new(2026, 12, 5),
+          corrected_clock_out_work_date: Date.new(2026, 12, 5),
+          corrected_workweek_started_on: Date.new(2026, 11, 29),
+          timezone: "Pacific/Guam",
+          corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 7200,
+          reason: "Moved to afternoon", action_key: "kiosk-eff-corr-1",
+          request_fingerprint: "f" * 64, recorded_at: Time.zone.parse("2026-12-05 14:05:00 +10:00").utc
+        )
+      end
+
+      # Kiosk clock-out at 12:30 overlaps corrected [12:00, 14:00) -> 409 overlapping_shift!
+      travel_to Time.zone.parse("2026-12-05 12:30:00 +10:00") do
+        session = kiosk_session!(device_token)
+        kiosk_post("/api/v1/kiosk/clock/out", device_token, { action_key: "kiosk-out-hits-corr" }, session_token: session)
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("overlapping_shift")
+      end
+
+      # Clock-out at exact touching boundary 12:00 succeeds!
+      travel_to Time.zone.parse("2026-12-05 12:00:00 +10:00") do
+        session = kiosk_session!(device_token)
+        kiosk_post("/api/v1/kiosk/clock/out", device_token, { action_key: "kiosk-out-touching-1200" }, session_token: session)
+        expect(response).to have_http_status(:ok)
+      end
+
+      # Kiosk clock-in at 13:00 (inside corrected [12:00, 14:00), outside raw [08:00, 10:00)) -> 409 overlapping_shift!
+      travel_to Time.zone.parse("2026-12-05 13:00:00 +10:00") do
+        session = kiosk_session!(device_token)
+        kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "kiosk-in-hits-corr" }, session_token: session)
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("overlapping_shift")
+      end
+
+      # Kiosk clock-in at exact touching boundary 14:00 succeeds!
+      travel_to Time.zone.parse("2026-12-05 14:00:00 +10:00") do
+        session = kiosk_session!(device_token)
+        kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "kiosk-in-touching-1400" }, session_token: session)
+        expect(response).to have_http_status(:created)
+      end
+    end
   end
 
   describe "process role mounting" do

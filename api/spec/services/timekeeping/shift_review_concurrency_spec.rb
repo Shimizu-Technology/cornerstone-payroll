@@ -100,6 +100,15 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
     end
   end
 
+  def bounded_thread_value(thread, timeout: 15)
+    unless thread.join(timeout)
+      thread.kill
+      raise "Timed out after #{timeout}s waiting for concurrent worker thread"
+    end
+
+    thread.value
+  end
+
   def wait_for_ready!(ready:, threads:, barrier:, count:, timeout: 10)
     count.times do
       signal = ready.pop(timeout: timeout)
@@ -163,7 +172,7 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
     begin
       wait_for_ready!(ready: ready, threads: threads, barrier: barrier, count: 2)
       2.times { barrier << true }
-      outcomes = threads.map(&:value)
+      outcomes = threads.map { |t| bounded_thread_value(t) }
     ensure
       2.times { barrier << true }
       threads.each { |t| t.join(2) }
@@ -263,8 +272,8 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
       expect(decision_thread).to be_alive
       release_source << true
 
-      source_outcome = source_thread.value
-      decision_outcome = decision_thread.value
+      source_outcome = bounded_thread_value(source_thread)
+      decision_outcome = bounded_thread_value(decision_thread)
     ensure
       lock_acquired << true
       release_source << true

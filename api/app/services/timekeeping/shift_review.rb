@@ -293,6 +293,11 @@ module Timekeeping
         shifts: page_candidates,
         now: now
       )
+      dated_waivers_by_subject = load_dated_meal_waivers_by_subject(
+        company_id: company.id,
+        shifts: page_candidates,
+        now: now
+      )
 
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
@@ -308,6 +313,7 @@ module Timekeeping
           company: company,
           shift: shift,
           subject_shifts: local_subject_shifts,
+          dated_meal_waivers: dated_waivers_by_subject[shift.clock_subject_id] || [],
           historical_assignments_by_subject: historical_assignments_by_subject,
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
@@ -352,8 +358,11 @@ module Timekeeping
         },
         "shifts" => bounded_shifts
       }
-    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError => error
-      raise ValidationError.new("ambiguous_cross_date_unpaid_break", error.message)
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      raise ValidationError.new(
+        "ambiguous_cross_date_unpaid_break",
+        Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+      )
     end
 
     def shift_detail_payload(company:, actor:, shift_id:)
@@ -402,6 +411,11 @@ module Timekeeping
         shifts: [ shift ],
         now: now
       )[shift.clock_subject_id] || [ shift ]
+      dated_meal_waivers = load_dated_meal_waivers_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now
+      )[shift.clock_subject_id] || []
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
@@ -410,6 +424,7 @@ module Timekeeping
           company: company,
           shift: shift,
           subject_shifts: subject_shifts,
+          dated_meal_waivers: dated_meal_waivers,
           historical_assignments_by_subject: historical_assignments_by_subject,
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
@@ -417,8 +432,11 @@ module Timekeeping
           now: now
         )
       }
-    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError => error
-      raise ValidationError.new("ambiguous_cross_date_unpaid_break", error.message)
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      raise ValidationError.new(
+        "ambiguous_cross_date_unpaid_break",
+        Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+      )
     end
 
     def decide_shift!(
@@ -510,6 +528,12 @@ module Timekeeping
           now: now,
           latest_correction_by_shift_id: { shift.id => latest_correction }
         )[subject.id] || [ shift ]
+        dated_meal_waivers = load_dated_meal_waivers_by_subject(
+          company_id: locked_company.id,
+          shifts: [ shift ],
+          now: now,
+          latest_correction_by_shift_id: { shift.id => latest_correction }
+        )[subject.id] || []
 
         snapshot = build_material_snapshot(
           company: locked_company,
@@ -517,6 +541,7 @@ module Timekeeping
           latest_correction: latest_correction,
           latest_decision: latest_decision,
           subject_shifts: subject_shifts,
+          dated_meal_waivers: dated_meal_waivers,
           breaks: breaks,
           punches: punches,
           recovery_events: recovery_events,
@@ -618,8 +643,11 @@ module Timekeeping
           replayed: false
         )
       end
-    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError => error
-      raise ValidationError.new("ambiguous_cross_date_unpaid_break", error.message)
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      raise ValidationError.new(
+        "ambiguous_cross_date_unpaid_break",
+        Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+      )
     rescue ActiveRecord::RecordNotUnique => error
       handle_unique_constraint_error!(error)
     end
@@ -730,6 +758,12 @@ module Timekeeping
           now: now,
           latest_correction_by_shift_id: { shift.id => latest_correction }
         )[subject.id] || [ shift ]
+        dated_meal_waivers = load_dated_meal_waivers_by_subject(
+          company_id: locked_company.id,
+          shifts: [ shift ],
+          now: now,
+          latest_correction_by_shift_id: { shift.id => latest_correction }
+        )[subject.id] || []
 
         snapshot = build_material_snapshot(
           company: locked_company,
@@ -737,6 +771,7 @@ module Timekeeping
           latest_correction: latest_correction,
           latest_decision: latest_decision,
           subject_shifts: subject_shifts,
+          dated_meal_waivers: dated_meal_waivers,
           breaks: breaks,
           punches: punches,
           recovery_events: recovery_events,
@@ -759,6 +794,10 @@ module Timekeeping
               "expected_revision_token" => exp_token
             }
           )
+        end
+
+        if in_at > now || out_at > now
+          raise ValidationError.new("future_correction_time", "Corrected shift times cannot be in the future.")
         end
 
         resolved_paid = parsed_paid.nil? ? (latest_correction&.corrected_paid_break_seconds || shift.paid_break_seconds) : parsed_paid
@@ -886,15 +925,19 @@ module Timekeeping
           replayed: false
         )
       end
-    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError => error
-      raise ValidationError.new("ambiguous_cross_date_unpaid_break", error.message)
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      raise ValidationError.new(
+        "ambiguous_cross_date_unpaid_break",
+        Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+      )
     rescue ActiveRecord::RecordNotUnique => error
       handle_unique_constraint_error!(error)
     end
 
     def attest_exception!(
       company:, actor:, shift_id:, exception_type:, action_key:,
-      reason:, evidence_summary:, work_date: nil, related_shift_id: nil
+      reason:, evidence_summary:, work_date: nil, related_shift_id: nil,
+      expected_revision_token: nil
     )
       Timekeeping::PhoneClock.attest_exception!(
         company: company,
@@ -906,8 +949,51 @@ module Timekeeping
         evidence_summary: evidence_summary,
         work_date: work_date,
         related_shift_id: related_shift_id,
+        expected_revision_token: expected_revision_token,
         controller_path: "api/v1/admin/timekeeping_reviews",
         action_name: "attest_exception"
+      )
+    end
+
+    # Computes the exact same bounded material snapshot and revision_token used
+    # by queue/detail/decide/correct so locked employer attestation enforces the
+    # identical reviewed-evidence freshness contract.
+    def material_snapshot_for_shift(company:, shift:, now:, breaks: nil)
+      latest_correction = shift.corrections.where(company_id: company.id).latest_first.first
+      latest_decision = shift.review_decisions.where(company_id: company.id).latest_first.first
+      break_rows = breaks || shift.breaks.where(company_id: company.id).chronological.to_a
+      punches = shift.punches.where(company_id: company.id).order(:occurred_at, :id).to_a
+      recovery_events = shift.recovery_events.where(company_id: company.id).order(:occurred_at, :id).to_a
+      exceptions = shift.shift_exceptions.where(company_id: company.id).order(:recorded_at, :id).to_a
+      subject_shifts = load_effective_context_shifts_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now,
+        latest_correction_by_shift_id: { shift.id => latest_correction }
+      )[shift.clock_subject_id] || [ shift ]
+      dated_meal_waivers = load_dated_meal_waivers_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now,
+        latest_correction_by_shift_id: { shift.id => latest_correction }
+      )[shift.clock_subject_id] || []
+
+      snapshot = build_material_snapshot(
+        company: company,
+        shift: shift,
+        latest_correction: latest_correction,
+        latest_decision: latest_decision,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        breaks: break_rows,
+        punches: punches,
+        recovery_events: recovery_events,
+        exceptions: exceptions,
+        now: now
+      )
+      snapshot.merge(
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers
       )
     end
 
@@ -1079,36 +1165,29 @@ module Timekeeping
         )
       end
 
-      eff_in_sql = "COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at)"
-      eff_out_sql = "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at)"
+      base_scope = TimekeepingShift.where(company_id: company_id).with_latest_correction_bounds
 
-      clauses = []
-      binds = []
+      combined_scope = nil
       windows_by_subject.each do |subject_id, intervals|
-        interval_binds = []
-        interval_sql = intervals.map do |w_start, w_end|
-          interval_binds << w_end << w_start
-          "(#{eff_in_sql} < ? AND (#{eff_out_sql} IS NULL OR #{eff_out_sql} > ?))"
-        end.join(" OR ")
-        clauses << "(timekeeping_shifts.clock_subject_id = ? AND (#{interval_sql}))"
-        binds << subject_id
-        binds.concat(interval_binds)
+        intervals.each do |w_start, w_end|
+          branch = base_scope.where(clock_subject_id: subject_id).where(
+            "COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at) < ? " \
+            "AND (COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at) IS NULL " \
+            "OR COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at) > ?)",
+            w_end,
+            w_start
+          )
+          combined_scope = combined_scope ? combined_scope.or(branch) : branch
+        end
       end
 
-      loaded = TimekeepingShift.where(company_id: company_id)
-        .joins(
-          "LEFT JOIN LATERAL (" \
-          "  SELECT c.corrected_clocked_in_at, c.corrected_clocked_out_at " \
-          "  FROM timekeeping_shift_corrections c " \
-          "  WHERE c.company_id = timekeeping_shifts.company_id " \
-          "    AND c.shift_id = timekeeping_shifts.id " \
-          "  ORDER BY c.revision_number DESC, c.id DESC " \
-          "  LIMIT 1" \
-          ") latest_corr ON TRUE"
-        )
-        .where(clauses.join(" OR "), *binds)
-        .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
-        .to_a
+      loaded = if combined_scope
+        combined_scope
+          .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
+          .to_a
+      else
+        []
+      end
 
       by_subject = loaded.group_by(&:clock_subject_id)
       shifts_by_subject.each do |subject_id, batch_shifts|
@@ -1119,6 +1198,46 @@ module Timekeeping
         end
       end
       by_subject
+    end
+
+    # Bounded query for enduring dated meal waiver evidence on the exact Pacific/Guam
+    # work dates covered by the target shift(s), even if the waiver's original anchor
+    # shift was later corrected outside the bounded policy window.
+    def load_dated_meal_waivers_by_subject(company_id:, shifts:, now:, latest_correction_by_shift_id: nil)
+      return {} if shifts.empty?
+
+      dates_by_subject = Hash.new { |h, k| h[k] = Set.new }
+      shifts.each do |shift|
+        corr = if latest_correction_by_shift_id && latest_correction_by_shift_id.key?(shift.id)
+          latest_correction_by_shift_id[shift.id]
+        elsif shift.association(:corrections).loaded?
+          shift.corrections.max_by { |c| [ c.revision_number, c.id ] }
+        else
+          shift.corrections.where(company_id: company_id).latest_first.first
+        end
+
+        eff_out = (corr ? corr.corrected_clocked_out_at : shift.clocked_out_at) || now
+        min_date = corr ? corr.corrected_clock_in_work_date : shift.clock_in_work_date
+        max_date = (corr ? corr.corrected_clock_out_work_date : shift.clock_out_work_date) || PayrollBusinessClock.date_for(eff_out)
+        max_date = min_date if max_date < min_date
+
+        (min_date..max_date).each { |d| dates_by_subject[shift.clock_subject_id] << d }
+      end
+
+      subject_ids = dates_by_subject.keys
+      all_dates = dates_by_subject.values.flat_map(&:to_a).uniq
+      return {} if subject_ids.empty? || all_dates.empty?
+
+      TimekeepingShiftException
+        .where(
+          company_id: company_id,
+          clock_subject_id: subject_ids,
+          exception_type: "meal_waiver",
+          work_date: all_dates
+        )
+        .includes(:actor_user, shift: :work_choice_record)
+        .to_a
+        .group_by(&:clock_subject_id)
     end
 
     def filter_context_shifts_for_window(context_shifts, shift:, window:)
@@ -1134,27 +1253,11 @@ module Timekeeping
     end
 
     def find_overlapping_effective_shift(company_id:, clock_subject_id:, exclude_shift_id:, in_at:, out_at:)
-      eff_in_sql = "COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at)"
-      eff_out_sql = "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at)"
-
       TimekeepingShift.where(company_id: company_id, clock_subject_id: clock_subject_id)
         .where.not(id: exclude_shift_id)
-        .joins(
-          "LEFT JOIN LATERAL (" \
-          "  SELECT c.corrected_clocked_in_at, c.corrected_clocked_out_at " \
-          "  FROM timekeeping_shift_corrections c " \
-          "  WHERE c.company_id = timekeeping_shifts.company_id " \
-          "    AND c.shift_id = timekeeping_shifts.id " \
-          "  ORDER BY c.revision_number DESC, c.id DESC " \
-          "  LIMIT 1" \
-          ") latest_corr ON TRUE"
-        )
-        .where(
-          "#{eff_in_sql} < ? AND (#{eff_out_sql} IS NULL OR #{eff_out_sql} > ?)",
-          out_at,
-          in_at
-        )
+        .overlapping_effective_interval(in_at, out_at)
         .includes(:work_choice_record)
+        .order(:id)
         .first
     end
 
@@ -1290,6 +1393,11 @@ module Timekeeping
         shifts: [ shift ],
         now: now
       )[shift.clock_subject_id] || [ shift ]
+      dated_meal_waivers = load_dated_meal_waivers_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now
+      )[shift.clock_subject_id] || []
       historical_assignments_by_subject = preload_historical_assignments(company.id, [ shift.clock_subject_id ])
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
@@ -1298,6 +1406,7 @@ module Timekeeping
         company: company,
         shift: shift,
         subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
         historical_assignments_by_subject: historical_assignments_by_subject,
         assigned_group_ids: assigned_group_ids,
         review_groups_by_id: review_groups_by_id,
@@ -1318,6 +1427,11 @@ module Timekeeping
         shifts: [ shift ],
         now: now
       )[shift.clock_subject_id] || [ shift ]
+      dated_meal_waivers = load_dated_meal_waivers_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now
+      )[shift.clock_subject_id] || []
       historical_assignments_by_subject = preload_historical_assignments(company.id, [ shift.clock_subject_id ])
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
@@ -1329,6 +1443,7 @@ module Timekeeping
           company: company,
           shift: shift,
           subject_shifts: subject_shifts,
+          dated_meal_waivers: dated_meal_waivers,
           historical_assignments_by_subject: historical_assignments_by_subject,
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
@@ -1340,7 +1455,8 @@ module Timekeeping
 
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
-      assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:
+      assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
+      dated_meal_waivers: []
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -1357,6 +1473,7 @@ module Timekeeping
         latest_correction: latest_correction,
         latest_decision: latest_decision,
         subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
         breaks: breaks,
         punches: punches,
         recovery_events: recovery_events,
@@ -1382,6 +1499,15 @@ module Timekeeping
       end
       accessible_shift_ids = accessible_subject_shifts.map(&:id).to_set
 
+      accessible_dated_waivers = dated_meal_waivers.select do |exc|
+        exc.shift_id == shift.id || (exc.shift.present? && self.class.shift_accessible_to_reviewer?(
+          shift: exc.shift,
+          assigned_group_ids: assigned_group_ids,
+          allow_unassigned: false,
+          historical_assignments_by_subject: historical_assignments_by_subject
+        ))
+      end
+
       accessible_related_proxies = accessible_subject_shifts.map do |other|
         other_latest = other.id == shift.id ? latest_correction : other.corrections.max_by { |c| [ c.revision_number, c.id ] }
         self.class.effective_shift_proxy_for(other, other_latest)
@@ -1392,6 +1518,7 @@ module Timekeeping
         breaks: breaks,
         exceptions: exceptions,
         related_shifts: snapshot[:all_subject_proxies],
+        extra_exceptions: dated_meal_waivers,
         now: now
       )
       scoped_workday_eval = Timekeeping::PolicyEvaluator.workday_evaluation_for_shift(
@@ -1405,6 +1532,7 @@ module Timekeeping
         breaks: breaks,
         exceptions: exceptions.select { |exc| Timekeeping::ReviewVisibility.exception_accessible?(exc, accessible_shift_ids: accessible_shift_ids) },
         related_shifts: accessible_related_proxies,
+        extra_exceptions: accessible_dated_waivers,
         now: now
       )
 
@@ -1619,7 +1747,7 @@ module Timekeeping
 
     def build_material_snapshot(
       company:, shift:, latest_correction:, latest_decision:, subject_shifts:,
-      breaks:, punches:, recovery_events:, exceptions:, now:
+      breaks:, punches:, recovery_events:, exceptions:, now:, dated_meal_waivers: []
     )
       effective_calendar = effective_shift_values(shift, latest_correction, now: now, breaks: breaks)
       effective_proxy = self.class.effective_shift_proxy_for(shift, latest_correction, breaks: breaks, exceptions: exceptions)
@@ -1649,7 +1777,8 @@ module Timekeeping
         own_exceptions: exceptions,
         related_shifts: all_subject_proxies,
         affected_dates: full_workday_eval[:dates],
-        split_pairs: full_split[:pairs]
+        split_pairs: full_split[:pairs],
+        extra_exceptions: dated_meal_waivers
       )
       policy_facts = compute_pay_policy_facts(
         company: company,

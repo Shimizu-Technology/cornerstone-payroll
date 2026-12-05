@@ -23,6 +23,45 @@ class TimekeepingShift < ApplicationRecord
   scope :overlapping_interval, ->(starts_at, ends_at) do
     where("tsrange(clocked_in_at, clocked_out_at, '[)') && tsrange(?, ?, '[)')", starts_at, ends_at)
   end
+  scope :with_latest_correction_bounds, -> do
+    joins(
+      "LEFT JOIN LATERAL (" \
+      "  SELECT c.corrected_clocked_in_at, c.corrected_clocked_out_at " \
+      "  FROM timekeeping_shift_corrections c " \
+      "  WHERE c.company_id = timekeeping_shifts.company_id " \
+      "    AND c.shift_id = timekeeping_shifts.id " \
+      "  ORDER BY c.revision_number DESC, c.id DESC " \
+      "  LIMIT 1" \
+      ") latest_corr ON TRUE"
+    )
+  end
+  # Shared effective interval overlap query using PostgreSQL half-open tsrange
+  # '[)' semantics (matching the raw DB exclusion constraint): touching edges
+  # [a,b) and [b,c) do not overlap, empty intervals [a,a) never overlap, and
+  # NULL end bounds represent unbounded active intervals [a, +infinity).
+  scope :overlapping_effective_interval, ->(starts_at, ends_at) do
+    with_latest_correction_bounds.where(
+      "tsrange(COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at), " \
+      "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at), '[)') " \
+      "&& tsrange(?, ?, '[)')",
+      starts_at,
+      ends_at
+    )
+  end
+  # Checks BOTH raw append-only shift intervals (enforced by DB exclusion) AND
+  # latest reviewer-corrected effective intervals under the same tsrange '[)'
+  # half-open/touching, unbounded-active, and empty-interval semantics.
+  scope :overlapping_raw_or_effective_interval, ->(starts_at, ends_at) do
+    with_latest_correction_bounds.where(
+      "(tsrange(timekeeping_shifts.clocked_in_at, timekeeping_shifts.clocked_out_at, '[)') && tsrange(?, ?, '[)')) " \
+      "OR (tsrange(COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at), " \
+      "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at), '[)') && tsrange(?, ?, '[)'))",
+      starts_at,
+      ends_at,
+      starts_at,
+      ends_at
+    )
+  end
 
   validates :status, inclusion: { in: STATUSES }
   validates :entry_source, inclusion: { in: ENTRY_SOURCES }
