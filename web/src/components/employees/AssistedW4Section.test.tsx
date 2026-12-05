@@ -49,16 +49,16 @@ describe('AssistedW4Section', () => {
     cleanup();
   });
 
-  it('launches assisted signing, signs manager out, hands off grant, and performs a full-document transition to /assisted-w4', async () => {
+  it.each([2026, 2027])('launches the offered %i edition and signs the manager out before handoff', async (year) => {
     const replaceSpy = vi.spyOn(assistedW4Navigation, 'replace').mockImplementation(() => {});
-    vi.spyOn(w4AssistedApi, 'eligibility').mockResolvedValue({ data: sampleEligibility });
+    vi.spyOn(w4AssistedApi, 'eligibility').mockResolvedValue({ data: { ...sampleEligibility, offered_years: [year] } });
     vi.spyOn(w4AssistedApi, 'copies').mockResolvedValue({ data: { copies: [], id_types: sampleEligibility.id_types } });
-    vi.spyOn(w4AssistedApi, 'launchWithToken').mockResolvedValue(
+    const launchSpy = vi.spyOn(w4AssistedApi, 'launchWithToken').mockResolvedValue(
       new Response(JSON.stringify({
         data: {
           launch_grant: 'grant_token_abc123',
           launch_grant_expires_at: '2026-12-03T00:05:00Z',
-          form_year: 2026,
+          form_year: year,
           employee_name: 'Ana Sample',
           company_name: 'Demo Co',
           facilitator_name: 'Facilitator Admin',
@@ -91,6 +91,7 @@ describe('AssistedW4Section', () => {
     fireEvent.click(screen.getByRole('button', { name: /Lock device and hand to employee/i }));
 
     await waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/assisted-w4#handoff=grant_token_abc123'));
+    expect(launchSpy).toHaveBeenCalledWith('tok_step_up', 'admin', 10, 20, expect.objectContaining({ form_year: year }));
     expect(window.name).toBe('');
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);

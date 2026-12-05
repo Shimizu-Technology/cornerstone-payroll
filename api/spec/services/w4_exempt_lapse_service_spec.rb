@@ -23,13 +23,6 @@ RSpec.describe W4ExemptLapseService do
     )
   end
 
-  def register_synthetic_2027_edition!
-    edition = W4FormEdition.fetch(2026).with(
-      year: 2027, available_on: Date.new(2027, 1, 1), exempt_renewal_deadline: Date.new(2028, 2, 15)
-    )
-    stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.merge(2027 => edition))
-  end
-
   def create_exempt_2026!(target_employee = employee)
     target_employee.employee_w4_elections.create!(
       company: target_employee.company,
@@ -133,6 +126,7 @@ RSpec.describe W4ExemptLapseService do
   end
 
   it "does not lapse when a renewal takes effect on or before deadline + 1" do
+    register_2027_w4_edition!
     enable_w4_digital!(company)
     create_exempt_2026!
     employee.employee_w4_elections.create!(
@@ -250,7 +244,7 @@ RSpec.describe W4ExemptLapseService do
   end
 
   it "holds the lapse for a timely pending renewal, then lapses in the same transaction on invalidation" do
-    register_synthetic_2027_edition!
+    register_2027_w4_edition!
     manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)
     travel_to(Time.utc(2027, 2, 18, 1)) do
       enable_w4_digital!(company)
@@ -271,7 +265,7 @@ RSpec.describe W4ExemptLapseService do
   end
 
   it "lapses after the last reportable closed payday when invalidating a pending renewal" do
-    register_synthetic_2027_edition!
+    register_2027_w4_edition!
     enable_w4_digital!(company)
     expired = create_exempt_2026!
     manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)
@@ -294,7 +288,7 @@ RSpec.describe W4ExemptLapseService do
   end
 
   it "lapses even with an undecided timely renewal after the switch is turned off" do
-    register_synthetic_2027_edition!
+    register_2027_w4_edition!
     enable_w4_digital!(company)
     create_exempt_2026!
     manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)
