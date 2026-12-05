@@ -1079,8 +1079,14 @@ class PayrollFilingEvidenceRecorder
 
   # Enforce canonical lock order before locking PayrollFilingRecord rows:
   # Organization (FOR KEY SHARE) -> Company (FOR NO KEY UPDATE)
-  # -> CompanyModuleSwitch (FOR SHARE) -> ClientDocument (id ASC, FOR NO KEY UPDATE)
+  # -> CompanyModuleSwitch (FOR SHARE) -> ClientDocument (id ASC)
   # -> PayrollFilingRecord (id ASC, FOR NO KEY UPDATE) -> advisory(chain).
+  # Amendments hold documents FOR SHARE while waiting on advisory(chain), which
+  # stays compatible with the filing triggers' FOR SHARE document checks yet
+  # still blocks archival; the evidence_retained upgrade happens only once
+  # advisory(chain) is held and the chain checks have passed. Original paths
+  # never take advisory(chain), so they lock FOR NO KEY UPDATE up front and
+  # never upgrade a document lock while holding PayrollFilingRecord rows.
   def prelock_candidate_documents(locked_company:, agencies_to_lock:)
     chain_ext_doc_ids = PayrollFilingRecord.where(
       company_id: locked_company.id,
@@ -1097,7 +1103,7 @@ class PayrollFilingEvidenceRecorder
 
     ClientDocument.where(company_id: locked_company.id, id: candidate_doc_ids)
       .order(:id)
-      .lock("FOR NO KEY UPDATE")
+      .lock(amendment? ? "FOR SHARE" : "FOR NO KEY UPDATE")
       .index_by(&:id)
   end
 

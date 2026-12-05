@@ -2640,7 +2640,14 @@ BEGIN
 
     IF OLD.lineage_preserved = false AND NEW.lineage_preserved = false THEN
       IF NEW.id IS DISTINCT FROM OLD.id
-        OR NEW.company_id IS DISTINCT FROM OLD.company_id
+        OR (
+          NEW.company_id IS DISTINCT FROM OLD.company_id
+          AND (
+            OLD.external_original_document_id IS NOT NULL
+            OR OLD.supersedes_filing_record_id IS NOT NULL
+            OR OLD.filing_kind = 'amendment'
+          )
+        )
         OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
         OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
         OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
@@ -2793,6 +2800,32 @@ BEGIN
       END IF;
     END IF;
 
+    -- Amendment inserts lock the parent row, then the chain advisory lock,
+    -- before any client_documents lock. This matches the evidence recorder's
+    -- PayrollFilingRecord -> advisory(chain) order, and a writer holding
+    -- the chain (or its rows) can upgrade its own document locks without a
+    -- lock-upgrade deadlock.
+    IF NEW.filing_kind = 'amendment' THEN
+      PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+
+      IF NEW.supersedes_filing_record_id IS NOT NULL THEN
+        SELECT * INTO parent_row
+        FROM payroll_filing_records
+        WHERE id = NEW.supersedes_filing_record_id
+          AND company_id = NEW.company_id
+        FOR SHARE;
+        parent_found := FOUND;
+      ELSE
+        parent_found := false;
+      END IF;
+
+      PERFORM pg_advisory_xact_lock(
+        hashtext(
+          'payroll_filing_chain:' || NEW.company_id || ':' || NEW.filing_type || ':' || NEW.tax_year || ':' || COALESCE(NEW.quarter::text, '') || ':' || NEW.agency || ':' || NEW.amendment_track
+        )
+      );
+    END IF;
+
     IF NEW.external_original_document_id IS NOT NULL THEN
       PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
       SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
@@ -2832,25 +2865,6 @@ BEGIN
     END IF;
 
     IF NEW.filing_kind = 'amendment' THEN
-      PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
-
-      IF NEW.supersedes_filing_record_id IS NOT NULL THEN
-        SELECT * INTO parent_row
-        FROM payroll_filing_records
-        WHERE id = NEW.supersedes_filing_record_id
-          AND company_id = NEW.company_id
-        FOR SHARE;
-        parent_found := FOUND;
-      ELSE
-        parent_found := false;
-      END IF;
-
-      PERFORM pg_advisory_xact_lock(
-        hashtext(
-          'payroll_filing_chain:' || NEW.company_id || ':' || NEW.filing_type || ':' || NEW.tax_year || ':' || COALESCE(NEW.quarter::text, '') || ':' || NEW.agency || ':' || NEW.amendment_track
-        )
-      );
-
       SELECT * INTO latest_amendment
       FROM payroll_filing_records
       WHERE company_id = NEW.company_id

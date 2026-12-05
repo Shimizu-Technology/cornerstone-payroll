@@ -5,6 +5,7 @@ require Rails.root.join("db/migrate/20261120150000_separate_annual_filing_agenci
 require Rails.root.join("db/migrate/20261205130000_add_lineage_to_payroll_filing_records")
 require Rails.root.join("db/migrate/20261205130050_add_payroll_filing_record_lineage_indexes")
 require Rails.root.join("db/migrate/20261205130100_validate_and_swap_payroll_filing_record_lineage")
+require Rails.root.join("db/migrate/20261205160050_add_payroll_filing_event_correction_record_index")
 require Rails.root.join("db/migrate/20261205160100_validate_payroll_filing_event_idempotency_binding")
 
 RSpec.describe SeparateAnnualFilingAgencies, :ddl do
@@ -14,6 +15,7 @@ RSpec.describe SeparateAnnualFilingAgencies, :ddl do
   let(:add_lineage) { AddLineageToPayrollFilingRecords.new.tap { |m| m.verbose = false } }
   let(:index_lineage) { AddPayrollFilingRecordLineageIndexes.new.tap { |m| m.verbose = false } }
   let(:validate_lineage) { ValidateAndSwapPayrollFilingRecordLineage.new.tap { |m| m.verbose = false } }
+  let(:amendment_indexes) { AddPayrollFilingEventCorrectionRecordIndex.new.tap { |m| m.verbose = false } }
   let(:validate_idempotency) { ValidatePayrollFilingEventIdempotencyBinding.new.tap { |m| m.verbose = false } }
 
   def run_transactional(mig, direction)
@@ -31,6 +33,7 @@ RSpec.describe SeparateAnnualFilingAgencies, :ddl do
     run_transactional(add_lineage, :up) unless connection.column_exists?(:payroll_filing_records, :filing_kind)
     index_lineage.up unless connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_active_original_quarterly")
     run_transactional(validate_lineage, :up) if connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_annual_identity")
+    amendment_indexes.up
     run_transactional(validate_idempotency, :up)
   end
 
@@ -53,6 +56,7 @@ RSpec.describe SeparateAnnualFilingAgencies, :ddl do
     run_transactional(add_lineage, :up)
     index_lineage.up
     run_transactional(validate_lineage, :up)
+    amendment_indexes.up
     run_transactional(validate_idempotency, :up)
 
     PayrollFilingRecord.reset_column_information
