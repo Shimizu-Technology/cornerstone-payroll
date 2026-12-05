@@ -199,6 +199,7 @@ function FilingEvidencePanelContent({
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [eventType, setEventType] = useState<PayrollFilingEventType | null>(null);
   const [formTargetFilingId, setFormTargetFilingId] = useState<number | null>(null);
+  const [formSession, setFormSession] = useState(0);
   const [saving, setSaving] = useState(false);
   const loadGenerationRef = useRef(0);
   const idempotencyKeyRef = useRef<string | null>(null);
@@ -231,12 +232,17 @@ function FilingEvidencePanelContent({
 
   function openForm(type: PayrollFilingEventType) {
     idempotencyKeyRef.current = null;
+    setError(null);
+    setDownloadId(String(downloads.find((file) => file.current)?.id || ''));
     setFormTargetFilingId(activeFiling?.id ?? null);
     setEventType(type);
+    setFormSession((value) => value + 1);
   }
 
   function closeForm() {
     idempotencyKeyRef.current = null;
+    setError(null);
+    setDownloadId(String(downloads.find((file) => file.current)?.id || ''));
     setFormTargetFilingId(null);
     setEventType(null);
   }
@@ -347,7 +353,7 @@ function FilingEvidencePanelContent({
               size="sm"
               variant={type === 'accepted' ? 'default' : 'outline'}
               className="min-h-10"
-              disabled={(!activeFiling && !preparationReady) || saving}
+              disabled={(!activeFiling && !preparationReady) || saving || formTargetChanged}
               onClick={() => openForm(type)}
             >
               {eventLabel(type, isPayment)}
@@ -357,7 +363,7 @@ function FilingEvidencePanelContent({
       )}
 
       {eventType && (
-        <form id={formId} onSubmit={submitEvent} className="mt-4 space-y-3 rounded-xl border border-neutral-300 bg-white p-4">
+        <form key={formSession} id={formId} onSubmit={submitEvent} className="mt-4 space-y-3 rounded-xl border border-neutral-300 bg-white p-4">
           <div>
             <p className="text-sm font-semibold text-neutral-950">{eventLabel(eventType, isPayment)}</p>
             <p className="mt-1 text-xs text-neutral-500">{annual ? 'Add a portal receipt or agency response if available (optional).' : 'Attach the portal receipt or agency response.'}</p>

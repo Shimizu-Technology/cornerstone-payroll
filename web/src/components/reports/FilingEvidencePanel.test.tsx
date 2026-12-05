@@ -478,6 +478,10 @@ describe('FilingEvidencePanel', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Record resubmission' }));
     fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'SSA-RETRY' } });
     fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Notes (optional)'), { target: { value: 'Stale draft note' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response (optional)'), {
+      target: { files: [new File(['proof'], 'attempt-1-retry.pdf', { type: 'application/pdf' })] },
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh files' }));
     await waitFor(() => expect(apiMocks.payrollFilingRecord).toHaveBeenCalledTimes(2));
@@ -489,14 +493,77 @@ describe('FilingEvidencePanel', () => {
     const saveButton = screen.getByRole('button', { name: 'Save evidence' });
     expect(saveButton.hasAttribute('disabled')).toBe(true);
 
+    // Action button must be disabled while the stale draft is open so the operator cannot retarget without closing.
+    const resubmitButton = screen.getByRole('button', { name: 'Record resubmission' });
+    expect(resubmitButton.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(resubmitButton);
+    expect(screen.getByRole('button', { name: 'Save evidence' }).hasAttribute('disabled')).toBe(true);
+
     fireEvent.submit(saveButton.closest('form')!);
     expect(apiMocks.recordPayrollFilingEvent).not.toHaveBeenCalled();
 
-    // Closing and reopening clears the warning and targets Attempt #2 explicitly.
+    // Closing and reopening clears the warning, resets all previously entered draft inputs, and targets Attempt #2 explicitly.
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Record resubmission' }));
+    const reopenResubmitButton = screen.getByRole('button', { name: 'Record resubmission' });
+    expect(reopenResubmitButton.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(reopenResubmitButton);
     expect(screen.queryByText(/A newer filing attempt was loaded/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Save evidence' }).hasAttribute('disabled')).toBe(false);
+    expect((screen.getByLabelText('Agency reference number') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Prepared / recorded by') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Notes (optional)') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('Receipt or agency response (optional)') as HTMLInputElement).files).toHaveLength(0);
+    expect((screen.getByLabelText('Final file uploaded') as HTMLSelectElement).value).toBe('92');
+  });
+
+  it('clears draft form inputs and resets idempotency key when switching actions via openForm', async () => {
+    let keyCounter = 0;
+    vi.stubGlobal('crypto', { randomUUID: () => `filing-event-key-${++keyCounter}` });
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing: submitted, filings: [submitted] });
+    apiMocks.recordPayrollFilingEvent
+      .mockRejectedValueOnce(new Error('First attempt failed'))
+      .mockResolvedValueOnce({ filing: { ...submitted, status: 'rejected' }, filings: [{ ...submitted, status: 'rejected' }] });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w1"
+        taxYear={2026}
+        quarter={2}
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record acceptance' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'ACC-DRAFT' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Notes (optional)'), { target: { value: 'Acceptance draft note' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'acc-draft.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+    expect((await screen.findByRole('alert')).textContent).toContain('First attempt failed');
+
+    // Switching to another action resets all inputs, error, and idempotency key.
+    fireEvent.click(screen.getByRole('button', { name: 'Record rejection' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect((screen.getByLabelText('Agency reference number') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Prepared / recorded by') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Notes (required)') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('Receipt or agency response') as HTMLInputElement).files).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'REJ-FINAL' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Notes (required)'), { target: { value: 'Rejection reason' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'rej-final.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(2));
+    const firstKey = (apiMocks.recordPayrollFilingEvent.mock.calls[0][0] as FormData).get('idempotency_key');
+    const secondKey = (apiMocks.recordPayrollFilingEvent.mock.calls[1][0] as FormData).get('idempotency_key');
+    expect(firstKey).toBe('filing-event-key-1');
+    expect(secondKey).toBe('filing-event-key-2');
   });
 
   it('selects the preferred current original from filings on delayed replay after a newer replacement exists', async () => {

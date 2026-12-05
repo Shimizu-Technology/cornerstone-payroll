@@ -47,11 +47,16 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
 
   def cleanup_tenant!(company, organization)
     if company&.persisted?
-      PayrollFilingRecord.where(company_id: company.id).where.not(supersedes_filing_record_id: nil).delete_all
-      PayrollFilingRecord.where(company_id: company.id).delete_all
+      ApplicationRecord.transaction do
+        PayrollFilingRecord.where(company_id: company.id).where.not(supersedes_filing_record_id: nil).delete_all
+        PayrollFilingRecord.where(company_id: company.id).delete_all
+      end
       company.destroy!
     end
-    organization.delete if organization&.persisted? && !Company.where(organization_id: organization.id).exists?
+    if organization&.persisted? && !Company.where(organization_id: organization.id).exists?
+      FinanceBook.where(organization_id: organization.id).delete_all
+      organization.delete
+    end
   end
 
   it "rolls back cleanly and restores lineage schema, concurrent indexes, and triggers when only legacy single-row originals exist" do

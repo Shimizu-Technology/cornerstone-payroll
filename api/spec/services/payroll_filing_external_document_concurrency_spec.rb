@@ -3,8 +3,50 @@
 require "rails_helper"
 require "timeout"
 
-RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", :postgres_concurrency do
+RSpec.describe "PayrollFilingRecord external_original_document_id and lineage concurrency", :postgres_concurrency do
   self.use_transactional_tests = false
+
+  let(:barrier_gate_class) do
+    Class.new do
+      def initialize
+        @mutex = Mutex.new
+        @cv = ConditionVariable.new
+        @released = false
+        @aborted = false
+      end
+
+      def wait(timeout: 10)
+        @mutex.synchronize do
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+          until @released || @aborted
+            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            raise Timeout::Error, "BarrierGate timed out" if remaining <= 0
+
+            @cv.wait(@mutex, remaining)
+          end
+          raise "BarrierGate aborted" if @aborted && !@released
+        end
+      end
+
+      def release!
+        @mutex.synchronize do
+          @released = true
+          @cv.broadcast
+        end
+      end
+
+      def abort!
+        @mutex.synchronize do
+          @aborted = true
+          @cv.broadcast
+        end
+      end
+    end
+  end
+
+  def new_barrier_gate
+    barrier_gate_class.new
+  end
 
   before do
     suffix = SecureRandom.hex(6)
@@ -33,13 +75,32 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
   after do
     ApplicationRecord.transaction do
       ApplicationRecord.connection.execute("SET LOCAL session_replication_role = replica")
-      PayrollFilingRecord.where(company_id: @company.id).delete_all if @company
+      if @company
+        PayrollFilingEvent.where(company_id: @company.id).delete_all
+        PayrollFilingRecord.where(company_id: @company.id).delete_all
+      end
       ClientPortalMessage.where(id: @portal_message.id).delete_all if @portal_message
       ClientPortalThread.where(id: @portal_thread.id).delete_all if @portal_thread
       ClientDocument.where(id: @document.id).delete_all if @document
       User.where(id: @actor.id).delete_all if @actor
       Company.where(id: @company.id).delete_all if @company
-      Organization.where(id: @organization.id).delete_all if @organization
+      if @organization
+        FinanceBook.where(organization_id: @organization.id).delete_all
+        Organization.where(id: @organization.id).delete_all
+      end
+    end
+  end
+
+  def stop_worker_threads!(threads, gates: [])
+    gates.each(&:abort!)
+    threads.compact.each do |thread|
+      next unless thread.alive?
+
+      thread.join(5)
+      if thread.alive?
+        thread.kill
+        thread.join(2)
+      end
     end
   end
 
@@ -85,9 +146,36 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
     )
   end
 
+  def insert_amendment_for_parent_sql(connection, company_id:, parent_id:, quarter:, confirmation_number:)
+    connection.execute(
+      ApplicationRecord.sanitize_sql_array([
+        <<~SQL,
+          INSERT INTO payroll_filing_records (
+            company_id, filing_type, tax_year, quarter, agency,
+            filing_kind, sequence_number, amendment_track, lineage_preserved,
+            supersedes_filing_record_id,
+            status, submitted_at, confirmation_number,
+            source_fingerprint, source_snapshot, created_at, updated_at
+          ) VALUES (
+            ?, 'w1', 2026, ?, '',
+            'amendment', 1, '', true,
+            ?,
+            'submitted', NOW(), ?,
+            ?, '{}', NOW(), NOW()
+          )
+        SQL
+        company_id,
+        quarter,
+        parent_id,
+        confirmation_number,
+        "b" * 64
+      ])
+    )
+  end
+
   it "serializes without deadlock when archival locks companies first and fails the waiting filing insert" do
-    archival_locked_company = Queue.new
-    release_archival = Queue.new
+    archival_locked_company = new_barrier_gate
+    release_archival = new_barrier_gate
     insert_pid_queue = Queue.new
     archival_result = Queue.new
     insert_result = Queue.new
@@ -97,8 +185,8 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
       # ModuleSwitch.with_open_locks has already acquired companies FOR UPDATE;
       # pause BEFORE acquiring client_documents FOR UPDATE so any opposite-order
       # lock acquisition in the filing trigger would deadlock here.
-      archival_locked_company << true
-      release_archival.pop
+      archival_locked_company.release!
+      release_archival.wait
       orig.call(*args, &block)
     end
 
@@ -110,7 +198,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
       end
     end
 
-    Timeout.timeout(5) { archival_locked_company.pop }
+    archival_locked_company.wait(timeout: 5)
 
     insert_thread = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |conn|
@@ -130,7 +218,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
     insert_pid = Timeout.timeout(5) { insert_pid_queue.pop }
     wait_for_backend_lock(insert_pid)
 
-    release_archival << true
+    release_archival.release!
 
     Timeout.timeout(10) { archival_thread.join }
     Timeout.timeout(10) { insert_thread.join }
@@ -144,13 +232,12 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
     expect(error.message).not_to match(/deadlock/i)
     expect(PayrollFilingRecord.where(company_id: @company.id).count).to eq(0)
   ensure
-    archival_thread&.kill if archival_thread&.alive?
-    insert_thread&.kill if insert_thread&.alive?
+    stop_worker_threads!([ archival_thread, insert_thread ], gates: [ archival_locked_company, release_archival ])
   end
 
   it "serializes without deadlock when filing insert locks companies and client_documents first and fails waiting archival" do
-    insert_locked = Queue.new
-    release_insert = Queue.new
+    insert_locked = new_barrier_gate
+    release_insert = new_barrier_gate
     archival_pid_queue = Queue.new
     insert_result = Queue.new
     archival_result = Queue.new
@@ -164,8 +251,8 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
             document_id: @document.id,
             confirmation_number: "EXT-RACE-2"
           )
-          insert_locked << true
-          release_insert.pop
+          insert_locked.release!
+          release_insert.wait
         end
         insert_result << :committed
       rescue StandardError => e
@@ -173,7 +260,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
       end
     end
 
-    Timeout.timeout(5) { insert_locked.pop }
+    insert_locked.wait(timeout: 5)
 
     archival_thread = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |conn|
@@ -188,7 +275,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
     archival_pid = Timeout.timeout(5) { archival_pid_queue.pop }
     wait_for_backend_lock(archival_pid)
 
-    release_insert << true
+    release_insert.release!
 
     Timeout.timeout(10) { insert_thread.join }
     Timeout.timeout(10) { archival_thread.join }
@@ -201,7 +288,163 @@ RSpec.describe "PayrollFilingRecord external_original_document_id concurrency", 
     expect(@document.reload.archived_at).to be_nil
     expect(PayrollFilingRecord.where(company_id: @company.id, external_original_document_id: @document.id).count).to eq(1)
   ensure
-    insert_thread&.kill if insert_thread&.alive?
-    archival_thread&.kill if archival_thread&.alive?
+    stop_worker_threads!([ insert_thread, archival_thread ], gates: [ insert_locked, release_insert ])
+  end
+
+  it "serializes concurrent amendment insert with unpreserved parent identity mutation when amendment locks parent first" do
+    parent = PayrollFilingRecord.create!(
+      company: @company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      agency: "",
+      filing_kind: "original",
+      sequence_number: 1,
+      lineage_preserved: false,
+      status: "accepted",
+      submitted_at: 2.hours.ago,
+      resolved_at: 1.hour.ago,
+      confirmation_number: "ORIG-RACE-1",
+      source_fingerprint: "a" * 64
+    )
+
+    amendment_locked = new_barrier_gate
+    release_amendment = new_barrier_gate
+    update_pid_queue = Queue.new
+    amendment_result = Queue.new
+    update_result = Queue.new
+
+    amendment_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        ApplicationRecord.transaction do
+          insert_amendment_for_parent_sql(
+            conn,
+            company_id: @company.id,
+            parent_id: parent.id,
+            quarter: 3,
+            confirmation_number: "AMEND-RACE-1"
+          )
+          amendment_locked.release!
+          release_amendment.wait
+        end
+        amendment_result << :committed
+      rescue StandardError => e
+        amendment_result << e
+      end
+    end
+
+    amendment_locked.wait(timeout: 5)
+
+    update_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        update_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        conn.execute(
+          ApplicationRecord.sanitize_sql_array([
+            "UPDATE payroll_filing_records SET quarter = 4 WHERE id = ?",
+            parent.id
+          ])
+        )
+        update_result << :updated
+      rescue StandardError => e
+        update_result << e
+      end
+    end
+
+    update_pid = Timeout.timeout(5) { update_pid_queue.pop }
+    wait_for_backend_lock(update_pid)
+
+    release_amendment.release!
+
+    Timeout.timeout(10) { amendment_thread.join }
+    Timeout.timeout(10) { update_thread.join }
+
+    expect(amendment_result.pop).to eq(:committed)
+
+    error = update_result.pop
+    expect(error).to be_a(ActiveRecord::StatementInvalid)
+    expect(error.cause).to be_a(PG::CheckViolation)
+    expect(error.message).to match(/Filing record identity cannot change once referenced by a replacement or amendment/)
+    expect(parent.reload.quarter).to eq(3)
+  ensure
+    stop_worker_threads!([ amendment_thread, update_thread ], gates: [ amendment_locked, release_amendment ])
+  end
+
+  it "serializes concurrent amendment insert with unpreserved parent identity mutation when parent update locks parent first" do
+    parent = PayrollFilingRecord.create!(
+      company: @company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      agency: "",
+      filing_kind: "original",
+      sequence_number: 1,
+      lineage_preserved: false,
+      status: "accepted",
+      submitted_at: 2.hours.ago,
+      resolved_at: 1.hour.ago,
+      confirmation_number: "ORIG-RACE-2",
+      source_fingerprint: "a" * 64
+    )
+
+    update_locked = new_barrier_gate
+    release_update = new_barrier_gate
+    amendment_pid_queue = Queue.new
+    update_result = Queue.new
+    amendment_result = Queue.new
+
+    update_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        ApplicationRecord.transaction do
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "UPDATE payroll_filing_records SET quarter = 4 WHERE id = ?",
+              parent.id
+            ])
+          )
+          update_locked.release!
+          release_update.wait
+        end
+        update_result << :committed
+      rescue StandardError => e
+        update_result << e
+      end
+    end
+
+    update_locked.wait(timeout: 5)
+
+    amendment_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        amendment_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        insert_amendment_for_parent_sql(
+          conn,
+          company_id: @company.id,
+          parent_id: parent.id,
+          quarter: 3,
+          confirmation_number: "AMEND-RACE-2"
+        )
+        amendment_result << :inserted
+      rescue StandardError => e
+        amendment_result << e
+      end
+    end
+
+    amendment_pid = Timeout.timeout(5) { amendment_pid_queue.pop }
+    wait_for_backend_lock(amendment_pid)
+
+    release_update.release!
+
+    Timeout.timeout(10) { update_thread.join }
+    Timeout.timeout(10) { amendment_thread.join }
+
+    expect(update_result.pop).to eq(:committed)
+    expect(parent.reload.quarter).to eq(4)
+
+    error = amendment_result.pop
+    expect(error).to be_a(ActiveRecord::StatementInvalid)
+    expect(error.cause).to be_a(PG::CheckViolation)
+    expect(error.message).to match(/Amendment must supersede a filing record for the same filing period and type/)
+    expect(PayrollFilingRecord.where(company_id: @company.id, filing_kind: "amendment").count).to eq(0)
+  ensure
+    stop_worker_threads!([ update_thread, amendment_thread ], gates: [ update_locked, release_update ])
   end
 end

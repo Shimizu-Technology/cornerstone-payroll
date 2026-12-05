@@ -431,6 +431,26 @@ RSpec.describe PayrollFilingRecord do
       replacement.save!
       described_class.connection.execute("SET CONSTRAINTS payroll_filing_records_supersession_replacement IMMEDIATE")
 
+      # Deleting the sole leaf replacement original strands the superseded predecessor and fails deferred check at commit
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.where(id: replacement.id).delete_all
+          described_class.connection.execute("SET CONSTRAINTS payroll_filing_records_supersession_replacement_delete IMMEDIATE")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid) do |error|
+        expect(error.cause).to be_a(PG::CheckViolation)
+        expect(error.message).to match(/Cannot delete the sole replacement for a superseded filing record/)
+      end
+      expect(described_class.exists?(replacement.id)).to be(true)
+
+      # Deleting both leaf replacement and superseded predecessor in the same transaction succeeds (e.g. tenant teardown)
+      ApplicationRecord.transaction(requires_new: true) do
+        described_class.where(id: replacement.id).delete_all
+        described_class.where(id: record.id).delete_all
+        described_class.connection.execute("SET CONSTRAINTS payroll_filing_records_supersession_replacement_delete IMMEDIATE")
+        raise ActiveRecord::Rollback
+      end
+
       # Once superseded, NO domain column may change
       expect(record.update(status: "accepted")).to be(false)
       record.reload

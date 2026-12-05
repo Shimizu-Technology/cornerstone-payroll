@@ -917,30 +917,43 @@ BEGIN
     END IF;
   END IF;
 
-  IF NEW.filing_kind = 'original'
-    AND NEW.supersedes_filing_record_id IS NOT NULL
+  IF NEW.supersedes_filing_record_id IS NOT NULL
     AND (
       TG_OP = 'INSERT'
       OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
+      OR NEW.company_id IS DISTINCT FROM OLD.company_id
+      OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
       OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
       OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
       OR NEW.quarter IS DISTINCT FROM OLD.quarter
       OR NEW.agency IS DISTINCT FROM OLD.agency
       OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
     ) THEN
+    PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
     SELECT * INTO parent_row
     FROM payroll_filing_records
     WHERE id = NEW.supersedes_filing_record_id
-      AND company_id = NEW.company_id;
+      AND company_id = NEW.company_id
+    FOR SHARE;
     IF FOUND THEN
-      IF parent_row.filing_kind <> 'original'
-        OR parent_row.filing_type <> NEW.filing_type
-        OR parent_row.tax_year <> NEW.tax_year
-        OR parent_row.quarter IS DISTINCT FROM NEW.quarter
-        OR parent_row.agency <> NEW.agency
-        OR parent_row.sequence_number >= NEW.sequence_number THEN
-        RAISE EXCEPTION 'Replacement original must supersede an earlier original for the same filing identity'
-          USING ERRCODE = 'check_violation';
+      IF NEW.filing_kind = 'original' THEN
+        IF parent_row.filing_kind <> 'original'
+          OR parent_row.filing_type <> NEW.filing_type
+          OR parent_row.tax_year <> NEW.tax_year
+          OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+          OR parent_row.agency <> NEW.agency
+          OR parent_row.sequence_number >= NEW.sequence_number THEN
+          RAISE EXCEPTION 'Replacement original must supersede an earlier original for the same filing identity'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      ELSIF NEW.filing_kind = 'amendment' THEN
+        IF parent_row.filing_type <> NEW.filing_type
+          OR parent_row.tax_year <> NEW.tax_year
+          OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+          OR (parent_row.agency <> NEW.agency AND NOT (NEW.filing_type = 'w2_gu_w3_ss' AND parent_row.agency = 'legacy')) THEN
+          RAISE EXCEPTION 'Amendment must supersede a filing record for the same filing period and type'
+            USING ERRCODE = 'check_violation';
+        END IF;
       END IF;
     END IF;
   END IF;
@@ -1113,6 +1126,44 @@ CREATE CONSTRAINT TRIGGER payroll_filing_records_supersession_replacement
   FOR EACH ROW
   WHEN (((new.superseded_at IS NOT NULL) OR (((new.filing_kind)::text = 'original'::text) AND (new.supersedes_filing_record_id IS NOT NULL))))
   EXECUTE FUNCTION enforce_payroll_filing_record_supersession_replacement();
+
+CREATE OR REPLACE FUNCTION enforce_payroll_filing_record_supersession_replacement_delete() RETURNS trigger AS $$
+DECLARE
+  pred payroll_filing_records%ROWTYPE;
+BEGIN
+  IF OLD.filing_kind = 'original' AND OLD.supersedes_filing_record_id IS NOT NULL THEN
+    SELECT * INTO pred
+    FROM payroll_filing_records
+    WHERE id = OLD.supersedes_filing_record_id
+      AND company_id = OLD.company_id
+      AND superseded_at IS NOT NULL;
+
+    IF FOUND AND NOT EXISTS (
+      SELECT 1 FROM payroll_filing_records rep
+      WHERE rep.company_id = OLD.company_id
+        AND rep.filing_kind = 'original'
+        AND rep.supersedes_filing_record_id = OLD.supersedes_filing_record_id
+        AND rep.filing_type = pred.filing_type
+        AND rep.tax_year = pred.tax_year
+        AND rep.quarter IS NOT DISTINCT FROM pred.quarter
+        AND rep.agency = pred.agency
+        AND rep.sequence_number > pred.sequence_number
+    ) THEN
+      RAISE EXCEPTION 'Cannot delete the sole replacement for a superseded filing record'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS payroll_filing_records_supersession_replacement_delete ON payroll_filing_records;
+CREATE CONSTRAINT TRIGGER payroll_filing_records_supersession_replacement_delete
+  AFTER DELETE ON payroll_filing_records
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  WHEN ((((old.filing_kind)::text = 'original'::text) AND (old.supersedes_filing_record_id IS NOT NULL)))
+  EXECUTE FUNCTION enforce_payroll_filing_record_supersession_replacement_delete();
 
 -- 20261122113000_create_employee_notes.rb
 CREATE OR REPLACE FUNCTION protect_employee_notes_update()
