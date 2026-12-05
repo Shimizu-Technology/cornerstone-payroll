@@ -1,0 +1,1363 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Clock,
+  Download,
+  FileText,
+  Link2,
+  Paperclip,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Unlink,
+  Upload,
+} from 'lucide-react';
+import { Header } from '@/components/layout/Header';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { DemoBadge } from '@/components/ui/demo-badge';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
+import { useCompany } from '@/contexts/CompanyContext';
+import {
+  AGENCY_NOTICE_ROUTING_WARNING,
+  AGENCY_NOTICE_SCOPE_CUE,
+  AGENCY_OPTIONS,
+  DISPOSITION_LABELS,
+  DISPOSITION_OPTIONS,
+  DOCUMENT_ROLE_LABELS,
+  DOCUMENT_ROLE_OPTIONS,
+  EASTERN_TIME_CUTOFF_MESSAGE,
+  EVENT_TYPE_LABELS,
+  STATUS_LABELS,
+  STATUS_OPTIONS,
+  hasPayrollTaxRoutingWarning,
+  isClosedStatus,
+  type AgencyNoticeAgency,
+  type AgencyNoticeDisposition,
+  type AgencyNoticeDocumentRole,
+  type AgencyNoticeStatus,
+} from '@/lib/agency-notice-routing';
+import {
+  agencyNoticesApi,
+  type AgencyNoticeAssigneeOption,
+  type AgencyNoticeCompanyOption,
+  type AgencyNoticeDetail,
+  type AgencyNoticeFilingRecordSummary,
+  type AgencyNoticeQueueResponse,
+  type AgencyNoticeSummary,
+  type LinkableClientDocumentOption,
+} from '@/services/agency-notices';
+
+function formatIsoDate(value: string | null): string {
+  if (!value) return '—';
+  const [year, month, day] = value.split('-').map(Number);
+  if (!year || !month || !day) return value;
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function formatChstTimestamp(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return `${date.toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone: 'Pacific/Guam',
+  })} ChST`;
+}
+
+function statusBadgeVariant(status: AgencyNoticeStatus): 'default' | 'info' | 'warning' | 'success' {
+  switch (status) {
+    case 'open':
+      return 'warning';
+    case 'in_progress':
+      return 'info';
+    case 'response_sent':
+      return 'info';
+    case 'resolved':
+      return 'success';
+    case 'closed_no_action':
+      return 'default';
+  }
+}
+
+function todayChstIso(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Pacific/Guam',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const byType = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  return `${byType.year}-${byType.month}-${byType.day}`;
+}
+
+export function AgencyNotices() {
+  const { activeOrganizationId } = useCompany();
+  return <AgencyNoticesView key={activeOrganizationId ?? 'default'} />;
+}
+
+function AgencyNoticesView() {
+  const [queue, setQueue] = useState<AgencyNoticeQueueResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [companyFilter, setCompanyFilter] = useState('');
+  const [agencyFilter, setAgencyFilter] = useState('');
+  const [assigneeFilter, setAssigneeFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('active');
+  const [searchInput, setSearchInput] = useState('');
+  const [revision, setRevision] = useState(0);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [selectedNoticeId, setSelectedNoticeId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    void agencyNoticesApi
+      .list(
+        {
+          company_id: companyFilter || undefined,
+          agency: agencyFilter || undefined,
+          assigned_to_id: assigneeFilter || undefined,
+          status: statusFilter,
+          search: searchInput || undefined,
+        },
+        controller.signal,
+      )
+      .then(
+        response => {
+          if (controller.signal.aborted) return;
+          setQueue(response);
+          setLoading(false);
+        },
+        failure => {
+          if (controller.signal.aborted) return;
+          setError(failure instanceof Error ? failure.message : 'Could not load agency notices.');
+          setLoading(false);
+        },
+      );
+    return () => controller.abort();
+  }, [companyFilter, agencyFilter, assigneeFilter, statusFilter, searchInput, revision]);
+
+  const refreshQueue = useCallback(() => {
+    setRevision(current => current + 1);
+  }, []);
+
+  const eligibleCompanies = queue?.meta.eligible_companies ?? [];
+  const filterCompanies = queue?.meta.filter_companies ?? [];
+  const filterAssignees = queue?.meta.filter_assignees ?? [];
+  const summary = queue?.summary ?? { overdue_count: 0, due_soon_count: 0, open_count: 0, demo_open_count: 0 };
+  const notices = queue?.data ?? [];
+
+  return (
+    <>
+      <Header
+        contextLabel="Staff Operations"
+        contextValue="Employer Payroll Notices"
+        title="Agency Notices"
+        description="Track employer payroll agency notices across authorized clients with ChST deadlines and retained internal proof."
+      />
+
+      <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
+        {/* Payroll-vs.-Tax Scope Cue */}
+        <Alert tone="info" className="border-primary-200 bg-primary-50/70">
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-primary-700" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold text-neutral-950">Payroll vs. Tax notice routing</p>
+              <p className="text-sm text-neutral-800">{queue?.meta.scope_cue ?? AGENCY_NOTICE_SCOPE_CUE}</p>
+            </div>
+          </div>
+        </Alert>
+
+        {/* Live Summary Counters (demo excluded) */}
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <dl aria-label="Live agency notice summary" className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
+              <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Overdue (ChST)</dt>
+              <dd
+                data-testid="summary-overdue-count"
+                className={`mt-1 text-2xl font-bold tabular-nums ${summary.overdue_count > 0 ? 'text-danger-700' : 'text-neutral-950'}`}
+              >
+                {summary.overdue_count}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
+              <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Due Within 7 Days</dt>
+              <dd data-testid="summary-due-soon-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
+                {summary.due_soon_count}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
+              <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Active Notices</dt>
+              <dd data-testid="summary-open-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
+                {summary.open_count}
+              </dd>
+              {summary.demo_open_count > 0 && (
+                <p className="mt-1 text-xs text-neutral-500">
+                  +{summary.demo_open_count} demo active (excluded from live overdue counts)
+                </p>
+              )}
+            </div>
+          </dl>
+
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={refreshQueue} disabled={loading}>
+              <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              Refresh
+            </Button>
+            <Button
+              onClick={() => setCreateOpen(true)}
+              disabled={eligibleCompanies.length === 0}
+              title={
+                eligibleCompanies.length === 0
+                  ? 'Turn on Corrected filings, notices & commit receipts for a client to log notices'
+                  : undefined
+              }
+            >
+              <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              Log Agency Notice
+            </Button>
+          </div>
+        </div>
+
+        {/* Filters */}
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5">
+          <div>
+            <Label htmlFor="notice-filter-client" className="text-xs text-neutral-600">
+              Client
+            </Label>
+            <Select
+              id="notice-filter-client"
+              value={companyFilter}
+              onChange={e => setCompanyFilter(e.target.value)}
+            >
+              <option value="">All accessible clients</option>
+              {filterCompanies.map(company => (
+                <option key={company.id} value={String(company.id)}>
+                  {company.name}
+                  {company.is_demo ? ' (Demo)' : ''}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div>
+            <Label htmlFor="notice-filter-agency" className="text-xs text-neutral-600">
+              Agency
+            </Label>
+            <Select
+              id="notice-filter-agency"
+              value={agencyFilter}
+              onChange={e => setAgencyFilter(e.target.value)}
+            >
+              <option value="">All agencies</option>
+              {AGENCY_OPTIONS.map(option => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div>
+            <Label htmlFor="notice-filter-owner" className="text-xs text-neutral-600">
+              Owner
+            </Label>
+            <Select
+              id="notice-filter-owner"
+              value={assigneeFilter}
+              onChange={e => setAssigneeFilter(e.target.value)}
+            >
+              <option value="">All owners</option>
+              <option value="unassigned">Unassigned</option>
+              {filterAssignees.map(person => (
+                <option key={person.id} value={String(person.id)}>
+                  {person.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div>
+            <Label htmlFor="notice-filter-status" className="text-xs text-neutral-600">
+              Status
+            </Label>
+            <Select
+              id="notice-filter-status"
+              value={statusFilter}
+              onChange={e => setStatusFilter(e.target.value)}
+            >
+              <option value="active">Active (open / in progress / sent)</option>
+              <option value="overdue">Overdue only</option>
+              <option value="all">All statuses</option>
+              {STATUS_OPTIONS.map(option => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+              <option value="closed">Closed (resolved / no action)</option>
+            </Select>
+          </div>
+
+          <div>
+            <Label htmlFor="notice-filter-search" className="text-xs text-neutral-600">
+              Search
+            </Label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" aria-hidden="true" />
+              <Input
+                id="notice-filter-search"
+                value={searchInput}
+                onChange={e => setSearchInput(e.target.value)}
+                placeholder="Code, title, or client..."
+                className="pl-9"
+              />
+            </div>
+          </div>
+        </div>
+
+        {error && <Alert tone="error">{error}</Alert>}
+
+        {loading && !queue && (
+          <p role="status" className="rounded-xl border border-neutral-200 bg-white p-6 text-sm text-neutral-600">
+            Loading agency notices…
+          </p>
+        )}
+
+        {!loading && notices.length === 0 && !error && (
+          <div className="rounded-xl border border-neutral-200 bg-white p-8 text-center">
+            <FileText className="mx-auto h-8 w-8 text-neutral-400" aria-hidden="true" />
+            <h3 className="mt-3 text-base font-semibold text-neutral-900">No agency notices match these filters</h3>
+            <p className="mt-1 text-sm text-neutral-600">
+              {eligibleCompanies.length > 0
+                ? 'Log an employer payroll notice or adjust your filters to see closed history.'
+                : 'Enable "Corrected filings, notices & commit receipts" on a client to log new agency notices.'}
+            </p>
+          </div>
+        )}
+
+        {notices.length > 0 && (
+          <div className="overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xs">
+            <div className="border-b border-neutral-200 bg-neutral-50/70 px-4 py-2.5 text-xs text-neutral-600">
+              Sorted by ChST urgency ({queue?.meta.as_of_chst ?? todayChstIso()} · Pacific/Guam): overdue first, then soonest response deadline.
+            </div>
+            <ul aria-label="Agency notices queue" className="divide-y divide-neutral-200">
+              {notices.map(notice => (
+                <NoticeRow
+                  key={notice.id}
+                  notice={notice}
+                  onOpen={() => setSelectedNoticeId(notice.id)}
+                />
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+
+      {createOpen && (
+        <LogAgencyNoticeDialog
+          open={createOpen}
+          onClose={() => setCreateOpen(false)}
+          eligibleCompanies={eligibleCompanies}
+          onCreated={created => {
+            setCreateOpen(false);
+            refreshQueue();
+            setSelectedNoticeId(created.id);
+          }}
+        />
+      )}
+
+      {selectedNoticeId !== null && (
+        <AgencyNoticeDetailDialog
+          noticeId={selectedNoticeId}
+          onClose={() => setSelectedNoticeId(null)}
+          onChanged={refreshQueue}
+        />
+      )}
+    </>
+  );
+}
+
+function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: () => void }) {
+  return (
+    <li className="p-4 transition-colors hover:bg-neutral-50/80">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline">{notice.agency_label}</Badge>
+            <span className="font-mono text-xs font-semibold text-neutral-800">{notice.notice_code}</span>
+            <Badge variant={statusBadgeVariant(notice.status)}>{STATUS_LABELS[notice.status]}</Badge>
+            {notice.overdue && <Badge variant="danger">Overdue (ChST)</Badge>}
+            {!notice.overdue && notice.due_soon && <Badge variant="warning">Due soon</Badge>}
+            {notice.is_demo && <DemoBadge />}
+            {!notice.module_enabled && <Badge variant="default">Read-only history</Badge>}
+            {notice.routing_warning && (
+              <Badge variant="warning">Check Cornerstone Tax scope</Badge>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpen}
+            className="block text-left text-base font-semibold text-neutral-950 hover:text-primary-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-400"
+          >
+            {notice.title}
+          </button>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-neutral-600">
+            <span className="font-medium text-neutral-800">{notice.company_name}</span>
+            {notice.tax_year && (
+              <span>
+                Tax period: {notice.tax_year}
+                {notice.quarter ? ` Q${notice.quarter}` : ' Annual'}
+              </span>
+            )}
+            <span>Received: {formatIsoDate(notice.received_on)}</span>
+            <span>Owner: {notice.assigned_to_name ?? 'Unassigned'}</span>
+            <span className="inline-flex items-center gap-1">
+              <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+              {notice.active_document_count} active · {notice.proof_document_count} proof
+            </span>
+          </div>
+
+          {notice.eastern_time_cutoff_warning && (
+            <p className="inline-flex items-center gap-1.5 rounded-md bg-warning-50 px-2.5 py-1 text-xs font-medium text-warning-900">
+              <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {notice.eastern_time_cutoff_message ?? EASTERN_TIME_CUTOFF_MESSAGE}
+            </p>
+          )}
+        </div>
+
+        <div className="flex shrink-0 flex-row items-center justify-between gap-3 lg:flex-col lg:items-end">
+          <div className="text-left lg:text-right">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-neutral-500">Response due (ChST)</p>
+            <p
+              className={`text-sm font-semibold tabular-nums ${
+                notice.overdue ? 'text-danger-700' : notice.due_soon ? 'text-warning-800' : 'text-neutral-900'
+              }`}
+            >
+              {formatIsoDate(notice.response_due_on)}
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={onOpen}>
+            Open notice
+          </Button>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+interface LogAgencyNoticeDialogProps {
+  open: boolean;
+  onClose: () => void;
+  eligibleCompanies: AgencyNoticeCompanyOption[];
+  onCreated: (notice: AgencyNoticeDetail) => void;
+}
+
+function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: LogAgencyNoticeDialogProps) {
+  const defaultDate = todayChstIso();
+  const [companyId, setCompanyId] = useState<string>(eligibleCompanies[0] ? String(eligibleCompanies[0].id) : '');
+  const [agency, setAgency] = useState<AgencyNoticeAgency>('irs');
+  const [noticeCode, setNoticeCode] = useState('');
+  const [title, setTitle] = useState('');
+  const [taxYear, setTaxYear] = useState('');
+  const [quarter, setQuarter] = useState('');
+  const [noticeDate, setNoticeDate] = useState(defaultDate);
+  const [receivedOn, setReceivedOn] = useState(defaultDate);
+  const [responseDueOn, setResponseDueOn] = useState('');
+  const [assignedToId, setAssignedToId] = useState('');
+  const [linkedFilingId, setLinkedFilingId] = useState('');
+  const [note, setNote] = useState('');
+
+  const [assignees, setAssignees] = useState<AgencyNoticeAssigneeOption[]>([]);
+  const [filingRecords, setFilingRecords] = useState<AgencyNoticeFilingRecordSummary[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const parsed = Number(companyId);
+    if (!parsed) {
+      setAssignees([]);
+      setFilingRecords([]);
+      return;
+    }
+    const controller = new AbortController();
+    void Promise.all([
+      agencyNoticesApi.assignees(parsed, controller.signal),
+      agencyNoticesApi.filingRecords(parsed, controller.signal),
+    ]).then(
+      ([assigneesRes, filingsRes]) => {
+        if (controller.signal.aborted) return;
+        setAssignees(assigneesRes.data);
+        setFilingRecords(filingsRes.data);
+        setAssignedToId('');
+        setLinkedFilingId('');
+      },
+      () => {
+        if (controller.signal.aborted) return;
+        setAssignees([]);
+        setFilingRecords([]);
+      },
+    );
+    return () => controller.abort();
+  }, [companyId]);
+
+  const showRoutingWarning = useMemo(
+    () => hasPayrollTaxRoutingWarning(noticeCode, title),
+    [noticeCode, title],
+  );
+  const showEtWarning = agency === 'irs' || agency === 'ssa';
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!companyId) {
+      setError('Select a client company.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const response = await agencyNoticesApi.create({
+        company_id: Number(companyId),
+        agency,
+        notice_code: noticeCode.trim(),
+        title: title.trim(),
+        tax_year: taxYear ? Number(taxYear) : null,
+        quarter: quarter ? Number(quarter) : null,
+        notice_date: noticeDate,
+        received_on: receivedOn,
+        response_due_on: responseDueOn || null,
+        assigned_to_id: assignedToId ? Number(assignedToId) : null,
+        linked_filing_record_id: linkedFilingId ? Number(linkedFilingId) : null,
+        note: note.trim() || null,
+      });
+      onCreated(response.data);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not save agency notice.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
+      <DialogContent className="w-full max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Log Agency Notice</DialogTitle>
+          <DialogDescription>
+            Staff-only employer payroll notice record. Never visible in the Client Portal.
+          </DialogDescription>
+        </DialogHeader>
+
+        <form onSubmit={e => void handleSubmit(e)} className="mt-4 space-y-4">
+          <Alert tone="info" className="text-xs leading-5">
+            {AGENCY_NOTICE_SCOPE_CUE}
+          </Alert>
+
+          {showRoutingWarning && (
+            <Alert tone="warning" role="alert" data-testid="routing-warning-banner">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-800" aria-hidden="true" />
+                <div>
+                  <p className="font-semibold">Possible income-tax or GRT notice</p>
+                  <p className="mt-0.5">{AGENCY_NOTICE_ROUTING_WARNING}</p>
+                </div>
+              </div>
+            </Alert>
+          )}
+
+          {error && <Alert tone="error">{error}</Alert>}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="create-notice-company">Client company *</Label>
+              <Select
+                id="create-notice-company"
+                value={companyId}
+                onChange={e => setCompanyId(e.target.value)}
+                required
+              >
+                {eligibleCompanies.map(company => (
+                  <option key={company.id} value={String(company.id)}>
+                    {company.name}
+                    {company.is_demo ? ' (Demo)' : ''}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div>
+              <Label htmlFor="create-notice-agency">Agency *</Label>
+              <Select
+                id="create-notice-agency"
+                value={agency}
+                onChange={e => setAgency(e.target.value as AgencyNoticeAgency)}
+                required
+              >
+                {AGENCY_OPTIONS.map(option => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          {showEtWarning && (
+            <p className="inline-flex items-center gap-1.5 rounded-lg bg-warning-50 px-3 py-1.5 text-xs font-medium text-warning-900">
+              <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {EASTERN_TIME_CUTOFF_MESSAGE}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <Label htmlFor="create-notice-code">Notice code *</Label>
+              <Input
+                id="create-notice-code"
+                value={noticeCode}
+                onChange={e => setNoticeCode(e.target.value)}
+                placeholder="e.g., CP161, LTR 2645C, DRT-W1"
+                required
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <Label htmlFor="create-notice-title">Title / subject *</Label>
+              <Input
+                id="create-notice-title"
+                value={title}
+                onChange={e => setTitle(e.target.value)}
+                placeholder="e.g., Form 941 Q2 deposit mismatch"
+                required
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <Label htmlFor="create-notice-date">Notice date *</Label>
+              <Input
+                id="create-notice-date"
+                type="date"
+                value={noticeDate}
+                onChange={e => setNoticeDate(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <Label htmlFor="create-received-on">Received on (ChST) *</Label>
+              <Input
+                id="create-received-on"
+                type="date"
+                value={receivedOn}
+                onChange={e => setReceivedOn(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <Label htmlFor="create-due-on">Response due on (ChST)</Label>
+              <Input
+                id="create-due-on"
+                type="date"
+                value={responseDueOn}
+                onChange={e => setResponseDueOn(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="create-tax-year">Tax year (optional)</Label>
+              <Input
+                id="create-tax-year"
+                type="number"
+                min={2000}
+                max={2100}
+                value={taxYear}
+                onChange={e => setTaxYear(e.target.value)}
+                placeholder="2026"
+              />
+            </div>
+            <div>
+              <Label htmlFor="create-quarter">Quarter (optional)</Label>
+              <Select
+                id="create-quarter"
+                value={quarter}
+                onChange={e => setQuarter(e.target.value)}
+              >
+                <option value="">Annual / N/A</option>
+                <option value="1">Q1</option>
+                <option value="2">Q2</option>
+                <option value="3">Q3</option>
+                <option value="4">Q4</option>
+              </Select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="create-assignee">Assigned staff owner</Label>
+              <Select
+                id="create-assignee"
+                value={assignedToId}
+                onChange={e => setAssignedToId(e.target.value)}
+              >
+                <option value="">Unassigned</option>
+                {assignees.map(staff => (
+                  <option key={staff.id} value={String(staff.id)}>
+                    {staff.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div>
+              <Label htmlFor="create-filing-record">Linked payroll filing (optional)</Label>
+              <Select
+                id="create-filing-record"
+                value={linkedFilingId}
+                onChange={e => setLinkedFilingId(e.target.value)}
+              >
+                <option value="">None</option>
+                {filingRecords.map(record => (
+                  <option key={record.id} value={String(record.id)}>
+                    {record.display_name} · {record.tax_year}
+                    {record.quarter ? ` Q${record.quarter}` : ''} ({record.confirmation_number})
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <Label htmlFor="create-notice-note">Initial internal note (optional)</Label>
+            <Textarea
+              id="create-notice-note"
+              rows={2}
+              value={note}
+              onChange={e => setNote(e.target.value)}
+              placeholder="Cross-reference details or first triage notes..."
+            />
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={submitting}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving…' : 'Save Agency Notice'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface AgencyNoticeDetailDialogProps {
+  noticeId: number;
+  onClose: () => void;
+  onChanged: () => void;
+}
+
+function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNoticeDetailDialogProps) {
+  const [notice, setNotice] = useState<AgencyNoticeDetail | null>(null);
+  const [assignees, setAssignees] = useState<AgencyNoticeAssigneeOption[]>([]);
+  const [linkableDocs, setLinkableDocs] = useState<LinkableClientDocumentOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  const [status, setStatus] = useState<AgencyNoticeStatus>('open');
+  const [assignedToId, setAssignedToId] = useState('');
+  const [responseDueOn, setResponseDueOn] = useState('');
+  const [receiptReference, setReceiptReference] = useState('');
+  const [disposition, setDisposition] = useState<AgencyNoticeDisposition | ''>('');
+  const [resolutionSummary, setResolutionSummary] = useState('');
+  const [noteInput, setNoteInput] = useState('');
+
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadRole, setUploadRole] = useState<AgencyNoticeDocumentRole>('notice_copy');
+  const [linkDocId, setLinkDocId] = useState('');
+  const [linkRole, setLinkRole] = useState<AgencyNoticeDocumentRole>('supporting_evidence');
+
+  const syncForm = useCallback((loaded: AgencyNoticeDetail) => {
+    setNotice(loaded);
+    setStatus(loaded.status);
+    setAssignedToId(loaded.assigned_to_id ? String(loaded.assigned_to_id) : '');
+    setResponseDueOn(loaded.response_due_on ?? '');
+    setReceiptReference(loaded.receipt_reference ?? '');
+    setDisposition(loaded.disposition ?? '');
+    setResolutionSummary(loaded.resolution_summary ?? '');
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    void agencyNoticesApi.show(noticeId, controller.signal).then(
+      res => {
+        if (controller.signal.aborted) return;
+        syncForm(res.data);
+        setLoading(false);
+        void Promise.all([
+          agencyNoticesApi.assignees(res.data.company_id, controller.signal),
+          agencyNoticesApi.linkableDocuments(res.data.company_id, controller.signal),
+        ]).then(
+          ([aRes, dRes]) => {
+            if (controller.signal.aborted) return;
+            setAssignees(aRes.data);
+            setLinkableDocs(dRes.data);
+          },
+          () => undefined,
+        );
+      },
+      failure => {
+        if (controller.signal.aborted) return;
+        setError(failure instanceof Error ? failure.message : 'Could not load notice details.');
+        setLoading(false);
+      },
+    );
+    return () => controller.abort();
+  }, [noticeId, syncForm]);
+
+  const handleSaveChanges = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!notice) return;
+    setError(null);
+    setBusyAction('save');
+    try {
+      const res = await agencyNoticesApi.update(notice.id, {
+        status,
+        assigned_to_id: assignedToId ? Number(assignedToId) : null,
+        response_due_on: responseDueOn || null,
+        receipt_reference: receiptReference.trim() || null,
+        disposition: isClosedStatus(status) ? (disposition || null) : null,
+        resolution_summary: resolutionSummary.trim() || null,
+        lock_version: notice.lock_version,
+      });
+      syncForm(res.data);
+      onChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not update notice.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAddNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!notice || !noteInput.trim()) return;
+    setError(null);
+    setBusyAction('note');
+    try {
+      const res = await agencyNoticesApi.addNote(notice.id, noteInput.trim());
+      syncForm(res.data);
+      setNoteInput('');
+      onChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not add note.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!notice || !uploadFile) return;
+    setError(null);
+    setBusyAction('upload');
+    try {
+      const res = await agencyNoticesApi.uploadDocument(notice.id, uploadFile, {
+        title: uploadTitle,
+        role: uploadRole,
+      });
+      syncForm(res.data);
+      setUploadFile(null);
+      setUploadTitle('');
+      onChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not upload document.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleLinkExisting = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!notice || !linkDocId) return;
+    setError(null);
+    setBusyAction('link');
+    try {
+      const res = await agencyNoticesApi.linkDocument(notice.id, Number(linkDocId), linkRole);
+      syncForm(res.data);
+      setLinkDocId('');
+      onChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not link document.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUnlink = async (clientDocumentId: number) => {
+    if (!notice) return;
+    setError(null);
+    setBusyAction(`unlink:${clientDocumentId}`);
+    try {
+      const res = await agencyNoticesApi.unlinkDocument(notice.id, clientDocumentId);
+      syncForm(res.data);
+      onChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not unlink document.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownload = async (clientDocumentId: number, fallbackFilename: string) => {
+    if (!notice) return;
+    setError(null);
+    setBusyAction(`download:${clientDocumentId}`);
+    try {
+      const { blob, filename } = await agencyNoticesApi.downloadDocument(notice.id, clientDocumentId);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename || fallbackFilename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not download proof document.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const readOnly = notice ? !notice.module_enabled : true;
+
+  return (
+    <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
+      <DialogContent className="w-full max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>
+            {notice ? `${notice.agency_label} ${notice.notice_code} — ${notice.title}` : 'Agency Notice'}
+          </DialogTitle>
+          {notice && (
+            <DialogDescription>
+              {notice.company_name}
+              {notice.tax_year ? ` · ${notice.tax_year}${notice.quarter ? ` Q${notice.quarter}` : ' Annual'}` : ''}
+              {' · '}Notice dated {formatIsoDate(notice.notice_date)}, received {formatIsoDate(notice.received_on)}
+            </DialogDescription>
+          )}
+        </DialogHeader>
+
+        {loading && <p role="status" className="py-6 text-sm text-neutral-600">Loading notice details…</p>}
+        {error && <Alert tone="error" className="mt-3">{error}</Alert>}
+
+        {notice && !loading && (
+          <div className="mt-4 space-y-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={statusBadgeVariant(notice.status)}>{STATUS_LABELS[notice.status]}</Badge>
+              {notice.overdue && <Badge variant="danger">Overdue (ChST)</Badge>}
+              {notice.is_demo && <DemoBadge />}
+              {notice.disposition && (
+                <Badge variant="outline">Disposition: {DISPOSITION_LABELS[notice.disposition] ?? notice.disposition}</Badge>
+              )}
+              {notice.linked_filing_record && (
+                <Badge variant="info">
+                  Linked filing: {notice.linked_filing_record.display_name} ({notice.linked_filing_record.confirmation_number})
+                </Badge>
+              )}
+            </div>
+
+            {readOnly && (
+              <Alert tone="warning" data-testid="read-only-history-banner">
+                Corrected filings, notices &amp; commit receipts is turned off for this client. Historical notice records, timeline events, and retained proof document downloads remain available in read-only mode.
+              </Alert>
+            )}
+
+            {notice.eastern_time_cutoff_warning && (
+              <Alert tone="warning">
+                <span className="inline-flex items-center gap-2 font-medium">
+                  <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {notice.eastern_time_cutoff_message ?? EASTERN_TIME_CUTOFF_MESSAGE}
+                </span>
+              </Alert>
+            )}
+
+            {notice.routing_warning && (
+              <Alert tone="warning">
+                {notice.routing_warning_message ?? AGENCY_NOTICE_ROUTING_WARNING}
+              </Alert>
+            )}
+
+            {/* Status & Assignment Form */}
+            <form onSubmit={e => void handleSaveChanges(e)} className="space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-4">
+              <h3 className="text-sm font-semibold text-neutral-900">Workflow &amp; Resolution</h3>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <Label htmlFor="detail-status">Status</Label>
+                  <Select
+                    id="detail-status"
+                    value={status}
+                    onChange={e => setStatus(e.target.value as AgencyNoticeStatus)}
+                    disabled={readOnly || busyAction !== null}
+                  >
+                    {STATUS_OPTIONS.map(option => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div>
+                  <Label htmlFor="detail-assignee">Assigned staff owner</Label>
+                  <Select
+                    id="detail-assignee"
+                    value={assignedToId}
+                    onChange={e => setAssignedToId(e.target.value)}
+                    disabled={readOnly || busyAction !== null}
+                  >
+                    <option value="">Unassigned</option>
+                    {assignees.map(staff => (
+                      <option key={staff.id} value={String(staff.id)}>
+                        {staff.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div>
+                  <Label htmlFor="detail-due-on">Response due (ChST)</Label>
+                  <Input
+                    id="detail-due-on"
+                    type="date"
+                    value={responseDueOn}
+                    onChange={e => setResponseDueOn(e.target.value)}
+                    disabled={readOnly || busyAction !== null}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <Label htmlFor="detail-receipt-ref">Receipt / confirmation reference</Label>
+                  <Input
+                    id="detail-receipt-ref"
+                    value={receiptReference}
+                    onChange={e => setReceiptReference(e.target.value)}
+                    placeholder="e.g., IRS e-Fax ref, certified mail #"
+                    disabled={readOnly || busyAction !== null}
+                  />
+                </div>
+
+                {isClosedStatus(status) && (
+                  <div>
+                    <Label htmlFor="detail-disposition">Disposition *</Label>
+                    <Select
+                      id="detail-disposition"
+                      value={disposition}
+                      onChange={e => setDisposition(e.target.value as AgencyNoticeDisposition)}
+                      disabled={readOnly || busyAction !== null}
+                      required
+                    >
+                      <option value="">Select disposition…</option>
+                      {DISPOSITION_OPTIONS.map(option => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <Label htmlFor="detail-resolution-summary">Resolution summary</Label>
+                <Textarea
+                  id="detail-resolution-summary"
+                  rows={2}
+                  value={resolutionSummary}
+                  onChange={e => setResolutionSummary(e.target.value)}
+                  disabled={readOnly || busyAction !== null}
+                  placeholder="Summary of agency response or closing disposition..."
+                />
+              </div>
+
+              {!readOnly && (
+                <div className="flex justify-end">
+                  <Button type="submit" disabled={busyAction !== null}>
+                    {busyAction === 'save' ? 'Saving…' : 'Save changes'}
+                  </Button>
+                </div>
+              )}
+            </form>
+
+            {/* Documents & Retained Proof History */}
+            <section className="space-y-4 rounded-xl border border-neutral-200 p-4" aria-label="Documents and proof history">
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-900">Documents &amp; Retained Proof History</h3>
+                <p className="text-xs text-neutral-600">
+                  Uploaded notice files are saved as staff-only <span className="font-mono">tax_notice</span> documents (never visible in Client Portal) and permanently retained against deletion or archival.
+                </p>
+              </div>
+
+              {!readOnly && (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  <form onSubmit={e => void handleUpload(e)} className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3">
+                    <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-800">
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      Upload staff-only tax_notice file
+                    </p>
+                    <Input
+                      type="file"
+                      aria-label="Upload notice file"
+                      onChange={e => setUploadFile(e.target.files?.[0] ?? null)}
+                      disabled={busyAction !== null}
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        value={uploadTitle}
+                        onChange={e => setUploadTitle(e.target.value)}
+                        placeholder="Optional title"
+                        disabled={busyAction !== null}
+                      />
+                      <Select
+                        aria-label="Upload document role"
+                        value={uploadRole}
+                        onChange={e => setUploadRole(e.target.value as AgencyNoticeDocumentRole)}
+                        disabled={busyAction !== null}
+                      >
+                        {DOCUMENT_ROLE_OPTIONS.map(option => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <Button type="submit" size="sm" disabled={!uploadFile || busyAction !== null}>
+                      {busyAction === 'upload' ? 'Uploading…' : 'Upload & retain'}
+                    </Button>
+                  </form>
+
+                  <form onSubmit={e => void handleLinkExisting(e)} className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3">
+                    <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-800">
+                      <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Link existing Client Document (no duplicate upload)
+                    </p>
+                    <Select
+                      aria-label="Existing client document"
+                      value={linkDocId}
+                      onChange={e => setLinkDocId(e.target.value)}
+                      disabled={busyAction !== null}
+                    >
+                      <option value="">Choose an active document…</option>
+                      {linkableDocs.map(doc => (
+                        <option key={doc.id} value={String(doc.id)}>
+                          {doc.title} ({doc.file_name})
+                        </option>
+                      ))}
+                    </Select>
+                    <div className="flex items-center gap-2">
+                      <Select
+                        aria-label="Linked document role"
+                        value={linkRole}
+                        onChange={e => setLinkRole(e.target.value as AgencyNoticeDocumentRole)}
+                        disabled={busyAction !== null}
+                      >
+                        {DOCUMENT_ROLE_OPTIONS.map(option => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </Select>
+                      <Button type="submit" size="sm" variant="outline" disabled={!linkDocId || busyAction !== null}>
+                        {busyAction === 'link' ? 'Linking…' : 'Link'}
+                      </Button>
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {/* Active links */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-600">
+                  Active attached documents ({notice.documents.length})
+                </h4>
+                {notice.documents.length === 0 ? (
+                  <p className="text-xs text-neutral-500">No documents currently linked.</p>
+                ) : (
+                  <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200">
+                    {notice.documents.map(doc => (
+                      <li key={doc.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+                        <div className="min-w-0">
+                          <p className="font-medium text-neutral-900">{doc.title}</p>
+                          <p className="text-xs text-neutral-600">
+                            {doc.file_name} · {DOCUMENT_ROLE_LABELS[doc.role] ?? doc.role} ·{' '}
+                            {doc.visible_to_client ? 'Shared client doc' : 'Staff-only tax_notice'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handleDownload(doc.client_document_id, doc.file_name)}
+                            disabled={busyAction !== null}
+                          >
+                            <Download className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            Download
+                          </Button>
+                          {!readOnly && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void handleUnlink(doc.client_document_id)}
+                              disabled={busyAction !== null}
+                            >
+                              <Unlink className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                              Unlink
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* Full Retained Proof History (active + unlinked) */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-600">
+                  Retained Proof History ({notice.proof_history_documents.length})
+                </h4>
+                {notice.proof_history_documents.length === 0 ? (
+                  <p className="text-xs text-neutral-500">No proof documents recorded yet.</p>
+                ) : (
+                  <ul
+                    aria-label="Retained proof history"
+                    className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-neutral-50/40"
+                  >
+                    {notice.proof_history_documents.map(doc => (
+                      <li key={doc.client_document_id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-neutral-900">{doc.title}</span>
+                            {doc.active ? (
+                              <Badge variant="success">Active</Badge>
+                            ) : (
+                              <Badge variant="default">Unlinked · Retained proof</Badge>
+                            )}
+                            {doc.evidence_retained && <Badge variant="outline">Retention locked</Badge>}
+                          </div>
+                          <p className="text-xs text-neutral-600">
+                            {doc.file_name} · Attached {formatChstTimestamp(doc.first_attached_at)}
+                            {doc.last_unlinked_at ? ` · Unlinked ${formatChstTimestamp(doc.last_unlinked_at)}` : ''}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          aria-label={`Download proof ${doc.file_name}`}
+                          onClick={() => void handleDownload(doc.client_document_id, doc.file_name)}
+                          disabled={busyAction !== null}
+                        >
+                          <Download className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                          Download proof
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+
+            {/* Add Note & Append-Only Timeline */}
+            <section className="space-y-3 rounded-xl border border-neutral-200 p-4" aria-label="Notice activity timeline">
+              <h3 className="text-sm font-semibold text-neutral-900">Append-Only Timeline</h3>
+
+              {!readOnly && (
+                <form onSubmit={e => void handleAddNote(e)} className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    aria-label="Add internal note"
+                    value={noteInput}
+                    onChange={e => setNoteInput(e.target.value)}
+                    placeholder="Record an internal note on this notice…"
+                    disabled={busyAction !== null}
+                  />
+                  <Button type="submit" variant="outline" disabled={!noteInput.trim() || busyAction !== null}>
+                    {busyAction === 'note' ? 'Adding…' : 'Add note'}
+                  </Button>
+                </form>
+              )}
+
+              <ol className="space-y-2 border-l-2 border-neutral-200 pl-4">
+                {notice.events.map(event => (
+                  <li key={event.id} className="text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-neutral-900">
+                        {EVENT_TYPE_LABELS[event.event_type] ?? event.event_type}
+                      </span>
+                      <span className="text-xs text-neutral-500">
+                        {event.actor_name ?? 'Staff'} · {formatChstTimestamp(event.occurred_at)}
+                      </span>
+                    </div>
+                    {event.from_status && event.to_status && (
+                      <p className="text-xs text-neutral-600">
+                        {STATUS_LABELS[event.from_status as AgencyNoticeStatus] ?? event.from_status} →{' '}
+                        {STATUS_LABELS[event.to_status as AgencyNoticeStatus] ?? event.to_status}
+                      </p>
+                    )}
+                    {event.document_file_name && (
+                      <p className="text-xs text-neutral-600">Document: {event.document_file_name}</p>
+                    )}
+                    {event.note && <p className="mt-0.5 text-xs text-neutral-800">{event.note}</p>}
+                  </li>
+                ))}
+              </ol>
+            </section>
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            Close
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

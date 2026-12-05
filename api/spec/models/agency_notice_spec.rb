@@ -1,0 +1,194 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe AgencyNotice, type: :model do
+  let!(:organization) { create(:organization, status: "active") }
+  let!(:other_organization) { create(:organization, status: "active") }
+  let!(:company) { create(:company, organization: organization) }
+  let!(:other_company) { create(:company, organization: organization) }
+  let!(:foreign_company) { create(:company, organization: other_organization) }
+  let!(:org_admin) { create(:user, role: :org_admin, organization: organization, company: company) }
+  let!(:accountant) { create(:user, role: :accountant, organization: organization, company: company) }
+
+  before do
+    ModuleSwitch.turn_on!(company, described_class::SWITCH_KEY, actor: org_admin, expected_id: nil)
+  end
+
+  def valid_attributes(overrides = {})
+    {
+      company: company,
+      created_by: org_admin,
+      agency: "irs",
+      notice_code: "CP161",
+      title: "Form 941 penalty inquiry",
+      tax_year: 2026,
+      quarter: 1,
+      notice_date: PayrollBusinessClock.today - 5,
+      received_on: PayrollBusinessClock.today - 2,
+      response_due_on: PayrollBusinessClock.today + 10
+    }.merge(overrides)
+  end
+
+  describe "Payroll-vs.-Tax routing cue" do
+    it "warns on individual, business income-tax, and GRT notices without payroll withholding context" do
+      [
+        [ "CP2000", "Form 1040 notice" ],
+        [ "CP2000", "1120-S CP2000" ],
+        [ "LTR-1120S", "1120S adjustment" ],
+        [ "CP162", "1065 penalty" ],
+        [ "DRT-GRT", "Guam GRT deficiency" ]
+      ].each do |code, title|
+        expect(AgencyNotices::RoutingCue.routing_warning?(notice_code: code, title: title)).to be(true),
+          "Expected routing warning for #{code.inspect} / #{title.inspect}"
+      end
+    end
+
+    it "does not false-positive on payroll withholding notices" do
+      [
+        [ "DRT-W1", "Guam W-1 income tax withheld" ],
+        [ "CP210", "Form 941-X withholding adjustment" ],
+        [ "SSA-W2", "W-2GU mismatch" ],
+        [ "DRT-500", "Form 500 withholding deposit" ],
+        [ "DRT-SWICA", "SWICA notice" ],
+        [ "CP161", "FICA penalty" ],
+        [ "LTR-COMBINED", "Combined 1120-S and Form 941 withholding notice" ]
+      ].each do |code, title|
+        expect(AgencyNotices::RoutingCue.routing_warning?(notice_code: code, title: title)).to be(false),
+          "Expected NO routing warning for #{code.inspect} / #{title.inspect}"
+      end
+    end
+  end
+
+  describe "assignee validation via CompanyStaffAccess" do
+    it "accepts active org_admin and explicitly assigned staff" do
+      create(:company_assignment, user: accountant, company: company, expires_at: 2.days.from_now)
+
+      expect(described_class.new(valid_attributes(assigned_to: org_admin))).to be_valid
+      expect(described_class.new(valid_attributes(assigned_to: accountant))).to be_valid
+    end
+
+    it "rejects client, employee, portal_employee, inactive, cross-org, and expired-assignment users" do
+      client_user = create(:user, :with_client_assignment, role: :client, organization: organization, company: company)
+      employee_user = create(:user, role: :employee, organization: organization, company: company)
+      portal_employee = create(:user, role: :portal_employee, organization: organization, company: company)
+      inactive_admin = create(:user, role: :org_admin, organization: organization, company: company, active: false)
+      foreign_admin = create(:user, role: :org_admin, organization: other_organization, company: foreign_company)
+
+      # Staff whose explicit assignment expired even though user.company_id == company.id
+      expired_staff = create(:user, role: :accountant, organization: organization, company: company)
+      create(:company_assignment, user: expired_staff, company: company, expires_at: 1.minute.ago)
+
+      [ client_user, employee_user, portal_employee, inactive_admin, foreign_admin, expired_staff ].each do |invalid_user|
+        notice = described_class.new(valid_attributes(assigned_to: invalid_user))
+        expect(notice).not_to be_valid, "Expected #{invalid_user.role} (#{invalid_user.id}) to be rejected"
+        expect(notice.errors[:assigned_to_id]).to be_present
+      end
+    end
+  end
+
+  describe "validations and constraints" do
+    it "enforces date consistency, quarter-requires-tax-year, and disposition on close" do
+      bad_dates = described_class.new(valid_attributes(received_on: PayrollBusinessClock.today - 10))
+      expect(bad_dates).not_to be_valid
+      expect(bad_dates.errors[:received_on]).to include("cannot be earlier than the notice date")
+
+      future_received = described_class.new(valid_attributes(received_on: PayrollBusinessClock.today + 1))
+      expect(future_received).not_to be_valid
+      expect(future_received.errors[:received_on]).to include("cannot be in the future")
+
+      missing_year = described_class.new(valid_attributes(tax_year: nil, quarter: 2))
+      expect(missing_year).not_to be_valid
+      expect(missing_year.errors[:tax_year]).to include("is required when quarter is specified")
+
+      missing_disposition = described_class.new(valid_attributes(status: "resolved", resolved_by: org_admin, resolved_at: Time.current, disposition: nil))
+      expect(missing_disposition).not_to be_valid
+      expect(missing_disposition.errors[:disposition]).to include("is required when resolving or closing a notice")
+    end
+
+    it "rejects practice copies and cross-company linked filing records" do
+      sandbox = create(
+        :company,
+        organization: organization,
+        payroll_environment: "migration_rehearsal",
+        migration_source_company: company,
+        migration_rehearsal_status: "ready",
+        test_workspace_purpose: "sandbox",
+        test_workspace_expires_at: 3.days.from_now
+      )
+      expect(described_class.new(valid_attributes(company: sandbox))).not_to be_valid
+
+      other_filing = PayrollFilingRecord.create!(
+        company: other_company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 1,
+        submitted_at: Time.current,
+        confirmation_number: "DRT-OTHER-1",
+        source_fingerprint: "a" * 64
+      )
+      cross_filing = described_class.new(valid_attributes(linked_filing_record: other_filing))
+      expect(cross_filing).not_to be_valid
+      expect(cross_filing.errors[:linked_filing_record_id]).to be_present
+    end
+  end
+
+  describe "append-only agency_notice_events and retained proof DB triggers" do
+    it "refuses UPDATE and DELETE on agency_notice_events at both model and PostgreSQL trigger layers" do
+      notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+        company: company,
+        attributes: valid_attributes.except(:company, :created_by)
+      )
+      event = notice.events.sole
+
+      expect { event.update!(note: "tampered") }.to raise_error(ActiveRecord::ReadOnlyRecord)
+      expect { event.destroy! }.to raise_error(ActiveRecord::ReadOnlyRecord)
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(
+            "UPDATE agency_notice_events SET note = 'tampered' WHERE id = #{event.id}"
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /agency_notice_events are append-only/)
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(
+            "DELETE FROM agency_notice_events WHERE id = #{event.id}"
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /agency_notice_events are append-only/)
+    end
+
+    it "protects retained proof ClientDocuments from delete and archival at DB trigger layer even after unlink" do
+      service = AgencyNotices::NoticeService.new(actor: org_admin)
+      notice = service.create!(company: company, attributes: valid_attributes.except(:company, :created_by))
+      doc = create(:client_document, company: company, uploaded_by: org_admin, category: "tax_notice", visible_to_client: false, scan_status: "clean")
+
+      service.link_existing_document!(notice: notice, client_document_id: doc.id, role: "notice_copy")
+      service.unlink_document!(notice: notice, client_document_id: doc.id, note: "Replaced by clean scan")
+
+      expect(doc.reload.evidence_retained).to be(true)
+      expect(doc.hard_retained_evidence?).to be(true)
+      expect { doc.archive_or_destroy!(actor: org_admin) }.to raise_error(ClientDocument::RetainedEvidenceError)
+
+      # Even if evidence_retained were bypassed directly in SQL, agency_notice_events still protects it
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(
+            "UPDATE client_documents SET archived_at = NOW() WHERE id = #{doc.id}"
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be archived/)
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(
+            "DELETE FROM client_documents WHERE id = #{doc.id}"
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be deleted/)
+    end
+  end
+end

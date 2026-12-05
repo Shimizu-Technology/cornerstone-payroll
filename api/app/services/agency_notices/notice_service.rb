@@ -1,0 +1,531 @@
+# frozen_string_literal: true
+
+module AgencyNotices
+  class NoticeService
+    class Error < StandardError; end
+    class Conflict < Error; end
+    class NotFound < Error; end
+
+    def initialize(actor:, ip_address: nil, user_agent: nil, expected_organization_id: nil)
+      @actor = actor
+      @ip_address = ip_address
+      @user_agent = user_agent
+      @expected_organization_id = expected_organization_id
+    end
+
+    def create!(company:, attributes:, &revalidate)
+      ModuleSwitch.with_open_locks(
+        company,
+        [ AgencyNotice::SWITCH_KEY ],
+        expected_organization_id: @expected_organization_id || company.organization_id
+      ) do |locked|
+        locked_company = locked.fetch(:company)
+        revalidate&.call(locked_company)
+        ensure_switch_on!(locked.fetch(:activations))
+
+        now = Time.current
+        attrs = attributes.to_h.symbolize_keys
+        notice = AgencyNotice.new(
+          company: locked_company,
+          created_by: @actor,
+          agency: attrs[:agency],
+          notice_code: attrs[:notice_code],
+          title: attrs[:title],
+          tax_year: attrs[:tax_year].presence,
+          quarter: attrs[:quarter].presence,
+          notice_date: attrs[:notice_date],
+          received_on: attrs[:received_on],
+          response_due_on: attrs[:response_due_on].presence,
+          assigned_to_id: attrs[:assigned_to_id].presence,
+          linked_filing_record_id: attrs[:linked_filing_record_id].presence,
+          receipt_reference: attrs[:receipt_reference].presence,
+          status: "open"
+        )
+        notice.save!
+
+        notice.events.create!(
+          company: locked_company,
+          actor: @actor,
+          event_type: "created",
+          to_status: notice.status,
+          note: attrs[:note].to_s.strip.presence,
+          metadata: {
+            agency: notice.agency,
+            notice_code: notice.notice_code,
+            response_due_on: notice.response_due_on&.iso8601,
+            linked_filing_record_id: notice.linked_filing_record_id,
+            routing_warning: notice.routing_warning?
+          }.compact,
+          occurred_at: now
+        )
+
+        if notice.assigned_to_id.present?
+          notice.events.create!(
+            company: locked_company,
+            actor: @actor,
+            event_type: "assigned",
+            metadata: {
+              from_assigned_to_id: nil,
+              to_assigned_to_id: notice.assigned_to_id,
+              to_assigned_to_name: notice.assigned_to&.name
+            },
+            occurred_at: now
+          )
+        end
+
+        audit!(
+          notice: notice,
+          action: "agency_notices#create",
+          metadata: {
+            agency: notice.agency,
+            notice_code: notice.notice_code,
+            assigned_to_id: notice.assigned_to_id,
+            routing_warning: notice.routing_warning?
+          }
+        )
+        notice
+      end
+    end
+
+    def update!(notice:, attributes:, &revalidate)
+      ModuleSwitch.with_open_locks(
+        notice.company,
+        [ AgencyNotice::SWITCH_KEY ],
+        expected_organization_id: @expected_organization_id || notice.company.organization_id
+      ) do |locked|
+        locked_company = locked.fetch(:company)
+        revalidate&.call(locked_company)
+        ensure_switch_on!(locked.fetch(:activations))
+
+        fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
+        attrs = attributes.to_h.symbolize_keys
+        note_text = attrs.delete(:note).to_s.strip.presence
+        if attrs.key?(:lock_version) && attrs[:lock_version].present?
+          if fresh.lock_version != attrs[:lock_version].to_i
+            raise ActiveRecord::StaleObjectError.new(fresh, "update")
+          end
+        end
+
+        old_status = fresh.status
+        old_assignee_id = fresh.assigned_to_id
+        old_receipt = fresh.receipt_reference
+        now = Time.current
+
+        updatable = attrs.slice(
+          :agency,
+          :notice_code,
+          :title,
+          :tax_year,
+          :quarter,
+          :notice_date,
+          :received_on,
+          :response_due_on,
+          :assigned_to_id,
+          :status,
+          :disposition,
+          :resolution_summary,
+          :receipt_reference,
+          :linked_filing_record_id
+        )
+
+        %i[tax_year quarter response_due_on assigned_to_id disposition resolution_summary receipt_reference linked_filing_record_id].each do |key|
+          updatable[key] = nil if updatable.key?(key) && updatable[key].blank?
+        end
+
+        fresh.assign_attributes(updatable)
+        apply_status_transition_fields!(fresh, old_status: old_status, now: now)
+        fresh.save!
+
+        record_update_events!(
+          notice: fresh,
+          company: locked_company,
+          old_status: old_status,
+          old_assignee_id: old_assignee_id,
+          old_receipt: old_receipt,
+          note_text: note_text,
+          now: now
+        )
+
+        audit!(
+          notice: fresh,
+          action: "agency_notices#update",
+          metadata: {
+            from_status: old_status,
+            to_status: fresh.status,
+            from_assigned_to_id: old_assignee_id,
+            to_assigned_to_id: fresh.assigned_to_id,
+            disposition: fresh.disposition,
+            receipt_reference: fresh.receipt_reference
+          }.compact
+        )
+        fresh
+      end
+    end
+
+    def add_note!(notice:, note:, &revalidate)
+      cleaned = note.to_s.strip
+      raise Error, "Enter a note before saving" if cleaned.blank?
+      raise Error, "Note must be 5,000 characters or fewer" if cleaned.length > 5000
+
+      ModuleSwitch.with_open_locks(
+        notice.company,
+        [ AgencyNotice::SWITCH_KEY ],
+        expected_organization_id: @expected_organization_id || notice.company.organization_id
+      ) do |locked|
+        locked_company = locked.fetch(:company)
+        revalidate&.call(locked_company)
+        ensure_switch_on!(locked.fetch(:activations))
+
+        fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
+        event = fresh.events.create!(
+          company: locked_company,
+          actor: @actor,
+          event_type: "note_added",
+          note: cleaned,
+          metadata: {},
+          occurred_at: Time.current
+        )
+        audit!(notice: fresh, action: "agency_notices#add_note", metadata: { event_id: event.id })
+        event
+      end
+    end
+
+    def upload_document!(notice:, file:, title: nil, role: nil, notes: nil, &revalidate)
+      raise Error, "Choose a file to upload" unless file.present?
+
+      normalized_role = normalize_role(role, default: "notice_copy")
+      ensure_switch_precheck!(notice.company)
+
+      upload_params = ActionController::Parameters.new(
+        file: file,
+        title: title.presence || "#{notice.notice_code} — #{file.original_filename}",
+        category: "tax_notice",
+        notes: notes.presence,
+        visible_to_client: false
+      )
+      upload_result = ClientDocumentUploadService.new(
+        company_id: notice.company_id,
+        current_user: @actor,
+        params: upload_params
+      ).upload!
+      document = upload_result.documents.fetch(0)
+
+      begin
+        attach_locked_document!(
+          notice: notice,
+          document_id: document.id,
+          role: normalized_role,
+          source: "upload",
+          &revalidate
+        )
+      rescue StandardError
+        cleanup_uploaded_document!(upload_result)
+        raise
+      end
+    end
+
+    def link_existing_document!(notice:, client_document_id:, role: nil, &revalidate)
+      raise Error, "Choose a document to link" if client_document_id.blank?
+
+      normalized_role = normalize_role(role, default: "supporting_evidence")
+      attach_locked_document!(
+        notice: notice,
+        document_id: client_document_id,
+        role: normalized_role,
+        source: "linked",
+        &revalidate
+      )
+    end
+
+    def unlink_document!(notice:, client_document_id:, note: nil, &revalidate)
+      ModuleSwitch.with_open_locks(
+        notice.company,
+        [ AgencyNotice::SWITCH_KEY ],
+        expected_organization_id: @expected_organization_id || notice.company.organization_id
+      ) do |locked|
+        locked_company = locked.fetch(:company)
+        revalidate&.call(locked_company)
+        ensure_switch_on!(locked.fetch(:activations))
+
+        document = ClientDocument.lock.find_by(id: client_document_id, company_id: locked_company.id)
+        raise NotFound, "Document not found" unless document
+
+        fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
+        link = AgencyNoticeDocument.find_by(
+          company_id: locked_company.id,
+          agency_notice_id: fresh.id,
+          client_document_id: document.id
+        )
+        raise NotFound, "Document is not currently linked to this notice" unless link
+
+        role = link.role
+        link.destroy!
+
+        fresh.events.create!(
+          company: locked_company,
+          actor: @actor,
+          event_type: "document_unlinked",
+          client_document: document,
+          note: note.to_s.strip.presence,
+          metadata: {
+            role: role,
+            file_name: document.file_name,
+            title: document.title
+          },
+          occurred_at: Time.current
+        )
+
+        audit!(
+          notice: fresh,
+          action: "agency_notices#unlink_document",
+          metadata: {
+            client_document_id: document.id,
+            role: role,
+            file_name: document.file_name
+          }
+        )
+        fresh
+      end
+    end
+
+    def self.downloadable_document_for(notice:, document_id:)
+      raw_id = document_id.to_s
+      return nil unless raw_id.match?(/\A[1-9]\d{0,18}\z/)
+
+      doc_id = raw_id.to_i
+      referenced = AgencyNoticeDocument.exists?(
+        company_id: notice.company_id,
+        agency_notice_id: notice.id,
+        client_document_id: doc_id
+      ) || AgencyNoticeEvent.exists?(
+        company_id: notice.company_id,
+        agency_notice_id: notice.id,
+        client_document_id: doc_id
+      )
+      return nil unless referenced
+
+      ClientDocument.find_by(id: doc_id, company_id: notice.company_id)
+    end
+
+    private
+
+    # Acquires locks strictly in canonical order:
+    # Organization -> Company -> ModuleSwitch -> ClientDocument -> AgencyNotice
+    # matching ClientDocument#archive_or_destroy! so concurrent attach/archive
+    # races serialize cleanly in both orderings without deadlock.
+    def attach_locked_document!(notice:, document_id:, role:, source:, &revalidate)
+      ModuleSwitch.with_open_locks(
+        notice.company,
+        [ AgencyNotice::SWITCH_KEY ],
+        expected_organization_id: @expected_organization_id || notice.company.organization_id
+      ) do |locked|
+        locked_company = locked.fetch(:company)
+        revalidate&.call(locked_company)
+        ensure_switch_on!(locked.fetch(:activations))
+
+        document = ClientDocument.find_by(id: document_id, company_id: locked_company.id)
+        raise NotFound, "Document not found" unless document
+
+        document.with_lock do
+          document.ensure_usable_for!(:download, staff_read: false)
+          fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
+
+          if AgencyNoticeDocument.exists?(company_id: locked_company.id, agency_notice_id: fresh.id, client_document_id: document.id)
+            raise Conflict, "This document is already attached to this notice"
+          end
+
+          document.update!(evidence_retained: true) unless document.evidence_retained?
+
+          link = AgencyNoticeDocument.create!(
+            company: locked_company,
+            agency_notice: fresh,
+            client_document: document,
+            attached_by: @actor,
+            role: role
+          )
+
+          fresh.events.create!(
+            company: locked_company,
+            actor: @actor,
+            event_type: "document_attached",
+            client_document: document,
+            metadata: {
+              role: role,
+              file_name: document.file_name,
+              title: document.title,
+              source: source
+            },
+            occurred_at: Time.current
+          )
+
+          audit!(
+            notice: fresh,
+            action: "agency_notices#attach_document",
+            metadata: {
+              client_document_id: document.id,
+              role: role,
+              source: source,
+              file_name: document.file_name
+            }
+          )
+          link
+        end
+      end
+    end
+
+    def ensure_switch_precheck!(company)
+      return if ModuleSwitch.on?(company, AgencyNotice::SWITCH_KEY)
+
+      raise ModuleSwitch::Off, "Corrected filings, notices & commit receipts is turned off for this company"
+    end
+
+    def ensure_switch_on!(activations)
+      return if activations[AgencyNotice::SWITCH_KEY].present?
+
+      raise ModuleSwitch::Off, "Corrected filings, notices & commit receipts is turned off for this company"
+    end
+
+    def normalize_role(role, default:)
+      candidate = role.to_s.strip.presence || default
+      unless AgencyNoticeDocument::ROLES.include?(candidate)
+        raise Error, "Choose a valid document role"
+      end
+
+      candidate
+    end
+
+    def apply_status_transition_fields!(notice, old_status:, now:)
+      was_closed = AgencyNotice::CLOSED_STATUSES.include?(old_status)
+      now_closed = notice.closed?
+
+      if now_closed && !was_closed
+        notice.resolved_by = @actor
+        notice.resolved_at = now
+      elsif !now_closed && was_closed
+        notice.resolved_by = nil
+        notice.resolved_at = nil
+        notice.disposition = nil
+      end
+    end
+
+    def record_update_events!(notice:, company:, old_status:, old_assignee_id:, old_receipt:, note_text:, now:)
+      status_changed = old_status != notice.status
+      was_closed = AgencyNotice::CLOSED_STATUSES.include?(old_status)
+      now_closed = notice.closed?
+
+      if status_changed
+        if now_closed && !was_closed
+          notice.events.create!(
+            company: company,
+            actor: @actor,
+            event_type: "resolved",
+            from_status: old_status,
+            to_status: notice.status,
+            note: note_text || notice.resolution_summary,
+            metadata: {
+              disposition: notice.disposition,
+              receipt_reference: notice.receipt_reference
+            }.compact,
+            occurred_at: now
+          )
+        elsif !now_closed && was_closed
+          notice.events.create!(
+            company: company,
+            actor: @actor,
+            event_type: "reopened",
+            from_status: old_status,
+            to_status: notice.status,
+            note: note_text,
+            metadata: {},
+            occurred_at: now
+          )
+        elsif notice.status == "response_sent"
+          notice.events.create!(
+            company: company,
+            actor: @actor,
+            event_type: "response_recorded",
+            from_status: old_status,
+            to_status: notice.status,
+            note: note_text,
+            metadata: { receipt_reference: notice.receipt_reference }.compact,
+            occurred_at: now
+          )
+        else
+          notice.events.create!(
+            company: company,
+            actor: @actor,
+            event_type: "status_changed",
+            from_status: old_status,
+            to_status: notice.status,
+            note: note_text,
+            metadata: {},
+            occurred_at: now
+          )
+        end
+      elsif notice.status == "response_sent" && notice.receipt_reference.present? && notice.receipt_reference != old_receipt
+        notice.events.create!(
+          company: company,
+          actor: @actor,
+          event_type: "response_recorded",
+          from_status: old_status,
+          to_status: notice.status,
+          note: note_text,
+          metadata: { receipt_reference: notice.receipt_reference },
+          occurred_at: now
+        )
+      elsif note_text.present?
+        notice.events.create!(
+          company: company,
+          actor: @actor,
+          event_type: "note_added",
+          note: note_text,
+          metadata: {},
+          occurred_at: now
+        )
+      end
+
+      if old_assignee_id != notice.assigned_to_id
+        notice.events.create!(
+          company: company,
+          actor: @actor,
+          event_type: "assigned",
+          metadata: {
+            from_assigned_to_id: old_assignee_id,
+            to_assigned_to_id: notice.assigned_to_id,
+            to_assigned_to_name: notice.assigned_to&.name
+          },
+          occurred_at: now
+        )
+      end
+    end
+
+    def cleanup_uploaded_document!(upload_result)
+      return unless upload_result
+
+      upload_result.documents.each do |doc|
+        fresh = ClientDocument.find_by(id: doc.id)
+        fresh&.destroy! unless fresh&.evidence_retained?
+      end
+      storage = R2StorageService.new
+      upload_result.uploaded_keys.each { |key| storage.delete(key) }
+    rescue StandardError => e
+      Rails.logger.error("Unable to clean failed agency-notice upload: #{e.class}: #{e.message}")
+    end
+
+    def audit!(notice:, action:, metadata: {}, event_category: "activity")
+      AuditLog.record!(
+        user: @actor,
+        company_id: notice.company_id,
+        organization_id: notice.company.organization_id,
+        action: action,
+        record_type: "agency_notices",
+        record_id: notice.id,
+        subject_name: "#{notice.agency_label} #{notice.notice_code} — #{notice.title}".first(255),
+        metadata: metadata,
+        ip_address: @ip_address,
+        user_agent: @user_agent,
+        event_category: event_category
+      )
+    end
+  end
+end

@@ -125,6 +125,7 @@ class StaffRolePolicy
     "api/v1/admin/payroll_go_live" => :payroll_operations,
     "api/v1/admin/payroll_filing_responsibilities" => :payroll_operations,
     "api/v1/admin/payroll_filing_records" => :payroll_operations,
+    "api/v1/admin/agency_notices" => :payroll_operations,
     "api/v1/admin/year_end" => :payroll_operations,
     "api/v1/admin/year_end_box12_classifications" => :payroll_operations,
     "api/v1/admin/payroll_liability_center" => :payroll_operations,

@@ -855,10 +855,13 @@ FOR EACH ROW EXECUTE FUNCTION protect_aire_payroll_cutoff_override();
 -- 20261111120000_add_client_document_safety_and_archival.rb
 -- 20261205120200_add_evidence_retained_to_client_documents.rb
 -- 20261205130100_validate_and_swap_payroll_filing_record_lineage.rb
+-- 20261205170100_protect_agency_notice_retained_documents.rb
 CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$
 BEGIN
   IF OLD.evidence_retained = true OR
-    EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) THEN
+    EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
     RAISE EXCEPTION 'Retained compliance evidence cannot be deleted';
   END IF;
   IF OLD.archived_at IS NOT NULL OR
@@ -884,7 +887,9 @@ BEGIN
     PERFORM 1 FROM client_documents WHERE id = OLD.id FOR UPDATE;
     IF OLD.evidence_retained = true OR NEW.evidence_retained = true OR
       EXISTS (SELECT 1 FROM payroll_filing_events WHERE company_id = OLD.company_id AND evidence_document_id = OLD.id) OR
-      EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) THEN
+      EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
       RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
     END IF;
   END IF;
@@ -2579,3 +2584,46 @@ CREATE TRIGGER payroll_bridge_overlap_decisions_append_only BEFORE UPDATE OR DEL
 DROP TRIGGER IF EXISTS payroll_bridge_overlap_decisions_no_truncate ON payroll_bridge_overlap_decisions;
 CREATE TRIGGER payroll_bridge_overlap_decisions_no_truncate BEFORE TRUNCATE ON payroll_bridge_overlap_decisions
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_check_evidence_mutation();
+
+-- 20261205170000_create_agency_notices.rb
+CREATE OR REPLACE FUNCTION prevent_agency_notice_event_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'agency_notice_events are append-only'
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_events_append_only ON agency_notice_events;
+CREATE TRIGGER agency_notice_events_append_only
+  BEFORE UPDATE OR DELETE ON agency_notice_events
+  FOR EACH ROW EXECUTE FUNCTION prevent_agency_notice_event_mutation();
+
+DROP TRIGGER IF EXISTS agency_notice_events_no_truncate ON agency_notice_events;
+CREATE TRIGGER agency_notice_events_no_truncate
+  BEFORE TRUNCATE ON agency_notice_events
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_agency_notice_event_mutation();
+
+CREATE OR REPLACE FUNCTION validate_agency_notice_document_active() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  doc_archived_at timestamp without time zone;
+BEGIN
+  PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+  SELECT archived_at INTO doc_archived_at
+  FROM client_documents
+  WHERE id = NEW.client_document_id
+    AND company_id = NEW.company_id
+  FOR SHARE;
+  IF FOUND AND doc_archived_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Agency notice document must be active and unarchived'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_documents_validate_active ON agency_notice_documents;
+CREATE TRIGGER agency_notice_documents_validate_active
+  BEFORE INSERT ON agency_notice_documents
+  FOR EACH ROW EXECUTE FUNCTION validate_agency_notice_document_active();
