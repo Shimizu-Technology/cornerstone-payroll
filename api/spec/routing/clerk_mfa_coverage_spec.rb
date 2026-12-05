@@ -12,12 +12,15 @@ RSpec.describe "Clerk MFA route coverage" do
       api/v1/public/w9_invites
       api/v1/assisted_w4/sessions
       api/v1/employee_portal/activations
+      api/v1/kiosk/kiosks
       api/v1/finance/access
       api/v1/integrations/aire/events
       api/v1/integrations/aire/cutoff_changes
       api/v1/integrations/aire/worker_statements
       api/v1/integrations/email_events
     ]
+    # The shared tablet kiosk authenticates with its own paired-device token
+    # and short worker session (PIN), never a Clerk user, so it has no MFA hook.
     clerk_routes = []
 
     Rails.application.routes.routes.each do |route|

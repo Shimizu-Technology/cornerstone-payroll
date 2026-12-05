@@ -40,8 +40,18 @@ module DemoShapeMigrationFunctions
     "#{PG::Connection.quote_ident(schema)}.#{REVERT_SIGNATURE}"
   end
 
-  def self.schema_sql(schema)
+  def self.schema_sql(schema, include_agency_notices: false)
     target = PG::Connection.quote_ident(schema)
+    agency_notices_check = if include_agency_notices
+      "\n          OR EXISTS (SELECT 1 FROM #{target}.agency_notices WHERE company_id = v_conv.company_id)"
+    else
+      ""
+    end
+    blocked_entities = if include_agency_notices
+      "filing, liability, non-employee check, or agency notice"
+    else
+      "filing, liability, or non-employee check"
+    end
     <<~SQL
       CREATE OR REPLACE FUNCTION #{CONVERT_NAME}(
         p_company_id bigint,
@@ -288,8 +298,8 @@ module DemoShapeMigrationFunctions
           OR EXISTS (SELECT 1 FROM #{target}.payroll_filing_events WHERE company_id = v_conv.company_id)
           OR EXISTS (SELECT 1 FROM #{target}.payroll_liability_postings WHERE company_id = v_conv.company_id)
           OR EXISTS (SELECT 1 FROM #{target}.payroll_liability_entries WHERE company_id = v_conv.company_id)
-          OR EXISTS (SELECT 1 FROM #{target}.non_employee_checks WHERE company_id = v_conv.company_id) THEN
-          RAISE EXCEPTION 'company % has post-conversion filing, liability, or non-employee check rows and cannot revert to legacy shape', v_conv.company_id
+          OR EXISTS (SELECT 1 FROM #{target}.non_employee_checks WHERE company_id = v_conv.company_id)#{agency_notices_check} THEN
+          RAISE EXCEPTION 'company % has post-conversion #{blocked_entities} rows and cannot revert to legacy shape', v_conv.company_id
             USING ERRCODE = 'check_violation';
         END IF;
 

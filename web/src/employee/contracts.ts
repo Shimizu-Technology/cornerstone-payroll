@@ -1049,7 +1049,7 @@ export interface ClockAvailableWorkChoices {
 export interface ClockShift {
   id: string;
   status: ClockShiftStatus;
-  entrySource: 'phone' | 'manual_recovery';
+  entrySource: 'phone' | 'manual_recovery' | 'kiosk';
   timezone: string;
   clockedInAt: string;
   clockedOutAt: string | null;
@@ -1380,7 +1380,7 @@ export function parseClockShift(value: unknown): ClockShift | null {
   return {
     id: shiftId,
     status,
-    entrySource: row.entry_source === 'manual_recovery' ? 'manual_recovery' : 'phone',
+    entrySource: oneOf(row.entry_source, ['manual_recovery', 'kiosk'] as const) ?? 'phone',
     timezone,
     clockedInAt,
     clockedOutAt: isoInstant(row.clocked_out_at),

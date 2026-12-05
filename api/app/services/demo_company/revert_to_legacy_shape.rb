@@ -122,11 +122,12 @@ module DemoCompany
         PayrollFilingEvent.where(company_id: company.id).exists?,
         PayrollLiabilityPosting.where(company_id: company.id).exists?,
         PayrollLiabilityEntry.where(company_id: company.id).exists?,
-        NonEmployeeCheck.where(company_id: company.id).exists?
+        NonEmployeeCheck.where(company_id: company.id).exists?,
+        AgencyNotice.where(company_id: company.id).exists?
       ].any?
       return unless blocking
 
-      raise Refused, "Refusing to revert company ##{company.id}: post-conversion filing, liability, or non-employee check rows exist"
+      raise Refused, "Refusing to revert company ##{company.id}: post-conversion filing, liability, non-employee check, or agency notice rows exist"
     end
 
     def plan_only

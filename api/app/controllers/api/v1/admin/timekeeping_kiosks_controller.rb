@@ -1,0 +1,111 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module Admin
+      class TimekeepingKiosksController < BaseController
+        rescue_from ModuleSwitch::Off, with: :render_module_switched_off
+        rescue_from Timekeeping::Kiosk::Error, with: :render_kiosk_error
+
+        before_action :set_no_store_headers!
+        # Listing and revocation stay available while the switch is paused.
+        before_action :require_module_enabled!, only: %i[create configure_worker_credential]
+        before_action :require_switch_history!, only: %i[index revoke disable_worker_credential]
+
+        def index
+          render json: service.workspace_payload(company: current_company)
+        end
+
+        def create
+          skip_default_audit_log!
+          input = request.request_parameters
+          # Pairings always last DEFAULT_DEVICE_TTL_DAYS; a custom expiry is not supported.
+          if input.key?("expires_in_days")
+            return render json: {
+              code: "unsupported_device_ttl",
+              error: "Kiosk pairings last #{Timekeeping::Kiosk::DEFAULT_DEVICE_TTL_DAYS} days. A custom expiry is not supported."
+            }, status: :unprocessable_entity
+          end
+
+          result = service.create_device!(
+            company: current_company,
+            site_id: input["site_id"],
+            name: input["name"],
+            authorize: write_authorizer
+          )
+          render json: result, status: :created
+        end
+
+        def revoke
+          skip_default_audit_log!
+          input = request.request_parameters
+          device = service.revoke_device!(
+            company: current_company,
+            device_id: params[:id],
+            reason: input["reason"],
+            authorize: write_authorizer
+          )
+          render json: { device: device }
+        end
+
+        def configure_worker_credential
+          skip_default_audit_log!
+          input = request.request_parameters
+          credential = service.configure_worker_credential!(
+            company: current_company,
+            employee_id: params[:employee_id],
+            worker_code: input["worker_code"],
+            pin: input["pin"],
+            authorize: write_authorizer
+          )
+          render json: { credential: credential }
+        end
+
+        def disable_worker_credential
+          skip_default_audit_log!
+          credential = service.disable_worker_credential!(
+            company: current_company,
+            employee_id: params[:employee_id],
+            authorize: write_authorizer
+          )
+          render json: { credential: credential }
+        end
+
+        private
+
+        def service
+          @service ||= Timekeeping::Kiosk.new
+        end
+
+        def set_no_store_headers!
+          response.headers["Cache-Control"] = "private, no-store"
+          response.headers["Pragma"] = "no-cache"
+        end
+
+        def require_module_enabled!
+          return if ModuleSwitch.on?(current_company, Timekeeping::Kiosk::SWITCH_KEY)
+
+          render_module_switched_off
+        end
+
+        def require_switch_history!
+          return if Timekeeping::Kiosk.manageable_while_paused?(current_company)
+
+          render_module_switched_off
+        end
+
+        def write_authorizer
+          ->(locked_company) { revalidate_current_company_write_access!(company: locked_company) }
+        end
+
+        def render_module_switched_off
+          render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+        end
+
+        def render_kiosk_error(error)
+          render json: { code: error.code, error: error.message }.merge(error.details), status: error.status
+        end
+      end
+    end
+  end
+end
