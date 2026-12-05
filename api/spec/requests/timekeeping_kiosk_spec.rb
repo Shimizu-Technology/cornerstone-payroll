@@ -370,8 +370,8 @@ RSpec.describe "Shared site kiosk", type: :request do
       post "/api/v1/kiosk/sessions",
         params: { worker_code: "W103", pin: "9999" }.to_json,
         headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
-      expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body["code"]).to eq("site_access_denied")
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body["code"]).to eq("invalid_credentials")
 
       # Repeated invalid PIN attempts trigger lockout (5th failure -> 429).
       4.times do
@@ -439,22 +439,33 @@ RSpec.describe "Shared site kiosk", type: :request do
       end
     end
 
-    it "counts a wrong PIN from another site against the device only" do
+    it "refuses out-of-site PINs alike and counts them only against the device" do
       device_id, device_token = pair_site_a_kiosk!
+      headers = { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      attempts = Timekeeping::Kiosk::DEVICE_MAX_FAILED_ATTEMPTS
+      expected = { "code" => "invalid_credentials", "error" => "Invalid worker code or PIN." }
 
-      5.times do
+      Array.new(attempts - 1) { |index| index.even? ? "0000" : "9999" }.each do |pin|
         post "/api/v1/kiosk/sessions",
-          params: { worker_code: "W103", pin: "0000" }.to_json,
-          headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+          params: { worker_code: "W103", pin: pin }.to_json,
+          headers: headers
         expect(response).to have_http_status(:unauthorized)
-        expect(response.parsed_body.fetch("code")).to eq("invalid_credentials")
+        expect(response.parsed_body).to eq(expected)
       end
 
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W103", pin: "9999" }.to_json,
+        headers: headers
+      expect(response).to have_http_status(:too_many_requests)
+      expect(response.parsed_body.fetch("code")).to eq("pin_attempts_limited")
+      expect(response.headers["Retry-After"]).to be_present
+
       TenantScope.with_company(company.id) do
-        expect(TimekeepingKioskDevice.find(device_id).failed_pin_attempts).to eq(5)
+        expect(TimekeepingKioskDevice.find(device_id).failed_pin_attempts).to eq(attempts)
         credential = TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_other_site.id)
         expect(credential.failed_attempts).to eq(0)
         expect(credential.locked_until).to be_nil
+        expect(TimekeepingKioskSession.where(kiosk_device_id: device_id)).to be_empty
       end
     end
 

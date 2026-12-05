@@ -542,7 +542,14 @@ module Timekeeping
         now = Time.current
         assert_device_current!(device, now)
 
-        if assignment && employee_eligible_for_kiosk?(employee, now) && credential.locked?(now)
+        # Only a kiosk authorized for this worker can check their PIN or affect
+        # their credential. All other attempts go through the device limit.
+        unless assignment && employee_eligible_for_kiosk?(employee, now)
+          failure_to_raise = record_failed_pin_attempt!(device: device, credential: nil, now: now)
+          next
+        end
+
+        if credential.locked?(now)
           retry_after = [ (credential.locked_until - now).ceil, 1 ].max
           raise RateLimitError.new(
             "pin_attempts_limited",
@@ -551,18 +558,14 @@ module Timekeeping
           )
         end
 
-        pin_valid = credential&.active? && KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
+        pin_valid = KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
         now = Time.current
         assert_device_current!(device, now)
-        unless pin_valid
-          site_credential = credential if assignment && employee_eligible_for_kiosk?(employee, now)
+        site_credential = credential if employee_eligible_for_kiosk?(employee, now)
+        unless pin_valid && site_credential
           failure_to_raise = record_failed_pin_attempt!(device: device, credential: site_credential, now: now)
           next
         end
-
-        assert_worker_eligible_for_sign_in!(employee, now)
-        raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.") unless subject
-        raise ForbiddenError.new("site_access_denied", "You are not assigned to this site kiosk.") unless assignment
 
         # Reset failure counters on valid sign-in.
         credential.update!(failed_attempts: 0, failed_window_started_at: nil, locked_until: nil)
@@ -1149,7 +1152,7 @@ module Timekeeping
     def assert_worker_eligible_for_sign_in!(employee, now)
       return if employee_eligible_for_kiosk?(employee, now)
 
-      raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
+      raise invalid_credentials_error
     end
 
     # Resolves the credential by code without a lock, then takes the worker
@@ -1225,8 +1228,12 @@ module Timekeeping
           retry_after: retry_after
         )
       else
-        UnauthorizedError.new("invalid_credentials", "Invalid worker code or PIN.")
+        invalid_credentials_error
       end
+    end
+
+    def invalid_credentials_error
+      UnauthorizedError.new("invalid_credentials", "Invalid worker code or PIN.")
     end
 
     def increment_device_failures!(device, now)
