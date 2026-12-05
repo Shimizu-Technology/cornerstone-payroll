@@ -76,6 +76,31 @@ module Timekeeping
 
       elapsed = clamped_end.to_r - clamped_start.to_r
       break_rows = breaks || loaded_or_fetched_breaks(shift)
+
+      if shift.respond_to?(:corrected?) && shift.corrected?
+        corrected_worked = shift.worked_seconds.to_i
+        return 0r if corrected_worked <= 0
+        return corrected_worked.to_r if clamped_start == shift.clocked_in_at && clamped_end == shift_end
+
+        matching_unpaid_breaks = break_rows.select do |brk|
+          brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? && brk.started_at && brk.ended_at &&
+            brk.started_at >= shift.clocked_in_at && brk.ended_at <= shift_end
+        end
+        # Use exact recorded qualifying unpaid interval placement whenever it
+        # determines the deduction (including zero unpaid break seconds). Never
+        # proportionally move an aggregate-only unpaid deduction onto known paid
+        # spans across Guam dates/workweeks; preserve known paid time on each day
+        # by deducting only exact recorded qualifying unpaid intervals.
+        unpaid = 0r
+        matching_unpaid_breaks.each do |brk|
+          b_start = [ brk.started_at, clamped_start ].max
+          b_end = [ brk.ended_at, clamped_end ].min
+          unpaid += (b_end.to_r - b_start.to_r) if b_end > b_start
+        end
+        net = elapsed - unpaid
+        return net.positive? ? net : 0r
+      end
+
       unpaid = 0r
       break_rows.each do |brk|
         next unless brk.completed? && !brk.paid? && brk.started_at && brk.ended_at
@@ -331,8 +356,23 @@ module Timekeeping
       )
 
       day_worked = workday_eval[:max_workday_seconds]
-      qualifying_unpaid_meal_taken = totals.fetch("qualifying_unpaid_meal_count").positive?
-      on_duty_meal_taken = breaks.any? { |b| b.completed? && b.on_duty_meal? }
+      if shift.respond_to?(:corrected?) && shift.corrected?
+        qualifying_meals = breaks.select do |b|
+          b.completed? && b.qualifying_unpaid_meal? &&
+            b.started_at && b.ended_at &&
+            b.started_at >= shift.clocked_in_at && b.ended_at <= end_instant &&
+            shift.unpaid_break_seconds.to_i >= b.duration_seconds.to_i
+        end
+        qualifying_unpaid_meal_taken = qualifying_meals.any?
+        on_duty_meal_taken = breaks.any? do |b|
+          b.completed? && b.on_duty_meal? &&
+            b.started_at && b.ended_at &&
+            b.started_at >= shift.clocked_in_at && b.ended_at <= end_instant
+        end
+      else
+        qualifying_unpaid_meal_taken = totals.fetch("qualifying_unpaid_meal_count").positive?
+        on_duty_meal_taken = breaks.any? { |b| b.completed? && b.on_duty_meal? }
+      end
 
       workday_meal_waivers = {}
       workday_eval[:dates].each do |date|
@@ -410,7 +450,7 @@ module Timekeeping
 
     def loaded_or_fetched_breaks(shift)
       return [] unless shift.respond_to?(:breaks)
-      return shift.breaks.target if shift.association(:breaks).loaded?
+      return shift.association(:breaks).target if shift.association(:breaks).loaded?
       return [] if shift.new_record?
 
       shift.breaks.to_a
@@ -418,7 +458,7 @@ module Timekeeping
 
     def loaded_or_fetched_exceptions(shift)
       return [] unless shift.respond_to?(:shift_exceptions)
-      return shift.shift_exceptions.target if shift.association(:shift_exceptions).loaded?
+      return shift.association(:shift_exceptions).target if shift.association(:shift_exceptions).loaded?
       return [] if shift.new_record?
 
       shift.shift_exceptions.includes(:actor_user).to_a

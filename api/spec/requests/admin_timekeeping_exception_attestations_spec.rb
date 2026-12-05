@@ -81,6 +81,38 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
         actor: org_admin,
         expected_id: nil
       )
+
+      group = TimekeepingReviewGroup.create!(
+        company: company,
+        name: "Default Attest Group",
+        status: "active",
+        created_by_user: org_admin
+      )
+      subject = TimekeepingClockSubject.create!(
+        company: company,
+        employee: employee,
+        subject_kind: "employee"
+      )
+      TimekeepingWorkerAssignment.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        review_group: group,
+        version: 1,
+        status: "active",
+        assigned_by_user: org_admin,
+        assigned_at: Time.find_zone("Pacific/Guam").local(2026, 12, 1).utc
+      )
+      [ org_admin, assigned_manager, delegated_accountant ].each do |reviewer_user|
+        TimekeepingReviewGroupReviewer.create!(
+          company: company,
+          review_group: group,
+          user: reviewer_user,
+          status: "active",
+          assigned_by_user: org_admin,
+          assigned_at: Time.current
+        )
+      end
     end
   end
 
@@ -419,6 +451,92 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
         expect(shift_c_view["exceptions"].map { |e| e["evidence_summary"] }).to include("Incident #77-AC")
         # C still has unapproved pair (A2, C), so C's overall split_shift_emergency_effective stays false until A2-C is also approved
         expect(shift_c_view.dig("policy_summary", "split_shift_emergency_effective")).to be(false)
+      end
+    end
+
+    it "requires explicit review-group scope on the #910 route, denies explicit-null work choices, and removes unused can_attest_exceptions?" do
+      expect(Timekeeping::PhoneClock.respond_to?(:can_attest_exceptions?)).to be(false)
+
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-07 16:00:00")) do
+        shift_id = record_short_shift_with_worker_waiver!(date_str: "2026-12-05")
+
+        # An org_admin with NO review-group assignment is denied on #910 route
+        unscoped_org_admin = create(:user, role: :org_admin, organization: organization, company: company, name: "Unscoped Admin", clerk_id: "user_attest_unscoped_admin")
+        post "/api/v1/admin/timekeeping/shifts/#{shift_id}/exceptions/attest",
+          params: {
+            action_key: "unscoped-910-deny",
+            exception_type: "meal_waiver",
+            work_date: "2026-12-05",
+            reason: "No group grant",
+            evidence_summary: "Ref"
+          }.to_json,
+          headers: staff_headers(unscoped_org_admin)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+
+        # A shift with an immutable explicit-null work choice (review_group_id: nil) is denied even for an assigned reviewer
+        null_choice_shift_id = nil
+        TenantScope.with_company(company.id) do
+          activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+          subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
+          site = TimekeepingSite.create!(company: company, name: "Null Group Site", status: "active", created_by_user: org_admin)
+          cat = TimekeepingWorkCategory.create!(company: company, name: "Null Group Cat", status: "active", created_by_user: org_admin)
+          assignment = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: subject.id).last!
+          TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: site)
+          TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: cat)
+          s_in = Time.zone.parse("2026-12-06 08:00:00 +10:00").utc
+          s_out = Time.zone.parse("2026-12-06 13:30:00 +10:00").utc
+          null_shift = TimekeepingShift.create!(
+            company: company, clock_subject: subject, module_switch: activation,
+            status: "completed", entry_source: "phone",
+            clocked_in_at: s_in, clocked_out_at: s_out,
+            clock_in_work_date: Date.new(2026, 12, 6), clock_out_work_date: Date.new(2026, 12, 6),
+            workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam", worked_seconds: 19_800
+          )
+          opening_punch = TimekeepingPunch.create!(
+            company: company, clock_subject: subject, employee: employee, shift: null_shift,
+            module_switch: activation, actor_user: worker, employee_account_link: link,
+            punch_type: "clock_in", capture_channel: "phone", occurred_at: s_in,
+            work_date: Date.new(2026, 12, 6), workweek_started_on: Date.new(2026, 12, 6),
+            timezone: "Pacific/Guam", client_action_key: "null-choice-in-#{null_shift.id}"
+          )
+          TimekeepingWorkChoiceRecord.create!(
+            company: company,
+            clock_subject: subject,
+            employee: employee,
+            shift: null_shift,
+            punch: opening_punch,
+            punch_type: "clock_in",
+            module_switch: activation,
+            worker_assignment: assignment,
+            assignment_version: assignment.version,
+            site: site,
+            work_category: cat,
+            review_group_id: nil,
+            capture_channel: "phone",
+            actor_user: worker,
+            employee_account_link: link,
+            site_name_snapshot: site.name,
+            work_category_name_snapshot: cat.name,
+            recorded_at: s_in,
+            work_date: Date.new(2026, 12, 6),
+            timezone: "Pacific/Guam",
+            client_action_key: opening_punch.client_action_key
+          )
+          null_choice_shift_id = null_shift.id.to_s
+        end
+
+        post "/api/v1/admin/timekeeping/shifts/#{null_choice_shift_id}/exceptions/attest",
+          params: {
+            action_key: "explicit-null-choice-deny",
+            exception_type: "meal_waiver",
+            work_date: "2026-12-06",
+            reason: "Shift has explicit null work choice",
+            evidence_summary: "Ref"
+          }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
       end
     end
   end
