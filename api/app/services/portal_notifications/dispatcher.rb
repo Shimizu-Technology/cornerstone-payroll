@@ -56,6 +56,16 @@ module PortalNotifications
         .where("portal_notification_deliveries.deliver_after <= ?", now)
         .where("portal_notification_deliveries.next_attempt_at IS NULL OR portal_notification_deliveries.next_attempt_at <= ?", now)
         .where("portal_notification_deliveries.claimed_at IS NULL OR portal_notification_deliveries.claimed_at < ?", now - CLAIM_TIMEOUT)
+        .where(
+          "portal_notification_deliveries.batch_key IS NULL OR NOT EXISTS (" \
+          "SELECT 1 FROM portal_notification_deliveries sib " \
+          "INNER JOIN portal_notification_events sib_ev ON sib_ev.id = sib.portal_notification_event_id " \
+          "WHERE sib.batch_key = portal_notification_deliveries.batch_key " \
+          "AND (sib_ev.event_type NOT IN (?) OR sib_ev.category NOT IN (?))" \
+          ")",
+          PortalNotifications::EVENT_TYPES.keys,
+          PortalNotifications::CATEGORIES.keys
+        )
     end
 
     def due_row?(row)

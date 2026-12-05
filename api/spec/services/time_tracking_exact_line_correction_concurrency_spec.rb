@@ -180,19 +180,28 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
       cv = ConditionVariable.new
       arrived = 0
       aborted = false
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5.0
+      barrier_error = nil
+      deadline = nil
 
       wait_at_barrier = lambda do
+        timeout_message = nil
         mutex.synchronize do
           arrived += 1
           cv.broadcast if arrived >= 2
           while arrived < 2 && !aborted
             remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            break if remaining <= 0
+            if remaining <= 0
+              timeout_message = "Barrier timed out waiting for concurrent workers to hold actor locks simultaneously"
+              barrier_error ||= timeout_message
+              aborted = true
+              cv.broadcast
+              break
+            end
 
             cv.wait(mutex, remaining)
           end
         end
+        raise timeout_message if timeout_message
       end
 
       abort_barrier = lambda do
@@ -216,6 +225,7 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
       with_portal_email do
         results = {}
         errors = {}
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5.0
 
         t1 = Thread.new do
           pool.with_connection do
@@ -248,6 +258,8 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
           t2.join
         end
 
+        expect(barrier_error).to be_nil, barrier_error
+        expect(arrived).to eq(2), "Expected both concurrent workers to reach the actor-lock barrier simultaneously, got #{arrived}"
         expect(errors).to be_empty, "Expected zero concurrent errors/deadlocks, got: #{errors.transform_values { |e| "#{e.class}: #{e.message}" }}"
         expect(results[:c1]).to be_persisted
         expect(results[:c2]).to be_persisted
@@ -266,69 +278,81 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
       end
     ensure
       abort_barrier&.call
-      [ t1, t2 ].compact.each do |thread|
+      threads = [ t1, t2 ].compact
+      threads.each do |thread|
         next if thread.join(5)
 
         thread.kill
-        thread.join(2)
+        thread.join(5)
       end
+      raise "Worker thread failed to exit before DB cleanup" if threads.any?(&:alive?)
 
-      if companies.any?
+      if companies.any? || org || users.any?
         company_ids = companies.map(&:id)
         pool.with_connection do |connection|
           connection.transaction do
-            connection.execute("ALTER TABLE payroll_run_receipts DISABLE TRIGGER payroll_run_receipts_append_only")
-            PayrollRunReceipt.where(company_id: company_ids).delete_all
-            connection.execute("ALTER TABLE payroll_run_receipts ENABLE TRIGGER payroll_run_receipts_append_only")
+            if company_ids.any?
+              connection.execute("ALTER TABLE payroll_run_receipts DISABLE TRIGGER payroll_run_receipts_append_only")
+              PayrollRunReceipt.where(company_id: company_ids).delete_all
+              connection.execute("ALTER TABLE payroll_run_receipts ENABLE TRIGGER payroll_run_receipts_append_only")
 
-            disposition_ids = TimeTrackingCorrectionDisposition.where(company_id: company_ids).select(:id)
-            connection.execute("ALTER TABLE time_tracking_correction_receipts DISABLE TRIGGER immutable_time_tracking_correction_receipts")
-            TimeTrackingCorrectionReceipt.where(time_tracking_correction_disposition_id: disposition_ids).delete_all
-            connection.execute("ALTER TABLE time_tracking_correction_receipts ENABLE TRIGGER immutable_time_tracking_correction_receipts")
+              disposition_ids = TimeTrackingCorrectionDisposition.where(company_id: company_ids).select(:id)
+              connection.execute("ALTER TABLE time_tracking_correction_receipts DISABLE TRIGGER immutable_time_tracking_correction_receipts")
+              TimeTrackingCorrectionReceipt.where(time_tracking_correction_disposition_id: disposition_ids).delete_all
+              connection.execute("ALTER TABLE time_tracking_correction_receipts ENABLE TRIGGER immutable_time_tracking_correction_receipts")
 
-            connection.execute("ALTER TABLE time_tracking_correction_dispositions DISABLE TRIGGER immutable_time_tracking_correction_dispositions")
-            TimeTrackingCorrectionDisposition.where(company_id: company_ids).delete_all
-            connection.execute("ALTER TABLE time_tracking_correction_dispositions ENABLE TRIGGER immutable_time_tracking_correction_dispositions")
+              connection.execute("ALTER TABLE time_tracking_correction_dispositions DISABLE TRIGGER immutable_time_tracking_correction_dispositions")
+              TimeTrackingCorrectionDisposition.where(company_id: company_ids).delete_all
+              connection.execute("ALTER TABLE time_tracking_correction_dispositions ENABLE TRIGGER immutable_time_tracking_correction_dispositions")
 
-            connection.execute("ALTER TABLE time_tracking_entry_allocations DISABLE TRIGGER source_earning_capture_immutable")
-            TimeTrackingEntryAllocation.where(company_id: company_ids).delete_all
-            connection.execute("ALTER TABLE time_tracking_entry_allocations ENABLE TRIGGER source_earning_capture_immutable")
+              connection.execute("ALTER TABLE time_tracking_entry_allocations DISABLE TRIGGER source_earning_capture_immutable")
+              TimeTrackingEntryAllocation.where(company_id: company_ids).delete_all
+              connection.execute("ALTER TABLE time_tracking_entry_allocations ENABLE TRIGGER source_earning_capture_immutable")
 
-            TimeTrackingImport.where(time_tracking_source_id: TimeTrackingSource.where(company_id: company_ids).select(:id)).delete_all
-            TimeTrackingEmployeeMapping.where(company_id: company_ids).delete_all
-            TimeTrackingSource.where(company_id: company_ids).delete_all
+              TimeTrackingImport.where(time_tracking_source_id: TimeTrackingSource.where(company_id: company_ids).select(:id)).delete_all
+              TimeTrackingEmployeeMapping.where(company_id: company_ids).delete_all
+              TimeTrackingSource.where(company_id: company_ids).delete_all
 
-            connection.execute("ALTER TABLE check_events DISABLE TRIGGER USER")
-            CheckEvent.where(company_id: company_ids).delete_all
-            connection.execute("ALTER TABLE check_events ENABLE TRIGGER USER")
-            PayrollLiabilityEntry.where(company_id: company_ids).delete_all if defined?(PayrollLiabilityEntry)
-            PayrollLiabilityPosting.where(company_id: company_ids).delete_all if defined?(PayrollLiabilityPosting)
-            PayrollItemEarning.where(payroll_item_id: PayrollItem.where(company_id: company_ids).select(:id)).delete_all
-            PayrollItemDeduction.where(payroll_item_id: PayrollItem.where(company_id: company_ids).select(:id)).delete_all
-            PayrollItemFieldEntry.where(payroll_item_id: PayrollItem.where(company_id: company_ids).select(:id)).delete_all
-            PayrollItem.where(company_id: company_ids).delete_all
-            CompanyYtdTotal.where(company_id: company_ids).delete_all
-            EmployeeYtdTotal.where(employee_id: Employee.where(company_id: company_ids).select(:id)).delete_all
-            PayPeriod.where(company_id: company_ids).delete_all
-            CompanyWorkweek.where(company_id: company_ids).delete_all
+              connection.execute("ALTER TABLE check_events DISABLE TRIGGER USER")
+              CheckEvent.where(company_id: company_ids).delete_all
+              connection.execute("ALTER TABLE check_events ENABLE TRIGGER USER")
+              PayrollLiabilityEntry.where(company_id: company_ids).delete_all if defined?(PayrollLiabilityEntry)
+              PayrollLiabilityPosting.where(company_id: company_ids).delete_all if defined?(PayrollLiabilityPosting)
+              item_ids = PayrollItem.where(company_id: company_ids).select(:id)
+              PayrollItemEarning.where(payroll_item_id: item_ids).delete_all
+              PayrollItemDeduction.where(payroll_item_id: item_ids).delete_all
+              PayrollItemFieldEntry.where(payroll_item_id: item_ids).delete_all
+              PayrollItemFicaBasisProof.where(company_id: company_ids).delete_all if defined?(PayrollItemFicaBasisProof)
+              PayrollItem.where(company_id: company_ids).update_all(correction_for_payroll_item_id: nil)
+              PayrollItem.where(company_id: company_ids).delete_all
+              CompanyYtdTotal.where(company_id: company_ids).delete_all
+              emp_ids = Employee.where(company_id: company_ids).select(:id)
+              EmployeeYtdTotal.where(employee_id: emp_ids).delete_all
+              PayPeriod.where(company_id: company_ids).update_all(corrects_pay_period_id: nil, source_pay_period_id: nil, superseded_by_id: nil)
+              PayPeriod.where(company_id: company_ids).delete_all
+              CompanyWorkweek.where(company_id: company_ids).delete_all
 
-            emp_ids = Employee.where(company_id: company_ids).select(:id)
-            EmployeeWageRateVersion.where(employee_id: emp_ids).delete_all
-            EmployeeWageRate.where(employee_id: emp_ids).delete_all
-            EmployeeCompensationChange.where(employee_id: emp_ids).delete_all
-            EmployeeStatusEvent.where(company_id: company_ids).delete_all
-            Employee.where(company_id: company_ids).delete_all
+              EmployeeWageRateVersion.where(employee_id: emp_ids).delete_all
+              EmployeeWageRate.where(employee_id: emp_ids).delete_all
+              EmployeeCompensationChange.where(employee_id: emp_ids).delete_all
+              EmployeeStatusEvent.where(company_id: company_ids).delete_all
+              Employee.where(company_id: company_ids).delete_all
 
-            PortalNotificationDelivery.where(company_id: company_ids).delete_all
-            PortalNotificationEvent.where(company_id: company_ids).delete_all
-            PortalNotificationRecipient.where(company_id: company_ids).delete_all
-            connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
-            CompanyModuleSwitch.where(company_id: company_ids).delete_all
-            connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
-            AuditLog.where(company_id: company_ids).delete_all
-            CompanyAssignment.where(company_id: company_ids).delete_all
+              PortalNotificationDelivery.where(company_id: company_ids).delete_all
+              PortalNotificationEvent.where(company_id: company_ids).delete_all
+              PortalNotificationRecipient.where(company_id: company_ids).delete_all
+              connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+              CompanyModuleSwitch.where(company_id: company_ids).delete_all
+              connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+              AuditLog.where(company_id: company_ids).delete_all
+              CompanyAssignment.where(company_id: company_ids).delete_all
+            end
+
+            AuditLog.where(organization_id: org.id).delete_all if org
             User.where(id: users.map(&:id)).delete_all if users.any?
-            Company.where(id: company_ids).delete_all
+            Organization.where(id: org.id).update_all(primary_company_id: nil) if org
+            FinanceBook.where(organization_id: org.id).delete_all if org
+            Company.where(id: company_ids).delete_all if company_ids.any?
             Organization.where(id: org.id).delete_all if org
           end
         end
