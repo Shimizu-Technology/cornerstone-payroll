@@ -2,15 +2,17 @@
 
 class TimekeepingPunch < ApplicationRecord
   PUNCH_TYPES = %w[clock_in clock_out].freeze
-  CAPTURE_CHANNELS = %w[phone].freeze
+  CAPTURE_CHANNELS = %w[phone kiosk].freeze
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"
   belongs_to :employee, optional: true
   belongs_to :shift, class_name: "TimekeepingShift"
   belongs_to :module_switch, class_name: "CompanyModuleSwitch"
-  belongs_to :actor_user, class_name: "User"
+  belongs_to :actor_user, class_name: "User", optional: true
   belongs_to :employee_account_link, optional: true
+  belongs_to :kiosk_device, class_name: "TimekeepingKioskDevice", optional: true
+  belongs_to :kiosk_session, class_name: "TimekeepingKioskSession", optional: true
 
   before_validation :assign_employee_from_subject
 
@@ -19,8 +21,10 @@ class TimekeepingPunch < ApplicationRecord
   validates :occurred_at, :work_date, :workweek_started_on, :timezone, :client_action_key, presence: true
   validates :timezone, length: { maximum: 64 }
   validates :client_action_key, length: { maximum: 128 }
-  validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :actor_user, :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :kiosk_device, :kiosk_session, :employee, presence: true, if: -> { capture_channel == "kiosk" }
   validates :employee, presence: true, if: -> { employee_account_link_id.present? }
+  validate :channel_actor_fields_consistent
   validate :tenant_relations_match
   validate :workweek_on_or_before_work_date
 
@@ -28,6 +32,16 @@ class TimekeepingPunch < ApplicationRecord
 
   def assign_employee_from_subject
     self.employee_id ||= clock_subject&.employee_id
+  end
+
+  def channel_actor_fields_consistent
+    if capture_channel == "phone"
+      errors.add(:kiosk_device, "must be blank for phone punches") if kiosk_device_id.present?
+      errors.add(:kiosk_session, "must be blank for phone punches") if kiosk_session_id.present?
+    elsif capture_channel == "kiosk"
+      errors.add(:actor_user, "must be blank for kiosk punches") if actor_user_id.present?
+      errors.add(:employee_account_link, "must be blank for kiosk punches") if employee_account_link_id.present?
+    end
   end
 
   def tenant_relations_match
@@ -42,6 +56,16 @@ class TimekeepingPunch < ApplicationRecord
     end
     if module_switch && company_id && module_switch.company_id != company_id
       errors.add(:module_switch, "must belong to the same company")
+    end
+    if kiosk_device && company_id && kiosk_device.company_id != company_id
+      errors.add(:kiosk_device, "must belong to the same company")
+    end
+    if kiosk_session && company_id
+      if kiosk_session.company_id != company_id ||
+          (kiosk_device_id && kiosk_session.kiosk_device_id != kiosk_device_id) ||
+          (clock_subject_id && kiosk_session.clock_subject_id != clock_subject_id)
+        errors.add(:kiosk_session, "must match company, kiosk device, and clock subject")
+      end
     end
     if employee_account_link && company_id
       if employee_account_link.company_id != company_id

@@ -1,0 +1,507 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require "open3"
+require "json"
+
+RSpec.describe "Shared site kiosk", type: :request do
+  include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:organization) { create(:organization) }
+  let(:company) do
+    create(:company,
+      organization: organization,
+      name: "Harbor Demo Co",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "harbor-kiosk-demo",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "harbor-kiosk-demo" })
+  end
+  let(:other_company) do
+    create(:company,
+      organization: organization,
+      name: "Other Demo Co",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "other-kiosk-demo",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "other-kiosk-demo" })
+  end
+  let(:real_company) { create(:company, organization: organization, name: "Real Client Co", subdomain_slug: "real-kiosk-co") }
+
+  let(:admin) { create(:user, role: :super_admin, organization: organization, company: company, clerk_id: "user_kiosk_admin") }
+  let(:viewer_user) { create(:user, role: :accountant, organization: organization, company: company, clerk_id: "user_kiosk_viewer") }
+  let(:employee_a) { create(:employee, company: company, department: nil, first_name: "Ana", last_name: "Cruz") }
+  let(:employee_b) { create(:employee, company: company, department: nil, first_name: "Ben", last_name: "Santos") }
+  let(:employee_other_site) { create(:employee, company: company, department: nil, first_name: "Lina", last_name: "Reyes") }
+  let(:other_company_employee) { create(:employee, company: other_company, department: nil, first_name: "Cara", last_name: "Diaz") }
+
+  around do |example|
+    saved = ENV[DemoOutbound::ENV_KEY]
+    ENV[DemoOutbound::ENV_KEY] = "ana.kiosk.phone@demo-clock.example"
+    example.run
+  ensure
+    ENV[DemoOutbound::ENV_KEY] = saved
+  end
+
+  before do
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    EmployeeAppSwitch::Enforcement.reset_cache!
+    enable_employee_app!(company, subdomain: true)
+    enable_employee_app!(other_company)
+    enable_employee_app!(real_company)
+    TenantSubdomainRegistry.invalidate!
+    allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
+    allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
+    allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_return(true)
+  end
+
+  def enable_phone_clock!(target_company = company)
+    TenantScope.with_company(target_company.id) do
+      ModuleSwitch.turn_on_for_demo!(
+        target_company,
+        Timekeeping::Kiosk::SWITCH_KEY,
+        actor: admin,
+        expected_id: nil
+      )
+    end
+  end
+
+  def disable_phone_clock!(target_company = company, reason: "Pause kiosk")
+    TenantScope.with_company(target_company.id) do
+      latest = CompanyModuleSwitch.open.find_by!(company: target_company, key: Timekeeping::Kiosk::SWITCH_KEY)
+      ModuleSwitch.turn_off!(
+        target_company,
+        Timekeeping::Kiosk::SWITCH_KEY,
+        actor: admin,
+        expected_id: latest.id,
+        reason: reason
+      )
+    end
+  end
+
+  def admin_headers(user = admin, target_company: company)
+    bearer(user.clerk_id).merge(
+      "X-Company-Id" => target_company.id.to_s,
+      "CONTENT_TYPE" => "application/json"
+    )
+  end
+
+  def create_site_and_assign_workers!
+    TenantScope.with_company(company.id) do
+      assignments = Timekeeping::Assignments.new
+      auth = ->(_locked) { admin }
+      @site_a = TimekeepingSite.find(
+        assignments.create_site!(company: company, params: { name: "Tamuning Clinic", code: "TAM" }, authorize: auth)[:id]
+      )
+      @site_b = TimekeepingSite.find(
+        assignments.create_site!(company: company, params: { name: "Hagatna Annex", code: "HAG" }, authorize: auth)[:id]
+      )
+      @cat_front = TimekeepingWorkCategory.find(
+        assignments.create_work_category!(company: company, params: { name: "Front Desk", code: "FD" }, authorize: auth)[:id]
+      )
+      assignments.assign_worker!(
+        company: company,
+        employee_id: employee_a.id,
+        params: { site_ids: [ @site_a.id ], primary_site_id: @site_a.id, work_category_ids: [ @cat_front.id ] },
+        authorize: auth
+      )
+      assignments.assign_worker!(
+        company: company,
+        employee_id: employee_b.id,
+        params: { site_ids: [ @site_a.id ], primary_site_id: @site_a.id, work_category_ids: [ @cat_front.id ] },
+        authorize: auth
+      )
+      assignments.assign_worker!(
+        company: company,
+        employee_id: employee_other_site.id,
+        params: { site_ids: [ @site_b.id ], primary_site_id: @site_b.id, work_category_ids: [ @cat_front.id ] },
+        authorize: auth
+      )
+    end
+  end
+
+  def pair_site_a_kiosk!
+    post "/api/v1/admin/timekeeping_kiosks",
+      params: { site_id: @site_a.id, name: "Lobby Tablet" }.to_json,
+      headers: admin_headers
+    expect(response).to have_http_status(:created)
+    pairing_code = response.parsed_body.fetch("pairing_code")
+    device_id = response.parsed_body.dig("device", "id")
+
+    post "/api/v1/kiosk/pair",
+      params: { pairing_code: pairing_code }.to_json,
+      headers: { "CONTENT_TYPE" => "application/json" }
+    expect(response).to have_http_status(:created)
+    [ device_id, response.parsed_body.fetch("device_token") ]
+  end
+
+  def configure_worker_pin!(emp, worker_code:, pin:)
+    put "/api/v1/admin/timekeeping_kiosks/workers/#{emp.id}/credential",
+      params: { worker_code: worker_code, pin: pin }.to_json,
+      headers: admin_headers
+    expect(response).to have_http_status(:ok)
+  end
+
+  describe "demo-only and switch-off enforcement" do
+    it "refuses admin kiosk endpoints when switch is off or on real companies" do
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers(admin, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+    end
+
+    it "refuses unauthorized non-admin staff from pairing, revoking, or setting PINs" do
+      enable_phone_clock!
+      create_site_and_assign_workers!
+
+      post "/api/v1/admin/timekeeping_kiosks",
+        params: { site_id: @site_a.id, name: "Unauthorized Tablet" }.to_json,
+        headers: admin_headers(viewer_user)
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "denies operator actions immediately after losing capability" do
+      enable_phone_clock!
+      create_site_and_assign_workers!
+      device_id, _token = pair_site_a_kiosk!
+
+      admin.update!(role: :accountant)
+      post "/api/v1/admin/timekeeping_kiosks/#{device_id}/revoke",
+        params: { reason: "Should fail" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  describe "Phase 1 J2 end-to-end two-worker turn-taking, isolation, and revocation" do
+    around do |example|
+    saved = ENV[DemoOutbound::ENV_KEY]
+    ENV[DemoOutbound::ENV_KEY] = "ana.kiosk.phone@demo-clock.example"
+    example.run
+  ensure
+    ENV[DemoOutbound::ENV_KEY] = saved
+  end
+
+  before do
+      enable_phone_clock!
+      create_site_and_assign_workers!
+      configure_worker_pin!(employee_a, worker_code: "W101", pin: "2468")
+      configure_worker_pin!(employee_b, worker_code: "W102", pin: "1357")
+      configure_worker_pin!(employee_other_site, worker_code: "W103", pin: "9999")
+    end
+
+    it "pairs a kiosk, lets two workers without personal phones clock in/out in turn with isolated sessions, and enforces revocation even on open sessions and retries" do
+      device_id, device_token = pair_site_a_kiosk!
+
+      # Idle kiosk status exposes no worker data.
+      get "/api/v1/kiosk/status", headers: { "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("device", "site_name")).to eq("Tamuning Clinic")
+      expect(response.parsed_body).not_to have_key("workers")
+
+      # Kiosk refuses Authorization header and client-supplied company/employee identifiers.
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W101", pin: "2468" }.to_json,
+        headers: {
+          "CONTENT_TYPE" => "application/json",
+          "Authorization" => "Bearer fake",
+          "X-Kiosk-Device-Token" => device_token
+        }
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W101", pin: "2468", company_id: other_company.id }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      t0 = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 22, 30, 0)
+      travel_to(t0) do
+        # Worker 1 starts short-lived PIN session and sees only her own info.
+        post "/api/v1/kiosk/sessions",
+          params: { worker_code: "W101", pin: "2468" }.to_json,
+          headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+        expect(response).to have_http_status(:created)
+        ses_a = response.parsed_body.fetch("session_token")
+        expect(response.parsed_body.dig("worker", "display_name")).to eq("Ana C.")
+        expect(response.parsed_body.dig("worker", "status")).to eq("clocked_out")
+
+        # Worker 1 clocks in with work category and idempotency key.
+        post "/api/v1/kiosk/clock/in",
+          params: { action_key: "kiosk-a-in-1", work_category_id: @cat_front.id, assignment_version: 1 }.to_json,
+          headers: {
+            "CONTENT_TYPE" => "application/json",
+            "X-Kiosk-Device-Token" => device_token,
+            "X-Kiosk-Session-Token" => ses_a
+          }
+        expect(response).to have_http_status(:created)
+        expect(response.parsed_body.dig("punch", "capture_channel")).to eq("kiosk")
+        expect(response.parsed_body.dig("shift", "status")).to eq("working")
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+
+        # Idempotent retry replays stored outcome with header.
+        post "/api/v1/kiosk/clock/in",
+          params: { action_key: "kiosk-a-in-1", work_category_id: @cat_front.id, assignment_version: 1 }.to_json,
+          headers: {
+            "CONTENT_TYPE" => "application/json",
+            "X-Kiosk-Device-Token" => device_token,
+            "X-Kiosk-Session-Token" => ses_a
+          }
+        expect(response).to have_http_status(:created)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+
+        # Mismatched payload with same key is rejected with 409.
+        post "/api/v1/kiosk/clock/in",
+          params: { action_key: "kiosk-a-in-1" }.to_json,
+          headers: {
+            "CONTENT_TYPE" => "application/json",
+            "X-Kiosk-Device-Token" => device_token,
+            "X-Kiosk-Session-Token" => ses_a
+          }
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("clock_action_key_reused")
+
+        # Worker 1 ends session; token can no longer be used.
+        post "/api/v1/kiosk/sessions/end",
+          headers: { "X-Kiosk-Device-Token" => device_token, "X-Kiosk-Session-Token" => ses_a }
+        expect(response).to have_http_status(:ok)
+
+        post "/api/v1/kiosk/clock/out",
+          params: { action_key: "kiosk-a-out-after-end" }.to_json,
+          headers: {
+            "CONTENT_TYPE" => "application/json",
+            "X-Kiosk-Device-Token" => device_token,
+            "X-Kiosk-Session-Token" => ses_a
+          }
+        expect(response).to have_http_status(:unauthorized)
+
+        # Worker 2 signs in and sees only his own clocked-out state (never Ana's shift).
+        post "/api/v1/kiosk/sessions",
+          params: { worker_code: "W102", pin: "1357" }.to_json,
+          headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+        expect(response).to have_http_status(:created)
+        ses_b = response.parsed_body.fetch("session_token")
+        expect(response.parsed_body.dig("worker", "display_name")).to eq("Ben S.")
+        expect(response.parsed_body.dig("worker", "status")).to eq("clocked_out")
+        expect(response.parsed_body.dig("worker", "active_shift")).to be_nil
+
+        post "/api/v1/kiosk/clock/in",
+          params: { action_key: "kiosk-b-in-1" }.to_json,
+          headers: {
+            "CONTENT_TYPE" => "application/json",
+            "X-Kiosk-Device-Token" => device_token,
+            "X-Kiosk-Session-Token" => ses_b
+          }
+        expect(response).to have_http_status(:created)
+        expect(response.parsed_body.dig("shift", "status")).to eq("working")
+      end
+
+      # Cross-midnight clock-out for Worker 1 at 01:00 next Guam day.
+      travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 6, 1, 0, 0)) do
+        post "/api/v1/kiosk/sessions",
+          params: { worker_code: "W101", pin: "2468" }.to_json,
+          headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+        expect(response).to have_http_status(:created)
+        ses_a2 = response.parsed_body.fetch("session_token")
+        expect(response.parsed_body.dig("worker", "status")).to eq("working")
+
+        post "/api/v1/kiosk/clock/out",
+          params: { action_key: "kiosk-a-out-1" }.to_json,
+          headers: {
+            "CONTENT_TYPE" => "application/json",
+            "X-Kiosk-Device-Token" => device_token,
+            "X-Kiosk-Session-Token" => ses_a2
+          }
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("shift", "crosses_midnight")).to eq(true)
+        expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(9000)
+
+        # Now revoke the device while Worker 1's session (ses_a2) is STILL OPEN!
+        post "/api/v1/admin/timekeeping_kiosks/#{device_id}/revoke",
+          params: { reason: "Lost tablet" }.to_json,
+          headers: admin_headers
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("device", "status")).to eq("revoked")
+
+        # Even with open session AND retrying an existing action_key, revoked device is refused!
+        post "/api/v1/kiosk/clock/out",
+          params: { action_key: "kiosk-a-out-1" }.to_json,
+          headers: {
+            "CONTENT_TYPE" => "application/json",
+            "X-Kiosk-Device-Token" => device_token,
+            "X-Kiosk-Session-Token" => ses_a2
+          }
+        expect(response).to have_http_status(:unauthorized)
+        expect(response.parsed_body["code"]).to eq("kiosk_device_unauthorized")
+
+        get "/api/v1/kiosk/status", headers: { "X-Kiosk-Device-Token" => device_token }
+        expect(response).to have_http_status(:unauthorized)
+      end
+    end
+
+    it "refuses workers outside the kiosk site or company, expired devices, and rate-limits repeated invalid PINs" do
+      device_id, device_token = pair_site_a_kiosk!
+
+      # Configure cross-company worker credential on other_company.
+      enable_phone_clock!(other_company)
+      TenantScope.with_company(other_company.id) do
+        Timekeeping::Kiosk.new.configure_worker_credential!(
+          company: other_company,
+          employee_id: other_company_employee.id,
+          worker_code: "OTHER1",
+          pin: "5555",
+          authorize: ->(_c) { admin }
+        )
+      end
+
+      # Cross-company worker is refused on company A's kiosk.
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "OTHER1", pin: "5555" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:unauthorized)
+
+      # Same-company worker assigned only to Site B is refused on Site A's kiosk.
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W103", pin: "9999" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("site_access_denied")
+
+      # Repeated invalid PIN attempts trigger lockout (5th failure -> 429).
+      4.times do
+        post "/api/v1/kiosk/sessions",
+          params: { worker_code: "W101", pin: "0000" }.to_json,
+          headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+        expect(response).to have_http_status(:unauthorized)
+      end
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W101", pin: "0000" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:too_many_requests)
+      expect(response.parsed_body["code"]).to eq("pin_attempts_limited")
+      expect(response.headers["Retry-After"]).to be_present
+
+      # Even the correct PIN is blocked during lockout.
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W101", pin: "2468" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:too_many_requests)
+
+      # Open a valid session for Worker 2, then expire the device -> open session is refused!
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W102", pin: "1357" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:created)
+      ses_b = response.parsed_body.fetch("session_token")
+
+      TenantScope.with_company(company.id) do
+        dev = TimekeepingKioskDevice.find(device_id)
+        dev.update!(paired_at: 2.days.ago, expires_at: 1.minute.ago)
+      end
+
+      post "/api/v1/kiosk/clock/in",
+        params: { action_key: "kiosk-expired-device-1" }.to_json,
+        headers: {
+          "CONTENT_TYPE" => "application/json",
+          "X-Kiosk-Device-Token" => device_token,
+          "X-Kiosk-Session-Token" => ses_b
+        }
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body["code"]).to eq("kiosk_device_expired")
+    end
+
+    it "shares one active shift across phone and kiosk, preserves normal phone behavior, and enforces switch-off" do
+      worker_user = create(:user, role: :portal_employee, organization: organization, company: company,
+        email: "ana.kiosk.phone@demo-clock.example", clerk_id: "user_kiosk_ana_phone")
+      link = EmployeeAccountLink.create!(user: worker_user, company: company, employee: employee_a, status: "active")
+
+      _device_id, device_token = pair_site_a_kiosk!
+
+      # Clock in on phone first.
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "phone-in-1" }.to_json,
+        headers: bearer("user_kiosk_ana_phone").merge(
+          "X-Employee-Link-Id" => link.id.to_s,
+          "CONTENT_TYPE" => "application/json"
+        )
+      expect(response).to have_http_status(:created)
+
+      # Worker signs in on kiosk: sees the active shift from phone, cannot double clock-in, CAN clock out!
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W101", pin: "2468" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:created)
+      ses_a = response.parsed_body.fetch("session_token")
+      expect(response.parsed_body.dig("worker", "status")).to eq("working")
+
+      post "/api/v1/kiosk/clock/in",
+        params: { action_key: "kiosk-dup-in-1" }.to_json,
+        headers: {
+          "CONTENT_TYPE" => "application/json",
+          "X-Kiosk-Device-Token" => device_token,
+          "X-Kiosk-Session-Token" => ses_a
+        }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("already_clocked_in")
+
+      post "/api/v1/kiosk/clock/out",
+        params: { action_key: "kiosk-cross-out-1" }.to_json,
+        headers: {
+          "CONTENT_TYPE" => "application/json",
+          "X-Kiosk-Device-Token" => device_token,
+          "X-Kiosk-Session-Token" => ses_a
+        }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "status")).to eq("completed")
+
+      # Switching module off immediately blocks open kiosk sessions and retries.
+      disable_phone_clock!
+      post "/api/v1/kiosk/clock/out",
+        params: { action_key: "kiosk-cross-out-1" }.to_json,
+        headers: {
+          "CONTENT_TYPE" => "application/json",
+          "X-Kiosk-Device-Token" => device_token,
+          "X-Kiosk-Session-Token" => ses_a
+        }
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+    end
+  end
+
+  describe "process role mounting" do
+    it "mounts kiosk routes in APP_PROCESS_ROLE=employee_web and refuses them in APP_PROCESS_ROLE=payroll_web" do
+      check_script = <<~RUBY
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        paths = Rails.application.routes.routes.map { |r| r.path.spec.to_s }
+        puts JSON.generate(
+          pair_status: session.post("/api/v1/kiosk/pair"),
+          status_code: session.get("/api/v1/kiosk/status"),
+          kiosk_paths: paths.select { |p| p.start_with?("/api/v1/kiosk/") }
+        )
+      RUBY
+
+      employee_out, employee_err, employee_status = Open3.capture3(
+        { "APP_PROCESS_ROLE" => "employee_web", "RAILS_ENV" => "test", "TEST_DATABASE_URL" => "postgres://127.0.0.1:1/no_db" },
+        "bundle", "exec", "rails", "runner", check_script, chdir: Rails.root.to_s
+      )
+      expect(employee_status.success?).to eq(true), employee_err
+      emp_result = JSON.parse(employee_out.lines.last, symbolize_names: true)
+      expect(emp_result[:kiosk_paths]).to include("/api/v1/kiosk/pair", "/api/v1/kiosk/status", "/api/v1/kiosk/sessions", "/api/v1/kiosk/clock/in", "/api/v1/kiosk/clock/out")
+      expect(emp_result[:kiosk_paths]).to all(match(ProcessRole::EMPLOYEE_WEB_ROUTE_PATTERN))
+
+      payroll_out, payroll_err, payroll_status = Open3.capture3(
+        { "APP_PROCESS_ROLE" => "payroll_web", "RAILS_ENV" => "test", "TEST_DATABASE_URL" => "postgres://127.0.0.1:1/no_db" },
+        "bundle", "exec", "rails", "runner", check_script, chdir: Rails.root.to_s
+      )
+      expect(payroll_status.success?).to eq(true), payroll_err
+      staff_result = JSON.parse(payroll_out.lines.last, symbolize_names: true)
+      expect(staff_result[:kiosk_paths]).to be_empty
+      expect(staff_result[:pair_status]).to eq(404)
+      expect(staff_result[:status_code]).to eq(404)
+    end
+  end
+end

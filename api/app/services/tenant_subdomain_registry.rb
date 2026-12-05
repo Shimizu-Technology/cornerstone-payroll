@@ -9,7 +9,7 @@ class TenantSubdomainRegistry
   BRANDING_PATH = %r{\A/api/v1/public/tenant_branding/?\z}
   TERMS_PATH = %r{\A/api/v1/public/employee_terms/?\z}
   TERMS_METHODS = %w[GET OPTIONS].freeze
-  PORTAL_PATH = %r{\A/api/v1/(?:auth|employee)/}
+  PORTAL_PATH = %r{\A/api/v1/(?:auth|employee|kiosk)/}
   BRANDING_METHODS = %w[GET HEAD OPTIONS].freeze
   MANIFEST_PATH = %r{\A/api/v1/public/tenant_branding/manifest(?:/[a-z0-9-]+\.webmanifest)?/?\z}
   MANIFEST_METHODS = %w[GET HEAD OPTIONS].freeze

@@ -141,7 +141,15 @@ Rails.application.routes.draw do
         post "links/reactivate", to: "reactivations#create", format: false
       end if employee_routes
 
-      # Mount future kiosk routes under this same employee_routes guard.
+      # Mount kiosk routes under this same employee_routes guard (employee_web / all; refused in payroll_web).
+      namespace :kiosk, format: false do
+        post :pair, to: "kiosks#pair"
+        get :status, to: "kiosks#status"
+        post :sessions, to: "kiosks#create_session"
+        post "sessions/end", to: "kiosks#end_session"
+        post "clock/in", to: "kiosks#clock_in"
+        post "clock/out", to: "kiosks#clock_out"
+      end if employee_routes
 
       namespace :client do
         resources :support_access_logs, only: :index
@@ -663,6 +671,11 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
+        post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
+        post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
+        put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
+        post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
 
         get "time_tracking_sources/:source_id/health", to: "time_tracking_source_health#show"
         resources :time_tracking_sources, except: [ :new, :edit ] do
