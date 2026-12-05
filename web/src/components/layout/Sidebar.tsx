@@ -46,6 +46,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { CompanySwitcher } from './CompanySwitcher';
@@ -82,6 +83,7 @@ const clientNavigation: NavItem[] = [
   { name: 'Checks & Payments', href: '/checks-payments', icon: <WalletCards className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Reports', href: '/reports', icon: <FileBarChart2 className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Year-End Filing', href: '/year-end', icon: <CalendarCheck className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'W-2c Corrections', href: '/app/w2c-corrections', icon: <ReceiptText className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employee Loans', href: '/employee-loans', icon: <HandCoins className="h-[18px] w-[18px] shrink-0" /> },
 ];
 
@@ -278,6 +280,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isSuperAdmin = user?.role === 'super_admin';
   const isClient = user?.role === 'client';
+  const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(activeCompanyId, !isClient && hasCapability('payroll_operations'));
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
@@ -335,6 +338,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     return item;
   }).filter((item) => {
     if (item.href === '/app/agency-notices') return !isClient && hasCapability('payroll_operations');
+    if (item.href === '/app/w2c-corrections') return w2cCorrectionsAvailable;
     return item.href !== '/employee-app/rollout' && item.href !== '/employee-app/status';
   });
   const visibleToolsNavigation = toolsNavigation.filter((item) => {
