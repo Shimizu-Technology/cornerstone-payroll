@@ -146,6 +146,17 @@ RSpec.describe "Employee phone clock", type: :request do
     end
   end
 
+  it "advertises phone_clock in context without changing working hours sources" do
+    hours_before = HoursSources::Configuration.new(company).payload
+
+    enable_phone_clock!(company)
+    get "/api/v1/employee/context", headers: headers_for("user_clock_ana", link)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("features", "phone_clock")).to eq(true)
+
+    expect(HoursSources::Configuration.new(company.reload).payload).to eq(hours_before)
+  end
+
   describe "when timekeeping.phone_clock is enabled for the demo fixture company" do
     before do
       enable_phone_clock!(company)
@@ -163,16 +174,6 @@ RSpec.describe "Employee phone clock", type: :request do
           effective_on: Date.new(2026, 1, 1)
         )
       end
-    end
-
-    it "advertises phone_clock in context without changing working hours sources" do
-      hours_before = HoursSources::Configuration.new(company).payload
-
-      get "/api/v1/employee/context", headers: headers_for("user_clock_ana", link)
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.dig("features", "phone_clock")).to eq(true)
-
-      expect(HoursSources::Configuration.new(company.reload).payload).to eq(hours_before)
     end
 
     it "keeps phone clock capability, history, and writes worker-only and denies support View As and impersonation" do
@@ -552,6 +553,90 @@ RSpec.describe "Employee phone clock", type: :request do
         expect(response).to have_http_status(:conflict)
         expect(response.parsed_body["code"]).to eq("overlapping_shift")
         expect(TimekeepingShift.count).to eq(1)
+      end
+    end
+
+    def save_empty_clock_interval!(original, at:)
+      work_date = PayrollBusinessClock.date_for(at)
+      TimekeepingShift.create!(company: company, clock_subject: original.clock_subject, module_switch: original.module_switch,
+        status: "completed", clocked_in_at: at, clocked_out_at: at, clock_in_work_date: work_date, clock_out_work_date: work_date,
+        workweek_started_on: original.workweek_started_on, worked_seconds: 0)
+    end
+
+    it "allows touching endpoints and ignores empty future intervals when starting or completing a shift" do
+      headers = headers_for("user_clock_ana", link)
+      base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 8)
+      travel_to(base) do
+        post "/api/v1/employee/clock/in", params: { action_key: "range-first-in" }, headers: headers, as: :json
+        expect(response).to have_http_status(:created)
+      end
+      travel_to(base + 1.hour) do
+        post "/api/v1/employee/clock/out", params: { action_key: "range-first-out" }, headers: headers, as: :json
+        expect(response).to have_http_status(:ok)
+
+        save_empty_clock_interval!(TimekeepingShift.sole, at: base + 2.hours)
+        post "/api/v1/employee/clock/in", params: { action_key: "range-second-in" }, headers: headers, as: :json
+        expect(response).to have_http_status(:created)
+      end
+      travel_to(base + 3.hours) do
+        post "/api/v1/employee/clock/out", params: { action_key: "range-second-out" }, headers: headers, as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(7200)
+      end
+      expect(TimekeepingPunch.count).to eq(4)
+      expect(TimekeepingShift.order(:clocked_in_at).pluck(:worked_seconds)).to eq([ 3600, 7200, 0 ])
+    end
+
+    it "preserves the active shift when newer empty intervals fill the capped history" do
+      headers = headers_for("user_clock_ana", link)
+      base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 8)
+      travel_to(base) do
+        post "/api/v1/employee/clock/in", params: { action_key: "cap-active-in" }, headers: headers, as: :json
+        expect(response).to have_http_status(:created)
+        original = TimekeepingShift.sole
+        Timekeeping::PhoneClock::RECENT_SHIFTS_LIMIT.times { |index| save_empty_clock_interval!(original, at: base + (index + 1).minutes) }
+
+        get "/api/v1/employee/clock", headers: headers
+        expect(response).to have_http_status(:ok)
+        current = response.parsed_body
+        expect(current["status"]).to eq("working")
+        expect(current.dig("active_shift", "id")).to eq(original.id.to_s)
+        expect(current.dig("active_shift", "punches").pluck("punch_type")).to eq([ "clock_in" ])
+        expect(current["recent_shifts"].length).to eq(Timekeeping::PhoneClock::RECENT_SHIFTS_LIMIT)
+        expect(current["recent_shifts"].pluck("id")).not_to include(original.id.to_s)
+      end
+    end
+
+    it "bounds worked seconds in the model and database while keeping nearest-second and zero-duration clock-outs" do
+      headers = headers_for("user_clock_ana", link)
+      base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 8)
+      travel_to(base) do
+        post "/api/v1/employee/clock/in", params: { action_key: "duration-in" }, headers: headers, as: :json
+        expect(response).to have_http_status(:created)
+      end
+
+      shift = TimekeepingShift.sole
+      finish = base + 0.5.seconds
+      invalid_completion = { status: "completed", clocked_out_at: finish, clock_out_work_date: base.to_date, worked_seconds: 2 }
+      shift.assign_attributes(invalid_completion)
+      expect(shift).not_to be_valid
+      expect(shift.errors[:worked_seconds]).to include("cannot exceed the elapsed shift interval")
+      expect do
+        TimekeepingShift.transaction(requires_new: true) { shift.reload.update_columns(invalid_completion) }
+      end.to raise_error(ActiveRecord::StatementInvalid, /timekeeping_shifts_worked_seconds_within_interval/)
+      expect(shift.reload).to be_working
+      expect(TimekeepingPunch.count).to eq(1)
+
+      travel_to(finish, with_usec: true) do
+        post "/api/v1/employee/clock/out", params: { action_key: "duration-out" }, headers: headers, as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(1)
+
+        post "/api/v1/employee/clock/in", params: { action_key: "zero-in" }, headers: headers, as: :json
+        expect(response).to have_http_status(:created)
+        post "/api/v1/employee/clock/out", params: { action_key: "zero-out" }, headers: headers, as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(0)
       end
     end
 

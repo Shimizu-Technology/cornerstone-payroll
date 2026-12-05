@@ -108,7 +108,8 @@ module Timekeeping
       end
     end
 
-    def initialize(context:, actor:, link: nil, azp: nil, origin: nil, impersonated: false, verified_session: nil)
+    def initialize(context:, actor:, link: nil, azp: nil, origin: nil, impersonated: false,
+                   verified_session: nil, verified_assisted_fence_generation: nil)
       @context = context
       @company = context.company
       @employee = context.employee
@@ -118,6 +119,7 @@ module Timekeeping
       @origin = origin
       @impersonated = impersonated
       @verified_session = verified_session
+      @verified_assisted_fence_generation = verified_assisted_fence_generation
     end
 
     def status_payload
@@ -138,8 +140,12 @@ module Timekeeping
       active_shift = nil
       recent_shifts = []
       if subject
-        active_shift = subject.shifts.active.includes(:punches).first
-        recent_shifts = subject.shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).includes(:punches).to_a
+        shifts = subject.shifts.where(company_id: company.id)
+        recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
+        # One statement reads both sets and their punches from the same snapshot.
+        snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first.eager_load(:punches).to_a
+        active_shift = snapshot.find(&:active?)
+        recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
       end
 
       {
@@ -193,13 +199,11 @@ module Timekeeping
           )
         end
 
-        occurred_at = Time.current
+        occurred_at = capture_punch_at!(fresh_employee)
         calendar = resolve_calendar(locked_company.id, occurred_at)
 
-        overlapping = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
-          .where("clocked_out_at IS NULL OR clocked_out_at > ?", occurred_at)
-          .includes(:punches)
-          .first
+        overlapping = subject.shifts.where(company_id: locked_company.id)
+          .overlapping_interval(occurred_at, nil).includes(:punches).first
         if overlapping
           next record_rejected_outcome!(
             action_type: "clock_in",
@@ -264,6 +268,7 @@ module Timekeeping
 
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active.lock("FOR UPDATE").first
+        occurred_at = capture_punch_at!(fresh_employee)
         unless shift
           next record_rejected_outcome!(
             action_type: "clock_out",
@@ -311,7 +316,6 @@ module Timekeeping
           )
         end
 
-        occurred_at = Time.current
         if occurred_at < shift.clocked_in_at
           next record_rejected_outcome!(
             action_type: "clock_out",
@@ -328,35 +332,29 @@ module Timekeeping
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
-        if occurred_at > shift.clocked_in_at
-          overlapping = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
-            .where.not(id: shift.id)
-            .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", occurred_at, shift.clocked_in_at)
-            .includes(:punches)
-            .first
-          if overlapping
-            next record_rejected_outcome!(
-              action_type: "clock_out",
-              code: "overlapping_shift",
-              message: "This clock-out overlaps an existing shift.",
-              details: { "conflicting_shift" => serialize_shift(overlapping) },
-              company: locked_company,
-              subject: subject,
-              employee: fresh_employee,
-              user: fresh_user,
-              link: fresh_link,
-              action_key: key,
-              fingerprint: fingerprint
-            )
-          end
+        overlapping = subject.shifts.where(company_id: locked_company.id).where.not(id: shift.id)
+          .overlapping_interval(shift.clocked_in_at, occurred_at).includes(:punches).first
+        if overlapping
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "overlapping_shift",
+            message: "This clock-out overlaps an existing shift.",
+            details: { "conflicting_shift" => serialize_shift(overlapping) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
         end
 
-        worked_seconds = [ (occurred_at - shift.clocked_in_at).round, 0 ].max
         shift.update!(
           status: "completed",
           clocked_out_at: occurred_at,
           clock_out_work_date: calendar[:work_date],
-          worked_seconds: worked_seconds
+          worked_seconds: TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, occurred_at)
         )
 
         record_clock_evidence!(
@@ -380,12 +378,13 @@ module Timekeeping
 
     private
 
-    attr_reader :context, :company, :employee, :actor, :link, :azp, :origin, :impersonated, :verified_session
+    attr_reader :context, :company, :employee, :actor, :link, :azp, :origin, :impersonated, :verified_session,
+      :verified_assisted_fence_generation
 
     # Canonical lock order (matching EmployeeAppSwitch::Update, ModuleSwitch.transition,
     # DemoStop, EmployeeStatusTransitionService, and EmployeeLinks):
-    #   Organization (FOR KEY SHARE)
-    #     -> Company (FOR KEY SHARE; serializes with EmployeeAppSwitch::Update / DemoStop FOR UPDATE)
+    #   Organization (FOR SHARE; conflicts with direct status updates)
+    #     -> Company (FOR SHARE; conflicts with active/operating status updates)
     #     -> CompanyModuleSwitch (FOR SHARE via ModuleSwitch.with_open!)
     #     -> Employee (FOR SHARE)
     #     -> User (FOR SHARE)
@@ -400,8 +399,8 @@ module Timekeeping
       TimekeepingShift.transaction do
         ActiveRecord::Base.uncached do
           CompanyFeatures.without_cache do
-            locked_organization = Organization.lock("FOR KEY SHARE").find(company.organization_id)
-            locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+            locked_organization = Organization.lock("FOR SHARE").find(company.organization_id)
+            locked_company = Company.lock("FOR SHARE").find(company.id)
             raise AuthorizationError unless locked_company.organization_id == locked_organization.id
             raise AuthorizationError unless locked_organization.active? && locked_company.active? &&
               locked_company.operating? && !locked_company.practice_copy?
@@ -411,6 +410,7 @@ module Timekeeping
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
               fresh_employee, fresh_link, fresh_user = lock_and_reverify_worker!(locked_organization, locked_company)
               subject = lock_clock_subject!(locked_company, fresh_employee, create_if_missing: create_subject)
+              require_punch_date_eligible!(fresh_employee, Time.current)
               yield locked_company, activation, fresh_employee, fresh_link, fresh_user, subject
             end
           end
@@ -460,27 +460,19 @@ module Timekeeping
       )
 
       if EmployeeLinks::SessionFence.fenced_for_locked_user?(fresh_user, verified_session: verified_session) ||
-          locked_facilitator_session_fenced?(locked_company, fresh_user)
+          assisted_session_fence_changed?(fresh_user)
         raise SessionFencedError
       end
 
       [ fresh_employee, fresh_link, fresh_user ]
     end
 
-    def locked_facilitator_session_fenced?(locked_company, fresh_user)
-      sid = verified_session&.session_id
-      return false unless sid.is_a?(String) && sid.present?
-
-      digest = Digest::SHA256.hexdigest(sid)
-      if TenantScope.current&.mode == "company"
-        EmployeeW4AssistedSession.where(
-          company_id: locked_company.id,
-          assisted_by_user_id: fresh_user.id,
-          manager_session_ref_sha256: digest
-        ).where.not(redemption_attempted_at: nil).exists?
-      else
-        W4AssistedSigning.facilitator_session_digest_fenced?(user_id: fresh_user.id, session_ref_sha256: digest)
-      end
+    def assisted_session_fence_changed?(fresh_user)
+      # Authentication read the generation before checking the SID globally.
+      # A change requires fresh auth. The User lock prevents another redemption
+      # claim from committing until this action finishes.
+      verified_session&.session_id.present? &&
+        verified_assisted_fence_generation != fresh_user.assisted_session_fence_generation
     end
 
     def locked_origin_and_demo_allowed?(locked_company:, fresh_user:, fresh_features:)
@@ -562,6 +554,18 @@ module Timekeeping
         subject_kind: "employee",
         employee_id: fresh_employee.id
       )
+    end
+
+    def capture_punch_at!(fresh_employee)
+      # Use the precision that PostgreSQL stores for both evidence and rounding.
+      occurred_at = Time.current.floor(6)
+      require_punch_date_eligible!(fresh_employee, occurred_at)
+      occurred_at
+    end
+
+    def require_punch_date_eligible!(fresh_employee, instant)
+      termination = fresh_employee.termination_date
+      raise AuthorizationError if termination && termination <= PayrollBusinessClock.date_for(instant)
     end
 
     def record_clock_evidence!(

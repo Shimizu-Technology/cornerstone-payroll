@@ -174,7 +174,7 @@ function pendingRecoveryMessage(attempt: PendingClockAttempt): string {
   return `Your previous ${label} wasn't confirmed before this page reloaded. Tap Retry to safely confirm without creating a duplicate punch.`;
 }
 
-function usePhoneClock() {
+function usePhoneClock(refreshOnEntry = false) {
   const { api, state: session, reportError, isViewOnly } = useReadySession();
   const linkId = session.link.id;
   const enabled = Boolean(session.info.features.phoneClock);
@@ -182,6 +182,7 @@ function usePhoneClock() {
   const { state, reload, update } = useEmployeeData<PhoneClockState>(
     enabled ? 'phone-clock' : null,
     (client, id, signal) => client.clockStatus(id, signal),
+    { refreshOnEntry },
   );
 
   const [pending, setPending] = useState<PendingClockAttempt | null>(() => (enabled ? readPendingAttempt(linkId) : null));
@@ -189,39 +190,52 @@ function usePhoneClock() {
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const activeLinkRef = useRef(linkId);
+  const submissionRef = useRef<{ actionKey: string } | null>(null);
   activeLinkRef.current = linkId;
 
   useEffect(() => {
     setPending(enabled ? readPendingAttempt(linkId) : null);
+    setSubmitting(false);
     setSavedNotice(null);
     setErrorNotice(null);
+    return () => { submissionRef.current = null; };
   }, [linkId, enabled]);
 
-  const setPendingAttempt = useCallback((next: PendingClockAttempt | null) => {
-    setPending(next);
-    writePendingAttempt(linkId, next);
-  }, [linkId]);
-
   const submitAttempt = useCallback(async (attempt: PendingClockAttempt) => {
+    const submission = { actionKey: attempt.actionKey };
+    submissionRef.current = submission;
+    const isCurrent = () => activeLinkRef.current === linkId && submissionRef.current === submission;
+    const completionIsCurrent = () => {
+      const stored = readPendingAttempt(linkId);
+      return isCurrent() && (!stored || stored.actionKey === submission.actionKey);
+    };
+    const clearPending = () => {
+      if (readPendingAttempt(linkId)?.actionKey === submission.actionKey) writePendingAttempt(linkId, null);
+      setPending((current) => current?.actionKey === submission.actionKey ? null : current);
+    };
+
     setSubmitting(true);
     setErrorNotice(null);
     setSavedNotice(null);
-    setPendingAttempt(attempt);
+    setPending(attempt);
+    writePendingAttempt(linkId, attempt);
 
     try {
       const result = attempt.action === 'clock_in'
         ? await api.clockIn(linkId, attempt.actionKey)
         : await api.clockOut(linkId, attempt.actionKey, attempt.shiftId);
 
-      setPendingAttempt(null);
+      if (!completionIsCurrent()) return;
+      clearPending();
       setSavedNotice(confirmationText(result));
       if (result.replayed) {
         // A replayed outcome preserves the original saved response, which may
         // predate a later clock-out or newer shift; reconcile from fresh status.
         try {
           const fresh = await api.clockStatus(linkId);
-          if (activeLinkRef.current === linkId) update(fresh);
+          if (completionIsCurrent()) update(fresh);
         } catch (refreshError: unknown) {
+          if (!completionIsCurrent()) return;
           if (isSessionError(refreshError)) {
             reportError(refreshError);
             return;
@@ -234,6 +248,7 @@ function usePhoneClock() {
         reload();
       }
     } catch (error: unknown) {
+      if (!completionIsCurrent()) return;
       if (isSessionError(error)) {
         reportError(error);
         return;
@@ -246,13 +261,13 @@ function usePhoneClock() {
         );
         return;
       }
-      setPendingAttempt(null);
+      clearPending();
       setErrorNotice(error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not save that punch. Try again.');
       reload();
     } finally {
-      setSubmitting(false);
+      if (isCurrent()) setSubmitting(false);
     }
-  }, [api, linkId, reload, reportError, setPendingAttempt, state, update]);
+  }, [api, linkId, reload, reportError, state, update]);
 
   const clockIn = useCallback(() => {
     const attempt: PendingClockAttempt = pending?.action === 'clock_in'
@@ -337,7 +352,9 @@ function ClockActionControls({
         </FormMessage>
       )}
 
-      {(errorNotice || (pending && canSubmit)) && (
+      {submitting && !savedNotice && <FormMessage tone="info">Saving your punch…</FormMessage>}
+
+      {!submitting && (errorNotice || (pending && canSubmit)) && (
         <FormMessage tone={errorNotice ? 'bad' : 'info'}>
           <div className="space-y-2">
             <p>{errorNotice ?? pendingRecoveryMessage(pending!)}</p>
@@ -345,11 +362,10 @@ function ClockActionControls({
               <EmpButton
                 variant="secondary"
                 className="emp-btn-small"
-                disabled={submitting}
                 onClick={retryPending}
               >
                 <RefreshCw aria-hidden="true" className="size-4" />
-                {submitting ? 'Confirming…' : `Retry ${pending.action === 'clock_in' ? 'clock in' : 'clock out'}`}
+                {`Retry ${pending.action === 'clock_in' ? 'clock in' : 'clock out'}`}
               </EmpButton>
             )}
           </div>
@@ -361,13 +377,13 @@ function ClockActionControls({
           {data.status === 'clocked_out' && (
             <EmpButton block disabled={submitting} onClick={clockIn}>
               <LogIn aria-hidden="true" className="size-5" />
-              {submitting ? 'Saving clock in…' : 'Clock in'}
+              Clock in
             </EmpButton>
           )}
           {data.status === 'working' && active && (
             <EmpButton variant="secondary" block disabled={submitting} onClick={() => clockOut(active.id)}>
               <LogOut aria-hidden="true" className="size-5" />
-              {submitting ? 'Saving clock out…' : 'Clock out'}
+              Clock out
             </EmpButton>
           )}
         </div>
@@ -436,7 +452,7 @@ function ShiftHistoryRow({ shift }: { shift: ClockShift }): ReactElement {
 
 /** Dedicated /clock screen with current shift status, clock actions, and saved shift/punch history. */
 export function ClockScreen(): ReactElement {
-  const clock = usePhoneClock();
+  const clock = usePhoneClock(true);
 
   const back = (
     <Link to="/" className="emp-back" onClick={focusHeadingOnNextScreen}>

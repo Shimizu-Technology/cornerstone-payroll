@@ -26,6 +26,7 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    # The migration maintenance owner needs BYPASSRLS to check all tenants under FORCE RLS.
     execute "SET LOCAL row_security = off"
     execute "LOCK TABLE #{TABLES.join(', ')} IN ACCESS EXCLUSIVE MODE"
     if TABLES.any? { |table| connection.select_value("SELECT EXISTS (SELECT 1 FROM #{table})") }

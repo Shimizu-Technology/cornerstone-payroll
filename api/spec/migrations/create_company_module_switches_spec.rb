@@ -87,6 +87,33 @@ RSpec.describe CreateCompanyModuleSwitches do
     end.to raise_error(ActiveRecord::StatementInvalid, /Company module switch history must be retained/)
   end
 
+  it "lets the maintenance owner roll back empty clock tables under forced RLS and refuses retained evidence" do
+    ApplicationRecord.with_connection do |connection|
+      tables = CreateTimekeepingPhoneClockTables::TABLES
+      migration = CreateTimekeepingPhoneClockTables.new
+      tables.each do |table|
+        connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
+        connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")
+      end
+
+      ApplicationRecord.transaction(requires_new: true) do
+        migration.suppress_messages { migration.down }
+        expect(tables.none? { |table| connection.table_exists?(table) }).to be(true)
+        raise ActiveRecord::Rollback
+      end
+
+      employee = create(:employee)
+      subject = TenantScope.with_company(employee.company_id) do
+        TimekeepingClockSubject.create!(company: employee.company, employee: employee, subject_kind: "employee")
+      end
+      expect do
+        ApplicationRecord.transaction(requires_new: true) { migration.suppress_messages { migration.down } }
+      end.to raise_error(ActiveRecord::IrreversibleMigration, /Timekeeping clock evidence and history must be retained/)
+      expect(tables.all? { |table| connection.table_exists?(table) }).to be(true)
+      TenantScope.with_company(employee.company_id) { expect(TimekeepingClockSubject.exists?(subject.id)).to be(true) }
+    end
+  end
+
   it "adds, validates, and rolls back timekeeping.phone_clock while preserving sibling module key history" do
     ApplicationRecord.transaction(requires_new: true) do
       ApplicationRecord.with_connection do |connection|

@@ -13,6 +13,9 @@ class TimekeepingShift < ApplicationRecord
 
   scope :active, -> { where(status: ACTIVE_STATUSES) }
   scope :recent_first, -> { order(clocked_in_at: :desc, id: :desc) }
+  scope :overlapping_interval, ->(starts_at, ends_at) do
+    where("tsrange(clocked_in_at, clocked_out_at, '[)') && tsrange(?, ?, '[)')", starts_at, ends_at)
+  end
 
   validates :status, inclusion: { in: STATUSES }
   validates :timezone, presence: true, length: { maximum: 64 }
@@ -20,6 +23,10 @@ class TimekeepingShift < ApplicationRecord
   validate :tenant_relations_match
   validate :lifecycle_fields_consistent
   validate :workweek_on_or_before_clock_in_date
+
+  def self.rounded_interval_seconds(starts_at, ends_at)
+    (ends_at.to_r - starts_at.to_r).round
+  end
 
   def active?
     ACTIVE_STATUSES.include?(status)
@@ -69,6 +76,10 @@ class TimekeepingShift < ApplicationRecord
       end
       if !worked_seconds.nil? && worked_seconds.negative?
         errors.add(:worked_seconds, "must be greater than or equal to 0")
+      end
+      if worked_seconds && clocked_in_at && clocked_out_at && clocked_out_at >= clocked_in_at &&
+          worked_seconds > self.class.rounded_interval_seconds(clocked_in_at, clocked_out_at)
+        errors.add(:worked_seconds, "cannot exceed the elapsed shift interval")
       end
     end
   end

@@ -4,6 +4,8 @@ require "rails_helper"
 require "timeout"
 
 RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_concurrency do
+  include ActiveSupport::Testing::TimeHelpers
+
   self.use_transactional_tests = false
 
   let!(:token) { SecureRandom.hex(4) }
@@ -32,8 +34,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
   end
 
   before do
-    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
-      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    prepare_demo_enforcement!
     EmployeeAppSwitch::Enforcement.reset_cache!
     TenantScope.with_company(company.id) do
       company.client_operating_profiles.create!(
@@ -41,7 +42,8 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
         version: 1,
         offering: "payroll_service",
         hours_source: "manual",
-        employee_portal_enabled: true
+        employee_portal_enabled: true,
+        options: { subdomain_enabled: true }
       )
       activate_employee_app!(company, actor: admin)
       ModuleSwitch.turn_on_for_demo!(
@@ -51,6 +53,32 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
         expected_id: nil
       )
     end
+  end
+
+  def prepare_demo_enforcement!
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+  end
+
+  def clock_thread_in_company(ready = Queue.new, &operation)
+    Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        ready << connection.select_value("SELECT pg_backend_pid()")
+        TenantScope.with_company(company.id, &operation)
+      end
+    end
+  end
+
+  def join_fixture_threads(*threads)
+    stalled = threads.compact.reject do |thread|
+      thread.join(15)
+    rescue StandardError
+      # The example checks thread errors through #value. Still join the other
+      # threads before the committed fixture teardown starts.
+      !thread.alive?
+    end
+    stalled.each { |thread| thread.kill.join(5) }
+    raise "Clock fixture thread did not finish" if stalled.any?
   end
 
   after do
@@ -269,6 +297,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     end
   ensure
     revoke_release << true if revoker&.alive?
+    join_fixture_threads(revoker, worker_thread)
   end
 
   it "serializes EmployeeLinks::Revoke against a cached retry so revocation cannot commit mid-wait and revoked retries are refused" do
@@ -333,6 +362,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     end
   ensure
     worker_release << true if replay_thread&.alive?
+    join_fixture_threads(replay_thread, revoker_thread)
   end
 
   it "locks Organization before Company so concurrent DemoStop serializes without deadlocking" do
@@ -375,7 +405,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     end
 
     stop_pid = Timeout.timeout(10) { stop_ready.pop }
-    # DemoStop waits on the Organization lock already held FOR KEY SHARE by PhoneClock (no Org<->Company deadlock).
+    # DemoStop waits on the Organization lock already held by PhoneClock.
     expect(wait_for_lock_wait(stop_pid)).to be(true)
 
     worker_release << true
@@ -390,6 +420,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     end
   ensure
     worker_release << true if clock_thread&.alive?
+    join_fixture_threads(clock_thread, stopper_thread)
   end
 
   it "serializes EmployeeStatusTransitionService#terminate! with phone clock writes without deadlocking" do
@@ -430,7 +461,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     end
 
     # Interleaving: EmployeeAppSwitch::Update holds Company FOR UPDATE while turning off master switch.
-    # PhoneClock waits on Company FOR KEY SHARE (same Organization -> Company lock order, zero deadlock)
+    # PhoneClock waits on Company (same Organization -> Company lock order)
     # even when the caller thread already warmed Rails SQL query cache and CompanyFeatures cache.
     switch_holding = Queue.new
     switch_release = Queue.new
@@ -511,6 +542,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     end
   ensure
     switch_release << true if switch_thread&.alive?
+    join_fixture_threads(switch_thread, worker_thread)
   end
 
   it "checks locked Organization and Company active status uncached and denies new writes and replays when deactivated" do
@@ -572,6 +604,442 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
 
       expect(TimekeepingShift.where(company_id: company.id).count).to eq(1)
       expect(TimekeepingPunch.where(company_id: company.id).count).to eq(2)
+    end
+  end
+
+  { organization: { status: "inactive" }, company: { active: false } }.each do |parent, fields|
+    it "holds the #{parent} status gate until the clock transaction commits" do
+      clock_holding = Queue.new
+      clock_release = Queue.new
+      update_ready = Queue.new
+
+      clock = clock_thread_in_company do
+        TimekeepingShift.transaction do
+          result = service_for_worker.clock_in!(action_key: "parent-gate")
+          clock_holding << result.status_code
+          Timeout.timeout(10) { clock_release.pop }
+        end
+      end
+      expect(Timeout.timeout(10) { clock_holding.pop }).to eq(201)
+
+      update = clock_thread_in_company(update_ready) { public_send(parent).reload.update!(fields) }
+      expect(wait_for_lock_wait(Timeout.timeout(10) { update_ready.pop })).to be(true)
+      clock_release << true
+      expect(Timeout.timeout(10) { update.value }).to be(true)
+    ensure
+      clock_release << true
+      join_fixture_threads(clock, update)
+    end
+
+    it "rechecks #{parent} status after a pending update commits before either a new action or replay" do
+      TenantScope.with_company(company.id) do
+        expect(service_for_worker.clock_in!(action_key: "parent-replay").status_code).to eq(201)
+        expect(service_for_worker.clock_out!(action_key: "parent-out").status_code).to eq(200)
+      end
+      status_holding = Queue.new
+      status_release = Queue.new
+      clocks_ready = Queue.new
+      update = clock_thread_in_company do
+        public_send(parent).class.transaction do
+          public_send(parent).reload.update!(fields)
+          status_holding << true
+          Timeout.timeout(10) { status_release.pop }
+        end
+      end
+      Timeout.timeout(10) { status_holding.pop }
+
+      clocks = %w[parent-new parent-replay].map do |key|
+        clock_thread_in_company(clocks_ready) do
+          service_for_worker.clock_in!(action_key: key)
+        rescue Timekeeping::PhoneClock::AuthorizationError => error
+          error.code
+        end
+      end
+      2.times { expect(wait_for_lock_wait(Timeout.timeout(10) { clocks_ready.pop })).to be(true) }
+      status_release << true
+      expect(Timeout.timeout(10) { clocks.map(&:value) }).to eq(%w[clock_unavailable clock_unavailable])
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingClockAction.where(company_id: company.id).order(:id).pluck(:action_key)).to eq(%w[parent-replay parent-out])
+      end
+    ensure
+      status_release << true if status_release
+      join_fixture_threads(update, *clocks)
+    end
+  end
+
+  it "checks Guam termination again after a subject lock wait for a new action and a saved replay" do
+    midnight = Time.current.in_time_zone("Pacific/Guam").change(hour: 0) + 1.day
+    travel_to(midnight - 1.second)
+    TenantScope.with_company(company.id) do
+      employee.update!(termination_date: midnight.to_date)
+      saved = service_for_worker.clock_in!(action_key: "before-termination")
+      expect(saved.payload.dig("punch", "work_date")).to eq((midnight.to_date - 1).iso8601)
+      expect(service_for_worker.clock_in!(action_key: "before-termination").replayed).to be(true)
+      expect(service_for_worker.clock_out!(action_key: "out-before-termination").status_code).to eq(200)
+    end
+
+    holding = Queue.new
+    release = Queue.new
+    ready = Queue.new
+    locker = clock_thread_in_company do
+      TimekeepingClockSubject.transaction do
+        TimekeepingClockSubject.where(company_id: company.id, employee_id: employee.id).lock.sole
+        holding << true
+        Timeout.timeout(10) { release.pop }
+      end
+    end
+    Timeout.timeout(10) { holding.pop }
+
+    clocks = %w[at-termination before-termination].map do |key|
+      clock_thread_in_company(ready) do
+        service_for_worker.clock_in!(action_key: key)
+      rescue Timekeeping::PhoneClock::AuthorizationError => error
+        error.code
+      end
+    end
+    2.times { expect(wait_for_lock_wait(Timeout.timeout(10) { ready.pop })).to be(true) }
+    travel_to(midnight)
+    release << true
+    expect(Timeout.timeout(10) { clocks.map(&:value) }).to eq(%w[clock_unavailable clock_unavailable])
+
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingPunch.where(company_id: company.id).count).to eq(2)
+      expect(TimekeepingClockAction.where(company_id: company.id).order(:id).pluck(:action_key))
+        .to eq(%w[before-termination out-before-termination])
+    end
+  ensure
+    release << true if release
+    join_fixture_threads(locker, *clocks)
+    travel_back
+  end
+
+  it "refuses clock-out when the shift lock wait crosses the Guam termination boundary" do
+    midnight = Time.current.in_time_zone("Pacific/Guam").change(hour: 0) + 1.day
+    travel_to(midnight - 1.second)
+    TenantScope.with_company(company.id) do
+      employee.update!(termination_date: midnight.to_date)
+      expect(service_for_worker.clock_in!(action_key: "in-before-termination").status_code).to eq(201)
+    end
+
+    holding = Queue.new
+    release = Queue.new
+    ready = Queue.new
+    locker = clock_thread_in_company do
+      TimekeepingShift.transaction do
+        TimekeepingShift.where(company_id: company.id).lock.sole
+        holding << true
+        Timeout.timeout(10) { release.pop }
+      end
+    end
+    Timeout.timeout(10) { holding.pop }
+
+    clock = clock_thread_in_company(ready) do
+      service_for_worker.clock_out!(action_key: "out-after-termination")
+    rescue Timekeeping::PhoneClock::AuthorizationError => error
+      error.code
+    end
+    expect(wait_for_lock_wait(Timeout.timeout(10) { ready.pop })).to be(true)
+    travel_to(midnight)
+    release << true
+    expect(Timeout.timeout(10) { clock.value }).to eq("clock_unavailable")
+
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingShift.where(company_id: company.id).sole).to be_working
+      expect(TimekeepingPunch.where(company_id: company.id).sole.punch_type).to eq("clock_in")
+      expect(TimekeepingClockAction.where(company_id: company.id).sole.action_key).to eq("in-before-termination")
+    end
+  ensure
+    release << true if release
+    join_fixture_threads(locker, clock)
+    travel_back
+  end
+
+  it "reads active shift, recent history and punches from one snapshot across a committed clock-out" do
+    TenantScope.with_company(company.id) do
+      expect(service_for_worker.clock_in!(action_key: "read-before-out").status_code).to eq(201)
+    end
+    read_started = Queue.new
+    read_release = Queue.new
+    reader = clock_thread_in_company do
+      reader_thread = Thread.current
+      paused = false
+      listener = lambda do |_name, _start, _finish, _id, payload|
+        if Thread.current == reader_thread && !paused && payload[:sql].include?('FROM "timekeeping_shifts"')
+          paused = true
+          read_started << true
+          Timeout.timeout(10) { read_release.pop }
+        end
+      end
+      ActiveSupport::Notifications.subscribed(listener, "sql.active_record") { service_for_worker.status_payload }
+    end
+    Timeout.timeout(10) { read_started.pop }
+    TenantScope.with_company(company.id) do
+      expect(service_for_worker.clock_out!(action_key: "out-during-read").status_code).to eq(200)
+    end
+    read_release << true
+
+    before = Timeout.timeout(10) { reader.value }
+    expect(before.fetch("status")).to eq("working")
+    expect(before.fetch("recent_shifts")).to eq([ before.fetch("active_shift") ])
+    expect(before.dig("active_shift", "punches").pluck("punch_type")).to eq([ "clock_in" ])
+    TenantScope.with_company(company.id) do
+      after = service_for_worker.status_payload
+      expect(after.fetch("status")).to eq("clocked_out")
+      expect(after.fetch("active_shift")).to be_nil
+      expect(after.dig("recent_shifts", 0, "punches").pluck("punch_type")).to eq(%w[clock_in clock_out])
+    end
+  ensure
+    read_release << true if read_release
+    join_fixture_threads(reader)
+  end
+
+  context "with a real assisted W-4 handoff under enforced RLS" do
+    include EmployeeLinkHelpers
+    include EnforcedRlsHelpers
+    include W4ReviewSpecHelpers
+
+    let(:admin) { create(:user, role: :super_admin, company: company, organization: organization, clerk_id: "tk_admin_#{token}") }
+    let(:worker) do
+      create(:user, :with_client_assignment, role: :client, client_access_level: :manager,
+        company: company, organization: organization, email: worker_email, clerk_id: "tk_worker_#{token}")
+    end
+    let(:other_company) do
+      create(:company, organization: organization, demo: true, subdomain_slug: "tk-w4-demo-#{token}")
+    end
+    let(:w4_company) { other_company }
+    let(:recipient) { create(:employee, company: w4_company, department: nil) }
+    let(:sid) { "sess_shared_#{token}" }
+    def connection
+      ActiveRecord::Base.connection
+    end
+
+    around do |example|
+      previous = ENV[AssistedW4ProxyIp::SECRET_ENV]
+      ENV[AssistedW4ProxyIp::SECRET_ENV] = "synthetic-assist-proxy"
+      example.run
+    ensure
+      ENV[AssistedW4ProxyIp::SECRET_ENV] = previous
+    end
+
+    before do
+      create(:company_assignment, user: worker, company: other_company)
+      expect(worker.reload.accessible_company_ids).to contain_exactly(company.id, other_company.id)
+      TenantScope.with_company(w4_company.id) do
+        recipient
+        if w4_company != company
+          w4_company.client_operating_profiles.create!(effective_on: PayrollBusinessClock.today, version: 1,
+            offering: "payroll_service", hours_source: "manual")
+        end
+        enable_w4_review!(w4_company, admin)
+        ModuleSwitch.turn_on!(w4_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil,
+          session_claims: { "sub" => admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 1 ], "two_factor_enabled" => true })
+      end
+      expect(EmployeeAppSwitch::Enforcement.database_state).to include(phase: "enforced")
+    end
+
+    after do
+      TenantScope.as_system(reason: "Remove the committed assisted signing concurrency fixtures") do
+        connection.transaction do
+          company_ids = [ company.id, other_company.id ]
+          connection.execute("ALTER TABLE employee_w4_assisted_sessions DISABLE TRIGGER employee_w4_assisted_sessions_lifecycle")
+          EmployeeW4AssistedSession.where(company_id: company_ids).delete_all
+          connection.execute("ALTER TABLE employee_w4_assisted_sessions ENABLE TRIGGER employee_w4_assisted_sessions_lifecycle")
+          connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+          CompanyModuleSwitch.where(company_id: other_company.id).delete_all
+          connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+          connection.execute("ALTER TABLE w4_ceremony_versions DISABLE TRIGGER w4_ceremony_versions_append_only")
+          W4CeremonyVersion.where(company_id: company_ids).delete_all
+          connection.execute("ALTER TABLE w4_ceremony_versions ENABLE TRIGGER w4_ceremony_versions_append_only")
+          AuditLog.where(company_id: other_company.id).delete_all
+          CompanyAssignment.where(user_id: worker.id).delete_all
+          ClientOperatingProfile.where(company_id: other_company.id).delete_all
+          EmployeeCompensationChange.where(company_id: other_company.id).delete_all
+          Employee.where(company_id: other_company.id).delete_all
+          Company.where(id: other_company.id).delete_all
+
+          @original_rls_tables&.each do |row|
+            table = connection.quote_table_name(row.fetch("table"))
+            connection.execute("ALTER TABLE #{table} NO FORCE ROW LEVEL SECURITY") unless row.fetch("forced")
+            connection.execute("ALTER TABLE #{table} DISABLE ROW LEVEL SECURITY") unless row.fetch("enabled")
+          end
+        end
+      end
+      EmployeeAppSwitch::Enforcement.reset_cache!
+    end
+
+    def prepare_demo_enforcement!
+      @original_rls_tables = RlsDatabase.table_status(connection)
+      connection.transaction { enforce_as_runtime_role! }
+    end
+
+    # A real request uses the restricted role for every query, with no outer
+    # transaction, so Phase A commits before the injected Clerk call starts.
+    def runtime_request
+      ActiveRecord::Base.connection_pool.with_connection do |db|
+        db.execute("SET ROLE payroll_app")
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.https!
+        yield session, db
+        session.response
+      ensure
+        db.execute("RESET ROLE")
+      end
+    end
+
+    def launch_handoff(session_id = sid)
+      response = runtime_request do |http|
+        http.post "/api/v1/client/employees/#{recipient.id}/w4_assisted_sessions", as: :json,
+          params: { assisted_id_type: "guam_driver_license", form_year: 2026, attestation_confirmed: true },
+          headers: bearer(worker.clerk_id, sid: session_id, fva: [ 0, 1 ], two_factor_enabled: true)
+            .merge("X-Company-Id" => w4_company.id.to_s)
+      end
+      expect(response).to have_http_status(:created), response.body
+      {
+        "X-Assisted-W4-Grant" => response.parsed_body.dig("data", "launch_grant"),
+        "Cookie" => response.headers.fetch("Set-Cookie").split(";", 2).first
+      }
+    end
+
+    def redeem_handoff(headers, ready: nil)
+      runtime_request do |http, db|
+        ready << db.select_value("SELECT pg_backend_pid()") if ready
+        http.post "/api/v1/assisted_w4/sessions/redeem", headers: headers, as: :json
+      end
+    end
+
+    def phone_request(key, session_id: sid, action: "in", worker_link: link, &observer)
+      origin = TenantSubdomainRegistry.tenant_origin(company.subdomain_slug)
+      headers = bearer(worker_link.user.clerk_id, sid: session_id, azp: origin, fva: [ 0, 1 ], two_factor_enabled: true)
+        .merge("Origin" => origin, "X-Employee-Link-Id" => worker_link.id.to_s)
+      runtime_request do |http|
+        run = -> { http.post "/api/v1/employee/clock/#{action}", params: { action_key: key }, headers: headers, as: :json }
+        if observer
+          request_thread = Thread.current
+          listener = ->(_name, _start, _finish, _id, payload) { observer.call(payload[:sql]) if Thread.current == request_thread }
+          ActiveSupport::Notifications.subscribed(listener, "sql.active_record", &run)
+        else
+          run.call
+        end
+      end
+    end
+
+    { "a new write" => "after-handoff", "a saved replay" => "before-handoff" }.each do |description, key|
+      it "denies #{description} after global auth when the other company commits Phase A" do
+        grant = launch_handoff
+        unrelated_link = TenantScope.with_company(company.id) do
+          unrelated_employee = create(:employee, company: company, department: nil)
+          EmployeeAccountLink.create!(company: company, employee: unrelated_employee, user: admin, status: "active")
+        end
+        saved = phone_request("before-handoff")
+        expect(saved).to have_http_status(:created), saved.body
+        expect(phone_request("before-handoff").headers["X-Idempotent-Replay"]).to eq("true")
+        expect(phone_request("out-before-handoff", action: "out")).to have_http_status(:ok)
+
+        auth_passed = Queue.new
+        resume_clock = Queue.new
+        clerk_called = Queue.new
+        resume_clerk = Queue.new
+        allow(clerk).to receive(:revoke_and_confirm_session).with(sid, expected_user_id: worker.clerk_id) do
+          clerk_called << ActiveRecord::Base.connection.open_transactions
+          Timeout.timeout(10) { resume_clerk.pop }
+          { confirmed: true, status: "revoked" }
+        end
+
+        clock = Thread.new do
+          paused = false
+          phone_request(key) do |sql|
+            if !paused && TenantScope.current&.mode == "system" && sql.include?('FROM "employee_w4_assisted_sessions"')
+              paused = true
+              auth_passed << true
+              Timeout.timeout(10) { resume_clock.pop }
+            end
+          end
+        end
+        Timeout.timeout(10) { auth_passed.pop }
+
+        redemption = Thread.new { redeem_handoff(grant) }
+        expect(Timeout.timeout(10) { clerk_called.pop }).to eq(0)
+        TenantScope.with_company(other_company.id) do
+          expect(EmployeeW4AssistedSession.where(company_id: other_company.id).sole.redemption_attempted_at).to be_present
+        end
+        runtime_request do |_http, db|
+          expect(db.select_value("SELECT current_user")).to eq("payroll_app")
+          TenantScope.with_company(company.id) do
+            expect(EmployeeW4AssistedSession.where(company_id: other_company.id).exists?).to be(false)
+          end
+        end
+        expect(redeem_handoff(grant)).to have_http_status(:gone)
+        resume_clock << true
+        response = Timeout.timeout(10) { clock.value }
+        expect(response).to have_http_status(:unauthorized), response.body
+        expect(response.parsed_body).to eq(EmployeeLinks::SessionFence::SIGN_IN_AGAIN.stringify_keys)
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+        expect(phone_request("fresh-session", session_id: "sess_fresh")).to have_http_status(:created)
+        expect(phone_request("before-handoff", session_id: "sess_fresh").parsed_body).to eq(saved.parsed_body)
+        unrelated_clock = phone_request("unrelated-worker", session_id: "sess_unrelated", worker_link: unrelated_link)
+        expect(unrelated_clock).to have_http_status(:created), unrelated_clock.body
+        expect(phone_request("still-fenced")).to have_http_status(:unauthorized)
+        TenantScope.with_company(company.id) do
+          expect(TimekeepingClockAction.where(company_id: company.id).order(:id).pluck(:action_key))
+            .to eq(%w[before-handoff out-before-handoff fresh-session unrelated-worker])
+        end
+
+        resume_clerk << true
+        expect(Timeout.timeout(10) { redemption.value }).to have_http_status(:ok)
+        expect(redeem_handoff(grant)).to have_http_status(:gone)
+        expect(clerk).to have_received(:revoke_and_confirm_session).once
+      ensure
+        resume_clock << true if resume_clock
+        resume_clerk << true if resume_clerk
+        join_fixture_threads(clock, redemption)
+      end
+    end
+
+    it "lets a clock already holding the User lock commit before redemption in another company" do
+      grant = launch_handoff
+      clock_holding = Queue.new
+      release_clock = Queue.new
+      redeem_ready = Queue.new
+      allow(clerk).to receive(:revoke_and_confirm_session).with(sid, expected_user_id: worker.clerk_id)
+        .and_return(confirmed: true, status: "revoked")
+
+      clock = Thread.new do
+        phone_request("committed-first") do |sql|
+          if sql.include?('FROM "timekeeping_clock_actions"')
+            clock_holding << true
+            Timeout.timeout(10) { release_clock.pop }
+          end
+        end
+      end
+      Timeout.timeout(10) { clock_holding.pop }
+      redemption = Thread.new { redeem_handoff(grant, ready: redeem_ready) }
+      expect(wait_for_lock_wait(Timeout.timeout(10) { redeem_ready.pop })).to be(true)
+      expect(clerk).not_to have_received(:revoke_and_confirm_session)
+      release_clock << true
+
+      expect(Timeout.timeout(10) { clock.value }).to have_http_status(:created)
+      expect(Timeout.timeout(10) { redemption.value }).to have_http_status(:ok)
+      expect(phone_request("committed-first")).to have_http_status(:unauthorized)
+      expect(phone_request("committed-first", session_id: "fresh-replay").headers["X-Idempotent-Replay"]).to eq("true")
+    ensure
+      release_clock << true if release_clock
+      join_fixture_threads(clock, redemption)
+    end
+
+    context "for a failed redemption in the clock's own company" do
+      let(:w4_company) { company }
+
+      it "keeps the handoff one-use and denies its SID while unrelated sessions can still clock" do
+        grant = launch_handoff
+        allow(clerk).to receive(:revoke_and_confirm_session).with(sid, expected_user_id: worker.clerk_id)
+          .and_return(confirmed: false, error: "synthetic provider failure")
+        expect(redeem_handoff(grant)).to have_http_status(:forbidden)
+        expect(redeem_handoff(grant)).to have_http_status(:gone)
+        expect(clerk).to have_received(:revoke_and_confirm_session).once
+        expect(phone_request("fenced-after-failure")).to have_http_status(:unauthorized)
+        expect(phone_request("different-sid-after-failure", session_id: "fresh-after-failure")).to have_http_status(:created)
+        expect(launch_handoff("sess_fresh_after_failure").fetch("X-Assisted-W4-Grant")).to be_present
+      end
     end
   end
 end

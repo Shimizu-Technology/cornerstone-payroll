@@ -68,7 +68,8 @@ module Api
             azp: @clerk_token_payload&.dig("azp"),
             origin: request_origin,
             impersonated: impersonated_session?,
-            verified_session: verified_employee_session
+            verified_session: verified_employee_session,
+            verified_assisted_fence_generation: @verified_assisted_fence_generation
           )
         end
 

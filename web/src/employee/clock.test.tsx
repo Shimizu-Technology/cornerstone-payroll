@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -259,6 +259,92 @@ describe('employee phone clock UI', () => {
     expect(seenKeys).toHaveLength(2);
     expect(seenKeys[0]).toBeTruthy();
     expect(seenKeys[1]).toBe(seenKeys[0]);
+  });
+
+  it.each(['success', 'conflict'] as const)('keeps a newer lost-response key when the old Home request finishes with %s', async (outcome) => {
+    signedIn();
+    const inTime = '2026-12-05T09:00:00+10:00';
+    const outTime = '2026-12-05T10:00:00+10:00';
+    const inPunch = {
+      id: '981', punch_type: 'clock_in', capture_channel: 'phone', occurred_at: inTime,
+      work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam',
+    };
+    const outPunch = { ...inPunch, id: '982', punch_type: 'clock_out', occurred_at: outTime };
+    const active = {
+      id: '781', status: 'working', timezone: 'Pacific/Guam', clocked_in_at: inTime, clocked_out_at: null,
+      clock_in_work_date: '2026-12-05', clock_out_work_date: null, workweek_started_on: '2026-11-29',
+      crosses_midnight: false, worked_seconds: null, punches: [inPunch],
+    };
+    const completed = {
+      ...active, status: 'completed', clocked_out_at: outTime, clock_out_work_date: '2026-12-05',
+      worked_seconds: 3600, punches: [inPunch, outPunch],
+    };
+    let finishHome!: (response: Response) => void;
+    const pendingHomeResponse = new Promise<Response>((resolve) => { finishHome = resolve; });
+    let homeKey: string | undefined;
+    let serverShift: typeof active | typeof completed | null = null;
+    let statusRequests = 0;
+    const clockOutKeys: string[] = [];
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 17, company_name: 'Harbor Test Co', status: 'active' }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => {
+        statusRequests += 1;
+        return Response.json({
+          status: serverShift?.status === 'working' ? 'working' : 'clocked_out',
+          can_clock: true, timezone: 'Pacific/Guam', server_now: outTime, local_date: '2026-12-05',
+          active_shift: serverShift?.status === 'working' ? serverShift : null, recent_shifts: serverShift ? [serverShift] : [],
+        });
+      },
+      'POST /employee/clock/in': ({ body }) => {
+        homeKey = String(body?.action_key);
+        return pendingHomeResponse;
+      },
+      'POST /employee/clock/out': ({ body }) => {
+        clockOutKeys.push(String(body?.action_key));
+        expect(String(body?.shift_id)).toBe(active.id);
+        serverShift = completed;
+        if (clockOutKeys.length === 1) throw new TypeError('Failed to fetch');
+        return Response.json({
+          action: 'clock_out', action_key: body?.action_key, saved: true, status: 'completed',
+          timezone: 'Pacific/Guam', punch: outPunch, shift: completed,
+        }, { headers: { 'X-Idempotent-Replay': 'true' } });
+      },
+    }));
+
+    const home = render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
+    expect(await screen.findByText('Saving your punch…')).toBeTruthy();
+    expect(screen.queryByText(/wasn't confirmed before this page reloaded/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry clock in' })).toBeNull();
+
+    // The clock has moved on at the server while Home still shows the old state.
+    serverShift = active;
+    await userEvent.click(screen.getByRole('link', { name: 'View time history' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Clock out' }));
+    expect(statusRequests).toBe(2);
+    expect(await screen.findByRole('button', { name: 'Retry clock out' })).toBeTruthy();
+    expect(clockOutKeys[0]).not.toBe(homeKey);
+
+    await act(async () => {
+      finishHome(outcome === 'success'
+        ? Response.json({
+          action: 'clock_in', action_key: homeKey, saved: true, status: 'working',
+          timezone: 'Pacific/Guam', punch: inPunch, shift: active,
+        }, { status: 201 })
+        : Response.json({ code: 'already_clocked_in', error: 'Already clocked in' }, { status: 409 }));
+      await pendingHomeResponse;
+    });
+    expect(sessionStorage.getItem('emp-clock-pending:17')).toContain(clockOutKeys[0]);
+    expect(screen.queryByText(/Clocked in — saved|You are already clocked in/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry clock out' })).toBeTruthy();
+
+    home.unmount();
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry clock out' }));
+    expect(await screen.findByText(/Clock-out already saved/)).toBeTruthy();
+    expect(clockOutKeys).toEqual([clockOutKeys[0], clockOutKeys[0]]);
+    expect(sessionStorage.getItem('emp-clock-pending:17')).toBeNull();
   });
 
   it('hides clock buttons for read-only former employees while showing saved history', async () => {
