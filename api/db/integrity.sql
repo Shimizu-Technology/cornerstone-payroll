@@ -853,8 +853,12 @@ BEFORE UPDATE OR DELETE ON aire_payroll_cutoff_overrides
 FOR EACH ROW EXECUTE FUNCTION protect_aire_payroll_cutoff_override();
 
 -- 20261111120000_add_client_document_safety_and_archival.rb
+-- 20261205120200_add_evidence_retained_to_client_documents.rb
 CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$
 BEGIN
+  IF OLD.evidence_retained = true THEN
+    RAISE EXCEPTION 'Retained compliance evidence cannot be deleted';
+  END IF;
   IF OLD.archived_at IS NOT NULL OR
     EXISTS (SELECT 1 FROM client_portal_messages WHERE client_document_id = OLD.id) OR
     EXISTS (SELECT 1 FROM employee_document_requirements WHERE client_document_id = OLD.id) OR
@@ -868,6 +872,25 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS retained_client_documents_delete ON client_documents;
 CREATE TRIGGER retained_client_documents_delete BEFORE DELETE ON client_documents
   FOR EACH ROW EXECUTE FUNCTION protect_retained_client_documents();
+
+CREATE OR REPLACE FUNCTION protect_hard_retained_client_documents_update() RETURNS trigger AS $$
+BEGIN
+  IF OLD.evidence_retained = true AND NEW.evidence_retained = false THEN
+    RAISE EXCEPTION 'Retained compliance evidence flag cannot be cleared';
+  END IF;
+  IF (OLD.evidence_retained = true OR NEW.evidence_retained = true) AND
+    OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
+  END IF;
+  IF OLD.evidence_retained = false AND NEW.evidence_retained = true AND NEW.archived_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Archived files cannot be marked as retained compliance evidence';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS hard_retained_client_documents_update ON client_documents;
+CREATE TRIGGER hard_retained_client_documents_update BEFORE UPDATE ON client_documents
+  FOR EACH ROW EXECUTE FUNCTION protect_hard_retained_client_documents_update();
 
 -- 20261122113000_create_employee_notes.rb
 CREATE OR REPLACE FUNCTION protect_employee_notes_update()

@@ -113,6 +113,35 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
       )
     end
 
+    it "permits new-shape demo enablement for payroll.filing_corrections_and_notices and refuses live and practice copies" do
+      key = ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY
+
+      expect do
+        ModuleSwitch.turn_on_for_demo!(live_company, key, actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /only for demo companies/)
+
+      expect do
+        ModuleSwitch.turn_on_for_demo!(practice_copy, key, actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /only for demo companies/)
+
+      activation = ModuleSwitch.turn_on_for_demo!(
+        demo_company,
+        key,
+        actor: admin,
+        expected_id: nil,
+        reason: "Phase 1 demo testing"
+      )
+      expect(activation).to be_open
+      expect(ModuleSwitch.on?(demo_company, key)).to be(true)
+      audit = AuditLog.where(company_id: demo_company.id, action: "module_switch#turned_on", record_id: activation.id).last
+      expect(audit.metadata).to include(
+        "key" => key,
+        "demo_setup" => true,
+        "reason" => "Phase 1 demo testing",
+        "second_factor_waived_for_demo" => false
+      )
+    end
+
     it "enforces W4GoLiveGates on hr.w4_assisted_signing (blocks without proxy secret, records server-computed checks with proxy secret)" do
       allow(W4FormEdition).to receive(:offered_on).and_return([ W4FormEdition.fetch(2026) ])
       ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)

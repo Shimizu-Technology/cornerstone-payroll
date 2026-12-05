@@ -7,7 +7,7 @@ module Api
         include PortalDocumentTracking
         include SheetPreviewResponse
         include ClientDocumentUploadRateLimit
-        rescue_from ClientDocument::SharedForReview do |error|
+        rescue_from ClientDocument::SharedForReview, ClientDocument::RetainedEvidenceError do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
         rescue_from ClientDocumentScanner::Blocked do |error|

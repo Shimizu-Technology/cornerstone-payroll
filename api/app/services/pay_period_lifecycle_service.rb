@@ -97,7 +97,7 @@ class PayPeriodLifecycleService
 
   def commit!(acknowledged_outstanding_file_request_ids: nil, expected_next_check_number: nil, acknowledged_verification_items: nil)
     acknowledgement_ids = { batch: [], entries: [] }
-    with_financial_pay_period_lock do
+    with_financial_pay_period_lock(switch_keys: ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
       CompanyFeatures.with_cache do
         validate_prior_provider_source!
         validate_current_intake!
@@ -283,9 +283,10 @@ class PayPeriodLifecycleService
     end
   end
 
-  def with_financial_pay_period_lock
-    ApplicationRecord.transaction do
-      @locked_company = Company.lock.find(pay_period.company_id)
+  def with_financial_pay_period_lock(switch_keys: [])
+    ModuleSwitch.with_open_locks(pay_period.company, switch_keys) do |locked|
+      @locked_company = locked.fetch(:company)
+      @locked_module_switches = locked.fetch(:activations)
       pay_period.lock!
       yield
     end

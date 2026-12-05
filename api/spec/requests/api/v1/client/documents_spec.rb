@@ -183,6 +183,23 @@ RSpec.describe "Api::V1::Client::Documents", type: :request do
       expect_readiness_storage_to_exist(linked_document)
     end
 
+    it "returns 422 and preserves an evidence_retained compliance file when a client attempts deletion" do
+      retained_document = create(:client_document,
+        company: company,
+        uploaded_by: client_user,
+        visible_to_client: true,
+        scan_status: "clean")
+      retained_document.retain_as_evidence!
+
+      expect do
+        delete "/api/v1/client/documents/#{retained_document.id}"
+      end.not_to change(ClientDocument, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq("error" => "This file is retained compliance evidence and cannot be archived or deleted.")
+      expect(retained_document.reload).to have_attributes(evidence_retained: true, archived_at: nil)
+    end
+
     it "does not allow one client user to delete another uploader's document" do
       document = ClientDocument.create!(
         company: company,

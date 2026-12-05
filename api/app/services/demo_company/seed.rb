@@ -432,15 +432,16 @@ module DemoCompany
 
     # Returns true when the period was committed by this run.
     def run_and_commit!(period, employees, period_spec)
-      ApplicationRecord.transaction do
+      ModuleSwitch.with_open_locks(period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+        locked_company = locked.fetch(:company)
         period.lock!
-        demo!(period.company)
+        demo!(locked_company)
         next false if period.committed? || period.voided? || !period.status.in?(%w[draft calculated approved])
 
         # An approved period resumed after an interruption only needs its commit.
         calculate_period!(period, employees, period_spec) if period.draft? || period.calculated?
         PayPeriodLifecycleService.new(pay_period: period.reload, actor: actor).commit!(
-          expected_next_check_number: period.company.reload.next_check_number
+          expected_next_check_number: locked_company.reload.next_check_number
         )
         true
       end

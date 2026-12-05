@@ -201,6 +201,18 @@ RSpec.describe "Api::V1::Admin::ClientDocuments", type: :request do
     expect(R2StorageService.new.download(document.file_key)).to be_present
   end
 
+  it "returns 422 and preserves both the row and storage when deleting evidence_retained compliance files" do
+    document.retain_as_evidence!
+
+    expect { delete "/api/v1/admin/client_documents/#{document.id}" }.not_to change(ClientDocument, :count)
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to eq("error" => "This file is retained compliance evidence and cannot be archived or deleted.")
+    expect(document.reload.archived_at).to be_nil
+    expect(document.evidence_retained?).to be(true)
+    expect_readiness_storage_to_exist(document)
+  end
+
   it "writes an audit log only after a successful delete" do
     destroy_audit_count = AuditLog.where(action: "admin_client_documents#destroy", record_id: document.id).count
 

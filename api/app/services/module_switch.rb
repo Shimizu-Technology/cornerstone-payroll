@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 module ModuleSwitch
+  FILING_CORRECTIONS_AND_NOTICES_KEY = "payroll.filing_corrections_and_notices"
+
   KEYS = %w[
     hr.checklists
     hr.checklists.client_view
@@ -20,6 +22,13 @@ module ModuleSwitch
     payroll.remittance_tax_dates
     payroll.remittance_client_view
     payroll.remittance_queue
+    payroll.filing_corrections_and_notices
+  ].freeze
+
+  # Switch keys acquired in canonical sorted order at payroll commit, corrective
+  # paycheck, rollback, and demo-seed transaction entry before PayPeriod locks.
+  PAYROLL_LIFECYCLE_LOCK_KEYS = [
+    FILING_CORRECTIONS_AND_NOTICES_KEY
   ].freeze
 
   PARENTS = {
@@ -39,7 +48,8 @@ module ModuleSwitch
   LABELS = KEYS.zip([
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
-    "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue"
+    "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
+    "Corrected filings, notices & commit receipts"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
@@ -172,6 +182,46 @@ module ModuleSwitch
     def with_open_family!(company, parent_key:, required_keys:, optional_keys: [], &block)
       with_open_family(company, parent_key: parent_key, required_keys: required_keys,
         optional_keys: optional_keys, raise_if_off: true, &block)
+    end
+
+    # Canonical outermost lock chain across payroll commit, corrective paycheck,
+    # rollback, and demo-seed transactions so leaf operations never invert locks
+    # against ModuleSwitch.turn_off! or EmployeeAppSwitch::DemoStop:
+    #   Organization (FOR KEY SHARE, when lock_organization: true)
+    #   -> Company (FOR UPDATE)
+    #   -> open CompanyModuleSwitch rows for sorted allowed keys in (key, id) order (FOR SHARE)
+    # Yields { company: locked_company, activations: activations_by_key }.
+    def with_open_locks(company, keys, lock_organization: true, requires_new: false)
+      raise Invalid, "Company is required" unless company
+
+      sorted_keys = Array(keys).map(&:to_s).uniq.sort
+      sorted_keys.each do |key|
+        raise Invalid, "Unknown module key" unless KEYS.include?(key)
+      end
+
+      CompanyModuleSwitch.transaction(requires_new: requires_new) do
+        if lock_organization && company.organization_id.present?
+          Organization.where(id: company.organization_id).lock("FOR KEY SHARE").load
+        end
+        locked_company = Company.lock.find(company.id)
+
+        activations = {}
+        unless locked_company.practice_copy? || sorted_keys.empty?
+          allowed_keys = sorted_keys.select { |key| key_allowed_for_company?(locked_company, key) }
+          if allowed_keys.any?
+            CompanyModuleSwitch.where(company_id: locked_company.id, key: allowed_keys)
+              .open
+              .order(:key, :id)
+              .lock("FOR SHARE")
+              .to_a
+              .each do |activation|
+                activations[activation.key] = activation
+              end
+          end
+        end
+
+        yield({ company: locked_company, activations: activations })
+      end
     end
 
     def allowed?(actor, company)

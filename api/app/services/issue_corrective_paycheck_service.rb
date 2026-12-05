@@ -200,10 +200,10 @@ class IssueCorrectivePaycheckService
 
   def issue!
     validate_for_issue!
-    PayPeriod.transaction do
+    ModuleSwitch.with_open_locks(@original_pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+      @locked_module_switches = locked.fetch(:activations)
       # Lock the original to prevent a concurrent void/correction on top
       # of us. We also re-read the latest state under lock.
-      Company.lock.find(@original_pay_period.company_id)
       locked_original = PayPeriod.lock("FOR UPDATE").find(@original_pay_period.id)
 
       # Re-read the payroll item under a row-level lock so

@@ -91,14 +91,21 @@ class ClientDocument < ApplicationRecord
     archived_at.present?
   end
 
+  def hard_retained_evidence?
+    evidence_retained?
+  end
+
   def retained_evidence?
-    archived? || client_portal_messages.exists? || portal_message_attachments.exists? || employee_document_requirements.exists? ||
-      employee_document_requirement_events.exists? || payroll_filing_events.exists? ||
-      payroll_submission_documents.exists? || payroll_submission_draft? || employee_credentials.exists?
+    evidence_retained? || archived? || client_portal_messages.exists? || portal_message_attachments.exists? ||
+      employee_document_requirements.exists? || employee_document_requirement_events.exists? ||
+      payroll_filing_events.exists? || payroll_submission_documents.exists? ||
+      payroll_submission_draft? || employee_credentials.exists?
   end
 
   # Raised instead of archiving a file the client still needs for review.
   class SharedForReview < StandardError; end
+  # Raised instead of archiving or deleting immutable compliance evidence.
+  class RetainedEvidenceError < StandardError; end
 
   def payroll_submission_draft?
     payroll_drafts_using_file.exists?
@@ -123,6 +130,9 @@ class ClientDocument < ApplicationRecord
       if posted_payroll_draft?
         raise SharedForReview, "This file is part of a draft shared with the client for review. Post a corrected draft instead of removing it."
       end
+      if hard_retained_evidence?
+        raise RetainedEvidenceError, "This file is retained compliance evidence and cannot be archived or deleted."
+      end
 
       if retained_evidence?
         update!(archived_at: Time.current, archived_by: actor) unless archived?
@@ -131,6 +141,14 @@ class ClientDocument < ApplicationRecord
         destroy!
         :deleted
       end
+    end
+  end
+
+  def retain_as_evidence!
+    with_lock do
+      ensure_usable_for!(:download, staff_read: false)
+      update!(evidence_retained: true) unless evidence_retained?
+      self
     end
   end
 
@@ -186,7 +204,12 @@ class ClientDocument < ApplicationRecord
   def protect_retained_evidence
     return unless retained_evidence?
 
-    errors.add(:base, "This file is retained evidence. Archive it instead of deleting it.")
+    message = if hard_retained_evidence?
+      "This file is retained compliance evidence and cannot be archived or deleted."
+    else
+      "This file is retained evidence. Archive it instead of deleting it."
+    end
+    errors.add(:base, message)
     throw :abort
   end
 

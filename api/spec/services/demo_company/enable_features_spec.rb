@@ -257,6 +257,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         payroll.remittance_tax_dates
         payroll.remittance_client_view
         payroll.remittance_queue
+        payroll.filing_corrections_and_notices
       ])
       expect(result.switches_left_off.fetch("hr.w4_assisted_signing")).to include("assisted_proxy", "w4_assisted_proxy_unavailable")
       expect(result.w4_ceremonies_created.map { |entry| entry[:kind] }).to contain_exactly("self_service", "assisted_in_person")

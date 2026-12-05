@@ -137,6 +137,97 @@ RSpec.describe ModuleSwitch do
     expect { described_class.with_open!(practice, key) { raise "unexpected write" } }.to raise_error(described_class::Off)
   end
 
+  describe "payroll.filing_corrections_and_notices Phase 1 switch" do
+    let(:phase1_key) { ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY }
+
+    it "is default OFF for live companies, has no parent or second-factor requirement, and stays blocked on practice copies" do
+      expect(described_class::KEYS).to include(phase1_key)
+      expect(described_class::LABELS.fetch(phase1_key)).to eq("Corrected filings, notices & commit receipts")
+      expect(described_class::PARENTS).not_to have_key(phase1_key)
+      expect(described_class::SECOND_FACTOR_KEYS).not_to include(phase1_key)
+      expect(described_class.on?(company, phase1_key)).to be(false)
+
+      activation = turn_on(key: phase1_key)
+      expect(activation).to be_open
+      expect(described_class.on?(company, phase1_key)).to be(true)
+
+      turn_off(activation, reason: "Pause Phase 1")
+      expect(described_class.on?(company, phase1_key)).to be(false)
+
+      practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+      practice_actor = create(:user, company: practice, organization: company.organization, role: "org_admin")
+      expect { described_class.turn_on!(practice, phase1_key, actor: practice_actor, expected_id: nil) }
+        .to raise_error(described_class::Invalid, /practice copies/)
+      expect(described_class.on?(practice, phase1_key)).to be(false)
+    end
+  end
+
+  describe ".with_open_locks" do
+    it "acquires Organization FOR KEY SHARE -> Company FOR UPDATE -> sorted open CompanyModuleSwitch FOR SHARE" do
+      w4 = turn_on(key: "hr.w4_summary")
+      checklists = turn_on(key: "hr.checklists")
+      phase1 = turn_on(key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+
+      queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        next if payload[:name] == "SCHEMA" || sql.start_with?("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE")
+
+        queries << sql
+      end
+
+      yielded = ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        described_class.with_open_locks(
+          company,
+          [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, "hr.w4_summary", "hr.checklists", "hr.w4_summary" ]
+        ) { |result| result }
+      end
+
+      expect(yielded[:company].id).to eq(company.id)
+      expect(yielded[:activations]).to eq(
+        "hr.checklists" => checklists,
+        "hr.w4_summary" => w4,
+        ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY => phase1
+      )
+
+      org_idx = queries.index { |sql| sql.include?('"organizations"') && sql.include?("FOR KEY SHARE") }
+      company_idx = queries.index { |sql| sql.include?('"companies"') && sql.include?("FOR UPDATE") }
+      switch_idx = queries.index { |sql| sql.include?('"company_module_switches"') && sql.include?("FOR SHARE") }
+      expect(org_idx).not_to be_nil
+      expect(company_idx).not_to be_nil
+      expect(switch_idx).not_to be_nil
+      expect(org_idx).to be < company_idx
+      expect(company_idx).to be < switch_idx
+      expect(queries[switch_idx]).to include('ORDER BY "company_module_switches"."key" ASC, "company_module_switches"."id" ASC')
+    end
+
+    it "skips the organization lock when lock_organization: false and yields empty activations on practice copies or OFF switches" do
+      company # materialize company before capturing SQL
+      queries = []
+      callback = ->(_n, _s, _f, _id, payload) { queries << payload[:sql].to_s }
+
+      result = ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        described_class.with_open_locks(company, [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ], lock_organization: false) { |r| r }
+      end
+      expect(result[:activations]).to eq({})
+      expect(queries.none? { |sql| sql.include?('"organizations"') }).to be(true)
+
+      practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+      CompanyModuleSwitch.create!(company: practice, key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+        turned_on_at: Time.current, turned_on_by: actor)
+      practice_result = described_class.with_open_locks(practice, [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ]) { |r| r }
+      expect(practice_result[:company].id).to eq(practice.id)
+      expect(practice_result[:activations]).to eq({})
+    end
+
+    it "rejects unknown module keys" do
+      expect { described_class.with_open_locks(company, [ "payroll.nonexistent" ]) { } }
+        .to raise_error(described_class::Invalid, /Unknown module key/)
+    end
+  end
+
   describe "Digital W-4 second-factor step-up" do
     let(:checks) { { "staff_script" => "Walkthrough passed" } }
     let(:now) { Time.zone.parse("2026-12-02 01:00:00 UTC") }
