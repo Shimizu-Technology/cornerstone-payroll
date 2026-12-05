@@ -49,6 +49,26 @@ RSpec.describe W2cSummaryPdfGenerator do
     expect(generator.filename).to eq("w2c_summary_Harbor_Supply_Co_2025_1.pdf")
   end
 
+  it "totals W-3c boxes only from items whose box changed, in W3cTotals and the PDF" do
+    ana = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
+    ben = create(:employee, company: company, first_name: "Ben", last_name: "Cruz")
+    batch = W2cCorrectionBatch.create!(company: company, tax_year: 2025, sequence_number: 1, target_agencies: %w[ssa], reason_summary: "Wages and name")
+    W2cCorrectionItem.create!(company: company, w2c_correction_batch: batch, employee: ana, before_ssn: "123456789",
+      before_values: w2c_values, after_values: w2c_values("social_security_wages" => "51000.00"))
+    W2cCorrectionItem.create!(company: company, w2c_correction_batch: batch, employee: ben, before_ssn: "111223333",
+      before_values: w2c_values("first_name" => "Ben", "last_name" => "Cruz", "social_security_wages" => "40000.00"),
+      after_values: w2c_values("first_name" => "Ben", "last_name" => "Cruz-Lee", "social_security_wages" => "40000.00"))
+
+    totals = W2c::W3cTotals.call(batch.reload.items.to_a)
+    expect(totals[:boxes]["social_security_wages"]).to eq(before: "50000.00", after: "51000.00", difference: "1000.00")
+    expect(totals[:boxes]["wages_tips_other_comp"]).to eq(before: "0.00", after: "0.00", difference: "0.00")
+
+    rows = PDF::Reader.new(StringIO.new(described_class.new(batch: batch).generate)).pages.flat_map { |page| pdf_rows(page) }
+    w3c_row = rows.find { |row| row.include?("Box 3 Social security wages") }
+    expect(w3c_row).to include("$50,000.00", "$51,000.00", "+$1,000.00")
+    expect(rows.join("\n")).not_to include("$90,000.00", "$91,000.00", "$100,000.00")
+  end
+
   it "drops the DRAFT mark once ready to file and marks demo companies DEMO with the demo footer" do
     ready_text = pdf_text(described_class.new(batch: batch_with_items(status: "ready_to_file")).generate)
     expect(ready_text).not_to include("DRAFT")

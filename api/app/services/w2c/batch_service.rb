@@ -8,12 +8,32 @@ module W2c
   class BatchService
     class Error < StandardError; end
     class ValidationError < Error; end
-    class Conflict < Error; end
     class NotFound < Error; end
     class PracticeCopyBlocked < Error; end
+    class Forbidden < Error; end
+
+    class Conflict < Error
+      def code
+        "baseline_conflict"
+      end
+    end
+
+    # A combined SSA + Guam DRT batch whose shared baselines diverged after
+    # review; it must be split into single-agency batches.
+    class CombinedBaselineDiverged < Conflict
+      def code
+        "combined_baseline_diverged"
+      end
+    end
 
     SWITCH_OFF_MESSAGE = "Corrected filings, notices & commit receipts is turned off for this company. Recorded W-2c batches stay read-only."
     PRACTICE_COPY_MESSAGE = "Test workspaces cannot prepare W-2c corrections."
+    MARK_READY_FORBIDDEN_MESSAGE = "Marking a W-2c batch ready to file needs manager or admin access, or client management for this client."
+    SSN_TEXT_MESSAGE = "cannot contain an SSN. Refer to the employee by name instead."
+    ORIGINAL_SOURCE_ATTRIBUTES = %w[
+      ssa_original_filing_record_id drt_original_filing_record_id
+      ssa_external_original_reference drt_external_original_reference
+    ].freeze
 
     def initialize(actor:, ip_address: nil, user_agent: nil, expected_organization_id: nil, revalidate: nil)
       @actor = actor
@@ -54,8 +74,11 @@ module W2c
           end
         end
         assign_editable_attributes!(fresh, attrs)
+        detached = detach_external_proof_for_in_app_originals(fresh)
+        fresh.shared_baseline_attestation = {} if (fresh.changed & ORIGINAL_SOURCE_ATTRIBUTES).any?
         fresh.save!
         audit!(fresh, "w2c_correction_batches#update", { changed: fresh.previous_changes.keys - %w[updated_at lock_version] })
+        detached.each { |metadata| audit!(fresh, W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION, metadata) }
         fresh
       end
     end
@@ -136,15 +159,17 @@ module W2c
 
         values = W2c::Fields.stringify(attrs[:values])
         raise ValidationError, "Enter at least one adjusted Previously Reported value" if values.empty?
-        unknown = values.keys - W2c::Fields::CANONICAL_FIELDS
-        raise ValidationError, "Unknown W-2c field: #{unknown.first}" if unknown.any?
 
-        partial = W2c::Fields.normalize(values).slice(*values.keys)
+        # Leaf-level: only the Box 12 codes and Box 13 checkboxes entered.
+        partial = W2c::Fields.normalize_partial(values)
         verified_on = parse_past_date!(attrs[:verified_on], "Verified date")
+        effective_on = attrs[:effective_on].present? ? parse_past_date!(attrs[:effective_on], "Agency effective date") : verified_on
         proof = attrs[:proof_reference].to_s.strip
         raise ValidationError, "Describe the proof for this adjustment (agency letter, notice number, or retained file)" if proof.empty?
+        raise ValidationError, "The proof reference #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(proof)
         reason = attrs[:reason].to_s.strip
         raise ValidationError, "Explain why the baseline is adjusted" if reason.empty?
+        raise ValidationError, "The adjustment reason #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(reason)
 
         fresh.baseline_adjustments = Array(fresh.baseline_adjustments) + [ {
           "agency" => agency,
@@ -154,6 +179,7 @@ module W2c
           "reason" => reason.first(1000),
           "proof_reference" => proof.first(255),
           "verified_on" => verified_on.iso8601,
+          "effective_on" => effective_on.iso8601,
           "verified_by_id" => @actor&.id,
           "recorded_at" => Time.current.utc.iso8601(6)
         } ]
@@ -172,7 +198,7 @@ module W2c
         items = fresh.items.to_a
         raise ValidationError, "Add at least one employee correction before verifying Previously Reported values" if items.empty?
 
-        check_baselines!(fresh, items)
+        check_baselines!(fresh, items, stage: :verify)
         fresh.baseline_verified_at = Time.current
         fresh.baseline_verified_by = @actor
         fresh.save!
@@ -188,7 +214,7 @@ module W2c
         blockers = W2c::Readiness.review_blockers(fresh)
         raise ValidationError, blockers.join(" ") if blockers.any?
 
-        check_baselines!(fresh, fresh.items.to_a)
+        check_baselines!(fresh, fresh.items.to_a, stage: :review)
         fresh.status = "reviewed"
         fresh.reviewed_by = @actor
         fresh.reviewed_at = Time.current
@@ -208,6 +234,9 @@ module W2c
         if original && original.status.in?(W2cCorrectionBatch::SSA_COMPLETE_BLOCKED_STATUSES)
           raise ValidationError, "The in-app SSA original is #{original.status.humanize.downcase}. A rejected or still-submitted original cannot be confirmed SSA Complete."
         end
+        if original && !W2c::Readiness.current_original?(original)
+          raise ValidationError, "The linked SSA original was replaced and is no longer the active original. Link the current original before confirming SSA Complete."
+        end
         unless original || fresh.ssa_external_original_reference.present?
           raise ValidationError, "Link the SSA original before confirming SSA Complete"
         end
@@ -215,6 +244,7 @@ module W2c
         verified_on = parse_past_date!(attrs[:verified_on], "SSA Complete verified date")
         note = attrs[:reference_or_note].to_s.strip
         raise ValidationError, "Enter the BSO status reference or a note describing how SSA Complete was verified" if note.empty?
+        raise ValidationError, "The BSO reference or note #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(note)
 
         fresh.ssa_original_complete_verified = true
         fresh.ssa_original_complete_metadata = {
@@ -223,7 +253,11 @@ module W2c
           "verified_by_id" => @actor&.id,
           "verified_at" => Time.current.utc.iso8601,
           "original_source" => original ? "in_app" : "external",
-          "original_status" => original&.status
+          "original_status" => original&.status,
+          # Binds the confirmation to this exact original; Readiness refuses
+          # ready-to-file if the linked original no longer matches.
+          "original_filing_record_id" => original&.id,
+          "external_reference_fingerprint" => (fresh.ssa_external_reference_fingerprint unless original)
         }.compact
         fresh.save!
         audit!(fresh, "w2c_correction_batches#confirm_ssa_complete", { verified_on: verified_on.iso8601, original_source: original ? "in_app" : "external" })
@@ -231,14 +265,46 @@ module W2c
       end
     end
 
+    # Confirms an SSA and Guam DRT combined batch's shared baselines when
+    # neither agency has W-2c history that verifies them (first correction):
+    # staff check each agency's filed original independently.
+    def attest_shared_baseline!(batch:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      with_batch_write_locks(batch, lock_version: attrs[:lock_version]) do |fresh|
+        require_editable!(fresh)
+        raise ValidationError, "Only combined SSA and Guam DRT batches need this confirmation" unless fresh.combined?
+        unless truthy?(attrs[:ssa_baseline_verified]) && truthy?(attrs[:drt_baseline_verified])
+          raise ValidationError, "Check both the SSA original and the Guam DRT original, then confirm each one."
+        end
+
+        verified_on = parse_past_date!(attrs[:verified_on], "Verified date")
+        note = attrs[:reference_or_note].to_s.strip
+        raise ValidationError, "Describe how each agency's original was checked" if note.empty?
+        raise ValidationError, "The note #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(note)
+
+        fresh.shared_baseline_attestation = {
+          "ssa_baseline_verified" => true,
+          "drt_baseline_verified" => true,
+          "verified_on" => verified_on.iso8601,
+          "reference_or_note" => note.first(500),
+          "verified_by_id" => @actor&.id,
+          "verified_at" => Time.current.utc.iso8601
+        }
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#attest_shared_baseline", { verified_on: verified_on.iso8601 })
+        fresh
+      end
+    end
+
     def mark_ready!(batch:, lock_version:)
-      with_batch_write_locks(batch, lock_version: lock_version) do |fresh|
+      with_batch_write_locks(batch, lock_version: lock_version) do |fresh, locked_company|
+        require_ready_permission!(locked_company)
         raise ValidationError, "Only reviewed batches can be marked ready to file" unless fresh.status == "reviewed"
 
         blockers = W2c::Readiness.ready_blockers(fresh)
         raise ValidationError, blockers.join(" ") if blockers.any?
 
-        check_baselines!(fresh, fresh.items.to_a)
+        check_baselines!(fresh, fresh.items.to_a, stage: :ready)
         fresh.status = "ready_to_file"
         fresh.inputs_fingerprint = fresh.compute_inputs_fingerprint
         fresh.save!
@@ -250,9 +316,13 @@ module W2c
     def void!(batch:, lock_version:, reason:)
       with_batch_write_locks(batch, lock_version: lock_version) do |fresh|
         raise ValidationError, "#{fresh.status.humanize} batches cannot be voided" unless fresh.voidable?
+        if fresh.linked_to_amendment_filing?
+          raise ValidationError, "This batch is linked to an SSA or Guam DRT amendment filing that was not rejected, so it stays on record. Record the agency outcome on that filing instead."
+        end
 
         note = reason.to_s.strip
         raise ValidationError, "Explain why this batch is voided" if note.empty?
+        raise ValidationError, "The void reason #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(note)
 
         previous = fresh.status
         fresh.status = "voided"
@@ -458,6 +528,38 @@ module W2c
       })
     end
 
+    # Recheck under the lock chain, after the controller's revalidation locked
+    # the actor row, so a revoked role cannot mark a batch ready.
+    def require_ready_permission!(company)
+      actor = @actor && User.find_by(id: @actor.id)
+      return if actor && StaffRolePolicy.allowed?(actor, :manage_client_administration, company: company)
+
+      raise Forbidden, MARK_READY_FORBIDDEN_MESSAGE
+    end
+
+    # Choosing the in-app original replaces external proof: clear the batch
+    # pointer, keep the document retained and listed in proof history, and
+    # return the evidence audit entries to record after save.
+    def detach_external_proof_for_in_app_originals(batch)
+      W2cCorrectionBatch::AGENCIES.filter_map do |agency|
+        field = "#{agency}_external_original_document_id"
+        previous_id = batch.public_send(field)
+        next unless batch.public_send("#{agency}_original_filing_record_id").present? && previous_id.present?
+
+        # Linking stamped the document retained; the flag can never be cleared.
+        document = ClientDocument.lock.find_by(id: previous_id, company_id: batch.company_id)
+        batch.public_send("#{field}=", nil)
+        {
+          field: field,
+          agency: agency,
+          previous_document_id: previous_id,
+          new_document_id: nil,
+          file_name: document&.file_name,
+          source: "switched_to_in_app"
+        }
+      end
+    end
+
     def require_editable!(batch)
       return if batch.editable?
 
@@ -537,7 +639,10 @@ module W2c
     # Recheck frozen Previously Reported against every target agency's
     # verified cumulative baseline, and refuse combined batches whose SSA and
     # Guam DRT shared baselines diverge.
-    def check_baselines!(batch, items)
+    #
+    # At ready-to-file, divergence means a newer accepted single-agency change
+    # landed after review: that is a 409 conflict with split guidance.
+    def check_baselines!(batch, items, stage:)
       resolver = W2c::CumulativeBaselineResolver.new(company_id: batch.company_id, tax_year: batch.tax_year, excluding_batch_id: batch.id)
       if batch.combined?
         divergent = items.filter_map do |item|
@@ -545,8 +650,19 @@ module W2c
           "#{item.employee.full_name} (#{fields.map { |f| W2c::Fields.label(f) }.join(', ')})" if fields.any?
         end
         if divergent.any?
-          raise ValidationError, "SSA and Guam DRT Previously Reported values differ outside Guam Boxes 1-2 for #{divergent.to_sentence}. " \
-            "Create separate SSA-only and Guam DRT-only batches instead of one combined batch."
+          split = "Create separate SSA-only and Guam DRT-only batches instead of one combined batch."
+          if stage == :ready
+            raise CombinedBaselineDiverged, "Since this batch was reviewed, accepted history changed so SSA and Guam DRT Previously Reported values " \
+              "now differ outside Guam Boxes 1-2 for #{divergent.to_sentence}. Void this batch. #{split}"
+          end
+          raise ValidationError, "SSA and Guam DRT Previously Reported values differ outside Guam Boxes 1-2 for #{divergent.to_sentence}. #{split}"
+        end
+
+        unverified = items.select { |item| resolver.shared_baseline_unverified?(item: item) }
+        if unverified.any? && !batch.shared_baseline_attested?
+          raise ValidationError, "No accepted W-2c history confirms that SSA and Guam DRT hold the same names, SSN, and Boxes 3-14 for " \
+            "#{unverified.map { |item| item.employee.full_name }.to_sentence}. Check both filed originals and confirm them before continuing, " \
+            "or use separate SSA-only and Guam DRT-only batches."
         end
       end
 
@@ -565,6 +681,7 @@ module W2c
     def clear_baseline_verification(batch)
       batch.baseline_verified_at = nil
       batch.baseline_verified_by = nil
+      batch.shared_baseline_attestation = {}
     end
 
     def touch_batch!(batch)

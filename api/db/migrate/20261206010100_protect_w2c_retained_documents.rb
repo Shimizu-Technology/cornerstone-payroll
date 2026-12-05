@@ -10,6 +10,14 @@ class ProtectW2cRetainedDocuments < ActiveRecord::Migration[8.1]
   # records the current (#up) versions of updated functions last.
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    # Same guard as 20261206010000#down: restoring the pre-W-2c trigger and
+    # demo-shape functions would leave recorded W-2c proof unprotected.
+    execute "SET LOCAL row_security = off"
+    execute "LOCK TABLE w2c_correction_batches IN ACCESS EXCLUSIVE MODE"
+    if connection.select_value("SELECT EXISTS (SELECT 1 FROM w2c_correction_batches)")
+      raise ActiveRecord::IrreversibleMigration,
+        "W-2c correction batches and their retained proof must be kept. Turn off the module switch and roll back application code instead."
+    end
 
     execute <<~SQL
       CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$

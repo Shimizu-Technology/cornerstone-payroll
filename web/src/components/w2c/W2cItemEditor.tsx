@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -15,6 +15,7 @@ import {
   MONEY_FIELDS,
   NAME_FIELDS,
   deltaRows,
+  duplicateBox12Codes,
   emptyValues,
   isValidSsnInput,
   type W2cAgency,
@@ -23,7 +24,9 @@ import {
 import {
   w2cCorrectionsApi,
   type UpsertW2cItemInput,
+  type W2cBaselineValues,
   type W2cBatchDetail,
+  type W2cEmployeeBaseline,
   type W2cEmployeeOption,
   type W2cItem,
 } from '@/services/w2c-corrections';
@@ -75,12 +78,80 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [baselines, setBaselines] = useState<W2cEmployeeBaseline['baselines'] | null>(null);
+  const [baselineLoading, setBaselineLoading] = useState(false);
+  // Bumped on every employee change so a late suggestion or baseline
+  // response for the previous employee is ignored.
+  const generation = useRef(0);
 
   const employee = employees.find((option) => String(option.id) === employeeId) ?? null;
   const fullBefore = useMemo(() => withBox(before, rows, 'before', box14bBefore), [before, rows, box14bBefore]);
   const fullAfter = useMemo(() => withBox(after, rows, 'after', box14bAfter), [after, rows, box14bAfter]);
   const preview = useMemo(() => deltaRows(fullBefore, fullAfter), [fullBefore, fullAfter]);
   const invalidMoney = preview.some((row) => row.invalid);
+  const duplicateCodes = useMemo(() => duplicateBox12Codes(rows.map((row) => row.code)), [rows]);
+
+  // Previously Reported from accepted history, exactly as the API will store it.
+  const applyBaseline = (agency: W2cAgency, baseline: W2cBaselineValues, { fillCorrect = false } = {}) => {
+    const correct = fillCorrect ? baseline.values : null;
+    setBaselineAgency(agency);
+    setBefore(baseline.values);
+    setBox14bBefore(baseline.values.box14b.join(', '));
+    if (correct) {
+      setAfter(correct);
+      setBox14bAfter(correct.box14b.join(', '));
+    }
+    setRows((current) => box12Rows(baseline.values, correct ?? withBox(after, current, 'after', box14bAfter)));
+  };
+
+  useEffect(() => {
+    const id = Number(employeeId);
+    const current = generation.current;
+    setBaselines(null);
+    if (!id) {
+      setBaselineLoading(false);
+      return;
+    }
+    setBaselineLoading(true);
+    w2cCorrectionsApi.employeeBaseline(companyId, batch.id, id)
+      .then(({ data }) => {
+        if (generation.current !== current) return;
+        setBaselines(data.baselines);
+        if (item) return;
+        const preferred = (['drt', 'ssa'] as W2cAgency[]).find((agency) => batch.target_agencies.includes(agency) && data.baselines[agency]);
+        if (preferred) {
+          applyBaseline(preferred, data.baselines[preferred]!, { fillCorrect: true });
+          setNotice(`Previously Reported was filled from accepted ${AGENCY_LABELS[preferred]} W-2c history.`);
+        }
+      })
+      .catch(() => {
+        if (generation.current !== current) return;
+        setBaselines({});
+        setError('Could not load accepted W-2c history for this employee. Close and try again.');
+      })
+      .finally(() => {
+        if (generation.current === current) setBaselineLoading(false);
+      });
+    // applyBaseline reads the latest form state; only an employee change reloads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [employeeId, companyId, batch.id]);
+
+  const changeEmployee = (value: string) => {
+    generation.current += 1;
+    setEmployeeId(value);
+    setBefore(emptyValues());
+    setAfter(emptyValues());
+    setRows([]);
+    setBox14bBefore('');
+    setBox14bAfter('');
+    setBeforeSsn('');
+    setCorrectSsnMode('same');
+    setAfterSsn('');
+    setReason('');
+    setBaselineAgency(null);
+    setNotice(null);
+    setError(null);
+  };
 
   const setField = (side: 'before' | 'after', field: keyof W2cValues, value: string) => {
     const update = side === 'before' ? setBefore : setAfter;
@@ -94,16 +165,18 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
 
   const suggest = async () => {
     if (!employee) return;
+    const current = generation.current;
     setBusy('suggest');
     setError(null);
     try {
       const { data } = await w2cCorrectionsApi.suggestions(companyId, batch.id, employee.id);
+      if (generation.current !== current) return;
       setAfter(data.after_values);
       setRows((current) => box12Rows(withBox(before, current, 'before', box14bBefore), data.after_values));
       setBox14bAfter(data.after_values.box14b.join(', '));
       setNotice('Correct Information was filled from committed payroll. Previously Reported was not changed. Review every value before saving.');
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not suggest values from payroll.');
+      if (generation.current === current) setError(failure instanceof Error ? failure.message : 'Could not suggest values from payroll.');
     } finally {
       setBusy(null);
     }
@@ -116,6 +189,7 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
       setError('Choose the employee this correction is for.');
       return;
     }
+    if (baselineLoading) return;
     const usingBaseline = baselineAgency !== null;
     if (!usingBaseline && !item && !isValidSsnInput(beforeSsn)) {
       setError('Enter the 9-digit SSN that was previously reported.');
@@ -135,6 +209,10 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
     }
     if (invalidMoney) {
       setError('Fix the highlighted amounts. Use dollars and cents, for example 1250.00.');
+      return;
+    }
+    if (duplicateCodes.length > 0) {
+      setError(`Box 12 code ${duplicateCodes.join(', ')} is listed more than once. Combine the amounts into one row.`);
       return;
     }
 
@@ -215,7 +293,7 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <Label htmlFor="w2c-employee">Employee</Label>
-              <Select id="w2c-employee" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)} disabled={Boolean(item)}>
+              <Select id="w2c-employee" value={employeeId} onChange={(event) => changeEmployee(event.target.value)} disabled={Boolean(item)}>
                 <option value="">Choose an employee</option>
                 {employees.map((option) => (
                   <option key={option.id} value={option.id}>
@@ -240,16 +318,26 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
                 <input type="radio" name="w2c-baseline" checked={baselineAgency === null} onChange={() => setBaselineAgency(null)} />
                 Enter from the original filing
               </label>
-              {batch.target_agencies.map((agency) => (
-                <label key={agency} className="inline-flex items-center gap-2">
-                  <input type="radio" name="w2c-baseline" checked={baselineAgency === agency} onChange={() => setBaselineAgency(agency)} />
-                  Use accepted {AGENCY_LABELS[agency]} W-2c history
-                </label>
-              ))}
+              {batch.target_agencies.map((agency) => {
+                const baseline = baselines?.[agency] ?? null;
+                return (
+                  <label key={agency} className="inline-flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="w2c-baseline"
+                      checked={baselineAgency === agency}
+                      disabled={!baseline}
+                      onChange={() => { if (baseline) applyBaseline(agency, baseline); }}
+                    />
+                    Use accepted {AGENCY_LABELS[agency]} W-2c history{baselines && !baseline ? ' (none yet)' : ''}
+                  </label>
+                );
+              })}
             </div>
-            {baselineAgency && (
-              <p className="mt-2 text-xs text-neutral-600">
-                Previously Reported values and SSN come from accepted {AGENCY_LABELS[baselineAgency]} corrections. Saving fails if no accepted history exists.
+            {baselineLoading && <p role="status" className="mt-2 text-xs text-neutral-600">Loading accepted W-2c history…</p>}
+            {baselineAgency && baselines?.[baselineAgency] && (
+              <p className="mt-2 text-xs text-neutral-600" data-testid="w2c-baseline-source">
+                Previously Reported values and SSN ({baselines[baselineAgency]!.ssn_masked ?? 'masked'}) come from accepted {AGENCY_LABELS[baselineAgency]} corrections.
               </p>
             )}
           </fieldset>
@@ -263,7 +351,9 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
                 inputMode="numeric"
                 value={beforeSsn}
                 onChange={(event) => setBeforeSsn(event.target.value)}
-                placeholder={item?.before_ssn_masked ? `Saved ${item.before_ssn_masked}. Leave blank to keep.` : '9 digits'}
+                placeholder={baselineAgency && baselines?.[baselineAgency]?.ssn_masked
+                  ? `From accepted history: ${baselines[baselineAgency]!.ssn_masked}`
+                  : item?.before_ssn_masked ? `Saved ${item.before_ssn_masked}. Leave blank to keep.` : '9 digits'}
                 disabled={baselineAgency !== null}
               />
             </div>
@@ -346,6 +436,11 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
                 })}
                 <tr className="border-t border-neutral-100">
                   <td colSpan={4} className="py-2">
+                    {duplicateCodes.length > 0 && (
+                      <p role="alert" className="mb-2 text-sm text-danger-700" data-testid="w2c-box12-duplicates">
+                        Box 12 code {duplicateCodes.join(', ')} is listed more than once. Combine the amounts into one row.
+                      </p>
+                    )}
                     <Button type="button" variant="ghost" size="sm" onClick={() => setRows((current) => [...current, { code: '', before: '0.00', after: '0.00' }])}>
                       <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
                       Add Box 12 code
@@ -389,7 +484,7 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
 
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={onClose} disabled={busy !== null}>Cancel</Button>
-            <Button type="submit" loading={busy === 'save'} disabled={busy !== null}>Save correction</Button>
+            <Button type="submit" loading={busy === 'save'} disabled={busy !== null || baselineLoading || duplicateCodes.length > 0}>Save correction</Button>
           </DialogFooter>
         </form>
       </DialogContent>

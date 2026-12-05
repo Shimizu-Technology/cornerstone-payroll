@@ -24,7 +24,10 @@ module Api
           render json: { error: error.message }, status: :not_found
         end
         rescue_from W2c::BatchService::Conflict do |error|
-          render json: { error: error.message, code: "baseline_conflict" }, status: :conflict
+          render json: { error: error.message, code: error.code }, status: :conflict
+        end
+        rescue_from W2c::BatchService::Forbidden do |error|
+          render json: { error: error.message, code: "insufficient_capability" }, status: :forbidden
         end
         rescue_from ActiveRecord::StaleObjectError do
           render json: { error: "This W-2c batch was updated by someone else. Reload it and try again.", code: "stale_object" }, status: :conflict
@@ -93,6 +96,16 @@ module Api
           }
         end
 
+        # Masked cumulative Previously Reported baseline per target agency for
+        # one employee, so the item editor previews exactly what saving with
+        # "use accepted history" stores.
+        def employee_baseline
+          employee = Employee.find_by(id: params[:employee_id].to_i, company_id: current_company.id)
+          return render json: { error: "Employee not found" }, status: :not_found unless employee
+
+          render json: { data: W2c::Serializer.employee_baseline(@batch, employee) }
+        end
+
         def suggestions
           employee = Employee.find_by(id: params[:employee_id].to_i, company_id: current_company.id)
           return render json: { error: "Employee not found" }, status: :not_found unless employee
@@ -116,7 +129,7 @@ module Api
         end
 
         def add_baseline_adjustment
-          attrs = params.permit(:agency, :employee_id, :source, :reason, :proof_reference, :verified_on, :lock_version).to_h
+          attrs = params.permit(:agency, :employee_id, :source, :reason, :proof_reference, :verified_on, :effective_on, :lock_version).to_h
           attrs[:values] = params[:values].respond_to?(:to_unsafe_h) ? params[:values].to_unsafe_h : {}
           render_detail(service.add_baseline_adjustment!(batch: @batch, attributes: attrs))
         end
@@ -127,6 +140,11 @@ module Api
 
         def review
           render_detail(service.review!(batch: @batch, lock_version: params[:lock_version]))
+        end
+
+        def attest_shared_baseline
+          attrs = params.permit(:ssa_baseline_verified, :drt_baseline_verified, :verified_on, :reference_or_note, :lock_version)
+          render_detail(service.attest_shared_baseline!(batch: @batch, attributes: attrs))
         end
 
         def confirm_ssa_complete
@@ -232,8 +250,14 @@ module Api
             ip_address: request.remote_ip,
             user_agent: request.user_agent,
             expected_organization_id: current_company.organization_id,
-            revalidate: ->(locked_company) { revalidate_current_company_write_access!(company: locked_company, capability: :manage_filing_review) }
+            revalidate: ->(locked_company) { revalidate_current_company_write_access!(company: locked_company, capability: write_capability) }
           )
+        end
+
+        # mark_ready needs client administration; every other write needs
+        # filing review.
+        def write_capability
+          StaffRolePolicy.capability_for(controller_path: controller_path, action_name: action_name) || :manage_filing_review
         end
 
         def access_meta
@@ -255,7 +279,8 @@ module Api
         def render_detail(batch, status: :ok)
           switch_on = ModuleSwitch.on?(current_company, W2cCorrectionBatch::SWITCH_KEY)
           render json: {
-            data: W2c::Serializer.detail(batch, writable: write_allowed?(switch_on), switch_on: switch_on),
+            data: W2c::Serializer.detail(batch, writable: write_allowed?(switch_on), switch_on: switch_on,
+              can_mark_ready: StaffRolePolicy.allowed?(current_user, :manage_client_administration, company: current_company)),
             meta: access_meta
           }, status: status
         end

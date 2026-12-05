@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deltaRows, emptyValues, formatCents, formatMoney, isValidSsnInput, parseCents } from './w2c-corrections';
+import { deltaRows, duplicateBox12Codes, emptyValues, formatCents, formatMoney, isValidSsnInput, parseCents } from './w2c-corrections';
 
 describe('w2c-corrections helpers', () => {
   it('parses dollars into integer cents without float drift', () => {
@@ -10,6 +10,14 @@ describe('w2c-corrections helpers', () => {
     expect(parseCents('1.005')).toBeNull();
     expect(parseCents('-1.00')).toBeNull();
     expect(parseCents('abc')).toBeNull();
+    expect(parseCents('100,00')).toBeNull();
+    expect(parseCents('1,0000')).toBeNull();
+    expect(parseCents('1,000.00')).toBe(100000);
+  });
+
+  it('finds duplicate normalized Box 12 codes', () => {
+    expect(duplicateBox12Codes(['d', 'D ', 'w', ''])).toEqual(['D']);
+    expect(duplicateBox12Codes(['D', 'DD'])).toEqual([]);
   });
 
   it('formats signed differences and API money strings', () => {

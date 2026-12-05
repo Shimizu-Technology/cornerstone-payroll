@@ -335,6 +335,7 @@ Rails.application.routes.draw do
           end
           member do
             get :suggestions
+            get :employee_baseline
             post :items, action: :upsert_item
             delete "items/:item_id", action: :destroy_item, as: :item
             patch "items/:item_id/furnishing", action: :update_furnishing, as: :item_furnishing
@@ -342,6 +343,7 @@ Rails.application.routes.draw do
             post :verify_baseline
             post :review
             post :ssa_complete, action: :confirm_ssa_complete
+            post :shared_baseline_attestation, action: :attest_shared_baseline
             post :ready, action: :mark_ready
             post :void
             patch :drt_sibling_tracking, action: :update_drt_sibling_tracking

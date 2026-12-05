@@ -32,7 +32,15 @@ RSpec.describe W2c::BatchService do
     service.confirm_ssa_complete!(batch: batch, attributes: { verified_on: "2026-12-09", reference_or_note: "BSO status SSA Complete", lock_version: batch.reload.lock_version })
   end
 
+  def attest(batch, ssa: true, drt: true)
+    service.attest_shared_baseline!(batch: batch, attributes: {
+      ssa_baseline_verified: ssa, drt_baseline_verified: drt, verified_on: "2026-12-09",
+      reference_or_note: "Compared the SSA BSO copy and the GuamTax copy of the originals", lock_version: batch.reload.lock_version
+    })
+  end
+
   def walk_to_ready(batch)
+    attest(batch) if batch.combined?
     service.verify_baseline!(batch: batch, lock_version: batch.reload.lock_version)
     service.review!(batch: batch, lock_version: batch.reload.lock_version)
     confirm_ssa(batch) if batch.targets?("ssa")
@@ -47,7 +55,8 @@ RSpec.describe W2c::BatchService do
     ready = walk_to_ready(batch)
     expect(ready).to have_attributes(status: "ready_to_file", reviewed_by_id: admin.id)
     expect(ready.inputs_fingerprint).to eq(ready.compute_inputs_fingerprint)
-    expect(W2cCorrectionBatch.ready_for_filing_amendment?(ready, filing_type: "w2_gu_w3_ss", tax_year: 2025, quarter: nil, agency: "ssa", amendment_track: "")).to be(true)
+    # Amendment filing submission opens in p1.05; the seam stays closed.
+    expect(W2cCorrectionBatch.ready_for_filing_amendment?(ready, filing_type: "w2_gu_w3_ss", tax_year: 2025, quarter: nil, agency: "ssa", amendment_track: "")).to be(false)
 
     logs = AuditLog.where(record_type: "w2c_correction_batches", record_id: batch.id)
     expect(logs.pluck(:action)).to include("w2c_correction_batches#create", "w2c_correction_batches#add_item", "w2c_correction_batches#mark_ready")
@@ -59,6 +68,7 @@ RSpec.describe W2c::BatchService do
   it "requires optimistic lock_version and resets baseline verification when items change" do
     batch = new_batch
     add_item(batch)
+    attest(batch)
     verified = service.verify_baseline!(batch: batch, lock_version: batch.reload.lock_version)
     expect(verified.baseline_verified_at).to be_present
     expect { service.update!(batch: batch, attributes: { reason_summary: "x", lock_version: 0 }) }.to raise_error(ActiveRecord::StaleObjectError)
@@ -66,6 +76,7 @@ RSpec.describe W2c::BatchService do
 
     add_item(batch, after: w2c_values("social_security_wages" => "52000.00"))
     expect(batch.reload.baseline_verified_at).to be_nil
+    expect(batch.shared_baseline_attestation).to eq({})
   end
 
   it "requires explicit SSA Complete before ready and refuses it for rejected or still-submitted in-app originals" do
@@ -92,6 +103,7 @@ RSpec.describe W2c::BatchService do
   it "requires complete external original references before review" do
     batch = new_batch(ssa_external_original_reference: w2c_external_reference("confirmation_number" => "", "efile_required_for_original" => nil))
     add_item(batch)
+    attest(batch)
     service.verify_baseline!(batch: batch, lock_version: batch.reload.lock_version)
     expect { service.review!(batch: batch, lock_version: batch.reload.lock_version) }
       .to raise_error(described_class::ValidationError, /confirmation number.*e-filing was required/)
@@ -166,16 +178,169 @@ RSpec.describe W2c::BatchService do
       drt_original = w2c_original_record(company, agency: "drt")
       w2c_filed_batch!(company, employee: employee, before: prior_before, after: prior_after, before_ssn: "123456789",
         agencies: %w[ssa], filing_records: { "ssa" => w2c_amendment_record(company, parent: ssa_original) })
+      w2c_filed_batch!(company, employee: employee, before: prior_before, after: prior_before.merge("guam_income_tax_withheld" => "4100.00"),
+        before_ssn: "123456789", agencies: %w[drt], filing_records: { "drt" => w2c_amendment_record(company, parent: drt_original) })
 
       combined = new_batch
       add_item(combined, before: prior_after, after: prior_after.merge("medicare_wages_tips" => "50600.00"))
-      expect(W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025, excluding_batch_id: combined.id)
-        .divergent_shared_fields(item: combined.reload.items.first)).to eq([])
-
-      w2c_filed_batch!(company, employee: employee, before: prior_before, after: prior_before.merge("guam_income_tax_withheld" => "4100.00"),
-        before_ssn: "123456789", agencies: %w[drt], filing_records: { "drt" => w2c_amendment_record(company, parent: drt_original) })
+      attest(combined)
       expect { service.verify_baseline!(batch: combined, lock_version: combined.reload.lock_version) }
         .to raise_error(described_class::ValidationError, /Box 3 Social security wages.*separate SSA-only and Guam DRT-only batches/)
+    end
+
+    it "refuses a combined batch when SSA accepted a name, SSN, and Box 3 change and Guam DRT has no W-2c history" do
+      ssa_original = w2c_original_record(company, agency: "ssa")
+      ssa_after = prior_before.merge("last_name" => "Reyes-Cruz", "social_security_wages" => "50500.00")
+      w2c_filed_batch!(company, employee: employee, before: prior_before, after: ssa_after, before_ssn: "123456789", after_ssn: "123456780",
+        agencies: %w[ssa], filing_records: { "ssa" => w2c_amendment_record(company, parent: ssa_original) })
+
+      combined = new_batch
+      add_item(combined, before: ssa_after, before_ssn: "123456780", after: ssa_after.merge("medicare_wages_tips" => "50600.00"))
+      resolver = W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025, excluding_batch_id: combined.id)
+      item = combined.reload.items.first
+      # Guam DRT still holds the original values; SSA's are never substituted for it.
+      expect(resolver.divergent_shared_fields(item: item)).to eq(%w[ssn last_name social_security_wages])
+      expect(resolver.resolve(agency: "drt", employee_id: employee.id)).to be_nil
+
+      attest(combined)
+      expect { service.verify_baseline!(batch: combined, lock_version: combined.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /SSN, Last name, Box 3 Social security wages.*separate SSA-only and Guam DRT-only/)
+
+      ssa_only = new_batch(agencies: %w[ssa])
+      add_item(ssa_only, before: ssa_after, before_ssn: "123456780", after: ssa_after.merge("medicare_wages_tips" => "50600.00"))
+      expect(service.verify_baseline!(batch: ssa_only, lock_version: ssa_only.reload.lock_version).baseline_verified_at).to be_present
+    end
+
+    it "requires independent SSA and Guam DRT confirmation before verify, review, and ready on a first combined correction" do
+      combined = new_batch
+      add_item(combined)
+      expect { service.verify_baseline!(batch: combined, lock_version: combined.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /No accepted W-2c history confirms.*Ana Reyes/)
+      expect { attest(combined, drt: false) }.to raise_error(described_class::ValidationError, /both the SSA original and the Guam DRT original/)
+      expect do
+        service.attest_shared_baseline!(batch: combined, attributes: { ssa_baseline_verified: true, drt_baseline_verified: true, verified_on: "2026-12-09",
+          reference_or_note: "Checked 123-45-6789", lock_version: combined.reload.lock_version })
+      end.to raise_error(described_class::ValidationError) { |error| expect(error.message).not_to include("6789") }
+
+      attest(combined)
+      expect(combined.reload.shared_baseline_attestation).to include("ssa_baseline_verified" => true, "drt_baseline_verified" => true, "verified_by_id" => admin.id)
+      service.verify_baseline!(batch: combined, lock_version: combined.reload.lock_version)
+      service.review!(batch: combined, lock_version: combined.reload.lock_version)
+      confirm_ssa(combined)
+
+      combined.reload.update_column(:shared_baseline_attestation, {})
+      expect { service.mark_ready!(batch: combined, lock_version: combined.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /confirm them/)
+
+      ssa_only = new_batch(agencies: %w[ssa])
+      add_item(ssa_only)
+      expect { attest(ssa_only) }.to raise_error(described_class::ValidationError, /Only combined/)
+      expect(walk_to_ready(ssa_only).status).to eq("ready_to_file")
+    end
+
+    it "returns a split-guidance conflict when a newer single-agency acceptance diverges a reviewed combined batch" do
+      combined = new_batch
+      add_item(combined, before: prior_before)
+      attest(combined)
+      service.verify_baseline!(batch: combined, lock_version: combined.reload.lock_version)
+      service.review!(batch: combined, lock_version: combined.reload.lock_version)
+      confirm_ssa(combined)
+
+      ssa_original = w2c_original_record(company, agency: "ssa")
+      w2c_filed_batch!(company, employee: employee, before: prior_before, after: prior_after, before_ssn: "123456789",
+        agencies: %w[ssa], filing_records: { "ssa" => w2c_amendment_record(company, parent: ssa_original) })
+
+      expect { service.mark_ready!(batch: combined, lock_version: combined.reload.lock_version) }
+        .to raise_error(described_class::CombinedBaselineDiverged, /Since this batch was reviewed.*Box 3 Social security wages.*separate SSA-only and Guam DRT-only/) { |error|
+          expect(error).to be_a(described_class::Conflict)
+          expect(error.code).to eq("combined_baseline_diverged")
+        }
+      expect(combined.reload.status).to eq("reviewed")
+    end
+
+    it "checks Previously Reported against a verified outside Guam DRT adjustment before any W-2c exists" do
+      batch = new_batch(agencies: %w[drt])
+      service.add_baseline_adjustment!(batch: batch, attributes: { agency: "drt", employee_id: employee.id, source: "outside_correction",
+        values: { "guam_income_tax_withheld" => "4200.00" }, reason: "Prior provider filed a W-2cGU", proof_reference: "GuamTax receipt 77",
+        verified_on: "2026-11-01", lock_version: batch.reload.lock_version })
+      add_item(batch, before: w2c_values, after: w2c_values("social_security_wages" => "51000.00"))
+
+      resolver = W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025, excluding_batch_id: batch.id)
+      item = batch.reload.items.first
+      expect(resolver.resolve(agency: "drt", employee_id: employee.id)).to be_nil
+      expect(resolver.mismatches(item: item, agency: "drt")).to eq(%w[guam_income_tax_withheld])
+      expect { service.verify_baseline!(batch: batch, lock_version: batch.reload.lock_version) }
+        .to raise_error(described_class::Conflict, /Box 2 Guam income tax withheld/)
+
+      add_item(batch, before: w2c_values("guam_income_tax_withheld" => "4200.00"),
+        after: w2c_values("guam_income_tax_withheld" => "4200.00", "social_security_wages" => "51000.00"))
+      expect(service.verify_baseline!(batch: batch, lock_version: batch.reload.lock_version).baseline_verified_at).to be_present
+    end
+
+    it "replays adjustments and accepted W-2c batches in agency-effective order" do
+      adjustments = new_batch(agencies: %w[ssa])
+      service.add_baseline_adjustment!(batch: adjustments, attributes: { agency: "ssa", employee_id: employee.id, source: "agency_examination",
+        values: { "social_security_wages" => "51000.00" }, reason: "SSA letter", proof_reference: "SSA notice 2026-03",
+        verified_on: "2026-11-20", effective_on: "2026-03-01", lock_version: adjustments.reload.lock_version })
+
+      original = w2c_original_record(company, agency: "ssa")
+      w2c_filed_batch!(company, employee: employee, before: w2c_values("social_security_wages" => "51000.00"),
+        after: w2c_values("social_security_wages" => "52000.00"), before_ssn: "123456789", agencies: %w[ssa],
+        filing_records: { "ssa" => w2c_amendment_record(company, parent: original) })
+
+      resolver = -> { W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025) }
+      # The March adjustment predates the June acceptance, so the newer $52,000 wins.
+      expect(resolver.call.resolve(agency: "ssa", employee_id: employee.id).values["social_security_wages"]).to eq("52000.00")
+
+      service.add_baseline_adjustment!(batch: adjustments, attributes: { agency: "ssa", employee_id: employee.id, source: "agency_examination",
+        values: { "social_security_wages" => "53000.00" }, reason: "SSA exam", proof_reference: "SSA notice 2026-09",
+        verified_on: "2026-11-21", effective_on: "2026-09-01", lock_version: adjustments.reload.lock_version })
+      result = resolver.call.resolve(agency: "ssa", employee_id: employee.id)
+      expect(result.values["social_security_wages"]).to eq("53000.00")
+      expect(result.adjustment_count).to eq(2)
+    end
+
+    it "merges partial Box 12 and Box 13 adjustments at leaf level" do
+      original = w2c_original_record(company, agency: "drt")
+      before = w2c_values("box12" => { "D" => "1500.00", "DD" => "3000.00" }, "box13" => { "retirement_plan" => true })
+      w2c_filed_batch!(company, employee: employee, before: before, after: before.merge("social_security_wages" => "50500.00"),
+        before_ssn: "123456789", agencies: %w[drt], filing_records: { "drt" => w2c_amendment_record(company, parent: original) })
+
+      batch = new_batch(agencies: %w[drt])
+      service.add_baseline_adjustment!(batch: batch, attributes: { agency: "drt", employee_id: employee.id, source: "agency_examination",
+        values: { "box12" => { "DD" => "3200.00" }, "box13" => { "statutory_employee" => true } }, reason: "DRT exam",
+        proof_reference: "DRT letter 12", verified_on: "2026-11-01", lock_version: batch.reload.lock_version })
+      expect(batch.reload.baseline_adjustments.last["values"]).to eq("box12" => { "DD" => "3200.00" }, "box13" => { "statutory_employee" => true })
+
+      result = W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025).resolve(agency: "drt", employee_id: employee.id)
+      expect(result.values["box12"]).to eq("D" => "1500.00", "DD" => "3200.00")
+      expect(result.values["box13"]).to eq("statutory_employee" => true, "retirement_plan" => true, "third_party_sick_pay" => false)
+      expect(result.values["social_security_wages"]).to eq("50500.00")
+
+      service.add_baseline_adjustment!(batch: batch, attributes: { agency: "drt", employee_id: employee.id, source: "agency_examination",
+        values: { "box12" => { "D" => "0" } }, reason: "DRT removed code D", proof_reference: "DRT letter 13", verified_on: "2026-11-02",
+        lock_version: batch.reload.lock_version })
+      result = W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025).resolve(agency: "drt", employee_id: employee.id)
+      expect(result.values["box12"]).to eq("DD" => "3200.00")
+    end
+
+    it "keeps an accepted amendment's amounts after the agency records correction_needed" do
+      original = w2c_original_record(company, agency: "ssa")
+      amendment = w2c_amendment_record(company, parent: original)
+      w2c_filed_batch!(company, employee: employee, before: prior_before, after: prior_after, before_ssn: "123456789",
+        agencies: %w[ssa], filing_records: { "ssa" => amendment })
+      evidence = create(:client_document, company: company, uploaded_by: admin, category: "filing_evidence", visible_to_client: false)
+      PayrollFilingEvent.create!(payroll_filing_record: amendment, company: company, recorded_by: admin, evidence_document: evidence,
+        event_type: "accepted", from_status: "submitted", to_status: "accepted", occurred_at: 2.days.ago, reference_number: "ACK-1",
+        preparer_name: admin.name, source_fingerprint: "b" * 64, idempotency_key: SecureRandom.uuid)
+      amendment.update!(status: "needs_correction")
+
+      result = W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025).resolve(agency: "ssa", employee_id: employee.id)
+      expect(result.values["social_security_wages"]).to eq("50500.00")
+
+      expect(W2cCorrectionBatch.agency_accepted_record?(PayrollFilingRecord.new(status: "rejected"))).to be(false)
+      expect(W2cCorrectionBatch.agency_accepted_record?(PayrollFilingRecord.new(status: "submitted"))).to be(false)
+      expect(W2cCorrectionBatch.agency_accepted_record?(PayrollFilingRecord.new(status: "needs_correction"))).to be(false)
     end
 
     it "allows a combined batch when SSA and Guam DRT differ only in Guam Boxes 1-2" do
@@ -209,6 +374,147 @@ RSpec.describe W2c::BatchService do
       resolver = W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025, excluding_batch_id: combined.id)
       expect(resolver.divergent_shared_fields(item: combined.reload.items.first)).to include("ssn", "social_security_wages")
     end
+  end
+
+  describe "original binding" do
+    def replace_original!(original)
+      original.update!(superseded_at: Time.current, lineage_preserved: true)
+      PayrollFilingRecord.create!(company: company, filing_type: "w2_gu_w3_ss", agency: original.agency, tax_year: original.tax_year,
+        filing_kind: "original", sequence_number: original.sequence_number + 1, supersedes_filing_record: original, lineage_preserved: true,
+        status: "submitted", submitted_at: Time.utc(2026, 3, 1), confirmation_number: "REPL-#{SecureRandom.hex(3)}", source_fingerprint: "c" * 64)
+    end
+
+    def review_single(batch)
+      add_item(batch)
+      service.verify_baseline!(batch: batch, lock_version: batch.reload.lock_version)
+      service.review!(batch: batch, lock_version: batch.reload.lock_version)
+    end
+
+    it "binds SSA Complete to the confirmed original and refuses ready once that original is replaced" do
+      original = w2c_original_record(company, agency: "ssa", status: "accepted_with_errors")
+      batch = new_batch(agencies: %w[ssa], ssa_external_original_reference: nil, ssa_original_filing_record_id: original.id)
+      review_single(batch)
+      confirm_ssa(batch)
+      expect(batch.reload.ssa_original_complete_metadata).to include("original_filing_record_id" => original.id)
+
+      replace_original!(original)
+      expect { service.mark_ready!(batch: batch, lock_version: batch.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /SSA original was replaced/)
+    end
+
+    it "refuses ready when SSA Complete was confirmed for a different original or external reference" do
+      original = w2c_original_record(company, agency: "ssa")
+      batch = new_batch(agencies: %w[ssa], ssa_external_original_reference: nil, ssa_original_filing_record_id: original.id)
+      review_single(batch)
+      confirm_ssa(batch)
+      batch.reload.update_column(:ssa_original_complete_metadata, batch.ssa_original_complete_metadata.merge("original_filing_record_id" => original.id + 999))
+      expect { service.mark_ready!(batch: batch, lock_version: batch.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /different SSA original/)
+
+      external = new_batch(agencies: %w[ssa])
+      review_single(external)
+      confirm_ssa(external)
+      expect(external.reload.ssa_original_complete_metadata["external_reference_fingerprint"]).to eq(external.ssa_external_reference_fingerprint)
+      external.reload.update_column(:ssa_external_original_reference, w2c_external_reference("confirmation_number" => "EXT-99999"))
+      expect { service.mark_ready!(batch: external, lock_version: external.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /different SSA original/)
+    end
+
+    it "refuses ready when the linked Guam DRT original is submitted, rejected, or replaced" do
+      original = w2c_original_record(company, agency: "drt", status: "submitted")
+      batch = new_batch(agencies: %w[drt], drt_external_original_reference: nil, drt_original_filing_record_id: original.id)
+      review_single(batch)
+      expect { service.mark_ready!(batch: batch, lock_version: batch.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /Guam DRT: the linked original is submitted/)
+
+      original.update_columns(status: "rejected")
+      expect { service.mark_ready!(batch: batch, lock_version: batch.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /Guam DRT: the linked original is rejected/)
+
+      original.update_columns(status: "accepted_with_errors")
+      replace_original!(original.reload)
+      expect { service.mark_ready!(batch: batch, lock_version: batch.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /Guam DRT: the linked original was replaced/)
+    end
+  end
+
+  describe "void" do
+    it "refuses to void a batch linked to a non-rejected amendment filing and allows rejected-only links" do
+      linked = new_batch
+      add_item(linked)
+      drt_amendment = w2c_amendment_record(company, parent: w2c_original_record(company, agency: "drt"), status: "accepted")
+      linked.reload.update_column(:drt_filing_record_id, drt_amendment.id)
+      expect { service.void!(batch: linked, lock_version: linked.reload.lock_version, reason: "Duplicate") }
+        .to raise_error(described_class::ValidationError, /linked to an SSA or Guam DRT amendment filing/)
+
+      event_linked = new_batch
+      ssa_amendment = w2c_amendment_record(company, parent: w2c_original_record(company, agency: "ssa"), status: "submitted")
+      evidence = create(:client_document, company: company, uploaded_by: admin, category: "filing_evidence", visible_to_client: false)
+      PayrollFilingEvent.create!(payroll_filing_record: ssa_amendment, company: company, recorded_by: admin, evidence_document: evidence,
+        event_type: "submitted", to_status: "submitted", occurred_at: 2.days.ago, reference_number: "SUB-1", preparer_name: admin.name,
+        source_fingerprint: "b" * 64, idempotency_key: SecureRandom.uuid, correction_record_type: "W2cCorrectionBatch", correction_record_id: event_linked.id)
+      expect { service.void!(batch: event_linked, lock_version: event_linked.reload.lock_version, reason: "Duplicate") }
+        .to raise_error(described_class::ValidationError, /linked to an SSA or Guam DRT amendment filing/)
+
+      ssa_amendment.update!(status: "rejected", resolved_at: 1.day.ago)
+      expect { service.void!(batch: event_linked, lock_version: event_linked.reload.lock_version, reason: "SSN 123-45-6789") }
+        .to raise_error(described_class::ValidationError) { |error| expect(error.message).not_to include("6789") }
+      expect(service.void!(batch: event_linked, lock_version: event_linked.reload.lock_version, reason: "Rejected filing").status).to eq("voided")
+    end
+  end
+
+  it "rechecks client administration under the lock before marking ready" do
+    batch = new_batch(agencies: %w[ssa])
+    add_item(batch)
+    service.verify_baseline!(batch: batch, lock_version: batch.reload.lock_version)
+    service.review!(batch: batch, lock_version: batch.reload.lock_version)
+    confirm_ssa(batch)
+
+    accountant = create(:user, role: :accountant, organization: company.organization, company: company)
+    expect { described_class.new(actor: accountant).mark_ready!(batch: batch, lock_version: batch.reload.lock_version) }
+      .to raise_error(described_class::Forbidden, /manager or admin access/)
+    expect(batch.reload.status).to eq("reviewed")
+    expect(service.mark_ready!(batch: batch, lock_version: batch.reload.lock_version).status).to eq("ready_to_file")
+  end
+
+  it "switches a draft from external proof to the in-app original, keeping the proof retained and in history" do
+    batch = new_batch(agencies: %w[ssa])
+    document = create(:client_document, company: company, uploaded_by: admin, scan_status: "clean", visible_to_client: false)
+    service.link_external_evidence!(batch: batch, agency: "ssa", client_document_id: document.id, lock_version: batch.reload.lock_version)
+    original = w2c_original_record(company, agency: "ssa")
+
+    updated = service.update!(batch: batch, attributes: { ssa_original_filing_record_id: original.id, ssa_external_original_reference: nil,
+      lock_version: batch.reload.lock_version })
+    expect(updated).to have_attributes(ssa_original_filing_record_id: original.id, ssa_external_original_document_id: nil, ssa_external_original_reference: nil)
+    expect(document.reload.evidence_retained).to be(true)
+    logs = AuditLog.where(record_type: "w2c_correction_batches", record_id: batch.id, action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).order(:id)
+    expect(logs.last.metadata).to include("previous_document_id" => document.id, "new_document_id" => nil, "source" => "switched_to_in_app")
+    expect(described_class.evidence_document_ids(batch.reload)).to include(document.id)
+
+    history = W2c::Serializer.detail(batch, writable: true, switch_on: true)[:originals]["ssa"][:evidence_history]
+    expect(history.map { |entry| [ entry[:document_id], entry[:active] ] }).to eq([ [ document.id, false ] ])
+  end
+
+  it "rejects SSN-shaped text in names, reasons, notes, and adjustments without echoing it" do
+    batch = new_batch(agencies: %w[drt])
+    expect { add_item(batch, after: w2c_values("middle_name" => "123-45-6789")) }
+      .to raise_error(described_class::ValidationError, /Middle name cannot contain an SSN/) { |error| expect(error.message).not_to include("6789") }
+    expect { add_item(batch, correction_reason: "SSN was 123 45 6789") }.to raise_error(ActiveRecord::RecordInvalid, /Correction reason cannot contain an SSN/)
+    expect { service.update!(batch: batch, attributes: { reason_summary: "123456789", lock_version: batch.reload.lock_version }) }
+      .to raise_error(ActiveRecord::RecordInvalid, /Reason summary cannot contain an SSN/)
+    expect do
+      service.update_drt_sibling_tracking!(batch: batch, attributes: { status: "prepared", notes: "for 123-45-6789", lock_version: batch.reload.lock_version })
+    end.to raise_error(ActiveRecord::RecordInvalid, /Drt sibling tracking cannot contain an SSN/)
+    expect do
+      service.add_baseline_adjustment!(batch: batch, attributes: { agency: "drt", employee_id: employee.id, source: "agency_examination",
+        values: { "suffix" => "123456789" }, reason: "x", proof_reference: "y", verified_on: "2026-11-01", lock_version: batch.reload.lock_version })
+    end.to raise_error(described_class::ValidationError, /Suffix cannot contain an SSN/)
+    expect do
+      service.add_baseline_adjustment!(batch: batch, attributes: { agency: "drt", employee_id: employee.id, source: "agency_examination",
+        values: { "guam_income_tax_withheld" => "1.00" }, reason: "SSN 123-45-6789", proof_reference: "y", verified_on: "2026-11-01",
+        lock_version: batch.reload.lock_version })
+    end.to raise_error(described_class::ValidationError, /adjustment reason cannot contain an SSN/)
+    expect(AuditLog.where(company_id: company.id).map { |log| log.metadata.to_json }.join).not_to include("6789")
   end
 
   it "voids unfiled batches, tracks furnishing and the Guam DRT W-2cGU sibling" do

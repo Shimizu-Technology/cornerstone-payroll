@@ -74,12 +74,20 @@ export interface W2cOriginal {
   evidence_history: W2cEvidenceEntry[];
 }
 
-export interface W2cCumulativeBaseline {
+export interface W2cBaselineValues {
   ssn_masked: string | null;
   values: W2cValues;
   source_batch_ids: number[];
   adjustment_count: number;
+}
+
+export interface W2cCumulativeBaseline extends W2cBaselineValues {
   mismatched_fields: string[];
+}
+
+export interface W2cEmployeeBaseline {
+  employee_id: number;
+  baselines: Partial<Record<W2cAgency, W2cBaselineValues | null>>;
 }
 
 export interface W2cItem {
@@ -131,6 +139,13 @@ export interface W2cBatchDetail extends W2cBatchSummary {
     updated_by_name: string | null;
   } | null;
   baseline: { verified_at: string | null; verified_by_name: string | null };
+  shared_baseline: {
+    required: boolean;
+    attested: boolean;
+    verified_on: string | null;
+    reference_or_note: string | null;
+    verified_by_name: string | null;
+  };
   reviewed_at: string | null;
   reviewed_by_name: string | null;
   inputs_fingerprint: string | null;
@@ -144,7 +159,7 @@ export interface W2cBatchDetail extends W2cBatchSummary {
     box12: Record<string, W2cTotalsRow>;
   };
   readiness: { review_blockers: string[]; ready_blockers: string[] };
-  permissions: { writable: boolean; switch_on: boolean; editable: boolean };
+  permissions: { writable: boolean; switch_on: boolean; editable: boolean; can_mark_ready: boolean };
 }
 
 export interface W2cDetailResponse {
@@ -223,6 +238,9 @@ export const w2cCorrectionsApi = {
       { companyId, signal },
     );
   },
+  employeeBaseline(companyId: number, id: number, employeeId: number) {
+    return api.get<{ data: W2cEmployeeBaseline }>(`${base}/${id}/employee_baseline`, { employee_id: employeeId }, { companyId });
+  },
   suggestions(companyId: number, id: number, employeeId: number) {
     return api.get<{ data: W2cSuggestion }>(`${base}/${id}/suggestions`, { employee_id: employeeId }, { companyId });
   },
@@ -244,6 +262,13 @@ export const w2cCorrectionsApi = {
   },
   void(companyId: number, id: number, lockVersion: number, reason: string) {
     return api.post<W2cDetailResponse>(`${base}/${id}/void`, { lock_version: lockVersion, reason }, { companyId });
+  },
+  attestSharedBaseline(
+    companyId: number,
+    id: number,
+    input: { lock_version: number; ssa_baseline_verified: boolean; drt_baseline_verified: boolean; verified_on: string; reference_or_note: string },
+  ) {
+    return api.post<W2cDetailResponse>(`${base}/${id}/shared_baseline_attestation`, input, { companyId });
   },
   confirmSsaComplete(companyId: number, id: number, input: { lock_version: number; verified_on: string; reference_or_note: string }) {
     return api.post<W2cDetailResponse>(`${base}/${id}/ssa_complete`, input, { companyId });

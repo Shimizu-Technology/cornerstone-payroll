@@ -57,12 +57,16 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
     expect(DatabaseIntegrity.verify!).to be(true)
   end
 
-  it "refuses to drop the tables once a correction batch exists" do
+  it "refuses both rollbacks once a correction batch exists, keeping the W-2c document guards" do
     company = nil
     TenantScope.as_system(reason: "Create W-2c migration rollback fixture") do
       company = create(:company)
       W2cCorrectionBatch.create!(company: company, tax_year: 2025, sequence_number: 1)
     end
+
+    expect { run_transactional(protect_migration, :down) }.to raise_error(ActiveRecord::IrreversibleMigration, /must be kept/)
+    expect(function_source("protect_retained_client_documents")).to include("w2c_correction_batches")
+    expect(function_source("revert_demo_company_to_legacy_shape")).to include("w2c_correction_batches")
 
     expect { run_transactional(create_migration, :down) }.to raise_error(ActiveRecord::IrreversibleMigration, /must be kept/)
     expect(connection.table_exists?(:w2c_correction_batches)).to be(true)

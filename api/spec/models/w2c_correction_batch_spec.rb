@@ -34,6 +34,38 @@ RSpec.describe W2cCorrectionBatch, type: :model do
       expect(values["box13"]).to eq("statutory_employee" => false, "retirement_plan" => false, "third_party_sick_pay" => false)
     end
 
+    it "validates comma grouping before parsing money" do
+      expect(described_class.parse_money("1,000.00", "social_security_wages")).to eq(BigDecimal("1000"))
+      expect(described_class.parse_money("1000.00", "social_security_wages")).to eq(BigDecimal("1000"))
+      expect(described_class.parse_money("12,345,678.90", "social_security_wages")).to eq(BigDecimal("12345678.90"))
+      [ "100,00", "1,00.00", ",100", "1000,000.00", "1,0000" ].each do |text|
+        expect { described_class.parse_money(text, "social_security_wages") }.to raise_error(W2c::Fields::InvalidValue, /commas only between thousands/), text
+      end
+    end
+
+    it "rejects duplicate Box 12 codes before discarding zero amounts" do
+      expect { described_class.normalize("box12" => [ { "code" => "D", "amount" => "0" }, { "code" => "d", "amount" => "10" } ]) }
+        .to raise_error(W2c::Fields::InvalidValue, /code D is listed twice/)
+      expect { described_class.normalize("box12" => { "dd" => "0.00", "DD" => "5.00" }) }
+        .to raise_error(W2c::Fields::InvalidValue, /code DD is listed twice/)
+    end
+
+    it "rejects SSN-shaped names without echoing them and keeps partial adjustments at leaf level" do
+      [ "123-45-6789", "123 45 6789", "123456789", "Ana 123-45-6789" ].each do |text|
+        expect { described_class.normalize("suffix" => text) }.to raise_error(W2c::Fields::InvalidValue) { |error|
+          expect(error.message).to eq("Suffix cannot contain an SSN")
+        }
+      end
+      expect { described_class.normalize("box12" => { "123-45-6789" => "1" }) }.to raise_error(W2c::Fields::InvalidValue) { |error|
+        expect(error.message).not_to include("6789")
+      }
+      expect(described_class.normalize("last_name" => "Reyes 3rd", "first_name" => "Ana")["last_name"]).to eq("Reyes 3rd")
+      expect(described_class.normalize_partial("box12" => { "w" => "0" }, "box13" => { "retirement_plan" => "true" }))
+        .to eq("box12" => { "W" => "0.00" }, "box13" => { "retirement_plan" => true })
+      expect(described_class.contains_ssn?({ "a" => [ { "Employee_SSN" => 1 } ] })).to be(true)
+      expect(described_class.contains_ssn?({ "social_security_wages" => "123456789.00", "settings" => "x" })).to be(false)
+    end
+
     it "rejects SSN keys, unknown fields, sub-cent money, negative money, and bad codes" do
       expect { described_class.normalize("ssn" => "123456789") }.to raise_error(W2c::Fields::InvalidValue, /SSN/)
       expect { described_class.normalize("box99" => "1") }.to raise_error(W2c::Fields::InvalidValue, /Unknown/)
@@ -112,6 +144,25 @@ RSpec.describe W2cCorrectionBatch, type: :model do
       end.to raise_error(ActiveRecord::StatementInvalid, /w2c_items_values_no_ssn_keys_check/)
     end
 
+    it "rejects nested SSN keys and SSN-shaped strings in JSONB and free text with single SQL statements" do
+      item = item_for(batch).tap(&:save!)
+      sql = ->(statement) { W2cCorrectionItem.transaction(requires_new: true) { W2cCorrectionItem.connection.execute(statement) } }
+      {
+        %(UPDATE w2c_correction_items SET after_values = '{"box12": {"x": {"Before_SSN": "1"}}}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_keys_check/,
+        %(UPDATE w2c_correction_items SET delta_values = '{"changed_fields": [{"social_security_number": 1}]}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_keys_check/,
+        %(UPDATE w2c_correction_items SET before_values = '{"first_name": "123-45-6789"}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET after_values = '{"box14b": ["123456789"]}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET correction_reason = 'SSN 123 45 6789' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET baseline_adjustments = '[{"values": {"nested": {"tin": "x"}}}]' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_keys_check/,
+        %(UPDATE w2c_correction_batches SET baseline_adjustments = '[{"reason": "was 123-45-6789"}]' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET drt_sibling_tracking = '{"notes": "123456789"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET reason_summary = 'Fix 123-45-6789' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/
+      }.each do |statement, constraint|
+        expect { sql.call(statement) }.to raise_error(ActiveRecord::StatementInvalid, constraint), statement
+      end
+      expect { sql.call(%(UPDATE w2c_correction_batches SET reason_summary = 'Box 3 was 51,000.00 on 2026-12-01' WHERE id = #{batch.id})) }.not_to raise_error
+    end
+
     it "records furnishing method with actor and time together" do
       item = item_for(batch).tap(&:save!)
       item.furnishing_method = "paper_mailed"
@@ -161,30 +212,38 @@ RSpec.describe W2cCorrectionBatch, type: :model do
   end
 
   describe ".ready_for_filing_amendment?" do
-    it "accepts only a fingerprint-current ready batch for the matching W-2GU agency and year" do
+    it "stays closed in p1.04 even for a fingerprint-current ready batch" do
       batch = build_batch(reason_summary: "Box 3", ssa_external_original_reference: w2c_external_reference,
         drt_external_original_reference: w2c_external_reference)
       batch.save!
       item_for(batch).save!
-      batch.update!(status: "reviewed", baseline_verified_at: Time.current, baseline_verified_by: admin, reviewed_at: Time.current, reviewed_by: admin)
-      args = { filing_type: "w2_gu_w3_ss", tax_year: 2025, quarter: nil, agency: "ssa", amendment_track: "" }
-      expect(described_class.ready_for_filing_amendment?(batch, **args)).to be(false)
-
-      batch.assign_attributes(status: "ready_to_file", ssa_original_complete_verified: true,
+      batch.assign_attributes(status: "ready_to_file", baseline_verified_at: Time.current, baseline_verified_by: admin, reviewed_at: Time.current,
+        reviewed_by: admin, ssa_original_complete_verified: true,
         ssa_original_complete_metadata: { "verified_on" => "2026-12-01", "reference_or_note" => "BSO" })
       batch.inputs_fingerprint = batch.compute_inputs_fingerprint
       batch.save!
-      expect(described_class.ready_for_filing_amendment?(batch, **args)).to be(true)
-      expect(described_class.ready_for_filing_amendment?(batch, **args, agency: "drt")).to be(true)
-      expect(described_class.ready_for_filing_amendment?(batch, **args, tax_year: 2024)).to be(false)
-      expect(described_class.ready_for_filing_amendment?(batch, **args, filing_type: "federal_941")).to be(false)
-      expect(described_class.ready_for_filing_amendment?(batch, **args, quarter: 1)).to be(false)
-      expect(described_class.ready_for_filing_amendment?(Object.new, **args)).to be(false)
 
-      fingerprint = batch.inputs_fingerprint
-      batch.items.first.update!(after_ssn: "111223333")
-      expect(batch.compute_inputs_fingerprint).not_to eq(fingerprint)
+      args = { filing_type: "w2_gu_w3_ss", tax_year: 2025, quarter: nil, agency: "ssa", amendment_track: "" }
       expect(described_class.ready_for_filing_amendment?(batch, **args)).to be(false)
+      expect(described_class.ready_for_filing_amendment?(batch, **args, agency: "drt")).to be(false)
+      expect(described_class.ready_for_filing_amendment?(Object.new, **args)).to be(false)
+    end
+  end
+
+  describe ".agency_accepted_record? and W-3c totals" do
+    it "sums only boxes that changed on each item" do
+      batch = build_batch.tap(&:save!)
+      changed = item_for(batch).tap(&:save!)
+      other = create(:employee, company: company, first_name: "Ben", last_name: "Cruz")
+      name_only = W2cCorrectionItem.create!(company: company, w2c_correction_batch: batch, employee: other, before_ssn: "111223333",
+        before_values: w2c_values("first_name" => "Ben", "last_name" => "Cruz", "social_security_wages" => "40000.00", "box12" => { "D" => "900.00" }),
+        after_values: w2c_values("first_name" => "Ben", "last_name" => "Cruz-Lee", "social_security_wages" => "40000.00", "box12" => { "D" => "900.00" }))
+
+      totals = W2c::W3cTotals.call([ changed, name_only ])
+      expect(totals[:boxes]["social_security_wages"]).to eq(before: "50000.00", after: "51000.00", difference: "1000.00")
+      expect(totals[:boxes]["medicare_wages_tips"]).to eq(before: "0.00", after: "0.00", difference: "0.00")
+      expect(totals[:box12]).to eq({})
+      expect(totals[:employee_count]).to eq(2)
     end
   end
 end

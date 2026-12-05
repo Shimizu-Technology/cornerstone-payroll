@@ -26,7 +26,7 @@ module W2c
       }
     end
 
-    def detail(batch, writable:, switch_on:)
+    def detail(batch, writable:, switch_on:, can_mark_ready: false)
       items = batch.items.includes(:employee, :furnished_by).to_a
       resolver = W2c::CumulativeBaselineResolver.new(company_id: batch.company_id, tax_year: batch.tax_year, excluding_batch_id: batch.id)
       users = users_by_id(batch)
@@ -51,9 +51,16 @@ module W2c
           verified_at: batch.baseline_verified_at&.iso8601,
           verified_by_name: batch.baseline_verified_by&.name,
           adjustments: Array(batch.baseline_adjustments).map do |entry|
-            entry.slice("agency", "employee_id", "values", "source", "reason", "proof_reference", "verified_on", "recorded_at")
+            entry.slice("agency", "employee_id", "values", "source", "reason", "proof_reference", "verified_on", "effective_on", "recorded_at")
               .merge("verified_by_name" => users[entry["verified_by_id"].to_i]&.name)
           end
+        },
+        shared_baseline: {
+          required: batch.combined? && items.any? { |item| resolver.shared_baseline_unverified?(item: item) },
+          attested: batch.shared_baseline_attested?,
+          verified_on: batch.shared_baseline_attestation["verified_on"],
+          reference_or_note: batch.shared_baseline_attestation["reference_or_note"],
+          verified_by_name: users[batch.shared_baseline_attestation["verified_by_id"].to_i]&.name
         },
         reviewed_at: batch.reviewed_at&.iso8601,
         reviewed_by_name: batch.reviewed_by&.name,
@@ -68,7 +75,8 @@ module W2c
         permissions: {
           writable: writable,
           switch_on: switch_on,
-          editable: writable && batch.editable?
+          editable: writable && batch.editable?,
+          can_mark_ready: writable && can_mark_ready
         }
       )
     end
@@ -92,18 +100,34 @@ module W2c
         furnished_at: item.furnished_at&.iso8601,
         furnished_by_name: item.furnished_by&.name,
         cumulative_baselines: batch.target_agencies.index_with do |agency|
-          result = resolver.resolve(agency: agency, employee_id: item.employee_id)
+          result = resolver.effective_for(item: item, agency: agency)
           next nil unless result
 
-          {
-            ssn_masked: result.ssn_masked,
-            values: result.values,
-            source_batch_ids: result.source_batch_ids,
-            adjustment_count: result.adjustment_count,
-            mismatched_fields: resolver.mismatches(item: item, agency: agency)
-          }
+          baseline(result).merge(mismatched_fields: resolver.mismatches(item: item, agency: agency))
         end,
         divergent_shared_fields: batch.combined? ? resolver.divergent_shared_fields(item: item) : []
+      }
+    end
+
+    def baseline(result)
+      {
+        ssn_masked: result.ssn_masked,
+        values: result.values,
+        source_batch_ids: result.source_batch_ids,
+        adjustment_count: result.adjustment_count
+      }
+    end
+
+    # Masked accepted-history baseline per target agency for the item editor.
+    # An agency without accepted W-2c history returns nil.
+    def employee_baseline(batch, employee)
+      resolver = W2c::CumulativeBaselineResolver.new(company_id: batch.company_id, tax_year: batch.tax_year, excluding_batch_id: batch.id)
+      {
+        employee_id: employee.id,
+        baselines: batch.target_agencies.index_with do |agency|
+          result = resolver.resolve(agency: agency, employee_id: employee.id)
+          result && baseline(result)
+        end
       }
     end
 
@@ -178,7 +202,8 @@ module W2c
     end
 
     def users_by_id(batch)
-      ids = [ batch.ssa_original_complete_metadata["verified_by_id"], (batch.drt_sibling_tracking || {})["updated_by_id"] ]
+      ids = [ batch.ssa_original_complete_metadata["verified_by_id"], (batch.drt_sibling_tracking || {})["updated_by_id"],
+        batch.shared_baseline_attestation["verified_by_id"] ]
       ids += Array(batch.baseline_adjustments).map { |entry| entry["verified_by_id"] }
       ids += AuditLog.where(company_id: batch.company_id, record_type: "w2c_correction_batches", record_id: batch.id,
         action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).pluck(:user_id)

@@ -67,6 +67,15 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
       expect(item["delta_values"]).to include("social_security_wages" => "1000.00")
       expect(batch["w3c_totals"]["boxes"]["social_security_wages"]).to eq("before" => "50000.00", "after" => "51000.00", "difference" => "1000.00")
       expect(batch["readiness"]["review_blockers"]).to eq([ "Verify the Previously Reported values." ])
+      expect(batch["shared_baseline"]).to include("required" => true, "attested" => false)
+
+      post_step(batch, "verify_baseline")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("No accepted W-2c history confirms")
+      batch = post_step(batch, "shared_baseline_attestation", ssa_baseline_verified: true, drt_baseline_verified: true,
+        verified_on: "2026-12-09", reference_or_note: "Compared BSO and GuamTax copies")
+      expect(response).to have_http_status(:ok), response.body
+      expect(batch["shared_baseline"]).to include("attested" => true, "verified_by_name" => "Admin Operator")
 
       batch = post_step(batch, "verify_baseline")
       expect(response).to have_http_status(:ok), response.body
@@ -94,6 +103,92 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
     expect(response.body).not_to include("123456789", "123456780")
     metadata = AuditLog.where(company_id: company.id).map { |entry| entry.metadata.to_json }.join
     expect(metadata).not_to include("123456789", "123-45-6789", "123456780")
+  end
+
+  describe "role and conflict rules" do
+    let!(:accountant) { create(:user, role: :accountant, organization: organization, company: company, name: "Staff Accountant") }
+
+    before { create(:company_assignment, user: accountant, company: company) }
+
+    def reviewed_ssa_batch
+      batch = add_item(create_batch(agencies: %w[ssa]))
+      batch = post_step(batch, "verify_baseline")
+      batch = post_step(batch, "review")
+      batch = post_step(batch, "ssa_complete", verified_on: "2026-12-09", reference_or_note: "BSO shows SSA Complete")
+      expect(response).to have_http_status(:ok), response.body
+      batch
+    end
+
+    it "lets accountants draft and review but requires client administration to mark ready" do
+      act_as(accountant, company)
+      batch = reviewed_ssa_batch
+      expect(batch["status"]).to eq("reviewed")
+      expect(batch.dig("permissions", "can_mark_ready")).to be(false)
+
+      post_step(batch, "ready")
+      expect(response).to have_http_status(:forbidden)
+      expect(W2cCorrectionBatch.find(batch["id"]).status).to eq("reviewed")
+
+      act_as(org_admin, company)
+      get "#{base}/#{batch['id']}"
+      expect(response.parsed_body.dig("data", "permissions", "can_mark_ready")).to be(true)
+      batch = post_step(batch, "ready")
+      expect(response).to have_http_status(:ok), response.body
+      expect(batch["status"]).to eq("ready_to_file")
+    end
+
+    it "returns 409 with split guidance when a reviewed combined batch's baselines diverge before ready" do
+      batch = add_item(create_batch)
+      batch = post_step(batch, "shared_baseline_attestation", ssa_baseline_verified: true, drt_baseline_verified: true,
+        verified_on: "2026-12-09", reference_or_note: "Compared BSO and GuamTax copies")
+      batch = post_step(batch, "verify_baseline")
+      batch = post_step(batch, "review")
+      batch = post_step(batch, "ssa_complete", verified_on: "2026-12-09", reference_or_note: "BSO shows SSA Complete")
+      expect(response).to have_http_status(:ok), response.body
+
+      original = w2c_original_record(company, agency: "ssa")
+      w2c_filed_batch!(company, employee: employee, before: w2c_values, after: w2c_values("social_security_wages" => "50500.00"),
+        before_ssn: "123456789", agencies: %w[ssa], filing_records: { "ssa" => w2c_amendment_record(company, parent: original) })
+
+      post_step(batch, "ready")
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("combined_baseline_diverged")
+      expect(response.parsed_body["error"]).to include("Box 3 Social security wages", "separate SSA-only and Guam DRT-only batches")
+    end
+  end
+
+  it "keeps W-2c wages, Box 12 codes, and suffix out of the request log" do
+    batch = create_batch(agencies: %w[drt])
+    log = capture_rails_log do
+      post "#{base}/#{batch['id']}/items", params: {
+        employee_id: employee.id, before_ssn: "123-45-6789",
+        before_values: w2c_values("suffix" => "Quintus", "box12" => { "DD" => "7777.71" }),
+        after_values: w2c_values("suffix" => "Quintus", "social_security_wages" => "51234.56", "box12" => { "DD" => "7777.71" }),
+        lock_version: batch["lock_version"]
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+    end
+    expect(log).to match(/Parameters: .*"after_values"\s*=>\s*"\[FILTERED\]"/)
+    expect(log).not_to include("51234.56", "7777.71", "Quintus", "123-45-6789")
+  end
+
+  it "returns the masked accepted-history baseline for the item editor" do
+    batch = create_batch(agencies: %w[ssa])
+    get "#{base}/#{batch['id']}/employee_baseline", params: { employee_id: employee.id }
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("data", "baselines")).to eq("ssa" => nil)
+
+    original = w2c_original_record(company, agency: "ssa")
+    w2c_filed_batch!(company, employee: employee, before: w2c_values, after: w2c_values("social_security_wages" => "50500.00"),
+      before_ssn: "123456789", agencies: %w[ssa], filing_records: { "ssa" => w2c_amendment_record(company, parent: original) })
+    get "#{base}/#{batch['id']}/employee_baseline", params: { employee_id: employee.id }
+    baseline = response.parsed_body.dig("data", "baselines", "ssa")
+    expect(baseline).to include("ssn_masked" => "XXX-XX-6789")
+    expect(baseline.dig("values", "social_security_wages")).to eq("50500.00")
+    expect(response.body).not_to include("123456789")
+
+    get "#{base}/#{batch['id']}/employee_baseline", params: { employee_id: 999_999_999 }
+    expect(response).to have_http_status(:not_found)
   end
 
   it "returns 409 on a stale lock_version and keeps the batch unchanged" do
@@ -232,7 +327,8 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
       [ :patch, "#{base}/#{batch['id']}/items/#{item_id}/furnishing" ], [ :post, "#{base}/#{batch['id']}/review" ],
       [ :post, "#{base}/#{batch['id']}/ready" ], [ :post, "#{base}/#{batch['id']}/void" ],
       [ :post, "#{base}/#{batch['id']}/external_original_evidence" ], [ :get, "#{base}/#{batch['id']}/summary_pdf" ],
-      [ :get, "#{base}/#{batch['id']}/suggestions" ], [ :get, "#{base}/employee_options" ]
+      [ :get, "#{base}/#{batch['id']}/suggestions" ], [ :get, "#{base}/employee_options" ],
+      [ :get, "#{base}/#{batch['id']}/employee_baseline" ], [ :post, "#{base}/#{batch['id']}/shared_baseline_attestation" ]
     ].each do |verb, path|
       public_send(verb, path)
       expect(response).to have_http_status(:forbidden), "#{verb} #{path} -> #{response.status}"

@@ -358,7 +358,7 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
               </Button>
             </>
           )}
-          {writable && batch.status === 'reviewed' && (
+          {writable && batch.status === 'reviewed' && batch.permissions.can_mark_ready && (
             <Button onClick={() => void run('ready', () => w2cCorrectionsApi.step(companyId, batch.id, 'ready', batch.lock_version), 'Could not mark the batch ready to file.')} loading={busy === 'ready'} disabled={busy !== null || blockers.length > 0}>
               Mark ready to file
             </Button>
@@ -371,6 +371,11 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
 
       {error && <Alert tone="error">{error}</Alert>}
       {!writable && <Alert tone="warning">This batch is read-only right now.</Alert>}
+      {writable && batch.status === 'reviewed' && !batch.permissions.can_mark_ready && (
+        <p className="text-sm text-neutral-700" data-testid="w2c-ready-permission-note">
+          A manager or admin, or staff with client management for this client, marks the batch ready to file.
+        </p>
+      )}
       {blockers.length > 0 && writable && (
         <Alert tone="info">
           <p className="font-semibold text-neutral-950">Before the next step</p>
@@ -404,13 +409,17 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
         ))}
       </div>
 
+      {batch.target_agencies.length === 2 && (batch.shared_baseline.required || batch.shared_baseline.attested) && (
+        <SharedBaselinePanel batch={batch} editable={editable} busy={busy}
+          onConfirm={(input) => void run('shared', () => w2cCorrectionsApi.attestSharedBaseline(companyId, batch.id, { lock_version: batch.lock_version, ...input }), 'Could not confirm the SSA and Guam DRT originals.')} />
+      )}
       {batch.target_agencies.includes('ssa') && (
         <SsaCompletePanel batch={batch} writable={writable} busy={busy}
           onConfirm={(verifiedOn, note) => void run('ssa', () => w2cCorrectionsApi.confirmSsaComplete(companyId, batch.id, { lock_version: batch.lock_version, verified_on: verifiedOn, reference_or_note: note }), 'Could not confirm SSA Complete.')} />
       )}
       {batch.drt_sibling_tracking && (
         <DrtSiblingPanel batch={batch} writable={writable && batch.status !== 'voided'} busy={busy}
-          onSave={(input) => void run('drt', () => w2cCorrectionsApi.updateDrtSibling(companyId, batch.id, { lock_version: batch.lock_version, ...input }), 'Could not save the Guam DRT W-2cGU status.')} />
+          onSave={(input) => void run('drt', () => w2cCorrectionsApi.updateDrtSibling(companyId, batch.id, input), 'Could not save the Guam DRT W-2cGU status.')} />
       )}
 
       <section aria-labelledby="w2c-items-heading" className="space-y-3">
@@ -621,13 +630,14 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
         </div>
       )}
 
-      {(mode === 'external' || original?.source === 'external') && (
+      {/* Replaced proof stays listed and downloadable even after switching to the in-app original. */}
+      {(mode === 'external' || original?.source === 'external' || history.length > 0) && (
         <div className="space-y-2 border-t border-neutral-200 pt-3">
           <p className="text-sm font-medium text-neutral-900">Proof of the original</p>
           {original?.external_document ? (
             <p className="text-sm text-neutral-800">Current: {original.external_document.file_name}</p>
           ) : (
-            <p className="text-sm text-neutral-600">No proof file yet.</p>
+            <p className="text-sm text-neutral-600">{history.length > 0 ? 'No current proof file. Earlier proof stays on record.' : 'No proof file yet.'}</p>
           )}
           {editable && original?.source === 'external' && (
             <div className="flex flex-wrap items-end gap-2">
@@ -672,6 +682,59 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
   );
 }
 
+function SharedBaselinePanel({ batch, editable, busy, onConfirm }: {
+  batch: W2cBatchDetail;
+  editable: boolean;
+  busy: string | null;
+  onConfirm: (input: { ssa_baseline_verified: boolean; drt_baseline_verified: boolean; verified_on: string; reference_or_note: string }) => void;
+}) {
+  const [ssaChecked, setSsaChecked] = useState(false);
+  const [drtChecked, setDrtChecked] = useState(false);
+  const [verifiedOn, setVerifiedOn] = useState('');
+  const [note, setNote] = useState('');
+  const shared = batch.shared_baseline;
+  return (
+    <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
+      <h3 className="text-sm font-semibold text-neutral-900">SSA and Guam DRT originals</h3>
+      <p className="text-sm text-neutral-700">
+        No accepted W-2c history shows that SSA and Guam DRT hold the same names, SSN, and Boxes 3-14. Check each agency's filed original before one combined batch corrects both.
+      </p>
+      {shared.attested ? (
+        <Alert tone="success">
+          Both originals confirmed {formatDate(shared.verified_on)}{shared.verified_by_name ? ` by ${shared.verified_by_name}` : ''}: {shared.reference_or_note}
+        </Alert>
+      ) : editable ? (
+        <div className="space-y-3">
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={ssaChecked} onChange={() => setSsaChecked((value) => !value)} />
+            I checked the SSA original, and its Previously Reported values match this batch.
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={drtChecked} onChange={() => setDrtChecked((value) => !value)} />
+            I checked the Guam DRT original, and its Previously Reported values match this batch.
+          </label>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <Label htmlFor="shared-baseline-date">Checked on</Label>
+              <Input id="shared-baseline-date" type="date" value={verifiedOn} onChange={(event) => setVerifiedOn(event.target.value)} />
+            </div>
+            <div className="sm:col-span-2">
+              <Label htmlFor="shared-baseline-note">How each original was checked</Label>
+              <Input id="shared-baseline-note" value={note} onChange={(event) => setNote(event.target.value)} />
+            </div>
+          </div>
+          <Button size="sm" disabled={!ssaChecked || !drtChecked || !verifiedOn || !note.trim() || busy !== null} loading={busy === 'shared'}
+            onClick={() => onConfirm({ ssa_baseline_verified: ssaChecked, drt_baseline_verified: drtChecked, verified_on: verifiedOn, reference_or_note: note })}>
+            Confirm both originals
+          </Button>
+        </div>
+      ) : (
+        <p className="text-sm text-neutral-600">Not confirmed.</p>
+      )}
+    </div>
+  );
+}
+
 function SsaCompletePanel({ batch, writable, busy, onConfirm }: { batch: W2cBatchDetail; writable: boolean; busy: string | null; onConfirm: (verifiedOn: string, note: string) => void }) {
   const [verifiedOn, setVerifiedOn] = useState('');
   const [note, setNote] = useState('');
@@ -707,22 +770,48 @@ function SsaCompletePanel({ batch, writable, busy, onConfirm }: { batch: W2cBatc
   );
 }
 
+type DrtSiblingInput = { status: W2cDrtSiblingStatus; channel?: string; reference?: string; submitted_on?: string; notes?: string };
+
 function DrtSiblingPanel({ batch, writable, busy, onSave }: {
   batch: W2cBatchDetail;
   writable: boolean;
   busy: string | null;
-  onSave: (input: { status: W2cDrtSiblingStatus; channel?: string; reference?: string; submitted_on?: string; notes?: string }) => void;
+  onSave: (input: DrtSiblingInput & { lock_version: number }) => void;
 }) {
   const tracking = batch.drt_sibling_tracking!;
+  const snapshot = JSON.stringify(tracking);
   const [status, setStatus] = useState<W2cDrtSiblingStatus>(tracking.status);
   const [channel, setChannel] = useState(tracking.channel ?? '');
   const [reference, setReference] = useState(tracking.reference ?? '');
   const [submittedOn, setSubmittedOn] = useState(tracking.submitted_on ?? '');
   const [notes, setNotes] = useState(tracking.notes ?? '');
+  const [reloaded, setReloaded] = useState(false);
+  // The draft is paired with the tracking it was loaded from and that load's
+  // lock_version. Another action that changes the recorded W-2cGU status
+  // reloads the draft instead of letting a stale form overwrite it.
+  const [draftBase, setDraftBase] = useState({ snapshot, lockVersion: batch.lock_version });
+
+  useEffect(() => {
+    if (snapshot === draftBase.snapshot) {
+      if (batch.lock_version !== draftBase.lockVersion) setDraftBase({ snapshot, lockVersion: batch.lock_version });
+      return;
+    }
+    setStatus(tracking.status);
+    setChannel(tracking.channel ?? '');
+    setReference(tracking.reference ?? '');
+    setSubmittedOn(tracking.submitted_on ?? '');
+    setNotes(tracking.notes ?? '');
+    setDraftBase({ snapshot, lockVersion: batch.lock_version });
+    setReloaded(true);
+  }, [snapshot, batch.lock_version, draftBase, tracking]);
+
   return (
     <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
       <h3 className="text-sm font-semibold text-neutral-900">Guam DRT W-2cGU</h3>
       <p className="text-sm text-neutral-700">Track the Guam DRT W-2cGU submission for this batch separately from SSA.</p>
+      {reloaded && (
+        <Alert tone="info" data-testid="drt-sibling-reloaded">The Guam DRT W-2cGU status changed while you were editing. The form now shows the latest saved status.</Alert>
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <Label htmlFor="drt-status">Status</Label>
@@ -752,7 +841,10 @@ function DrtSiblingPanel({ batch, writable, busy, onSave }: {
       </div>
       {writable && (
         <Button variant="secondary" size="sm" disabled={busy !== null} loading={busy === 'drt'}
-          onClick={() => onSave({ status, channel: channel || undefined, reference: reference || undefined, submitted_on: submittedOn || undefined, notes: notes || undefined })}>
+          onClick={() => {
+            setReloaded(false);
+            onSave({ lock_version: draftBase.lockVersion, status, channel: channel || undefined, reference: reference || undefined, submitted_on: submittedOn || undefined, notes: notes || undefined });
+          }}>
           Save W-2cGU status
         </Button>
       )}

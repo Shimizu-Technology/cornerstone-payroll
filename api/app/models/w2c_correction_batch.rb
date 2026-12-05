@@ -56,22 +56,39 @@ class W2cCorrectionBatch < ApplicationRecord
   validate :external_references_valid
   validate :external_documents_belong_to_company
   validate :jsonb_shapes
+  validate :free_text_has_no_ssn
 
   scope :not_voided, -> { where.not(status: "voided") }
   scope :for_agency, ->(agency) { where("target_agencies ? :agency", agency: agency) }
 
-  # Seam for PayrollFilingEvidenceRecorder#verify_ready_correction_record!:
-  # true only for a ready, fingerprint-current batch that targets the agency
-  # of this W-2GU / W-3SS amendment and (for SSA) is confirmed SSA Complete.
-  def self.ready_for_filing_amendment?(record, filing_type:, tax_year:, quarter:, agency:, amendment_track:)
-    return false unless record.is_a?(self)
-    return false unless filing_type == "w2_gu_w3_ss" && quarter.nil? && amendment_track.to_s.empty?
-    return false unless record.status == "ready_to_file" && record.tax_year == tax_year.to_i
-    return false unless record.targets?(agency.to_s)
-    return false if agency.to_s == "ssa" && !record.ssa_original_complete_verified?
-    return false if record.items.empty?
+  # Seam for PayrollFilingEvidenceRecorder#verify_ready_correction_record!.
+  # Stays closed in p1.04: SSA / Guam DRT amendment filing submission opens
+  # in p1.05 (#837), once PayrollFilingEvidenceRecorder transactionally sets
+  # ssa_filing_record_id / drt_filing_record_id, moves the batch to filed,
+  # and tells retries apart from new submissions. Until then no W-2c batch
+  # can back an amendment filing record.
+  def self.ready_for_filing_amendment?(_record, filing_type:, tax_year:, quarter:, agency:, amendment_track:)
+    false
+  end
 
-    record.inputs_fingerprint.present? && record.inputs_fingerprint == record.compute_inputs_fingerprint
+  # True when the agency accepted the filing record: accepted or accepted
+  # with errors now, or later marked needs_correction after an accepted
+  # outcome (the agency still applied those amounts). Submitted and rejected
+  # records that were never accepted do not count.
+  def self.agency_accepted_record?(record)
+    return false unless record
+    return true if record.status.in?(ACCEPTED_FILING_STATUSES)
+    return false unless record.status == "needs_correction"
+
+    record.events.any? { |event| event.event_type.in?(ACCEPTED_FILING_STATUSES) }
+  end
+
+  # Stable digest of an external original reference, so SSA Complete stays
+  # bound to the exact original it was confirmed against.
+  def self.external_reference_fingerprint(reference)
+    return nil if reference.blank?
+
+    Digest::SHA256.hexdigest(reference.to_h.transform_keys(&:to_s).sort.to_h.to_json)
   end
 
   def self.next_sequence_number(company_id:, tax_year:)
@@ -115,7 +132,29 @@ class W2cCorrectionBatch < ApplicationRecord
   def accepted_by?(agency)
     return false unless status == "filed" && targets?(agency)
 
-    agency_filing_record_for(agency)&.status.in?(ACCEPTED_FILING_STATUSES)
+    self.class.agency_accepted_record?(agency_filing_record_for(agency))
+  end
+
+  # Staff confirmed both agencies' filed originals hold the same shared
+  # federal / identity values (needed when no W-2c history verifies them).
+  def shared_baseline_attested?
+    attestation = shared_baseline_attestation || {}
+    attestation["ssa_baseline_verified"] == true && attestation["drt_baseline_verified"] == true
+  end
+
+  def ssa_external_reference_fingerprint
+    self.class.external_reference_fingerprint(ssa_external_original_reference)
+  end
+
+  # Any amendment filing record (other than a rejected one) that points at
+  # this batch, through the batch's own links or a recorded filing event.
+  def linked_to_amendment_filing?
+    return true if ssa_filing_record_id.present? || drt_filing_record_id.present?
+
+    PayrollFilingEvent.joins(:payroll_filing_record)
+      .where(company_id: company_id, correction_record_type: self.class.name, correction_record_id: id)
+      .where.not(payroll_filing_records: { status: "rejected" })
+      .exists?
   end
 
   # SHA-256 over canonical batch inputs and items. SSNs enter only as keyed
@@ -134,6 +173,7 @@ class W2cCorrectionBatch < ApplicationRecord
       drt_external_original_document_id: drt_external_original_document_id,
       ssa_original_complete_verified: ssa_original_complete_verified,
       ssa_original_complete_metadata: ssa_original_complete_metadata,
+      shared_baseline_attestation: shared_baseline_attestation,
       baseline_adjustments: baseline_adjustments,
       reason_summary: reason_summary,
       items: W2cCorrectionItem.where(w2c_correction_batch_id: id, company_id: company_id).order(:employee_id, :id).map do |item|
@@ -240,5 +280,25 @@ class W2cCorrectionBatch < ApplicationRecord
     errors.add(:ssa_original_complete_metadata, "must be an object") unless ssa_original_complete_metadata.is_a?(Hash)
     errors.add(:drt_sibling_tracking, "must be an object") unless drt_sibling_tracking.is_a?(Hash)
     errors.add(:baseline_adjustments, "must be a list") unless baseline_adjustments.is_a?(Array)
+    errors.add(:shared_baseline_attestation, "must be an object") unless shared_baseline_attestation.is_a?(Hash)
+  end
+
+  # Free text reaches JSON, PDFs, and logs, so SSN-shaped text is refused
+  # everywhere staff can type. Messages never repeat the rejected value.
+  def free_text_has_no_ssn
+    message = "cannot contain an SSN. Refer to the employee by name instead."
+    errors.add(:reason_summary, message) if W2c::Fields.ssn_text?(reason_summary)
+    { drt_sibling_tracking: drt_sibling_tracking, ssa_original_complete_metadata: ssa_original_complete_metadata,
+      baseline_adjustments: baseline_adjustments, shared_baseline_attestation: shared_baseline_attestation }.each do |attribute, value|
+      errors.add(attribute, message) if W2c::Fields.contains_ssn?(value)
+    end
+    AGENCIES.each do |agency|
+      reference = external_reference_for(agency)
+      next unless reference.is_a?(Hash)
+
+      if reference.values_at("provider_label", "notes").any? { |text| W2c::Fields.ssn_text?(text) }
+        errors.add(:"#{agency}_external_original_reference", message)
+      end
+    end
   end
 end

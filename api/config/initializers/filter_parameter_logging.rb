@@ -26,6 +26,11 @@
 # PII/compensation containers so non-PII debugging values (`department.name`,
 # `company.name`, `tax_config.rate`, `invoice.amount`, `company_name`,
 # `department_name`, `settings`) stay readable in request logs.
+#
+# W-2c corrections: whole Previously Reported / Correct / delta box payloads
+# (wages, Box 12 codes, names, suffix), recorded baseline adjustments (sent
+# as a top-level `values` hash), and staff free text are filtered; the box
+# payload keys also filter Active Record SQL binds for those JSONB columns.
 SENSITIVE_EXACT_PARAM_NAMES = %w[
   pin
   tin contractor_ein ein company_ein employer_ein fein tax_id employer_identification_number
@@ -67,6 +72,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   emergency_contact_phone emergency_contact_relationship
   routing_number account_number bank_account bank_name bank_address iban
   compliance
+  correction_reason reason_summary reference_or_note proof_reference
 ].freeze
 
 SENSITIVE_NAME_PARENTS = %w[
@@ -118,6 +124,8 @@ Rails.application.config.filter_parameters += [
   :passw, :email, :secret, :token, :ticket, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
   :invite_nonce, :code, :state, :birth, :upload, :tin_fingerprint, :tin_encrypted, :review_notes, :w4_original_location, :w4_entries, :typed_name, :launch_grant, /\Afiles?\z/i,
   /\Anote\z/,
+  :before_values, :after_values, :delta_values, :baseline_adjustments, :suffix,
+  /\Avalues\z|(?:\A|\.)baseline_adjustments?(?:\.\d+)*\.values\z/i,
   SENSITIVE_EXACT_PARAM_PATTERN,
   SENSITIVE_BRACKETED_PARAM_PATTERN,
   SCOPED_SENSITIVE_NAME_PATH_PATTERN,

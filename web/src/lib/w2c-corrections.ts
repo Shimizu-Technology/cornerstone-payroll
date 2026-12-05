@@ -129,8 +129,11 @@ export function emptyValues(): W2cValues {
 
 /** Parses a non-negative dollar string with at most 2 decimals into integer cents. */
 export function parseCents(value: string): number | null {
-  const text = value.trim().replace(/,/g, '').replace(/^\$/, '');
-  if (text === '') return 0;
+  const raw = value.trim().replace(/^\$/, '');
+  if (raw === '') return 0;
+  // Commas only between thousands, matching the API ("100,00" is refused).
+  if (!/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$/.test(raw)) return null;
+  const text = raw.replace(/,/g, '');
   const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(text);
   if (!match) return null;
   const cents = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
@@ -209,6 +212,17 @@ export function deltaRows(before: W2cValues, after: W2cValues): W2cDeltaRow[] {
     rows.push({ key: 'box14b', label: FIELD_LABELS.box14b, before: before.box14b.join(', ') || 'None', after: after.box14b.join(', ') || 'None', difference: null });
   }
   return rows;
+}
+
+/** Normalized Box 12 codes entered more than once, checked before zero rows are dropped. */
+export function duplicateBox12Codes(codes: string[]): string[] {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  codes.map((code) => code.trim().toUpperCase()).filter(Boolean).forEach((code) => {
+    if (seen.has(code)) duplicates.add(code);
+    seen.add(code);
+  });
+  return Array.from(duplicates).sort();
 }
 
 export function isValidSsnInput(value: string): boolean {

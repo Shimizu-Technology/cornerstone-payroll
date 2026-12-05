@@ -28,6 +28,7 @@ module W2c
     SHARED_FIELDS = (CANONICAL_FIELDS - GUAM_MONEY_FIELDS).freeze
 
     BOX_LABELS = {
+      "ssn" => "SSN",
       "wages_tips_other_comp" => "Box 1 Wages, tips, other compensation",
       "guam_income_tax_withheld" => "Box 2 Guam income tax withheld",
       "social_security_wages" => "Box 3 Social security wages",
@@ -47,6 +48,12 @@ module W2c
     FORBIDDEN_KEYS = %w[
       ssn before_ssn after_ssn social_security_number employee_ssn ssn_encrypted tin taxpayer_identification_number
     ].freeze
+    # Any key naming an SSN or TIN, at any depth. Mirrors the database checks
+    # in 20261206010000 so a rejected value never reaches the column.
+    FORBIDDEN_KEY_PATTERN = /\A(?:.*_)?(?:ssn|tin)(?:_.*)?\z|social_security_number|taxpayer_identification_number/i
+    # SSN-shaped text: 123-45-6789, 123 45 6789, or a lone 9-digit value.
+    SSN_TEXT_PATTERN = /(?<!\d)\d{3}[-\s]\d{2}[-\s]\d{4}(?!\d)|\A\s*\d{9}\s*\z/
+    MONEY_TEXT_PATTERN = /\A-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\z/
 
     module_function
 
@@ -57,12 +64,7 @@ module W2c
     # Returns a canonical hash with every field present. Raises InvalidValue
     # with a staff-readable message on malformed input.
     def normalize(raw)
-      values = stringify(raw)
-      forbidden = values.keys & FORBIDDEN_KEYS
-      raise InvalidValue, "SSNs cannot be stored in W-2c box values" if forbidden.any?
-
-      unknown = values.keys - CANONICAL_FIELDS
-      raise InvalidValue, "Unknown W-2c field: #{unknown.first}" if unknown.any?
+      values = checked_keys(raw)
 
       result = {}
       NAME_FIELDS.each { |field| result[field] = normalize_name(values[field], field) }
@@ -71,6 +73,71 @@ module W2c
       result["box13"] = normalize_box13(values["box13"])
       result["box14b"] = normalize_box14b(values["box14b"])
       result
+    end
+
+    # Leaf-level partial values for a verified outside adjustment: only the
+    # Box 12 codes and Box 13 checkboxes given are kept, and a Box 12 amount
+    # of 0.00 removes that code when merged.
+    def normalize_partial(raw)
+      values = checked_keys(raw)
+      values.to_h do |field, value|
+        normalized = case field
+        when *NAME_FIELDS then normalize_name(value, field)
+        when *MONEY_FIELDS then money_string(parse_money(value, field))
+        when "box12" then normalize_box12(value, keep_zero: true)
+        when "box13" then normalize_box13(value, partial: true)
+        else normalize_box14b(value)
+        end
+        [ field, normalized ]
+      end
+    end
+
+    # Leaf-level Correct changes between two canonical hashes, in the
+    # normalize_partial shape.
+    def leaf_changes(before, after)
+      changed_fields(before, after).to_h do |field|
+        value = case field
+        when "box12"
+          (before["box12"].keys | after["box12"].keys).sort.each_with_object({}) do |code, acc|
+            acc[code] = after["box12"].fetch(code, "0.00") unless before["box12"][code] == after["box12"][code]
+          end
+        when "box13"
+          BOX13_FIELDS.each_with_object({}) { |box, acc| acc[box] = after["box13"][box] unless before["box13"][box] == after["box13"][box] }
+        else
+          after[field].deep_dup
+        end
+        [ field, value ]
+      end
+    end
+
+    # Applies a leaf-level partial to canonical values, keeping untouched
+    # Box 12 codes and Box 13 checkboxes.
+    def merge_partial(values, partial)
+      merged = values.deep_dup
+      partial.each do |field, value|
+        merged[field] = case field
+        when "box12"
+          merged["box12"].merge(value).reject { |_code, amount| BigDecimal(amount.to_s).zero? }.sort.to_h
+        when "box13"
+          merged["box13"].merge(value)
+        else
+          value.deep_dup
+        end
+      end
+      merged
+    end
+
+    def ssn_text?(value)
+      value.is_a?(String) && value.match?(SSN_TEXT_PATTERN)
+    end
+
+    # True when any string or key at any depth looks like an SSN.
+    def contains_ssn?(value)
+      case value
+      when Hash then value.any? { |key, entry| key.to_s.match?(FORBIDDEN_KEY_PATTERN) || contains_ssn?(entry) }
+      when Array then value.any? { |entry| contains_ssn?(entry) }
+      else ssn_text?(value)
+      end
     end
 
     def missing_required_names(values)
@@ -123,10 +190,11 @@ module W2c
     def parse_money(raw, field, allow_negative: false)
       return BigDecimal("0") if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
 
-      text = raw.is_a?(String) ? raw.strip.delete(",") : raw.to_s
-      unless text.match?(/\A-?\d+(?:\.\d{1,2})?\z/)
-        raise InvalidValue, "#{label(field)} must be a dollar amount with at most two decimals"
+      text = raw.is_a?(String) ? raw.strip : raw.to_s
+      unless text.match?(MONEY_TEXT_PATTERN)
+        raise InvalidValue, "#{label(field)} must be a dollar amount with at most two decimals and commas only between thousands"
       end
+      text = text.delete(",")
 
       amount = BigDecimal(text)
       raise InvalidValue, "#{label(field)} cannot be negative" if amount.negative? && !allow_negative
@@ -135,8 +203,26 @@ module W2c
       amount
     end
 
+    # Rejected input is echoed only when it is short and holds no SSN-like
+    # digit run, so error messages and logs never repeat an SSN.
+    def echo(value)
+      text = value.to_s
+      text.length <= 40 && !text.match?(/\d{3}\D?\d{2}\D?\d{4}/) ? text : "(value hidden)"
+    end
+
     def label(field)
       BOX_LABELS.fetch(field.to_s, field.to_s.humanize)
+    end
+
+    def checked_keys(raw)
+      values = stringify(raw)
+      forbidden = values.keys.any? { |key| key.match?(FORBIDDEN_KEY_PATTERN) }
+      raise InvalidValue, "SSNs cannot be stored in W-2c box values" if forbidden
+
+      unknown = values.keys - CANONICAL_FIELDS
+      raise InvalidValue, "Unknown W-2c field: #{echo(unknown.first)}" if unknown.any?
+
+      values
     end
 
     def stringify(raw)
@@ -153,11 +239,12 @@ module W2c
 
       text = raw.squish
       raise InvalidValue, "#{field.humanize} is too long" if text.length > NAME_MAX_LENGTH
+      raise InvalidValue, "#{field.humanize} cannot contain an SSN" if ssn_text?(text)
 
       text
     end
 
-    def normalize_box12(raw)
+    def normalize_box12(raw, keep_zero: false)
       return {} if raw.nil? || raw == ""
 
       entries = case raw
@@ -170,22 +257,26 @@ module W2c
         stringify(raw).to_a
       end
 
+      # Check every normalized code before zero amounts are dropped, so a
+      # zero row cannot hide a duplicate.
+      seen = Set.new
       entries.each_with_object({}) do |(code, amount), acc|
         code = code.to_s.strip.upcase
-        raise InvalidValue, "Box 12 code #{code.inspect} is not a valid code" unless code.match?(BOX12_CODE_PATTERN)
-        raise InvalidValue, "Box 12 code #{code} is listed twice" if acc.key?(code)
+        raise InvalidValue, "Box 12 code #{echo(code).inspect} is not a valid code" unless code.match?(BOX12_CODE_PATTERN)
+        raise InvalidValue, "Box 12 code #{code} is listed twice" unless seen.add?(code)
 
         value = parse_money(amount, "Box 12 code #{code}")
-        acc[code] = money_string(value) unless value.zero?
+        acc[code] = money_string(value) if keep_zero || !value.zero?
       end.sort.to_h
     end
 
-    def normalize_box13(raw)
+    def normalize_box13(raw, partial: false)
       values = raw.nil? || raw == "" ? {} : stringify(raw)
       unknown = values.keys - BOX13_FIELDS
-      raise InvalidValue, "Unknown Box 13 checkbox: #{unknown.first}" if unknown.any?
+      raise InvalidValue, "Unknown Box 13 checkbox: #{echo(unknown.first)}" if unknown.any?
 
-      BOX13_FIELDS.index_with { |field| ActiveModel::Type::Boolean.new.cast(values[field]) == true }
+      fields = partial ? BOX13_FIELDS & values.keys : BOX13_FIELDS
+      fields.index_with { |field| ActiveModel::Type::Boolean.new.cast(values[field]) == true }
     end
 
     def normalize_box14b(raw)
@@ -195,7 +286,7 @@ module W2c
       codes = raw.map { |code| code.to_s.strip }.reject(&:empty?).uniq
       raise InvalidValue, "Box 14b holds at most #{BOX14B_LIMIT} occupation codes" if codes.length > BOX14B_LIMIT
       codes.each do |code|
-        raise InvalidValue, "Box 14b occupation code #{code.inspect} must be three digits" unless code.match?(BOX14B_CODE_PATTERN)
+        raise InvalidValue, "Box 14b occupation code #{echo(code).inspect} must be three digits" unless code.match?(BOX14B_CODE_PATTERN)
       end
       codes.sort
     end

@@ -17,8 +17,36 @@ module W2c
 
     def ready_blockers(batch)
       blockers = review_blockers(batch)
+      blockers.concat(drt_original_blockers(batch)) if batch.targets?("drt")
       blockers.concat(ssa_complete_blockers(batch)) if batch.targets?("ssa")
       blockers
+    end
+
+    # The linked in-app Guam DRT original must still be the agency's active,
+    # agency-resolved original.
+    def drt_original_blockers(batch)
+      original = batch.drt_original_filing_record
+      return [] unless original
+
+      label = W2cCorrectionBatch::AGENCY_LABELS.fetch("drt")
+      if original.status.in?(W2cCorrectionBatch::SSA_COMPLETE_BLOCKED_STATUSES)
+        return [ "#{label}: the linked original is #{original.status.humanize.downcase}. Link the accepted original before filing a W-2c." ]
+      end
+      return [ "#{label}: the linked original was replaced. Link the current original and verify again." ] unless current_original?(original)
+
+      []
+    end
+
+    # The original the batch links must be the active original for its
+    # company, tax year, and agency: not superseded, not rejected, and not
+    # displaced by a newer active original.
+    def current_original?(original)
+      return false if original.superseded_at.present? || original.status == "rejected"
+
+      active = PayrollFilingRecord.active_originals
+        .where(company_id: original.company_id, filing_type: original.filing_type, tax_year: original.tax_year, agency: original.agency)
+        .order(:sequence_number, :id).last
+      active&.id == original.id
     end
 
     def original_blockers(batch, agency)
@@ -48,9 +76,19 @@ module W2c
       if original && original.status.in?(W2cCorrectionBatch::SSA_COMPLETE_BLOCKED_STATUSES)
         return [ "SSA original is #{original.status.humanize.downcase}; a rejected or still-submitted original cannot be SSA Complete." ]
       end
+      if original && !current_original?(original)
+        return [ "The SSA original was replaced after it was linked. Link the current original and confirm SSA Complete again." ]
+      end
       return [ "Confirm the SSA original shows SSA Complete in BSO." ] unless batch.ssa_original_complete_verified?
 
       metadata = batch.ssa_original_complete_metadata || {}
+      bound = if original
+        metadata["original_filing_record_id"].to_i == original.id
+      else
+        metadata["external_reference_fingerprint"].present? && metadata["external_reference_fingerprint"] == batch.ssa_external_reference_fingerprint
+      end
+      return [ "SSA Complete was confirmed for a different SSA original. Confirm SSA Complete again for the linked original." ] unless bound
+
       verified_on = Date.iso8601(metadata["verified_on"].to_s) rescue nil
       blockers = []
       blockers << "Record the date SSA Complete was verified." if verified_on.nil? || verified_on > PayrollBusinessClock.today

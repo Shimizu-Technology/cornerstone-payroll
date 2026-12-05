@@ -9,9 +9,13 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
     w2c_correction_items
   ].freeze
 
-  FORBIDDEN_VALUE_KEYS_SQL = "ARRAY['ssn', 'before_ssn', 'after_ssn', 'social_security_number', 'employee_ssn', 'ssn_encrypted', 'tin', 'taxpayer_identification_number']"
   FORBIDDEN_REFERENCE_KEYS_SQL = "ARRAY['document_id', 'client_document_id', 'external_original_document_id']"
   PLAINTEXT_SSN_PATTERN_SQL = "'^[[:space:]]*[0-9]{3}-?[0-9]{2}-?[0-9]{4}[[:space:]]*$'"
+  # Mirrors W2c::Fields::FORBIDDEN_KEY_PATTERN and SSN_TEXT_PATTERN. Checked
+  # at every depth of the JSONB columns, so even direct SQL cannot store a
+  # nested SSN key or an SSN-shaped string.
+  SSN_KEY_REGEX = "^(.*_)?(ssn|tin)(_.*)?$|social_security_number|taxpayer_identification_number"
+  SSN_TEXT_REGEX = "(^|[^0-9])[0-9]{3}[-[:space:]][0-9]{2}[-[:space:]][0-9]{4}([^0-9]|$)|^[[:space:]]*[0-9]{9}[[:space:]]*$"
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -34,6 +38,18 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
   end
 
   private
+
+  def no_nested_ssn_keys_sql(column)
+    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? (@.type() == "object").keyvalue() ? (@.key like_regex "#{SSN_KEY_REGEX}" flag "i")'))
+  end
+
+  def no_nested_ssn_text_sql(column)
+    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? (@.type() == "string" && @ like_regex "#{SSN_TEXT_REGEX}")'))
+  end
+
+  def no_ssn_text_sql(column)
+    "(#{column} IS NULL OR #{column} !~ '#{SSN_TEXT_REGEX}')"
+  end
 
   def create_batches_table
     create_table :w2c_correction_batches do |t|
@@ -58,6 +74,7 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
       t.datetime :baseline_verified_at
       t.references :baseline_verified_by, index: false, foreign_key: { to_table: :users, on_delete: :restrict }
       t.jsonb :baseline_adjustments, null: false, default: []
+      t.jsonb :shared_baseline_attestation, null: false, default: {}
       t.text :reason_summary
       t.string :inputs_fingerprint
       t.references :prepared_by, index: false, foreign_key: { to_table: :users, on_delete: :restrict }
@@ -106,6 +123,20 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
         jsonb_typeof(ssa_original_complete_metadata) = 'object'
         AND jsonb_typeof(drt_sibling_tracking) = 'object'
         AND jsonb_typeof(baseline_adjustments) = 'array'
+        AND jsonb_typeof(shared_baseline_attestation) = 'object'
+      SQL
+      t.check_constraint <<~SQL.squish, name: :w2c_batches_no_ssn_keys_check
+        #{no_nested_ssn_keys_sql(:baseline_adjustments)}
+        AND #{no_nested_ssn_keys_sql(:drt_sibling_tracking)}
+        AND #{no_nested_ssn_keys_sql(:ssa_original_complete_metadata)}
+        AND #{no_nested_ssn_keys_sql(:shared_baseline_attestation)}
+      SQL
+      t.check_constraint <<~SQL.squish, name: :w2c_batches_no_ssn_text_check
+        #{no_ssn_text_sql(:reason_summary)}
+        AND #{no_nested_ssn_text_sql(:baseline_adjustments)}
+        AND #{no_nested_ssn_text_sql(:drt_sibling_tracking)}
+        AND #{no_nested_ssn_text_sql(:ssa_original_complete_metadata)}
+        AND #{no_nested_ssn_text_sql(:shared_baseline_attestation)}
       SQL
       t.check_constraint "inputs_fingerprint IS NULL OR inputs_fingerprint ~ '^[0-9a-f]{64}$'",
         name: :w2c_batches_inputs_fingerprint_check
@@ -168,9 +199,15 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
         AND jsonb_typeof(delta_values) = 'object'
       SQL
       t.check_constraint <<~SQL.squish, name: :w2c_items_values_no_ssn_keys_check
-        NOT (before_values ?| #{FORBIDDEN_VALUE_KEYS_SQL})
-        AND NOT (after_values ?| #{FORBIDDEN_VALUE_KEYS_SQL})
-        AND NOT (delta_values ?| #{FORBIDDEN_VALUE_KEYS_SQL})
+        #{no_nested_ssn_keys_sql(:before_values)}
+        AND #{no_nested_ssn_keys_sql(:after_values)}
+        AND #{no_nested_ssn_keys_sql(:delta_values)}
+      SQL
+      t.check_constraint <<~SQL.squish, name: :w2c_items_values_no_ssn_text_check
+        #{no_ssn_text_sql(:correction_reason)}
+        AND #{no_nested_ssn_text_sql(:before_values)}
+        AND #{no_nested_ssn_text_sql(:after_values)}
+        AND #{no_nested_ssn_text_sql(:delta_values)}
       SQL
       t.check_constraint <<~SQL.squish, name: :w2c_items_ssn_ciphertext_check
         (before_ssn IS NULL OR before_ssn !~ #{PLAINTEXT_SSN_PATTERN_SQL})
