@@ -291,6 +291,28 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(response).to have_http_status(:created)
       expect(User.find(response.parsed_body.dig("data", "id"))).to be_super_admin
     end
+
+    # Organization admins can reset other people's two-step sign-in.
+    it "lets only a super admin create an organization admin" do
+      org_admin = create(:user, organization: organization, company: company, role: "org_admin")
+      [ admin_user, org_admin ].each do |actor|
+        allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(actor)
+        allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(actor.id)
+
+        expect {
+          post "/api/v1/admin/users", params: { user: { email: "new-org-admin@example.com", role: "org_admin" } }
+        }.not_to change(User, :count)
+        expect(response).to have_http_status(:forbidden), actor.role
+        expect(response.parsed_body.fetch("error")).to eq("Cannot assign that role")
+      end
+
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(super_admin_user)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(super_admin_user.id)
+      post "/api/v1/admin/users", params: { user: { email: "new-org-admin@example.com", role: "org_admin" } }
+
+      expect(response).to have_http_status(:created)
+      expect(User.find(response.parsed_body.dig("data", "id"))).to be_org_admin
+    end
   end
 
   describe "PATCH /api/v1/admin/users/:id" do
@@ -342,17 +364,49 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(audit.metadata.fetch("changed_fields")).to include("name", "role", "assigned_company_ids")
     end
 
+    it "lets only a super admin grant or remove organization admin" do
+      org_admin = create(:user, organization: organization, company: company, role: "org_admin")
+      [ admin_user, org_admin ].each do |actor|
+        allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(actor)
+        allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(actor.id)
+
+        patch "/api/v1/admin/users/#{managed_user.id}", params: { user: { role: "org_admin" } }
+        expect(response).to have_http_status(:forbidden), "#{actor.role} granting"
+        expect(managed_user.reload.role).to eq("accountant")
+      end
+
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(admin_user)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(admin_user.id)
+      patch "/api/v1/admin/users/#{org_admin.id}", params: { user: { role: "admin" } }
+      expect(response).to have_http_status(:forbidden)
+      expect(org_admin.reload.role).to eq("org_admin")
+
+      # A name edit that resends the unchanged role is not a grant.
+      patch "/api/v1/admin/users/#{org_admin.id}", params: { user: { name: "Renamed Org Admin", role: "org_admin" } }
+      expect(response).to have_http_status(:ok)
+      expect(org_admin.reload.name).to eq("Renamed Org Admin")
+
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(super_admin_user)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(super_admin_user.id)
+      patch "/api/v1/admin/users/#{managed_user.id}", params: { user: { role: "org_admin" } }
+      expect(response).to have_http_status(:ok)
+      expect(managed_user.reload.role).to eq("org_admin")
+      patch "/api/v1/admin/users/#{org_admin.id}", params: { user: { role: "admin" } }
+      expect(response).to have_http_status(:ok)
+      expect(org_admin.reload.role).to eq("admin")
+    end
+
     it "clears stale client assignments when the role no longer uses them" do
       patch "/api/v1/admin/users/#{managed_user.id}",
         params: {
           user: {
-            role: "org_admin"
+            role: "admin"
           }
         }
 
       expect(response).to have_http_status(:ok)
       managed_user.reload
-      expect(managed_user.role).to eq("org_admin")
+      expect(managed_user.role).to eq("admin")
       expect(managed_user.company_assignments).to be_empty
 
       payload = response.parsed_body.fetch("data")
@@ -401,14 +455,14 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
         params: {
           user: {
             name: "Renamed Other Company User",
-            role: "org_admin"
+            role: "admin"
           }
         }
 
       expect(response).to have_http_status(:ok)
       switched_company_user.reload
       expect(switched_company_user.name).to eq("Renamed Other Company User")
-      expect(switched_company_user.role).to eq("org_admin")
+      expect(switched_company_user.role).to eq("admin")
       expect(switched_company_user.company_assignments).to be_empty
     end
 
@@ -597,6 +651,110 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("employee's record")
+    end
+  end
+
+  # Organization admins can reset other people's two-step sign-in, so every
+  # invitation or role write involving org_admin or super_admin needs a
+  # super admin (StaffRolePolicy.privileged_role_write_allowed?).
+  describe "privileged invitations and roles" do
+    let!(:pending_org_admin) do
+      User.create!(company: company, organization: organization, email: "invited-org-admin@example.com",
+        name: "Invited Org Admin", role: "org_admin", active: true, invitation_status: "pending",
+        clerk_id: "pending_#{SecureRandom.uuid}", clerk_invitation_id: nil)
+    end
+    let(:clerk) { instance_double(ClerkInvitationService, configured?: true) }
+
+    def act_as(actor)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user).and_return(actor)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(actor.id)
+    end
+
+    before do
+      allow(ClerkInvitationService).to receive(:new).and_return(clerk)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:create_clerk_invitation).and_call_original
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:send_invite_email).and_return("queued")
+    end
+
+    it "refuses a plain admin or organization admin re-addressing a pending organization admin's invitation" do
+      org_admin = create(:user, organization: organization, company: company, role: "org_admin")
+      [ admin_user, org_admin ].each do |actor|
+        act_as(actor)
+        patch "/api/v1/admin/users/#{pending_org_admin.id}", params: { user: { email: "attacker@example.com" } }
+
+        expect(response).to have_http_status(:forbidden), actor.role
+        expect(response.parsed_body).to include("code" => "privileged_role")
+        expect(pending_org_admin.reload.email).to eq("invited-org-admin@example.com")
+      end
+
+      act_as(super_admin_user)
+      patch "/api/v1/admin/users/#{pending_org_admin.id}", params: { user: { email: "new-address@example.com" } }
+      expect(response).to have_http_status(:ok)
+      expect(pending_org_admin.reload.email).to eq("new-address@example.com")
+    end
+
+    it "refuses a plain admin or organization admin resending a privileged invitation, without calling Clerk" do
+      org_admin = create(:user, organization: organization, company: company, role: "org_admin")
+      allow(clerk).to receive(:create_invitation)
+      [ admin_user, org_admin ].each do |actor|
+        act_as(actor)
+        post "/api/v1/admin/users/#{pending_org_admin.id}/resend_invitation"
+
+        expect(response).to have_http_status(:forbidden), actor.role
+        expect(response.parsed_body).to include("code" => "privileged_role")
+      end
+      expect(clerk).not_to have_received(:create_invitation)
+
+      act_as(super_admin_user)
+      allow(clerk).to receive(:create_invitation)
+        .and_return(success: true, url: "https://accounts.example.test/invitations/new", invitation_id: "inv_new")
+      post "/api/v1/admin/users/#{pending_org_admin.id}/resend_invitation"
+      expect(response).to have_http_status(:ok)
+      expect(clerk).to have_received(:create_invitation)
+        .with(hash_including(public_metadata: hash_including(role: "org_admin"))).once
+    end
+
+    it "refuses an invitation for a privileged role at the invitation boundary unless a super admin sends it" do
+      allow(clerk).to receive(:create_invitation)
+      invitation = PayrollInvitation.new(clerk: clerk)
+
+      [ nil, admin_user ].each do |actor|
+        result = invitation.send_invite(pending_org_admin, redirect_url: "https://app.example.test/login", actor: actor)
+        expect(result).to include(success: false, forbidden: :privileged_role, previous_invitation: :kept)
+      end
+      expect(clerk).not_to have_received(:create_invitation)
+    end
+
+    it "decides a role change on the locked, freshly read row, so a concurrent promotion isn't overwritten" do
+      # A super admin promotes the person after this request loaded them,
+      # but before it locks the row.
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:user_params).and_wrap_original do |original|
+        User.where(id: managed_user.id).update_all(role: User.roles.fetch("org_admin"))
+        original.call
+      end
+
+      # Allowed for the accountant the admin loaded; a demotion of the
+      # organization admin the row now holds.
+      patch "/api/v1/admin/users/#{managed_user.id}", params: { user: { name: "Renamed", role: "manager" } }
+
+      expect(response).to have_http_status(:forbidden)
+      expect(managed_user.reload).to have_attributes(role: "org_admin", name: "Accountant User")
+    end
+
+    it "refuses a resend when the person became privileged after the controller's check" do
+      managed_user.update!(invitation_status: "pending", clerk_id: "pending_#{SecureRandom.uuid}", clerk_invitation_id: nil)
+      allow(clerk).to receive(:create_invitation)
+      allow_any_instance_of(PayrollInvitation).to receive(:send_invite).and_wrap_original do |original, user, **options|
+        User.where(id: managed_user.id).update_all(role: User.roles.fetch("org_admin"))
+        original.call(user, **options)
+      end
+
+      post "/api/v1/admin/users/#{managed_user.id}/resend_invitation"
+
+      expect(clerk).not_to have_received(:create_invitation)
+      expect(response.parsed_body).to include("invitation_delivery_status" => "failed",
+        "invitation_error" => PayrollInvitation::PRIVILEGED_INVITATION_MESSAGE)
+      expect(managed_user.reload.role).to eq("org_admin")
     end
   end
 end

@@ -89,7 +89,11 @@ RSpec.describe "Demo company staff and client access", type: :request do
       expect(maren.tap { |user| user.company = live }).not_to be_valid
 
       sign_in(admin)
-      %w[org_admin admin accountant manager].each do |role|
+      # Only a super admin grants org_admin, so that refusal comes first.
+      patch "/api/v1/admin/users/#{maren.id}", params: { user: { role: "org_admin" } }
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body).to eq("error" => "Cannot assign that role")
+      %w[admin accountant manager].each do |role|
         patch "/api/v1/admin/users/#{maren.id}", params: { user: { role: role } }
         expect(response).to have_http_status(:unprocessable_entity), "#{role}: #{response.body}"
         expect(response.body).not_to match(/demo/i)

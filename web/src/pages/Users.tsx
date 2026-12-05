@@ -27,6 +27,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
 import { UserActivityPanel } from '@/components/users/UserActivityPanel';
 import { RecoverClerkLoginDialog } from '@/components/users/RecoverClerkLoginDialog';
+import { ResetTwoStepDialog } from '@/components/users/ResetTwoStepDialog';
 import { MovePracticeLoginDialog } from '@/components/users/MovePracticeLoginDialog';
 import { RoleGuide, RoleHint, type RoleOption } from '@/components/users/RoleGuide';
 import {
@@ -38,6 +39,8 @@ import {
   toggleAssignment,
   type AssignmentOption,
 } from '@/lib/user-company-access';
+
+const PRIVILEGED_ROLES: UserRole[] = ['super_admin', 'org_admin'];
 
 const allRoleOptions: RoleOption[] = [
   { value: 'super_admin', label: 'Super Admin', scope: 'Every organization and client', can: 'Manage platform organizations, recover access, and perform every organization-admin action.', cannot: 'This is an exceptional platform role and should not be used for normal payroll work.', assignment: 'No client assignment required.', exceptional: true },
@@ -128,10 +131,15 @@ export function Users() {
   const { user: currentUser } = useAuth();
   const inviteEmailId = useId();
   const inviteClientsId = useId();
-  const roleOptions = currentUser?.role === 'super_admin'
+  const isSuperAdmin = currentUser?.role === 'super_admin';
+  const roleOptions = isSuperAdmin
     ? allRoleOptions
     : allRoleOptions.filter((role) => role.value !== 'super_admin');
-  const invitationRoleOptions = roleOptions.filter((role) => !role.legacy && role.value !== 'employee');
+  // Organization admins can reset two-step sign-in, so only a super admin
+  // grants, removes or resends Organization Admin or Super Admin (the API
+  // enforces it).
+  const roleAssignable = (role: UserRole | undefined) => isSuperAdmin || !PRIVILEGED_ROLES.includes(role as UserRole);
+  const invitationRoleOptions = roleOptions.filter((role) => !role.legacy && role.value !== 'employee' && roleAssignable(role.value));
   const roleGuideOptions = roleOptions.filter((role) => !role.legacy);
 
   const [users, setUsers] = useState<User[]>([]);
@@ -177,7 +185,7 @@ export function Users() {
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const editRoleOptions = roleOptions.filter((role) =>
-    (!role.legacy && role.value !== 'employee') || editRole === role.value);
+    (!role.legacy && role.value !== 'employee' && roleAssignable(role.value)) || editRole === role.value);
 
   const [resendingId, setResendingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -186,6 +194,9 @@ export function Users() {
   const [recoveryUser, setRecoveryUser] = useState<User | null>(null);
   const recoveryAction = (user: User) => user.can_recover_clerk_invitation
     ? <Button size="sm" variant="outline" onClick={() => setRecoveryUser(user)}>Recover login</Button> : null;
+  const [twoStepUser, setTwoStepUser] = useState<User | null>(null);
+  const twoStepAction = (user: User) => user.can_reset_two_step
+    ? <Button size="sm" variant="outline" onClick={() => setTwoStepUser(user)}>Reset two-step sign-in</Button> : null;
   const [moveUser, setMoveUser] = useState<User | null>(null);
   const canDelegate = ['admin', 'org_admin', 'super_admin'].includes(currentUser?.role ?? '');
   const managementAction = (user: User) => canDelegate && user.role === 'accountant' && user.id !== currentUser?.id
@@ -792,7 +803,7 @@ export function Users() {
                       {editingId === user.id ? (
                         <div className="space-y-3">
                           <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                             {editRoleOptions.map((role) => (
                               <option key={role.value} value={role.value}>{role.label}</option>
                             ))}
@@ -833,9 +844,10 @@ export function Users() {
                             <Button size="sm" variant="outline" onClick={() => setActivityUser(user)}><Activity className="mr-1 h-4 w-4" />Activity</Button>
                             {managementAction(user)}
                             {recoveryAction(user)}
+                            {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && (
+                            {user.invitation_pending && roleAssignable(user.role) && (
                               <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
                                 <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
                                 Resend
@@ -888,7 +900,7 @@ export function Users() {
                       <TableCell className="min-w-[10rem] whitespace-normal">
                         {editingId === user.id ? (
                           <div className="space-y-2">
-                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                               {editRoleOptions.map((role) => (
                                 <option key={role.value} value={role.value}>{role.label}</option>
                               ))}
@@ -930,9 +942,10 @@ export function Users() {
                             <Button size="sm" variant="outline" onClick={() => setActivityUser(user)}><Activity className="mr-1 h-4 w-4" />Activity</Button>
                             {managementAction(user)}
                             {recoveryAction(user)}
+                            {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && (
+                            {user.invitation_pending && roleAssignable(user.role) && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -1032,6 +1045,7 @@ export function Users() {
           }}
         />
       )}
+      {twoStepUser && <ResetTwoStepDialog key={twoStepUser.id} user={twoStepUser} onClose={() => setTwoStepUser(null)} />}
       {activityUser && <UserActivityPanel user={activityUser} onClose={handleCloseActivity} />}
     </div>
   );
