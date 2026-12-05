@@ -203,11 +203,16 @@ module ModuleSwitch
     # and demo-seed transactions so leaf operations never invert locks against
     # ModuleSwitch.turn_off! or EmployeeAppSwitch::DemoStop:
     #   Organization (FOR KEY SHARE, when lock_organization: true)
-    #   -> Company (FOR UPDATE)
+    #   -> Company (FOR UPDATE by default; callers that never upgrade Company
+    #      to FOR UPDATE inside the block may pass company_lock: "FOR NO KEY UPDATE"
+    #      so foreign-key / trigger FOR KEY SHARE checks do not block)
     #   -> open CompanyModuleSwitch rows for sorted allowed keys in (key, id) order (FOR SHARE)
     # Yields { company: locked_company, activations: activations_by_key }.
-    def with_open_locks(company, keys, lock_organization: true, expected_organization_id: nil, requires_new: false)
+    ALLOWED_COMPANY_LOCKS = [ true, "FOR UPDATE", "FOR NO KEY UPDATE" ].freeze
+
+    def with_open_locks(company, keys, lock_organization: true, expected_organization_id: nil, requires_new: false, company_lock: true)
       raise Invalid, "Company is required" unless company
+      raise Invalid, "Unsupported company lock mode" unless ALLOWED_COMPANY_LOCKS.include?(company_lock)
 
       sorted_keys = Array(keys).map(&:to_s).uniq.sort
       sorted_keys.each do |key|
@@ -223,7 +228,7 @@ module ModuleSwitch
         if lock_organization
           Organization.where(id: expected_org_id).lock("FOR KEY SHARE").load
         end
-        locked_company = Company.lock.find(company.id)
+        locked_company = Company.lock(company_lock).find(company.id)
 
         if expected_org_id.present? && locked_company.organization_id != expected_org_id
           raise OrganizationChanged,

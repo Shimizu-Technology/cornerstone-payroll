@@ -48,10 +48,12 @@ function toneForStatus(status?: PayrollFilingRecord['status']) {
   return 'outline' as const;
 }
 
-function nextEvents(filing: PayrollFilingRecord | null): PayrollFilingEventType[] {
+function nextEvents(filing: PayrollFilingRecord | null, hasAmendmentChildren = false): PayrollFilingEventType[] {
   if (!filing) return ['submitted'];
+  if ((filing.filing_kind ?? 'original') !== 'original') return [];
   if (filing.superseded_at) return [];
   if (filing.status === 'submitted') return ['accepted', 'accepted_with_errors', 'rejected'];
+  if (hasAmendmentChildren) return [];
   if (filing.status === 'accepted_with_errors' || filing.status === 'rejected' || filing.status === 'needs_correction') return ['resubmitted'];
   if (filing.status === 'accepted') return ['correction_needed'];
   return [];
@@ -61,15 +63,26 @@ function selectActionableFiling(
   attempts: PayrollFilingRecord[],
   fallback: PayrollFilingRecord | null,
 ): PayrollFilingRecord | null {
+  const originalFallback = fallback && (fallback.filing_kind ?? 'original') === 'original' ? fallback : null;
   const originals = attempts.filter((attempt) => (attempt.filing_kind ?? 'original') === 'original');
-  if (originals.length === 0) return fallback;
+  if (originals.length === 0) return originalFallback;
 
   const active = originals.filter((attempt) => !attempt.superseded_at && attempt.status !== 'rejected');
   const nonSuperseded = originals.filter((attempt) => !attempt.superseded_at);
   const pool = active.length > 0 ? active : nonSuperseded.length > 0 ? nonSuperseded : originals;
   return [...pool].sort(
     (a, b) => (b.sequence_number ?? 1) - (a.sequence_number ?? 1) || b.id - a.id,
-  )[0] ?? fallback;
+  )[0] ?? originalFallback;
+}
+
+const AGENCY_LABELS: Record<string, string> = {
+  ssa: 'Social Security (BSO)',
+  drt: 'Guam DRT (GuamTax)',
+};
+
+function amendmentAgencyLabel(amendment: PayrollFilingRecord) {
+  if (amendment.agency && amendment.agency !== 'legacy') return amendment.agency_label || AGENCY_LABELS[amendment.agency] || amendment.agency;
+  return 'Legacy';
 }
 
 function eventLabel(eventType: PayrollFilingEventType, isPayment: boolean) {
@@ -195,6 +208,7 @@ function FilingEvidencePanelContent({
   const formId = useId();
   const [filing, setFiling] = useState<PayrollFilingRecord | null>(null);
   const [filings, setFilings] = useState<PayrollFilingRecord[]>([]);
+  const [amendments, setAmendments] = useState<PayrollFilingRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [eventType, setEventType] = useState<PayrollFilingEventType | null>(null);
@@ -202,6 +216,7 @@ function FilingEvidencePanelContent({
   const [formSession, setFormSession] = useState(0);
   const [saving, setSaving] = useState(false);
   const loadGenerationRef = useRef(0);
+  const appliedLoadsRef = useRef(0);
   const idempotencyKeyRef = useRef<string | null>(null);
   const isPayment = filingType === 'form_500_payment';
 
@@ -214,8 +229,11 @@ function FilingEvidencePanelContent({
     void reportsApi.payrollFilingRecord(filingType, taxYear, quarter, companyId, agency)
       .then((response) => {
         if (isCurrent()) {
-          const nextFilings = response.filings ?? (response.filing ? [response.filing] : []);
+          appliedLoadsRef.current += 1;
+          const nextFilings = (response.filings ?? (response.filing ? [response.filing] : []))
+            .filter((attempt) => (attempt.filing_kind ?? 'original') === 'original');
           setFilings(nextFilings);
+          setAmendments(response.amendments ?? []);
           setFiling(selectActionableFiling(nextFilings, response.filing));
           setDownloads(response.downloads || []);
           setDownloadId(String(response.downloads?.find((file) => file.current)?.id || ''));
@@ -249,7 +267,7 @@ function FilingEvidencePanelContent({
 
   async function submitEvent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!eventType || saving || formTargetChanged) return;
+    if (!eventType || saving || formStale) return;
 
     const form = event.currentTarget;
     const data = new FormData(form);
@@ -268,13 +286,26 @@ function FilingEvidencePanelContent({
     data.append('idempotency_key', idempotencyKey);
     setSaving(true);
     setError(null);
+    const saveStartedGeneration = loadGenerationRef.current;
+    const saveStartedAppliedLoads = appliedLoadsRef.current;
     try {
       const response = await reportsApi.recordPayrollFilingEvent(data, companyId);
+      if (loadGenerationRef.current !== saveStartedGeneration || appliedLoadsRef.current !== saveStartedAppliedLoads) {
+        // A refresh started or landed while this save was in flight, so the
+        // panel may already show newer records than this response. Reload
+        // instead of overwriting them.
+        closeForm();
+        form.reset();
+        setLoadAttempt((value) => value + 1);
+        return;
+      }
       // A refresh may have read the old filing before this save completed.
       loadGenerationRef.current += 1;
       setLoading(false);
-      const nextFilings = response.filings ?? (response.filing ? [response.filing] : []);
+      const nextFilings = (response.filings ?? (response.filing ? [response.filing] : []))
+        .filter((attempt) => (attempt.filing_kind ?? 'original') === 'original');
       setFilings(nextFilings);
+      if (response.amendments) setAmendments(response.amendments);
       setFiling(selectActionableFiling(nextFilings, response.filing));
       closeForm();
       form.reset();
@@ -300,7 +331,14 @@ function FilingEvidencePanelContent({
     }
   }
 
-  const availableEvents = nextEvents(activeFiling);
+  // The API reads every agency's amendments; the loaded list only covers the
+  // agency on screen, so it is a fallback for older responses.
+  const hasAmendmentChildren = activeFiling?.has_amendment_children ?? Boolean(
+    activeFiling && amendments.some((amendment) => amendment.supersedes_filing_record_id === activeFiling.id),
+  );
+  const availableEvents = nextEvents(activeFiling, hasAmendmentChildren);
+  const formEventUnavailable = eventType !== null && !availableEvents.includes(eventType);
+  const formStale = formTargetChanged || formEventUnavailable;
   const tone = toneForStatus(activeFiling?.status);
   const annual = !quarter && taxYear >= 2026;
   const needsSigner = !annual && !isPayment && eventType && ['submitted', 'resubmitted'].includes(eventType);
@@ -309,6 +347,10 @@ function FilingEvidencePanelContent({
   const orderedAttempts = [...filings].sort(
     (a, b) => (b.sequence_number ?? 1) - (a.sequence_number ?? 1) || b.id - a.id,
   );
+  const orderedAmendments = [...amendments].sort(
+    (a, b) => (b.sequence_number ?? 1) - (a.sequence_number ?? 1) || b.id - a.id,
+  );
+  const showAmendmentAgency = filingType === 'w2_gu_w3_ss' || new Set(amendments.map((amendment) => amendment.agency ?? '')).size > 1;
   const currentAttemptNumber = activeFiling?.sequence_number ?? (filings.length || 1);
   const preservesLineageOnResubmit = eventType === 'resubmitted' && Boolean(activeFiling?.lineage_preserved || hasMultipleAttempts);
 
@@ -367,7 +409,7 @@ function FilingEvidencePanelContent({
           <div>
             <p className="text-sm font-semibold text-neutral-950">{eventLabel(eventType, isPayment)}</p>
             <p className="mt-1 text-xs text-neutral-500">{annual ? 'Add a portal receipt or agency response if available (optional).' : 'Attach the portal receipt or agency response.'}</p>
-            {preservesLineageOnResubmit && !formTargetChanged && (
+            {preservesLineageOnResubmit && !formStale && (
               <p className="mt-1 text-xs text-neutral-600">
                 Records Attempt #{currentAttemptNumber + 1} as a replacement original while preserving Attempt #{currentAttemptNumber} immutably.
               </p>
@@ -376,6 +418,11 @@ function FilingEvidencePanelContent({
           {formTargetChanged && (
             <div role="status" className="rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-xs text-warning-900">
               A newer filing attempt was loaded after you opened this form. Close and reopen the form to record against the latest filing attempt.
+            </div>
+          )}
+          {!formTargetChanged && formEventUnavailable && (
+            <div role="status" className="rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-xs text-warning-900">
+              This filing changed after you opened this form, and this action is no longer available. Close the form to continue.
             </div>
           )}
           {annual && ['submitted', 'resubmitted'].includes(eventType) && <div>
@@ -423,7 +470,7 @@ function FilingEvidencePanelContent({
             </label>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" disabled={saving || formTargetChanged}>{saving ? 'Saving evidence…' : 'Save evidence'}</Button>
+            <Button type="submit" size="sm" disabled={saving || formStale}>{saving ? 'Saving evidence…' : 'Save evidence'}</Button>
             <Button
               type="button"
               size="sm"
@@ -492,6 +539,72 @@ function FilingEvidencePanelContent({
             onDownload={(documentId, fallbackName) => void downloadEvidence(documentId, fallbackName)}
           />
         )
+      )}
+
+      {orderedAmendments.length > 0 && (
+        <section aria-label="Amendment history" className="mt-4 space-y-3 border-t border-neutral-200 pt-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
+            Amendment history ({orderedAmendments.length} {orderedAmendments.length === 1 ? 'amendment' : 'amendments'})
+          </p>
+          <ol className="space-y-3">
+            {orderedAmendments.map((amendment) => {
+              const amendmentNumber = amendment.sequence_number ?? 1;
+              const trackLabel = amendment.amendment_track === 'adjustment'
+                ? 'Adjustment'
+                : amendment.amendment_track === 'claim'
+                  ? 'Claim'
+                  : null;
+              const agencyLabel = showAmendmentAgency ? amendmentAgencyLabel(amendment) : null;
+              return (
+                <li
+                  key={amendment.id}
+                  className="rounded-lg border border-neutral-300 bg-white p-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-neutral-900">
+                        {agencyLabel ? `${agencyLabel} · ` : ''}Amendment #{amendmentNumber}{trackLabel ? ` · ${trackLabel}` : ''}
+                      </p>
+                      <p className="mt-0.5 text-xs text-neutral-600">
+                        Confirmation {amendment.confirmation_number} · Submitted {formatGuamDateTime(amendment.submitted_at, { second: undefined })}
+                        {amendment.resolved_at && ` · Resolved ${formatGuamDateTime(amendment.resolved_at, { second: undefined })}`}
+                      </p>
+                      {amendment.external_original_reference && (
+                        <p className="mt-0.5 text-xs text-neutral-500">
+                          External original: {String(amendment.external_original_reference.provider_label ?? 'Prior provider')}
+                          {amendment.external_original_reference.confirmation_number ? ` · ${String(amendment.external_original_reference.confirmation_number)}` : ''}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {trackLabel && <Badge variant="outline">{trackLabel}</Badge>}
+                      {amendment.external_original_reference && <Badge variant="outline">External original</Badge>}
+                      <Badge variant={toneForStatus(amendment.status)}>{statusText(amendment.status)}</Badge>
+                    </div>
+                  </div>
+                  {amendment.external_original_document && (
+                    <div className="mt-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-9"
+                        onClick={() => void downloadEvidence(amendment.external_original_document!.id, amendment.external_original_document!.file_name)}
+                      >
+                        Download external original proof
+                      </Button>
+                    </div>
+                  )}
+                  <EventTimelineList
+                    events={amendment.events}
+                    onDownload={(documentId, fallbackName) => void downloadEvidence(documentId, fallbackName)}
+                    className="mt-2.5 space-y-2 border-t border-neutral-200/80 pt-2.5"
+                  />
+                </li>
+              );
+            })}
+          </ol>
+        </section>
       )}
     </div>
   );

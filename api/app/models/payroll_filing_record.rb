@@ -7,8 +7,23 @@ class PayrollFilingRecord < ApplicationRecord
   STATUSES = %w[submitted accepted accepted_with_errors rejected needs_correction].freeze
   OUTCOME_STATUSES = %w[accepted accepted_with_errors rejected].freeze
   SUPERSEDABLE_STATUSES = %w[rejected accepted_with_errors needs_correction].freeze
+  AMENDABLE_STATUSES = %w[accepted accepted_with_errors needs_correction].freeze
   FILING_KINDS = %w[original amendment].freeze
   AMENDMENT_TRACKS = %w[adjustment claim].freeze
+  EXTERNAL_ORIGINAL_REFERENCE_KEYS = %w[
+    provider_label
+    confirmation_number
+    original_filed_on
+    original_medium
+    efile_required_for_original
+    notes
+  ].freeze
+  EXTERNAL_ORIGINAL_MEDIUMS = %w[electronic paper].freeze
+  FORBIDDEN_EXTERNAL_ORIGINAL_REFERENCE_KEYS = %w[
+    document_id
+    client_document_id
+    external_original_document_id
+  ].freeze
   IDENTITY_ATTRIBUTES = %w[
     company_id
     filing_type
@@ -111,6 +126,53 @@ class PayrollFilingRecord < ApplicationRecord
       .compact
   end
 
+  def self.amendment_chain_state(records:, amendment_track: "", legacy_originals: [])
+    all_records = Array(records)
+    originals = all_records.select(&:original?)
+    eligible_legacy_originals = Array(legacy_originals).select do |record|
+      record.original? && record.filing_type == "w2_gu_w3_ss" && record.tax_year < YearEnd::Checklist::FIRST_TAX_YEAR
+    end
+    amendments = all_records
+      .select { |record| record.amendment? && record.amendment_track == amendment_track.to_s }
+      .sort_by { |record| [ record.sequence_number.to_i, record.id.to_i ] }
+    active_original = originals.find { |record| record.superseded_at.nil? && record.status != "rejected" }
+    legacy_active = if active_original.nil?
+      eligible_legacy_originals.find { |record| record.superseded_at.nil? && record.status != "rejected" }
+    end
+    in_app_original = active_original || legacy_active
+    amendable_original = in_app_original&.status&.in?(AMENDABLE_STATUSES) ? in_app_original : nil
+    in_flight_amendment = amendments.find { |record| record.status == "submitted" }
+
+    if amendments.any?
+      chain_head = amendments.last
+      effective_baseline = amendments.reverse.find { |record| record.status.in?(AMENDABLE_STATUSES) }
+      if effective_baseline.nil? && chain_head.effective_baseline_filing_record_id.present?
+        baseline_id = chain_head.effective_baseline_filing_record_id
+        candidate_pool = originals + eligible_legacy_originals
+        effective_baseline = candidate_pool.find { |record| record.id == baseline_id } ||
+          chain_head.effective_baseline_filing_record
+      end
+    elsif amendable_original
+      chain_head = amendable_original
+      effective_baseline = amendable_original
+    else
+      chain_head = nil
+      effective_baseline = nil
+    end
+
+    {
+      amendments: amendments,
+      originals: originals,
+      legacy_originals: eligible_legacy_originals,
+      active_original: active_original,
+      in_app_original: in_app_original,
+      amendable_original: amendable_original,
+      in_flight_amendment: in_flight_amendment,
+      chain_head: chain_head,
+      effective_baseline: effective_baseline
+    }
+  end
+
   def agency_label
     { "ssa" => "Social Security (BSO)", "drt" => "Guam DRT (GuamTax)", "legacy" => "Agency not recorded", "" => nil }[agency]
   end
@@ -135,6 +197,27 @@ class PayrollFilingRecord < ApplicationRecord
     return false unless persisted?
 
     self.class.where(company_id: company_id, filing_kind: "amendment", supersedes_filing_record_id: id).exists?
+  end
+
+  # True when any amendment exists for this original's filing, chained to it
+  # or not. A pre-2026 annual W-2 original with no agency recorded also counts
+  # SSA and DRT amendments. A correction or resubmission on the original would
+  # then fork the filing history.
+  def self.original_filing_amended?(company_id:, filing_type:, tax_year:, quarter:, agency:)
+    agencies = [ agency ]
+    if filing_type == "w2_gu_w3_ss" && tax_year.to_i < YearEnd::Checklist::FIRST_TAX_YEAR && agency == "legacy"
+      agencies += %w[ssa drt]
+    end
+
+    amendments.where(company_id: company_id, filing_type: filing_type, tax_year: tax_year, quarter: quarter, agency: agencies).exists?
+  end
+
+  def filing_amended?
+    return has_amendment_children? unless original?
+    return false unless persisted?
+
+    has_amendment_children? ||
+      self.class.original_filing_amended?(company_id: company_id, filing_type: filing_type, tax_year: tax_year, quarter: quarter, agency: agency)
   end
 
   def display_name
@@ -171,6 +254,10 @@ class PayrollFilingRecord < ApplicationRecord
       errors.add(:base, "Amendments must reference a prior filing record or an external original reference")
     end
 
+    if amendment? && ((supersedes_filing_record_id.nil? && supersedes_filing_record.nil?) || supersedes_filing_record&.original?) && sequence_number.to_i != 1
+      errors.add(:sequence_number, "must be 1 for the first amendment in a chain")
+    end
+
     if original? && sequence_number.to_i > 1 && supersedes_filing_record_id.blank?
       errors.add(:supersedes_filing_record_id, "must be present for replacement originals")
     end
@@ -198,8 +285,44 @@ class PayrollFilingRecord < ApplicationRecord
             (!supersedes_filing_record.superseded? || !supersedes_filing_record.lineage_preserved?)
           errors.add(:supersedes_filing_record, "must be superseded with preserved lineage before replacement")
         end
+      elsif amendment?
+        valid_agency = supersedes_filing_record.agency == agency ||
+          (filing_type == "w2_gu_w3_ss" &&
+            tax_year.to_i < YearEnd::Checklist::FIRST_TAX_YEAR &&
+            supersedes_filing_record.agency == "legacy" &&
+            agency.in?(%w[ssa drt]))
+        valid_parent_amendment = !supersedes_filing_record.amendment? ||
+          (supersedes_filing_record.amendment_track == amendment_track &&
+            supersedes_filing_record.sequence_number.to_i < sequence_number.to_i)
+        if supersedes_filing_record.filing_type != filing_type ||
+            supersedes_filing_record.tax_year != tax_year ||
+            supersedes_filing_record.quarter != quarter ||
+            !valid_agency ||
+            !valid_parent_amendment
+          errors.add(:supersedes_filing_record, "must be an earlier filing record for the same filing period, type, and track")
+        elsif supersedes_filing_record.original? && supersedes_filing_record.superseded?
+          errors.add(:supersedes_filing_record, "cannot supersede a superseded original filing")
+        elsif supersedes_filing_record.original? && !supersedes_filing_record.status.in?(AMENDABLE_STATUSES)
+          errors.add(:supersedes_filing_record, "must be an accepted original filing")
+        elsif supersedes_filing_record.amendment? && supersedes_filing_record.status == "rejected"
+          if correction_group_id != supersedes_filing_record.correction_group_id
+            errors.add(:correction_group_id, "cannot change when retrying a rejected amendment")
+          end
+          if external_original_reference != supersedes_filing_record.external_original_reference
+            errors.add(:external_original_reference, "cannot change when retrying a rejected amendment")
+          end
+          if external_original_document_id != supersedes_filing_record.external_original_document_id
+            errors.add(:external_original_document_id, "cannot change when retrying a rejected amendment")
+          end
+        elsif supersedes_filing_record.amendment? && supersedes_filing_record.external_original_reference.present?
+          if external_original_reference != supersedes_filing_record.external_original_reference
+            errors.add(:external_original_reference, "cannot change on an external-original amendment chain")
+          end
+        end
       end
     end
+
+    validate_external_original_reference if !external_original_reference.nil? && (new_record? || will_save_change_to_external_original_reference?)
 
     if effective_baseline_filing_record && effective_baseline_filing_record.company_id != company_id
       errors.add(:effective_baseline_filing_record, "must belong to the company")
@@ -208,10 +331,31 @@ class PayrollFilingRecord < ApplicationRecord
     if external_original_document
       if external_original_document.company_id != company_id
         errors.add(:external_original_document, "must belong to the company")
-      elsif (new_record? || will_save_change_to_external_original_document_id?) && external_original_document.archived?
-        errors.add(:external_original_document, "must be active and unarchived")
+      elsif new_record? || will_save_change_to_external_original_document_id?
+        if external_original_document.archived?
+          errors.add(:external_original_document, "must be active and unarchived")
+        elsif external_original_document.scan_status.in?(ClientDocumentScanner::BLOCKED_STATUSES)
+          errors.add(:external_original_document, "is blocked by safety scan status")
+        end
       end
     end
+  end
+
+  def validate_external_original_reference
+    unless external_original_reference.is_a?(Hash)
+      errors.add(:external_original_reference, "must be a JSON object")
+      return
+    end
+
+    stringified = external_original_reference.transform_keys(&:to_s)
+    if stringified.keys.any? { |key| key.in?(FORBIDDEN_EXTERNAL_ORIGINAL_REFERENCE_KEYS) || key.downcase.end_with?("document_id") }
+      errors.add(:external_original_reference, "cannot contain document ID keys; use external_original_document_id instead")
+      return
+    end
+
+    PayrollFilingEventRequestMatcher.normalize_external_original_reference(stringified, strict: true)
+  rescue PayrollFilingEvidenceRecorder::Error => e
+    errors.add(:external_original_reference, e.message)
   end
 
   def lineage_uniqueness_constraints
@@ -239,6 +383,15 @@ class PayrollFilingRecord < ApplicationRecord
           amendment_track: amendment_track
         ).where.not(status: "rejected").exists?
       errors.add(:supersedes_filing_record_id, "already has an active successor filing")
+    elsif amendment? && supersedes_filing_record_id.present? &&
+        other_records.where(
+          company_id: company_id,
+          supersedes_filing_record_id: supersedes_filing_record_id,
+          agency: agency,
+          amendment_track: amendment_track,
+          filing_kind: "amendment"
+        ).exists?
+      errors.add(:supersedes_filing_record_id, "already has a successor amendment")
     end
 
     if amendment? && status == "submitted" &&

@@ -541,6 +541,7 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       submit1 = record_event(event_type: "submitted", quarter: 3, occurred_at: t1.iso8601, reference_number: "W1-ORIG-AMEND")
       original = submit1.payroll_filing_record.reload
       record_event(event_type: "accepted_with_errors", quarter: 3, filing_record_id: original.id, occurred_at: t2.iso8601, reference_number: "DRT-AWE-1", notes: "Accepted with wage notice")
+      original.reload
 
       PayrollFilingRecord.create!(
         company: company,
@@ -551,6 +552,7 @@ RSpec.describe PayrollFilingEvidenceRecorder do
         sequence_number: 1,
         lineage_preserved: true,
         supersedes_filing_record: original,
+        effective_baseline_filing_record: original,
         status: "submitted",
         submitted_at: t3,
         confirmation_number: "W1-AMEND-1",
