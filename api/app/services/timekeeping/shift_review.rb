@@ -1,0 +1,1332 @@
+# frozen_string_literal: true
+
+require "digest"
+require "json"
+
+module Timekeeping
+  class ShiftReview
+    SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
+    MAX_REASON_LENGTH = Timekeeping::PhoneClock::MAX_REASON_LENGTH
+    MAX_CORRECTION_SHIFT_SECONDS = Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
+    WEEKLY_OVERTIME_THRESHOLD_SECONDS = 40 * 3600
+    DAILY_ALERT_THRESHOLD_SECONDS = 8 * 3600
+    SHIFTS_LIMIT = 100
+
+    class Error < StandardError
+      attr_reader :code, :status, :details
+
+      def initialize(code, message, status:, details: {})
+        @code = code
+        @status = status
+        @details = details
+        super(message)
+      end
+    end
+
+    class ForbiddenError < Error
+      def initialize(code = "review_unauthorized", message = "You are not authorized to review timekeeping shifts for this scope.")
+        super(code, message, status: :forbidden)
+      end
+    end
+
+    class NotFoundError < Error
+      def initialize(code = "shift_not_found", message = "Shift was not found.")
+        super(code, message, status: :not_found)
+      end
+    end
+
+    class ValidationError < Error
+      def initialize(code, message, details: {})
+        super(code, message, status: :unprocessable_entity, details: details)
+      end
+    end
+
+    class ConflictError < Error
+      def initialize(code, message, details: {})
+        super(code, message, status: :conflict, details: details)
+      end
+    end
+
+    Result = Data.define(:status_code, :payload, :replayed)
+
+    EffectiveShiftProxy = Data.define(
+      :id, :company_id, :clock_subject_id, :status, :entry_source,
+      :clocked_in_at, :clocked_out_at, :clock_in_work_date, :clock_out_work_date,
+      :workweek_started_on, :timezone, :worked_seconds, :paid_break_seconds,
+      :unpaid_break_seconds, :breaks, :shift_exceptions
+    ) do
+      def completed?
+        status == "completed"
+      end
+
+      def active?
+        %w[working on_break].include?(status)
+      end
+
+      def new_record?
+        false
+      end
+
+      def association(name)
+        Struct.new(:loaded?, :target).new(true, public_send(name))
+      end
+    end
+
+    class << self
+      def can_review_company?(user:, company:, request_method: "GET", action_name: "index")
+        return false if Current.view_as_grant.present?
+        return false unless user.is_a?(User) && company.is_a?(Company)
+        return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
+        return false unless company.active? && company.operating? && !company.practice_copy?
+        return false unless StaffRolePolicy.allowed?(user, :staff_workspace)
+        return false unless StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company)
+        return false unless user.can_access_company?(company.id)
+        if (user.manager? || user.accountant?) && !user.company_assignments.active_access.exists?(company_id: company.id)
+          return false
+        end
+
+        TestWorkspaceAccessPolicy.allowed?(
+          user: user,
+          company: company,
+          request_method: request_method,
+          capability: :manage_client_configuration,
+          controller_path: "api/v1/admin/timekeeping_reviews",
+          action_name: action_name
+        )
+      end
+    end
+
+    def workspace_payload(company:, actor:, filters: {})
+      require_module_on!(company)
+      ensure_company_reviewer_access!(company: company, actor: actor, request_method: "GET", action_name: "index")
+
+      assigned_groups = assigned_review_groups_for(company: company, actor: actor)
+      if assigned_groups.empty?
+        raise ForbiddenError.new(
+          "reviewer_scope_required",
+          "You are not assigned to any timekeeping review group for this company."
+        )
+      end
+
+      assigned_group_ids = assigned_groups.map(&:id)
+      requested_group_id = parse_optional_positive_id(filters[:review_group_id], code: "invalid_review_group", message: "Invalid review group ID.")
+      if requested_group_id && !assigned_group_ids.include?(requested_group_id)
+        raise ForbiddenError.new(
+          "review_group_unauthorized",
+          "You are not assigned to the requested review group."
+        )
+      end
+
+      requested_employee_id = parse_optional_positive_id(filters[:employee_id], code: "invalid_employee", message: "Invalid employee ID.")
+      requested_status = filters[:status].to_s.strip.presence
+      if requested_status && !%w[all pending approved denied needs_correction].include?(requested_status)
+        raise ValidationError.new("invalid_status_filter", "Status filter must be all, pending, approved, denied, or needs_correction.")
+      end
+      exceptions_only = ActiveModel::Type::Boolean.new.cast(filters[:exceptions_only])
+      from_date = parse_optional_date(filters[:work_date_from], code: "invalid_work_date", message: "Invalid work_date_from (YYYY-MM-DD).")
+      to_date = parse_optional_date(filters[:work_date_to], code: "invalid_work_date", message: "Invalid work_date_to (YYYY-MM-DD).")
+
+      target_group_ids = requested_group_id ? [ requested_group_id ] : assigned_group_ids
+      now = Time.current.floor(6)
+
+      active_assignments_by_subject = TimekeepingWorkerAssignment.active
+        .where(company_id: company.id)
+        .includes(:review_group)
+        .index_by(&:clock_subject_id)
+
+      shifts = TimekeepingShift.where(company_id: company.id)
+        .includes(
+          :breaks,
+          :punches,
+          :recovery_events,
+          { shift_exceptions: :actor_user },
+          { work_choice_record: %i[site work_category schedule review_group] },
+          { corrections: :actor_user },
+          { review_decisions: :actor_user },
+          { clock_subject: :employee }
+        )
+        .recent_first
+        .limit(SHIFTS_LIMIT)
+        .to_a
+
+      scoped_shifts = shifts.select do |shift|
+        group_id = effective_review_group_id(shift, active_assignments_by_subject)
+        group_id.present? && target_group_ids.include?(group_id)
+      end
+
+      if requested_employee_id
+        scoped_shifts.select! { |shift| shift.clock_subject&.employee_id == requested_employee_id }
+      end
+
+      subject_ids = scoped_shifts.map(&:clock_subject_id).uniq
+      all_subject_shifts_by_subject = if subject_ids.any?
+        TimekeepingShift.where(company_id: company.id, clock_subject_id: subject_ids)
+          .includes(:breaks, :shift_exceptions, :corrections)
+          .to_a
+          .group_by(&:clock_subject_id)
+      else
+        {}
+      end
+
+      self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
+      review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
+
+      serialized = scoped_shifts.map do |shift|
+        serialize_shift_review(
+          company: company,
+          shift: shift,
+          subject_shifts: all_subject_shifts_by_subject[shift.clock_subject_id] || [ shift ],
+          active_assignment: active_assignments_by_subject[shift.clock_subject_id],
+          review_groups_by_id: review_groups_by_id,
+          self_employee_ids: self_employee_ids,
+          now: now
+        )
+      end
+
+      if from_date
+        serialized.select! { |row| Date.iso8601(row.dig("effective", "clock_in_work_date")) >= from_date }
+      end
+      if to_date
+        serialized.select! { |row| Date.iso8601(row.dig("effective", "clock_in_work_date")) <= to_date }
+      end
+      if requested_status && requested_status != "all"
+        serialized.select! { |row| row["current_review_status"] == requested_status }
+      end
+      if exceptions_only
+        serialized.select! { |row| row["has_exceptions"] }
+      end
+
+      workweek = CompanyWorkweek.for_date(company.id, PayrollBusinessClock.today)
+
+      {
+        "company_id" => company.id,
+        "timezone" => PayrollBusinessClock::TIME_ZONE,
+        "workweek_starts_on_weekday" => workweek&.starts_on_weekday || 0,
+        "assigned_review_groups" => assigned_groups.map do |group|
+          {
+            "id" => group.id,
+            "name" => group.name,
+            "code" => group.code,
+            "status" => group.status
+          }
+        end,
+        "summary" => {
+          "total_shifts" => serialized.length,
+          "pending_count" => serialized.count { |r| r["current_review_status"] == "pending" },
+          "approved_count" => serialized.count { |r| r["current_review_status"] == "approved" },
+          "denied_count" => serialized.count { |r| r["current_review_status"] == "denied" },
+          "needs_correction_count" => serialized.count { |r| r["current_review_status"] == "needs_correction" },
+          "exceptions_count" => serialized.count { |r| r["has_exceptions"] },
+          "overtime_flagged_count" => serialized.count { |r| r.dig("compensable_time", "overtime_flagged") }
+        },
+        "shifts" => serialized
+      }
+    end
+
+    def shift_detail_payload(company:, actor:, shift_id:)
+      require_module_on!(company)
+      ensure_company_reviewer_access!(company: company, actor: actor, request_method: "GET", action_name: "show_shift")
+
+      parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
+      assigned_group_ids = assigned_review_group_ids_for(company: company, actor: actor)
+      if assigned_group_ids.empty?
+        raise ForbiddenError.new(
+          "reviewer_scope_required",
+          "You are not assigned to any timekeeping review group for this company."
+        )
+      end
+
+      shift = TimekeepingShift.where(company_id: company.id)
+        .includes(
+          :breaks,
+          :punches,
+          :recovery_events,
+          { shift_exceptions: :actor_user },
+          { work_choice_record: %i[site work_category schedule review_group] },
+          { corrections: :actor_user },
+          { review_decisions: :actor_user },
+          { clock_subject: :employee }
+        )
+        .find_by(id: parsed_shift_id)
+      raise NotFoundError unless shift
+
+      active_assignment = TimekeepingWorkerAssignment.active
+        .where(company_id: company.id, clock_subject_id: shift.clock_subject_id)
+        .includes(:review_group)
+        .first
+
+      group_id = effective_review_group_id(shift, { shift.clock_subject_id => active_assignment })
+      unless group_id && assigned_group_ids.include?(group_id)
+        raise ForbiddenError.new(
+          "review_group_unauthorized",
+          "You are not assigned to the review group for this shift."
+        )
+      end
+
+      subject_shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: shift.clock_subject_id)
+        .includes(:breaks, :shift_exceptions, :corrections)
+        .to_a
+      self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
+      review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
+
+      {
+        "shift" => serialize_shift_review(
+          company: company,
+          shift: shift,
+          subject_shifts: subject_shifts,
+          active_assignment: active_assignment,
+          review_groups_by_id: review_groups_by_id,
+          self_employee_ids: self_employee_ids,
+          now: Time.current.floor(6)
+        )
+      }
+    end
+
+    def decide_shift!(
+      company:, actor:, shift_id:, action_key:, review_status:, reason:,
+      expected_correction_revision:, expected_decision_number:,
+      overtime_authorization_status: nil
+    )
+      key = normalize_action_key!(action_key)
+      parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
+      normalized_status = normalize_review_status!(review_status)
+      normalized_ot_status = normalize_optional_ot_status!(overtime_authorization_status)
+      normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this review decision.")
+      exp_corr = parse_non_negative_int!(expected_correction_revision, code: "invalid_expected_revision", message: "Supply expected_correction_revision as a non-negative integer.")
+      exp_dec = parse_non_negative_int!(expected_decision_number, code: "invalid_expected_revision", message: "Supply expected_decision_number as a non-negative integer.")
+
+      with_locked_review_context(
+        company: company,
+        actor: actor,
+        shift_id: parsed_shift_id,
+        request_method: "POST",
+        action_name: "create_decision"
+      ) do |ctx|
+        locked_company = ctx[:company]
+        fresh_actor = ctx[:actor]
+        activation = ctx[:activation]
+        subject = ctx[:subject]
+        shift = ctx[:shift]
+        review_group = ctx[:review_group]
+        now = ctx[:now]
+
+        subject_shifts = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .includes(:breaks, :shift_exceptions, :corrections)
+          .to_a
+        latest_correction = shift.corrections.where(company_id: locked_company.id).latest_first.first
+        latest_decision = shift.review_decisions.where(company_id: locked_company.id).latest_first.first
+
+        effective_calendar = effective_shift_values(shift, latest_correction, now: now)
+        policy_facts = compute_pay_policy_facts(
+          company: locked_company,
+          employee_id: subject.employee_id,
+          shift: shift,
+          latest_correction: latest_correction,
+          subject_shifts: subject_shifts,
+          now: now
+        )
+
+        resolved_ot_status = normalized_ot_status || (policy_facts[:overtime_flagged] ? "pending" : "not_applicable")
+
+        fingerprint = build_fingerprint(
+          action: "decide_shift",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          shift_id: shift.id,
+          actor_user_id: fresh_actor.id,
+          params: {
+            review_status: normalized_status,
+            overtime_authorization_status: resolved_ot_status,
+            reason: normalized_reason,
+            expected_correction_revision: exp_corr,
+            expected_decision_number: exp_dec
+          }
+        )
+
+        existing = TimekeepingShiftReviewDecision.find_by(
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          action_key: key
+        )
+        if existing
+          if existing.request_fingerprint != fingerprint
+            raise ConflictError.new(
+              "action_key_conflict",
+              "This action key was already used for a different review decision."
+            )
+          end
+
+          next Result.new(
+            status_code: 200,
+            payload: build_decision_response(
+              company: locked_company,
+              shift: shift,
+              decision: existing,
+              actor: fresh_actor,
+              now: now
+            ),
+            replayed: true
+          )
+        end
+
+        actual_corr = latest_correction&.revision_number || 0
+        actual_dec = latest_decision&.decision_number || 0
+        if exp_corr != actual_corr || exp_dec != actual_dec
+          raise ConflictError.new(
+            "stale_review_revision",
+            "This shift was updated by another reviewer. Refresh to inspect the latest correction and decision before saving.",
+            details: {
+              "current_correction_revision" => actual_corr,
+              "current_decision_number" => actual_dec,
+              "expected_correction_revision" => exp_corr,
+              "expected_decision_number" => exp_dec
+            }
+          )
+        end
+
+        decision = TimekeepingShiftReviewDecision.create!(
+          company: locked_company,
+          clock_subject: subject,
+          employee_id: subject.employee_id,
+          shift: shift,
+          module_switch: activation,
+          review_group: review_group,
+          actor_user: fresh_actor,
+          decision_number: actual_dec + 1,
+          supersedes_decision: latest_decision,
+          shift_correction: latest_correction,
+          target_source_revision: actual_corr,
+          review_status: normalized_status,
+          overtime_authorization_status: resolved_ot_status,
+          compensable_worked_seconds: effective_calendar[:worked_seconds],
+          reason: normalized_reason,
+          action_key: key,
+          request_fingerprint: fingerprint,
+          decided_at: now,
+          metadata: {
+            "actor_role" => fresh_actor.role,
+            "prior_review_status" => latest_decision&.review_status || "pending",
+            "prior_overtime_authorization_status" => latest_decision&.overtime_authorization_status,
+            "overtime_flagged" => policy_facts[:overtime_flagged],
+            "weekly_worked_seconds" => policy_facts[:weekly_worked_seconds],
+            "weekly_overtime_seconds" => policy_facts[:weekly_overtime_seconds],
+            "work_profile_pay_basis" => policy_facts.dig(:work_profile, "pay_basis"),
+            "work_profile_overtime_status" => policy_facts.dig(:work_profile, "overtime_status"),
+            "workweek_starts_on_weekday" => policy_facts.dig(:workweek, "starts_on_weekday")
+          }
+        )
+
+        AuditLog.create!(
+          company_id: locked_company.id,
+          user_id: fresh_actor.id,
+          action: "timekeeping_shift_review#decide",
+          record_type: "TimekeepingShiftReviewDecision",
+          record_id: decision.id,
+          metadata: {
+            "shift_id" => shift.id,
+            "review_group_id" => review_group.id,
+            "decision_number" => decision.decision_number,
+            "target_source_revision" => decision.target_source_revision,
+            "review_status" => decision.review_status,
+            "overtime_authorization_status" => decision.overtime_authorization_status,
+            "compensable_worked_seconds" => decision.compensable_worked_seconds
+          }
+        )
+
+        shift.association(:review_decisions).reset
+        Result.new(
+          status_code: 201,
+          payload: build_decision_response(
+            company: locked_company,
+            shift: shift,
+            decision: decision,
+            actor: fresh_actor,
+            now: now
+          ),
+          replayed: false
+        )
+      end
+    end
+
+    def correct_shift!(
+      company:, actor:, shift_id:, action_key:,
+      corrected_clocked_in_at:, corrected_clocked_out_at:,
+      reason:, expected_correction_revision:, expected_decision_number:,
+      corrected_paid_break_seconds: nil, corrected_unpaid_break_seconds: nil
+    )
+      key = normalize_action_key!(action_key)
+      parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
+      in_at = parse_required_timestamp!(corrected_clocked_in_at, code: "invalid_clocked_in_at", message: "Supply a valid ISO-8601 corrected_clocked_in_at timestamp.")
+      out_at = parse_required_timestamp!(corrected_clocked_out_at, code: "invalid_clocked_out_at", message: "Supply a valid ISO-8601 corrected_clocked_out_at timestamp.")
+      normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this shift correction.")
+      exp_corr = parse_non_negative_int!(expected_correction_revision, code: "invalid_expected_revision", message: "Supply expected_correction_revision as a non-negative integer.")
+      exp_dec = parse_non_negative_int!(expected_decision_number, code: "invalid_expected_revision", message: "Supply expected_decision_number as a non-negative integer.")
+      parsed_paid = parse_optional_non_negative_int!(corrected_paid_break_seconds, code: "invalid_break_seconds", message: "corrected_paid_break_seconds must be a non-negative integer.")
+      parsed_unpaid = parse_optional_non_negative_int!(corrected_unpaid_break_seconds, code: "invalid_break_seconds", message: "corrected_unpaid_break_seconds must be a non-negative integer.")
+
+      if out_at <= in_at
+        raise ValidationError.new("invalid_shift_interval", "Corrected clock-out must be after corrected clock-in.")
+      end
+
+      elapsed_seconds = TimekeepingShift.rounded_interval_seconds(in_at, out_at)
+      if elapsed_seconds > MAX_CORRECTION_SHIFT_SECONDS
+        raise ValidationError.new("shift_too_long", "Corrected shift duration cannot exceed 24 hours.")
+      end
+
+      with_locked_review_context(
+        company: company,
+        actor: actor,
+        shift_id: parsed_shift_id,
+        request_method: "POST",
+        action_name: "create_correction"
+      ) do |ctx|
+        locked_company = ctx[:company]
+        fresh_actor = ctx[:actor]
+        activation = ctx[:activation]
+        subject = ctx[:subject]
+        shift = ctx[:shift]
+        review_group = ctx[:review_group]
+        now = ctx[:now]
+
+        unless shift.completed?
+          raise ConflictError.new("shift_not_completed", "Only completed shifts can receive a manager correction.")
+        end
+
+        latest_correction = shift.corrections.where(company_id: locked_company.id).latest_first.first
+        latest_decision = shift.review_decisions.where(company_id: locked_company.id).latest_first.first
+
+        resolved_paid = parsed_paid.nil? ? (latest_correction&.corrected_paid_break_seconds || shift.paid_break_seconds) : parsed_paid
+        resolved_unpaid = parsed_unpaid.nil? ? (latest_correction&.corrected_unpaid_break_seconds || shift.unpaid_break_seconds) : parsed_unpaid
+
+        if (resolved_paid + resolved_unpaid) > elapsed_seconds
+          raise ValidationError.new("invalid_break_seconds", "Total break duration cannot exceed the corrected shift duration.")
+        end
+
+        worked_seconds = [ elapsed_seconds - resolved_unpaid, 0 ].max
+
+        fingerprint = build_fingerprint(
+          action: "correct_shift",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          shift_id: shift.id,
+          actor_user_id: fresh_actor.id,
+          params: {
+            corrected_clocked_in_at: in_at.utc.iso8601(6),
+            corrected_clocked_out_at: out_at.utc.iso8601(6),
+            corrected_paid_break_seconds: resolved_paid,
+            corrected_unpaid_break_seconds: resolved_unpaid,
+            reason: normalized_reason,
+            expected_correction_revision: exp_corr,
+            expected_decision_number: exp_dec
+          }
+        )
+
+        existing = TimekeepingShiftCorrection.find_by(
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          action_key: key
+        )
+        if existing
+          if existing.request_fingerprint != fingerprint
+            raise ConflictError.new(
+              "action_key_conflict",
+              "This action key was already used for a different shift correction."
+            )
+          end
+
+          next Result.new(
+            status_code: 200,
+            payload: build_correction_response(
+              company: locked_company,
+              shift: shift,
+              correction: existing,
+              actor: fresh_actor,
+              now: now
+            ),
+            replayed: true
+          )
+        end
+
+        actual_corr = latest_correction&.revision_number || 0
+        actual_dec = latest_decision&.decision_number || 0
+        if exp_corr != actual_corr || exp_dec != actual_dec
+          raise ConflictError.new(
+            "stale_review_revision",
+            "This shift was updated by another reviewer. Refresh to inspect the latest correction and decision before saving.",
+            details: {
+              "current_correction_revision" => actual_corr,
+              "current_decision_number" => actual_dec,
+              "expected_correction_revision" => exp_corr,
+              "expected_decision_number" => exp_dec
+            }
+          )
+        end
+
+        # Verify no overlap against other shifts of this clock subject (using each shift's effective interval).
+        other_shifts = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .where.not(id: shift.id)
+          .includes(:corrections)
+          .to_a
+        overlapping = other_shifts.find do |other|
+          other_latest = other.corrections.max_by(&:revision_number)
+          other_in = other_latest&.corrected_clocked_in_at || other.clocked_in_at
+          other_out = other_latest&.corrected_clocked_out_at || other.clocked_out_at || now
+          in_at < other_out && out_at > other_in
+        end
+        if overlapping
+          raise ConflictError.new(
+            "overlapping_shift",
+            "The corrected interval overlaps another shift for this worker.",
+            details: { "conflicting_shift_id" => overlapping.id.to_s }
+          )
+        end
+
+        in_cal = resolve_calendar(locked_company.id, in_at)
+        out_work_date = PayrollBusinessClock.date_for(out_at)
+        prior_effective = effective_shift_values(shift, latest_correction, now: now)
+
+        correction = TimekeepingShiftCorrection.create!(
+          company: locked_company,
+          clock_subject: subject,
+          employee_id: subject.employee_id,
+          shift: shift,
+          module_switch: activation,
+          review_group: review_group,
+          actor_user: fresh_actor,
+          revision_number: actual_corr + 1,
+          supersedes_correction: latest_correction,
+          corrected_clocked_in_at: in_at,
+          corrected_clocked_out_at: out_at,
+          corrected_clock_in_work_date: in_cal[:work_date],
+          corrected_clock_out_work_date: out_work_date,
+          corrected_workweek_started_on: in_cal[:workweek_started_on],
+          timezone: PayrollBusinessClock::TIME_ZONE,
+          corrected_paid_break_seconds: resolved_paid,
+          corrected_unpaid_break_seconds: resolved_unpaid,
+          corrected_worked_seconds: worked_seconds,
+          reason: normalized_reason,
+          action_key: key,
+          request_fingerprint: fingerprint,
+          recorded_at: now,
+          metadata: {
+            "actor_role" => fresh_actor.role,
+            "prior_clocked_in_at" => prior_effective[:clocked_in_at].utc.iso8601(6),
+            "prior_clocked_out_at" => prior_effective[:clocked_out_at]&.utc&.iso8601(6),
+            "prior_worked_seconds" => prior_effective[:worked_seconds],
+            "prior_paid_break_seconds" => prior_effective[:paid_break_seconds],
+            "prior_unpaid_break_seconds" => prior_effective[:unpaid_break_seconds],
+            "prior_correction_revision" => actual_corr
+          }
+        )
+
+        AuditLog.create!(
+          company_id: locked_company.id,
+          user_id: fresh_actor.id,
+          action: "timekeeping_shift_review#correct",
+          record_type: "TimekeepingShiftCorrection",
+          record_id: correction.id,
+          metadata: {
+            "shift_id" => shift.id,
+            "review_group_id" => review_group.id,
+            "revision_number" => correction.revision_number,
+            "corrected_worked_seconds" => correction.corrected_worked_seconds,
+            "corrected_clock_in_work_date" => correction.corrected_clock_in_work_date.iso8601
+          }
+        )
+
+        shift.association(:corrections).reset
+        Result.new(
+          status_code: 201,
+          payload: build_correction_response(
+            company: locked_company,
+            shift: shift,
+            correction: correction,
+            actor: fresh_actor,
+            now: now
+          ),
+          replayed: false
+        )
+      end
+    end
+
+    def attest_exception!(
+      company:, actor:, shift_id:, exception_type:, action_key:,
+      reason:, evidence_summary:, work_date: nil, related_shift_id: nil
+    )
+      parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
+
+      with_locked_review_context(
+        company: company,
+        actor: actor,
+        shift_id: parsed_shift_id,
+        request_method: "POST",
+        action_name: "attest_exception"
+      ) do |ctx|
+        Timekeeping::PhoneClock.attest_exception!(
+          company: ctx[:company],
+          actor: ctx[:actor],
+          shift_id: ctx[:shift].id,
+          exception_type: exception_type,
+          action_key: action_key,
+          reason: reason,
+          evidence_summary: evidence_summary,
+          work_date: work_date,
+          related_shift_id: related_shift_id
+        )
+      end
+    end
+
+    private
+
+    def require_module_on!(company)
+      raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
+    def ensure_company_reviewer_access!(company:, actor:, request_method:, action_name:)
+      return if self.class.can_review_company?(user: actor, company: company, request_method: request_method, action_name: action_name)
+
+      raise ForbiddenError.new(
+        "review_unauthorized",
+        "You are not authorized to access timekeeping shift review for this company."
+      )
+    end
+
+    def assigned_review_groups_for(company:, actor:)
+      group_ids = assigned_review_group_ids_for(company: company, actor: actor)
+      return [] if group_ids.empty?
+
+      TimekeepingReviewGroup.where(company_id: company.id, id: group_ids).ordered.to_a
+    end
+
+    def assigned_review_group_ids_for(company:, actor:)
+      TimekeepingReviewGroupReviewer.active
+        .where(company_id: company.id, user_id: actor.id)
+        .pluck(:review_group_id)
+    end
+
+    def effective_review_group_id(shift, active_assignments_by_subject)
+      shift.work_choice_record&.review_group_id ||
+        active_assignments_by_subject[shift.clock_subject_id]&.review_group_id
+    end
+
+    def with_locked_review_context(company:, actor:, shift_id:, request_method:, action_name:)
+      raise ForbiddenError unless company.is_a?(Company) && actor.is_a?(User)
+
+      TimekeepingShift.transaction do
+        ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache do
+            locked_organization = Organization.lock("FOR SHARE").find(company.organization_id)
+            locked_company = Company.lock("FOR SHARE").find(company.id)
+            raise ForbiddenError unless locked_company.organization_id == locked_organization.id
+            raise ForbiddenError unless locked_organization.active? && locked_company.active? &&
+              locked_company.operating? && !locked_company.practice_copy?
+
+            locked_company.association(:organization).target = locked_organization
+
+            ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              shift_probe = TimekeepingShift.where(company_id: locked_company.id)
+                .joins(:clock_subject)
+                .where(id: shift_id)
+                .pick(:clock_subject_id, "timekeeping_clock_subjects.employee_id")
+              probed_subject_id, probed_employee_id = shift_probe
+
+              locked_employee = if probed_employee_id.present?
+                Employee.lock("FOR SHARE").find_by(id: probed_employee_id, company_id: locked_company.id)
+              end
+
+              fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
+              locked_company.company_assignments.where(user_id: fresh_actor&.id).lock("FOR SHARE").load
+              fresh_actor.association(:organization).target = locked_organization if fresh_actor&.organization_id == locked_organization.id
+              fresh_actor.association(:company).target = locked_company if fresh_actor&.company_id == locked_company.id
+
+              ensure_company_reviewer_access!(
+                company: locked_company,
+                actor: fresh_actor,
+                request_method: request_method,
+                action_name: action_name
+              )
+
+              active_reviewer_rows = TimekeepingReviewGroupReviewer.active
+                .where(company_id: locked_company.id, user_id: fresh_actor.id)
+                .order(:review_group_id)
+                .lock("FOR SHARE")
+                .to_a
+              if active_reviewer_rows.empty?
+                raise ForbiddenError.new(
+                  "reviewer_scope_required",
+                  "You are not assigned to any timekeeping review group for this company."
+                )
+              end
+
+              raise NotFoundError unless probed_subject_id
+
+              subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by!(
+                id: probed_subject_id,
+                company_id: locked_company.id
+              )
+              if subject.employee_id.present? && locked_employee&.id != subject.employee_id
+                raise ConflictError.new("shift_not_found", "Shift subject changed; retry review.")
+              end
+
+              if subject.employee_id.present? &&
+                  EmployeeAccountLink.where(
+                    company_id: locked_company.id,
+                    employee_id: subject.employee_id,
+                    user_id: fresh_actor.id
+                  ).exists?
+                raise ForbiddenError.new(
+                  "self_review_forbidden",
+                  "A worker cannot review or correct their own shift."
+                )
+              end
+
+              shift = TimekeepingShift.where(
+                company_id: locked_company.id,
+                clock_subject_id: subject.id
+              ).lock("FOR UPDATE").find_by(id: shift_id)
+              raise NotFoundError unless shift
+
+              active_assignment = TimekeepingWorkerAssignment.active
+                .where(company_id: locked_company.id, clock_subject_id: subject.id)
+                .lock("FOR SHARE")
+                .first
+              group_id = effective_review_group_id(shift, { subject.id => active_assignment })
+
+              unless group_id && active_reviewer_rows.any? { |row| row.review_group_id == group_id }
+                raise ForbiddenError.new(
+                  "review_group_unauthorized",
+                  "You are not assigned to the review group for this shift."
+                )
+              end
+
+              review_group = TimekeepingReviewGroup.where(company_id: locked_company.id)
+                .lock("FOR SHARE")
+                .find(group_id)
+
+              yield(
+                company: locked_company,
+                actor: fresh_actor,
+                activation: activation,
+                subject: subject,
+                shift: shift,
+                review_group: review_group,
+                now: Time.current.floor(6)
+              )
+            end
+          end
+        end
+      end
+    end
+
+    def build_decision_response(company:, shift:, decision:, actor:, now:)
+      subject_shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: shift.clock_subject_id)
+        .includes(:breaks, :shift_exceptions, :corrections)
+        .to_a
+      active_assignment = TimekeepingWorkerAssignment.active
+        .where(company_id: company.id, clock_subject_id: shift.clock_subject_id)
+        .includes(:review_group)
+        .first
+      self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
+      review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
+
+      {
+        "action" => "decide_shift",
+        "decision" => serialize_decision(decision),
+        "shift" => serialize_shift_review(
+          company: company,
+          shift: shift,
+          subject_shifts: subject_shifts,
+          active_assignment: active_assignment,
+          review_groups_by_id: review_groups_by_id,
+          self_employee_ids: self_employee_ids,
+          now: now
+        )
+      }
+    end
+
+    def build_correction_response(company:, shift:, correction:, actor:, now:)
+      subject_shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: shift.clock_subject_id)
+        .includes(:breaks, :shift_exceptions, :corrections)
+        .to_a
+      active_assignment = TimekeepingWorkerAssignment.active
+        .where(company_id: company.id, clock_subject_id: shift.clock_subject_id)
+        .includes(:review_group)
+        .first
+      self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
+      review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
+
+      {
+        "action" => "correct_shift",
+        "correction" => serialize_correction(correction),
+        "shift" => serialize_shift_review(
+          company: company,
+          shift: shift,
+          subject_shifts: subject_shifts,
+          active_assignment: active_assignment,
+          review_groups_by_id: review_groups_by_id,
+          self_employee_ids: self_employee_ids,
+          now: now
+        )
+      }
+    end
+
+    def serialize_shift_review(company:, shift:, subject_shifts:, active_assignment:, review_groups_by_id:, self_employee_ids:, now:)
+      corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
+      decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
+      latest_correction = corrections.last
+      latest_decision = decisions.last
+      breaks = shift.breaks.sort_by { |b| [ b.started_at, b.id ] }
+      punches = shift.punches.sort_by { |p| [ p.occurred_at, p.id ] }
+      exceptions = shift.shift_exceptions.sort_by { |e| [ e.recorded_at, e.id ] }
+      recovery_events = shift.recovery_events.sort_by { |r| [ r.occurred_at, r.id ] }
+
+      effective = effective_shift_values(shift, latest_correction, now: now)
+      effective_proxy = build_effective_proxy(shift, latest_correction, breaks: breaks, exceptions: exceptions)
+      related_proxies = subject_shifts.map do |other|
+        other_latest = other.corrections.max_by(&:revision_number)
+        build_effective_proxy(other, other_latest)
+      end
+
+      policy_summary = Timekeeping::PolicyEvaluator.shift_policy_summary(
+        shift: effective_proxy,
+        breaks: breaks,
+        exceptions: exceptions,
+        related_shifts: related_proxies,
+        now: now
+      )
+      policy_facts = compute_pay_policy_facts(
+        company: company,
+        employee_id: shift.clock_subject&.employee_id,
+        shift: shift,
+        latest_correction: latest_correction,
+        subject_shifts: subject_shifts,
+        now: now
+      )
+
+      group_id = effective_review_group_id(shift, { shift.clock_subject_id => active_assignment })
+      group = review_groups_by_id[group_id]
+      employee = shift.clock_subject&.employee
+
+      current_review_status = latest_decision&.review_status || "pending"
+      current_ot_status = latest_decision&.overtime_authorization_status ||
+        (policy_facts[:overtime_flagged] ? "pending" : "not_applicable")
+
+      has_exceptions = exceptions.any? ||
+        recovery_events.any? ||
+        policy_summary["meal_waiver_pending_employer_attestation"] ||
+        policy_summary["split_shift_exceeds_14_hours"] ||
+        (policy_summary["meal_required"] && !policy_summary["qualifying_unpaid_meal_taken"] && !policy_summary["meal_waiver_effective"]) ||
+        policy_facts[:overtime_flagged]
+
+      corr_rev = latest_correction&.revision_number || 0
+      dec_num = latest_decision&.decision_number || 0
+
+      {
+        "id" => shift.id.to_s,
+        "clock_subject_id" => shift.clock_subject_id.to_s,
+        "employee" => employee ? {
+          "id" => employee.id,
+          "full_name" => employee.full_name,
+          "status" => employee.status
+        } : nil,
+        "review_group" => group ? {
+          "id" => group.id,
+          "name" => group.name,
+          "code" => group.code,
+          "status" => group.status
+        } : nil,
+        "status" => shift.status,
+        "entry_source" => shift.entry_source,
+        "self_review_blocked" => employee ? self_employee_ids.include?(employee.id) : false,
+        "current_review_status" => current_review_status,
+        "has_exceptions" => has_exceptions,
+        "original" => {
+          "clocked_in_at" => shift.clocked_in_at.in_time_zone(shift.timezone).iso8601,
+          "clocked_out_at" => shift.clocked_out_at&.in_time_zone(shift.timezone)&.iso8601,
+          "clock_in_work_date" => shift.clock_in_work_date.iso8601,
+          "clock_out_work_date" => shift.clock_out_work_date&.iso8601,
+          "workweek_started_on" => shift.workweek_started_on.iso8601,
+          "timezone" => shift.timezone,
+          "worked_seconds" => Timekeeping::PolicyEvaluator.effective_worked_seconds(shift, now: now, breaks: breaks),
+          "paid_break_seconds" => shift.paid_break_seconds,
+          "unpaid_break_seconds" => shift.unpaid_break_seconds
+        },
+        "effective" => {
+          "corrected" => latest_correction.present?,
+          "clocked_in_at" => effective[:clocked_in_at].in_time_zone(effective[:timezone]).iso8601,
+          "clocked_out_at" => effective[:clocked_out_at]&.in_time_zone(effective[:timezone])&.iso8601,
+          "clock_in_work_date" => effective[:clock_in_work_date].iso8601,
+          "clock_out_work_date" => effective[:clock_out_work_date]&.iso8601,
+          "workweek_started_on" => effective[:workweek_started_on].iso8601,
+          "timezone" => effective[:timezone],
+          "worked_seconds" => effective[:worked_seconds],
+          "paid_break_seconds" => effective[:paid_break_seconds],
+          "unpaid_break_seconds" => effective[:unpaid_break_seconds]
+        },
+        "compensable_time" => {
+          "known_compensable_worked_seconds" => effective[:worked_seconds],
+          "original_worked_seconds" => Timekeeping::PolicyEvaluator.effective_worked_seconds(shift, now: now, breaks: breaks),
+          "corrected_worked_seconds" => latest_correction&.corrected_worked_seconds,
+          "weekly_worked_seconds" => policy_facts[:weekly_worked_seconds],
+          "weekly_overtime_threshold_seconds" => policy_facts[:weekly_overtime_threshold_seconds],
+          "weekly_overtime_seconds" => policy_facts[:weekly_overtime_seconds],
+          "daily_over_8h" => policy_summary["workday_worked_seconds"].to_i > DAILY_ALERT_THRESHOLD_SECONDS,
+          "overtime_flagged" => policy_facts[:overtime_flagged],
+          "overtime_authorization_status" => current_ot_status,
+          "compensable_regardless_of_ot_authorization" => true,
+          "notice" => "Known compensable worked time remains distinct from overtime authorization review."
+        },
+        "pay_policy" => {
+          "workweek" => policy_facts[:workweek],
+          "work_profile" => policy_facts[:work_profile]
+        },
+        "policy_summary" => policy_summary,
+        "work_choice" => shift.work_choice_record ? Timekeeping::Assignments.serialize_shift_work_choice(shift.work_choice_record) : nil,
+        "punches" => punches.map do |punch|
+          {
+            "id" => punch.id.to_s,
+            "punch_type" => punch.punch_type,
+            "capture_channel" => punch.capture_channel,
+            "occurred_at" => punch.occurred_at.in_time_zone(punch.timezone).iso8601,
+            "work_date" => punch.work_date.iso8601,
+            "timezone" => punch.timezone,
+            "notes" => punch.metadata&.dig("notes")
+          }
+        end,
+        "breaks" => breaks.map do |brk|
+          {
+            "id" => brk.id.to_s,
+            "break_type" => brk.break_type,
+            "status" => brk.status,
+            "paid" => brk.paid?,
+            "qualifying_unpaid_meal" => brk.qualifying_unpaid_meal?,
+            "started_at" => brk.started_at.in_time_zone(brk.timezone).iso8601,
+            "ended_at" => brk.ended_at&.in_time_zone(brk.timezone)&.iso8601,
+            "duration_seconds" => brk.duration_seconds,
+            "notes" => brk.notes
+          }
+        end,
+        "exceptions" => exceptions.map do |exc|
+          {
+            "id" => exc.id.to_s,
+            "exception_type" => exc.exception_type,
+            "authority_kind" => exc.authority_kind,
+            "capture_channel" => exc.capture_channel,
+            "work_date" => exc.work_date.iso8601,
+            "related_shift_id" => exc.related_shift_id&.to_s,
+            "worker_consented" => exc.worker_consented?,
+            "employer_consented" => exc.employer_consented?,
+            "extraordinary_emergency" => exc.extraordinary_emergency?,
+            "reason" => exc.reason,
+            "evidence_summary" => exc.evidence_summary,
+            "recorded_at" => exc.recorded_at.in_time_zone(exc.timezone).iso8601,
+            "actor_user_id" => exc.actor_user_id,
+            "actor_name" => exc.actor_user&.name
+          }
+        end,
+        "recovery_events" => recovery_events.map do |ev|
+          {
+            "id" => ev.id.to_s,
+            "recovery_kind" => ev.recovery_kind,
+            "recovery_source" => ev.recovery_source,
+            "reason" => ev.reason,
+            "occurred_at" => ev.occurred_at.in_time_zone(ev.timezone).iso8601,
+            "work_date" => ev.work_date.iso8601,
+            "actor_user_id" => ev.actor_user_id
+          }
+        end,
+        "corrections" => corrections.map { |c| serialize_correction(c) },
+        "decisions" => decisions.map { |d| serialize_decision(d) },
+        "current_decision" => latest_decision ? serialize_decision(latest_decision) : nil,
+        "source_revision" => {
+          "shift_id" => shift.id.to_s,
+          "clock_subject_id" => shift.clock_subject_id.to_s,
+          "correction_revision" => corr_rev,
+          "latest_correction_id" => latest_correction&.id&.to_s,
+          "decision_number" => dec_num,
+          "latest_decision_id" => latest_decision&.id&.to_s,
+          "target_source_revision" => latest_decision&.target_source_revision,
+          "decision_covers_latest_correction" => latest_decision.present? && latest_decision.target_source_revision == corr_rev,
+          "effective_work_date" => effective[:clock_in_work_date].iso8601,
+          "effective_workweek_started_on" => effective[:workweek_started_on].iso8601,
+          "timezone" => effective[:timezone],
+          "revision_token" => "s#{shift.id}:c#{corr_rev}:d#{dec_num}"
+        }
+      }
+    end
+
+    def serialize_correction(correction)
+      {
+        "id" => correction.id.to_s,
+        "shift_id" => correction.shift_id.to_s,
+        "revision_number" => correction.revision_number,
+        "supersedes_correction_id" => correction.supersedes_correction_id&.to_s,
+        "review_group_id" => correction.review_group_id,
+        "actor_user_id" => correction.actor_user_id,
+        "actor_name" => correction.actor_user&.name,
+        "corrected_clocked_in_at" => correction.corrected_clocked_in_at.in_time_zone(correction.timezone).iso8601,
+        "corrected_clocked_out_at" => correction.corrected_clocked_out_at.in_time_zone(correction.timezone).iso8601,
+        "corrected_clock_in_work_date" => correction.corrected_clock_in_work_date.iso8601,
+        "corrected_clock_out_work_date" => correction.corrected_clock_out_work_date.iso8601,
+        "corrected_workweek_started_on" => correction.corrected_workweek_started_on.iso8601,
+        "timezone" => correction.timezone,
+        "corrected_paid_break_seconds" => correction.corrected_paid_break_seconds,
+        "corrected_unpaid_break_seconds" => correction.corrected_unpaid_break_seconds,
+        "corrected_worked_seconds" => correction.corrected_worked_seconds,
+        "reason" => correction.reason,
+        "recorded_at" => correction.recorded_at.in_time_zone(correction.timezone).iso8601,
+        "metadata" => correction.metadata
+      }
+    end
+
+    def serialize_decision(decision)
+      {
+        "id" => decision.id.to_s,
+        "shift_id" => decision.shift_id.to_s,
+        "decision_number" => decision.decision_number,
+        "supersedes_decision_id" => decision.supersedes_decision_id&.to_s,
+        "shift_correction_id" => decision.shift_correction_id&.to_s,
+        "target_source_revision" => decision.target_source_revision,
+        "review_group_id" => decision.review_group_id,
+        "actor_user_id" => decision.actor_user_id,
+        "actor_name" => decision.actor_user&.name,
+        "review_status" => decision.review_status,
+        "overtime_authorization_status" => decision.overtime_authorization_status,
+        "compensable_worked_seconds" => decision.compensable_worked_seconds,
+        "reason" => decision.reason,
+        "decided_at" => decision.decided_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+        "metadata" => decision.metadata
+      }
+    end
+
+    def effective_shift_values(shift, latest_correction, now:)
+      if latest_correction
+        {
+          clocked_in_at: latest_correction.corrected_clocked_in_at,
+          clocked_out_at: latest_correction.corrected_clocked_out_at,
+          clock_in_work_date: latest_correction.corrected_clock_in_work_date,
+          clock_out_work_date: latest_correction.corrected_clock_out_work_date,
+          workweek_started_on: latest_correction.corrected_workweek_started_on,
+          timezone: latest_correction.timezone,
+          worked_seconds: latest_correction.corrected_worked_seconds,
+          paid_break_seconds: latest_correction.corrected_paid_break_seconds,
+          unpaid_break_seconds: latest_correction.corrected_unpaid_break_seconds
+        }
+      else
+        {
+          clocked_in_at: shift.clocked_in_at,
+          clocked_out_at: shift.clocked_out_at,
+          clock_in_work_date: shift.clock_in_work_date,
+          clock_out_work_date: shift.clock_out_work_date,
+          workweek_started_on: shift.workweek_started_on,
+          timezone: shift.timezone,
+          worked_seconds: Timekeeping::PolicyEvaluator.effective_worked_seconds(shift, now: now),
+          paid_break_seconds: shift.paid_break_seconds,
+          unpaid_break_seconds: shift.unpaid_break_seconds
+        }
+      end
+    end
+
+    def build_effective_proxy(shift, latest_correction, breaks: nil, exceptions: nil)
+      break_rows = breaks || shift.breaks.to_a
+      exc_rows = exceptions || shift.shift_exceptions.to_a
+      if latest_correction
+        EffectiveShiftProxy.new(
+          id: shift.id,
+          company_id: shift.company_id,
+          clock_subject_id: shift.clock_subject_id,
+          status: shift.status,
+          entry_source: shift.entry_source,
+          clocked_in_at: latest_correction.corrected_clocked_in_at,
+          clocked_out_at: latest_correction.corrected_clocked_out_at,
+          clock_in_work_date: latest_correction.corrected_clock_in_work_date,
+          clock_out_work_date: latest_correction.corrected_clock_out_work_date,
+          workweek_started_on: latest_correction.corrected_workweek_started_on,
+          timezone: latest_correction.timezone,
+          worked_seconds: latest_correction.corrected_worked_seconds,
+          paid_break_seconds: latest_correction.corrected_paid_break_seconds,
+          unpaid_break_seconds: latest_correction.corrected_unpaid_break_seconds,
+          breaks: break_rows,
+          shift_exceptions: exc_rows
+        )
+      else
+        EffectiveShiftProxy.new(
+          id: shift.id,
+          company_id: shift.company_id,
+          clock_subject_id: shift.clock_subject_id,
+          status: shift.status,
+          entry_source: shift.entry_source,
+          clocked_in_at: shift.clocked_in_at,
+          clocked_out_at: shift.clocked_out_at,
+          clock_in_work_date: shift.clock_in_work_date,
+          clock_out_work_date: shift.clock_out_work_date,
+          workweek_started_on: shift.workweek_started_on,
+          timezone: shift.timezone,
+          worked_seconds: shift.worked_seconds,
+          paid_break_seconds: shift.paid_break_seconds,
+          unpaid_break_seconds: shift.unpaid_break_seconds,
+          breaks: break_rows,
+          shift_exceptions: exc_rows
+        )
+      end
+    end
+
+    def compute_pay_policy_facts(company:, employee_id:, shift:, latest_correction:, subject_shifts:, now:)
+      effective = effective_shift_values(shift, latest_correction, now: now)
+      target_workweek = effective[:workweek_started_on]
+      workweek_row = CompanyWorkweek.for_date(company.id, effective[:clock_in_work_date])
+      work_profile = employee_id ? EmployeeWorkProfile.for_date(employee_id, effective[:clock_in_work_date]) : nil
+
+      weekly_worked_seconds = subject_shifts.sum do |other|
+        other_latest = other.id == shift.id ? latest_correction : other.corrections.max_by(&:revision_number)
+        other_eff = effective_shift_values(other, other_latest, now: now)
+        other_eff[:workweek_started_on] == target_workweek ? other_eff[:worked_seconds].to_i : 0
+      end
+
+      exempt = work_profile&.exempt? == true
+      weekly_threshold = exempt ? nil : WEEKLY_OVERTIME_THRESHOLD_SECONDS
+      weekly_ot = exempt ? 0 : [ weekly_worked_seconds - WEEKLY_OVERTIME_THRESHOLD_SECONDS, 0 ].max
+
+      {
+        weekly_worked_seconds: weekly_worked_seconds,
+        weekly_overtime_threshold_seconds: weekly_threshold,
+        weekly_overtime_seconds: weekly_ot,
+        overtime_flagged: !exempt && weekly_ot.positive?,
+        workweek: {
+          "starts_on_weekday" => workweek_row&.starts_on_weekday || 0,
+          "timezone" => PayrollBusinessClock::TIME_ZONE,
+          "confirmation_status" => workweek_row&.confirmation_status || "needs_confirmation",
+          "workweek_started_on" => target_workweek.iso8601
+        },
+        work_profile: work_profile ? {
+          "pay_basis" => work_profile.pay_basis,
+          "overtime_status" => work_profile.overtime_status,
+          "confirmation_status" => work_profile.confirmation_status,
+          "standard_weekly_hours" => work_profile.standard_weekly_hours&.to_f
+        } : {
+          "pay_basis" => nil,
+          "overtime_status" => "needs_review",
+          "confirmation_status" => "needs_confirmation",
+          "standard_weekly_hours" => nil
+        }
+      }
+    end
+
+    def resolve_calendar(company_id, instant)
+      work_date = PayrollBusinessClock.date_for(instant)
+      workweek = CompanyWorkweek.for_date(company_id, work_date)
+      start_weekday = workweek&.starts_on_weekday || 0
+      workweek_started_on = work_date - ((work_date.wday - start_weekday) % 7).days
+
+      {
+        timezone: PayrollBusinessClock::TIME_ZONE,
+        work_date: work_date,
+        workweek_started_on: workweek_started_on
+      }
+    end
+
+    def build_fingerprint(action:, company_id:, clock_subject_id:, shift_id:, actor_user_id:, params:)
+      canonical = JSON.generate(
+        action: action,
+        company_id: company_id,
+        clock_subject_id: clock_subject_id,
+        shift_id: shift_id,
+        actor_user_id: actor_user_id,
+        params: params
+      )
+      Digest::SHA256.hexdigest(canonical)
+    end
+
+    def normalize_action_key!(raw)
+      key = raw.is_a?(String) ? raw.strip : ""
+      unless key.match?(Timekeeping::PhoneClock::ACTION_KEY_PATTERN)
+        raise ValidationError.new("invalid_action_key", "Supply a valid action_key or Idempotency-Key.")
+      end
+
+      key
+    end
+
+    def normalize_review_status!(raw)
+      value = raw.to_s.strip
+      unless TimekeepingShiftReviewDecision::REVIEW_STATUSES.include?(value)
+        raise ValidationError.new(
+          "invalid_review_status",
+          "review_status must be one of: #{TimekeepingShiftReviewDecision::REVIEW_STATUSES.join(', ')}."
+        )
+      end
+
+      value
+    end
+
+    def normalize_optional_ot_status!(raw)
+      return nil if raw.nil? || raw.to_s.strip.empty?
+
+      value = raw.to_s.strip
+      unless TimekeepingShiftReviewDecision::OVERTIME_AUTHORIZATION_STATUSES.include?(value)
+        raise ValidationError.new(
+          "invalid_overtime_authorization_status",
+          "overtime_authorization_status must be one of: #{TimekeepingShiftReviewDecision::OVERTIME_AUTHORIZATION_STATUSES.join(', ')}."
+        )
+      end
+
+      value
+    end
+
+    def normalize_required_text!(raw, code:, message:)
+      text = raw.is_a?(String) ? raw.strip : ""
+      raise ValidationError.new(code, message) if text.empty? || text.length > MAX_REASON_LENGTH
+
+      text
+    end
+
+    def parse_required_positive_id(raw, code:, message:)
+      text = raw.to_s.strip
+      unless text.match?(Timekeeping::PhoneClock::POSITIVE_ID_PATTERN)
+        raise ValidationError.new(code, message)
+      end
+
+      id = text.to_i
+      raise ValidationError.new(code, message) if id > (2**63 - 1)
+
+      id
+    end
+
+    def parse_optional_positive_id(raw, code:, message:)
+      return nil if raw.nil? || raw.to_s.strip.empty?
+
+      parse_required_positive_id(raw, code: code, message: message)
+    end
+
+    def parse_non_negative_int!(raw, code:, message:)
+      if raw.is_a?(Integer) && raw >= 0
+        raw
+      elsif raw.is_a?(String) && raw.strip.match?(/\A\d+\z/)
+        raw.strip.to_i
+      else
+        raise ValidationError.new(code, message)
+      end
+    end
+
+    def parse_optional_non_negative_int!(raw, code:, message:)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+
+      parse_non_negative_int!(raw, code: code, message: message)
+    end
+
+    def parse_required_timestamp!(raw, code:, message:)
+      raise ValidationError.new(code, message) unless raw.is_a?(String) && raw.strip.present?
+
+      Time.iso8601(raw.strip).utc.floor(6)
+    rescue ArgumentError
+      raise ValidationError.new(code, message)
+    end
+
+    def parse_optional_date(raw, code:, message:)
+      return nil if raw.nil? || raw.to_s.strip.empty?
+
+      Date.iso8601(raw.to_s.strip)
+    rescue ArgumentError
+      raise ValidationError.new(code, message)
+    end
+  end
+end

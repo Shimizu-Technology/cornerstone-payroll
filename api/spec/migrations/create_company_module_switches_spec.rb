@@ -21,6 +21,7 @@ require Rails.root.join("db/migrate/20261205140200_validate_timekeeping_phone_cl
 require Rails.root.join("db/migrate/20261205140400_limit_timekeeping_shift_worked_seconds")
 require Rails.root.join("db/migrate/20261205210000_create_timekeeping_breaks_and_recovery_tables")
 require Rails.root.join("db/migrate/20261205211000_create_timekeeping_assignments_tables")
+require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -49,7 +50,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         validate_phone_clock_key = ValidateTimekeepingPhoneClockConstraints.new
         limit_worked_seconds = LimitTimekeepingShiftWorkedSeconds.new
         assignments_tables = CreateTimekeepingAssignmentsTables.new
+        shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        shift_review_tables.suppress_messages { shift_review_tables.down }
         assignments_tables.suppress_messages { assignments_tables.down }
         breaks_recovery.suppress_messages { breaks_recovery.down }
         phone_clock_tables.suppress_messages { phone_clock_tables.down }
@@ -115,6 +118,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         limit_worked_seconds.suppress_messages { limit_worked_seconds.up }
         breaks_recovery.suppress_messages { breaks_recovery.up }
         assignments_tables.suppress_messages { assignments_tables.up }
+        shift_review_tables.suppress_messages { shift_review_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -144,13 +148,15 @@ RSpec.describe CreateCompanyModuleSwitches do
       migration = CreateTimekeepingPhoneClockTables.new
       child_migration = CreateTimekeepingBreaksAndRecoveryTables.new
       assignments_migration = CreateTimekeepingAssignmentsTables.new
-      all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES
+      shift_review_migration = CreateTimekeepingShiftReviewTables.new
+      all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")
       end
 
       ApplicationRecord.transaction(requires_new: true) do
+        shift_review_migration.suppress_messages { shift_review_migration.down }
         assignments_migration.suppress_messages { assignments_migration.down }
         child_migration.suppress_messages { child_migration.down }
         expect(child_tables.none? { |table| connection.table_exists?(table) }).to be(true)
@@ -165,6 +171,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       end
       expect do
         ApplicationRecord.transaction(requires_new: true) do
+          shift_review_migration.suppress_messages { shift_review_migration.down }
           assignments_migration.suppress_messages { assignments_migration.down }
           child_migration.suppress_messages { child_migration.down }
           migration.suppress_messages { migration.down }

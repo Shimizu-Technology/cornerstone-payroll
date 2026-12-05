@@ -113,6 +113,7 @@ class StaffRolePolicy
     "api/v1/admin/portal_notification_recipients" => :manage_client_administration,
     "api/v1/admin/employee_app_settings" => :manage_client_administration,
     "api/v1/admin/timekeeping_assignments" => :manage_client_administration,
+    "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
     "api/v1/admin/payroll_submission_periods" => :payroll_operations,
     "api/v1/admin/record_activities" => :view_record_activity,

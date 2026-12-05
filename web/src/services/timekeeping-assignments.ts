@@ -10,12 +10,33 @@ export interface TimekeepingSite {
   is_primary?: boolean;
 }
 
+export interface TimekeepingReviewGroupReviewer {
+  id: number;
+  review_group_id: number;
+  user_id: number;
+  user_name: string | null;
+  user_email: string | null;
+  user_role: string | null;
+  status: 'active' | 'revoked';
+  assigned_at: string;
+  assigned_by_name: string | null;
+  revoked_at: string | null;
+}
+
+export interface TimekeepingEligibleReviewer {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+}
+
 export interface TimekeepingReviewGroup {
   id: number;
   name: string;
   code: string | null;
   status: 'active' | 'archived';
   archived_at: string | null;
+  reviewers?: TimekeepingReviewGroupReviewer[];
 }
 
 export interface TimekeepingWorkCategory {
@@ -101,6 +122,7 @@ export interface TimekeepingAssignmentsWorkspace {
   workweek_starts_on_weekday: number;
   sites: TimekeepingSite[];
   review_groups: TimekeepingReviewGroup[];
+  eligible_reviewers?: TimekeepingEligibleReviewer[];
   work_categories: TimekeepingWorkCategory[];
   schedules: TimekeepingSchedule[];
   workers: TimekeepingWorkerRow[];
@@ -146,6 +168,16 @@ export const timekeepingAssignmentsApi = {
     api.post<{ review_group: TimekeepingReviewGroup }>('/admin/timekeeping_assignments/review_groups', payload),
   archiveReviewGroup: (id: number) =>
     api.post<{ review_group: TimekeepingReviewGroup }>(`/admin/timekeeping_assignments/review_groups/${id}/archive`, {}),
+  assignReviewer: (reviewGroupId: number, userId: number) =>
+    api.post<{ reviewer: TimekeepingReviewGroupReviewer }>(
+      `/admin/timekeeping_assignments/review_groups/${reviewGroupId}/reviewers`,
+      { user_id: userId },
+    ),
+  revokeReviewer: (reviewGroupId: number, userId: number) =>
+    api.post<{ reviewer: TimekeepingReviewGroupReviewer }>(
+      `/admin/timekeeping_assignments/review_groups/${reviewGroupId}/reviewers/${userId}/revoke`,
+      {},
+    ),
   createWorkCategory: (payload: { name: string; code?: string }) =>
     api.post<{ work_category: TimekeepingWorkCategory }>('/admin/timekeeping_assignments/work_categories', payload),
   archiveWorkCategory: (id: number) =>

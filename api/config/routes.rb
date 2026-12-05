@@ -663,10 +663,18 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/sites/:id/archive", to: "timekeeping_assignments#archive_site"
         post "timekeeping_assignments/review_groups", to: "timekeeping_assignments#create_review_group"
         post "timekeeping_assignments/review_groups/:id/archive", to: "timekeeping_assignments#archive_review_group"
+        post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
+        post "timekeeping_assignments/review_groups/:id/reviewers/:user_id/revoke", to: "timekeeping_assignments#revoke_reviewer"
         post "timekeeping_assignments/work_categories", to: "timekeeping_assignments#create_work_category"
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+
+        get  "timekeeping_reviews", to: "timekeeping_reviews#index"
+        get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
+        post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
 
         post "timekeeping/shifts/:shift_id/exceptions/attest",
              to: "timekeeping_exception_attestations#create",

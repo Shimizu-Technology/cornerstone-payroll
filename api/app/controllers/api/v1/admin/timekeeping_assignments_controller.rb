@@ -48,6 +48,28 @@ module Api
           render json: { review_group: group }
         end
 
+        def assign_reviewer
+          skip_default_audit_log!
+          reviewer = service.assign_reviewer!(
+            company: current_company,
+            review_group_id: params[:id],
+            user_id: params[:user_id],
+            authorize: write_authorizer
+          )
+          render json: { reviewer: reviewer }, status: :created
+        end
+
+        def revoke_reviewer
+          skip_default_audit_log!
+          reviewer = service.revoke_reviewer!(
+            company: current_company,
+            review_group_id: params[:id],
+            user_id: params[:user_id],
+            authorize: write_authorizer
+          )
+          render json: { reviewer: reviewer }
+        end
+
         def create_work_category
           skip_default_audit_log!
           category = service.create_work_category!(company: current_company, params: work_category_params, authorize: write_authorizer)

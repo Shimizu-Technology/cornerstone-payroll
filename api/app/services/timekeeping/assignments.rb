@@ -196,8 +196,15 @@ module Timekeeping
 
       sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
       review_groups = TimekeepingReviewGroup.where(company_id: company.id).ordered.to_a
+      active_reviewers_by_group = TimekeepingReviewGroupReviewer.active
+        .where(company_id: company.id)
+        .includes(:user, :assigned_by_user)
+        .order(:id)
+        .group_by(&:review_group_id)
       work_categories = TimekeepingWorkCategory.where(company_id: company.id).ordered.to_a
       schedules = TimekeepingSchedule.where(company_id: company.id).ordered.to_a
+
+      eligible_reviewers = eligible_reviewers_for(company)
 
       employees = Employee.where(company_id: company.id)
         .order(Arel.sql("lower(last_name) ASC, lower(first_name) ASC, id ASC"))
@@ -219,7 +226,8 @@ module Timekeeping
         timezone: workweek&.timezone || PayrollBusinessClock::TIME_ZONE,
         workweek_starts_on_weekday: workweek&.starts_on_weekday || 0,
         sites: sites.map { |s| serialize_site(s) },
-        review_groups: review_groups.map { |g| serialize_review_group(g) },
+        review_groups: review_groups.map { |g| serialize_review_group(g, reviewers: active_reviewers_by_group[g.id] || []) },
+        eligible_reviewers: eligible_reviewers,
         work_categories: work_categories.map { |c| serialize_work_category(c) },
         schedules: schedules.map { |s| serialize_schedule(s) },
         workers: employees.map do |emp|
@@ -309,6 +317,83 @@ module Timekeeping
         group = find_catalog_record!(TimekeepingReviewGroup, locked_company, id, "review_group")
         archive_catalog_record!(group, locked_company, locked_actor, action: "timekeeping_review_group#archive")
         serialize_review_group(group)
+      end
+    end
+
+    def assign_reviewer!(company:, review_group_id:, user_id:, authorize:)
+      with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
+        group = find_catalog_record!(TimekeepingReviewGroup, locked_company, review_group_id, "review_group")
+        if group.archived?
+          raise ValidationError.new("review_group_archived", "Archived review groups cannot accept new reviewer assignments.")
+        end
+
+        parsed_user_id = self.class.parse_positive_id(user_id, code: "invalid_reviewer", message: "Choose a valid staff reviewer.")
+        reviewer_user = User.lock("FOR SHARE").find_by(id: parsed_user_id)
+        unless reviewer_user && Timekeeping::ShiftReview.can_review_company?(user: reviewer_user, company: locked_company)
+          raise ValidationError.new(
+            "reviewer_not_eligible",
+            "That user is not an eligible staff reviewer with access to this company."
+          )
+        end
+
+        existing = TimekeepingReviewGroupReviewer.active
+          .where(company_id: locked_company.id, review_group_id: group.id, user_id: reviewer_user.id)
+          .lock("FOR UPDATE")
+          .first
+        if existing
+          next serialize_review_group_reviewer(existing)
+        end
+
+        row = TimekeepingReviewGroupReviewer.create!(
+          company: locked_company,
+          review_group: group,
+          user: reviewer_user,
+          status: "active",
+          assigned_by_user: locked_actor,
+          assigned_at: Time.current.floor(6)
+        )
+        AuditLog.create!(
+          company_id: locked_company.id,
+          user_id: locked_actor.id,
+          action: "timekeeping_review_group_reviewer#assign",
+          record_type: "TimekeepingReviewGroupReviewer",
+          record_id: row.id,
+          metadata: {
+            "review_group_id" => group.id,
+            "reviewer_user_id" => reviewer_user.id
+          }
+        )
+        serialize_review_group_reviewer(row)
+      end
+    end
+
+    def revoke_reviewer!(company:, review_group_id:, user_id:, authorize:)
+      with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
+        group = find_catalog_record!(TimekeepingReviewGroup, locked_company, review_group_id, "review_group")
+        parsed_user_id = self.class.parse_positive_id(user_id, code: "invalid_reviewer", message: "Choose a valid staff reviewer.")
+        row = TimekeepingReviewGroupReviewer.active
+          .where(company_id: locked_company.id, review_group_id: group.id, user_id: parsed_user_id)
+          .lock("FOR UPDATE")
+          .first
+        raise NotFoundError.new("reviewer_assignment_not_found", "Active reviewer assignment was not found.") unless row
+
+        row.update!(
+          status: "revoked",
+          revoked_by_user: locked_actor,
+          revoked_at: Time.current.floor(6)
+        )
+        AuditLog.create!(
+          company_id: locked_company.id,
+          user_id: locked_actor.id,
+          action: "timekeeping_review_group_reviewer#revoke",
+          record_type: "TimekeepingReviewGroupReviewer",
+          record_id: row.id,
+          metadata: {
+            "review_group_id" => group.id,
+            "reviewer_user_id" => row.user_id
+          }
+        )
+        serialize_review_group_reviewer(row)
       end
     end
 
@@ -697,14 +782,49 @@ module Timekeeping
       }
     end
 
-    def serialize_review_group(group)
-      {
+    def serialize_review_group(group, reviewers: nil)
+      payload = {
         id: group.id,
         name: group.name,
         code: group.code,
         status: group.status,
         archived_at: group.archived_at&.iso8601
       }
+      payload[:reviewers] = reviewers.map { |r| serialize_review_group_reviewer(r) } unless reviewers.nil?
+      payload
+    end
+
+    def serialize_review_group_reviewer(row)
+      {
+        id: row.id,
+        review_group_id: row.review_group_id,
+        user_id: row.user_id,
+        user_name: row.user&.name,
+        user_email: row.user&.email,
+        user_role: row.user&.role,
+        status: row.status,
+        assigned_at: row.assigned_at.iso8601,
+        assigned_by_name: row.assigned_by_user&.name,
+        revoked_at: row.revoked_at&.iso8601
+      }
+    end
+
+    def eligible_reviewers_for(company)
+      candidates = User.where(organization_id: company.organization_id, active: true)
+        .where(role: %w[super_admin org_admin admin manager accountant])
+        .order(Arel.sql("lower(name) ASC, id ASC"))
+        .to_a
+
+      candidates.select do |candidate|
+        Timekeeping::ShiftReview.can_review_company?(user: candidate, company: company)
+      end.map do |candidate|
+        {
+          id: candidate.id,
+          name: candidate.name,
+          email: candidate.email,
+          role: candidate.role
+        }
+      end
     end
 
     def serialize_work_category(category)

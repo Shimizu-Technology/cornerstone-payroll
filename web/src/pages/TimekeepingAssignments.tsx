@@ -65,6 +65,7 @@ export default function TimekeepingAssignments() {
   const [siteName, setSiteName] = useState('');
   const [siteCode, setSiteCode] = useState('');
   const [groupName, setGroupName] = useState('');
+  const [reviewerSelections, setReviewerSelections] = useState<Record<number, string>>({});
   const [categoryName, setCategoryName] = useState('');
   const [scheduleName, setScheduleName] = useState('');
   const [scheduleStart, setScheduleStart] = useState('08:00');
@@ -379,28 +380,100 @@ export default function TimekeepingAssignments() {
               <Button type="submit" disabled={saving || !groupName.trim()}>Add group</Button>
             </form>
             <ul className="divide-y text-sm">
-              {workspace.review_groups.map((group) => (
-                <li key={group.id} className="flex items-center justify-between py-2">
-                  <span>{group.name}</span>
-                  <div className="flex items-center gap-2">
-                    <Badge variant={group.status === 'active' ? 'success' : 'default'}>{group.status}</Badge>
-                    {group.status === 'active' && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={saving}
-                        onClick={() => {
-                          void runCatalogAction(async () => {
-                            await timekeepingAssignmentsApi.archiveReviewGroup(group.id);
-                          }, `Archived review group ${group.name}.`);
-                        }}
-                      >
-                        Archive
-                      </Button>
-                    )}
-                  </div>
-                </li>
-              ))}
+              {workspace.review_groups.map((group) => {
+                const assignedReviewers = group.reviewers ?? [];
+                const assignedIds = new Set(assignedReviewers.map((r) => r.user_id));
+                const availableReviewers = (workspace.eligible_reviewers ?? []).filter((u) => !assignedIds.has(u.id));
+                const selectedReviewerId = reviewerSelections[group.id] ?? '';
+                return (
+                  <li key={group.id} className="space-y-2 py-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium">{group.name}</span>
+                      <div className="flex items-center gap-2">
+                        <Badge variant={group.status === 'active' ? 'success' : 'default'}>{group.status}</Badge>
+                        {group.status === 'active' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={saving}
+                            onClick={() => {
+                              void runCatalogAction(async () => {
+                                await timekeepingAssignmentsApi.archiveReviewGroup(group.id);
+                              }, `Archived review group ${group.name}.`);
+                            }}
+                          >
+                            Archive
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="space-y-1 pl-2">
+                      <p className="text-xs text-muted-foreground">Assigned reviewers</p>
+                      {assignedReviewers.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">No reviewers assigned yet.</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {assignedReviewers.map((rev) => (
+                            <span
+                              key={rev.id}
+                              className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs"
+                            >
+                              <span>{rev.user_name || rev.user_email || `User #${rev.user_id}`}</span>
+                              <button
+                                type="button"
+                                className="text-muted-foreground hover:text-destructive"
+                                disabled={saving}
+                                aria-label={`Revoke ${rev.user_name || rev.user_id} from ${group.name}`}
+                                onClick={() => {
+                                  void runCatalogAction(async () => {
+                                    await timekeepingAssignmentsApi.revokeReviewer(group.id, rev.user_id);
+                                  }, `Revoked reviewer access for ${rev.user_name || 'reviewer'} on ${group.name}.`);
+                                }}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {group.status === 'active' && availableReviewers.length > 0 && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <select
+                            aria-label={`Select reviewer for ${group.name}`}
+                            className="h-8 rounded-md border bg-background px-2 text-xs"
+                            value={selectedReviewerId}
+                            onChange={(e) =>
+                              setReviewerSelections((prev) => ({ ...prev, [group.id]: e.target.value }))
+                            }
+                          >
+                            <option value="">Select staff reviewer…</option>
+                            {availableReviewers.map((candidate) => (
+                              <option key={candidate.id} value={String(candidate.id)}>
+                                {candidate.name} ({candidate.role})
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={saving || !selectedReviewerId}
+                            onClick={() => {
+                              const userId = Number(selectedReviewerId);
+                              if (!userId) return;
+                              void runCatalogAction(async () => {
+                                await timekeepingAssignmentsApi.assignReviewer(group.id, userId);
+                                setReviewerSelections((prev) => ({ ...prev, [group.id]: '' }));
+                              }, `Assigned reviewer to ${group.name}.`);
+                            }}
+                          >
+                            Assign reviewer
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           </CardContent>
         </Card>
