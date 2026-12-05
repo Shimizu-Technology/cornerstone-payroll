@@ -96,7 +96,7 @@ module Api
             active_break_ended_at: input["active_break_ended_at"],
             active_break_fully_relieved: input["active_break_fully_relieved"],
             active_break_interrupted: input["active_break_interrupted"],
-            breaks: input["breaks"] || [],
+            breaks: input["breaks"],
             exceptions: input["exceptions"] || []
           )
           skip_default_audit_log!

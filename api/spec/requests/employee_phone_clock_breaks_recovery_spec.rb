@@ -479,6 +479,25 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
       travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-05 18:00:00")) do
         post "/api/v1/employee/clock/recoveries",
           params: {
+            action_key: "mco-with-untracked-break",
+            recovery_kind: "missed_clock_out",
+            recovery_source: "missed_punch",
+            shift_id: shift_id,
+            clocked_out_at: "2026-12-05T17:00:00+10:00",
+            reason: "Phone battery died at shift end",
+            breaks: [
+              { break_type: "unpaid_meal", started_at: "2026-12-05T12:00:00+10:00", ended_at: "2026-12-05T12:30:00+10:00", fully_relieved: true }
+            ]
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["code"]).to eq("invalid_recovery_parameters")
+        expect(TimekeepingShift.find(shift_id).status).to eq("working")
+        expect(TimekeepingRecoveryEvent.count).to eq(0)
+
+        post "/api/v1/employee/clock/recoveries",
+          params: {
             action_key: "mco-recover",
             recovery_kind: "missed_clock_out",
             recovery_source: "missed_punch",

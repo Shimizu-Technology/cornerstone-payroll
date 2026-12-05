@@ -758,7 +758,7 @@ describe('employee phone clock UI', () => {
     expect(screen.getAllByText(/Paid rest 15m/).length).toBeGreaterThanOrEqual(1);
   });
 
-  it('submits an auditable manual outage recovery and renders actor, source, reason, and what changed', async () => {
+  it.each(['reload', 'later failed punch'])('retains overnight outage recovery after a %s', async (scenario) => {
     signedIn();
     window.history.replaceState(null, '', '/clock');
 
@@ -810,21 +810,33 @@ describe('employee phone clock UI', () => {
     };
 
     let recoveredSaved = false;
+    const submitted: Array<RouteContext['body']> = [];
+    let resumeHistory: () => void = () => { throw new Error('History read was not started'); };
+    const historyReadStarted = vi.fn();
 
     const fetchMock = respond({
       '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
       '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
-      'GET /employee/clock': () => Response.json({
-        status: 'clocked_out',
-        can_clock: true,
-        timezone: 'Pacific/Guam',
-        server_now: '2026-12-06T09:00:00+10:00',
-        local_date: '2026-12-06',
-        active_shift: null,
-        recent_shifts: recoveredSaved ? [recoveredShift] : [],
-      }),
+      'GET /employee/clock': () => {
+        const snapshot = Response.json({
+          status: 'clocked_out',
+          can_clock: true,
+          timezone: 'Pacific/Guam',
+          server_now: '2026-12-06T09:00:00+10:00',
+          local_date: '2026-12-06',
+          active_shift: null,
+          recent_shifts: recoveredSaved ? [recoveredShift] : [],
+        });
+        if (scenario !== 'later failed punch' || !recoveredSaved) return snapshot;
+        historyReadStarted();
+        return new Promise<Response>((resolve) => { resumeHistory = () => resolve(snapshot); });
+      },
+      'POST /employee/clock/in': () => { throw new TypeError('Clock-in request did not reach the server'); },
       'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        const replayed = recoveredSaved;
         recoveredSaved = true;
+        if (scenario === 'reload' && !replayed) throw new TypeError('Lost the saved response');
         return Response.json(
           {
             action: 'manual_recovery',
@@ -835,22 +847,51 @@ describe('employee phone clock UI', () => {
             recovery: recoveredShift.recoveries[0],
             shift: recoveredShift,
           },
-          { status: 201 },
+          { status: 201, headers: replayed ? { "X-Idempotent-Replay": "true" } : {} },
         );
       },
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<EmployeeApp />);
+    const app = render(<EmployeeApp />);
     const openRecoveryBtn = await screen.findByRole('button', { name: /Recover missed punch or outage/i });
     await userEvent.click(openRecoveryBtn);
 
     const reasonInput = await screen.findByLabelText(/Reason for recovery/i);
     await userEvent.type(reasonInput, 'Network outage prevented phone punch');
+    fireEvent.change(screen.getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
+    fireEvent.change(screen.getByLabelText(/Clock-in time/i), { target: { value: '22:00' } });
+    fireEvent.change(screen.getByLabelText(/Clock-out time/i), { target: { value: '06:00' } });
+    await userEvent.click(screen.getByRole('button', { name: /Add break/i }));
+    fireEvent.change(screen.getByLabelText('Break 1 start date'), { target: { value: '2026-12-06' } });
+    fireEvent.change(screen.getByLabelText('Break 1 end date'), { target: { value: '2026-12-06' } });
+    fireEvent.change(screen.getByLabelText('Break 1 start time'), { target: { value: '02:00' } });
+    fireEvent.change(screen.getByLabelText('Break 1 end time'), { target: { value: '02:30' } });
     await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
 
-    expect(await screen.findByText(/Manual recovery saved \(System outage\)/)).toBeTruthy();
-    const shiftsList = screen.getByRole('list', { name: 'Recent shifts' });
+    if (scenario === 'reload') {
+      await screen.findByRole('button', { name: /Retry recovery/i });
+      app.unmount();
+      render(<EmployeeApp />);
+      await userEvent.click(await screen.findByRole('button', { name: /Retry recovery/i }));
+      expect(submitted).toHaveLength(2);
+      expect(submitted[1]).toEqual(submitted[0]);
+      expect(await screen.findByText(/Manual recovery already saved/)).toBeTruthy();
+    } else {
+      await waitFor(() => expect(historyReadStarted).toHaveBeenCalledTimes(1));
+      await userEvent.click(screen.getByRole('button', { name: 'Clock in' }));
+      await screen.findByRole('button', { name: 'Retry clock in' });
+      await act(async () => { resumeHistory(); });
+      expect(submitted).toHaveLength(1);
+    }
+    expect(submitted[0]?.breaks).toEqual([{
+      break_type: 'unpaid_meal',
+      started_at: '2026-12-06T02:00:00+10:00',
+      ended_at: '2026-12-06T02:30:00+10:00',
+      fully_relieved: false,
+    }]);
+
+    const shiftsList = await screen.findByRole('list', { name: 'Recent shifts' });
     expect(within(shiftsList).getByText('Manual recovery')).toBeTruthy();
     expect(within(shiftsList).getByText(/By Ana Cruz/)).toBeTruthy();
     expect(within(shiftsList).getByText(/Reason: Network outage prevented phone punch/)).toBeTruthy();
@@ -1043,19 +1084,19 @@ describe('employee phone clock UI', () => {
     };
 
     const recordedBodies: Array<Record<string, unknown>> = [];
-    let currentShift = activeShiftOnMeal;
+    let currentShift: typeof activeShiftOnMeal | null = activeShiftOnMeal;
 
     const fetchMock = respond({
       '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
       '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
       'GET /employee/clock': () => Response.json({
-        status: 'on_break',
+        status: currentShift ? 'on_break' : 'clocked_out',
         can_clock: true,
         timezone: 'Pacific/Guam',
         server_now: '2026-12-06T12:20:00+10:00',
         local_date: '2026-12-06',
         active_shift: currentShift,
-        recent_shifts: [currentShift],
+        recent_shifts: currentShift ? [currentShift] : [],
       }),
       'POST /employee/clock/recoveries': ({ body }) => {
         if (body) recordedBodies.push(body);
@@ -1063,6 +1104,10 @@ describe('employee phone clock UI', () => {
           const replacement = { ...activeUnpaidMeal, id: '992' };
           currentShift = { ...activeShiftOnMeal, active_break: replacement, breaks: [replacement] };
           return Response.json({ code: 'break_mismatch' }, { status: 409 });
+        }
+        if (recordedBodies.length === 3) {
+          currentShift = null;
+          throw new TypeError('Lost the saved recovery response');
         }
         return Response.json(
           {
@@ -1085,13 +1130,13 @@ describe('employee phone clock UI', () => {
             },
             shift: { ...activeShiftOnMeal, id: '995', status: 'completed', entry_source: 'manual_recovery', active_break: null },
           },
-          { status: 201 },
+          { status: 201, headers: recordedBodies.length === 4 ? { "X-Idempotent-Replay": "true" } : {} },
         );
       },
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<EmployeeApp />);
+    const app = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
     await userEvent.type(await screen.findByLabelText(/Reason for recovery/i), 'Yesterday outage shift');
     await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
@@ -1109,6 +1154,7 @@ describe('employee phone clock UI', () => {
     const breakEndTimeInputs = screen.getAllByLabelText(/Active break end time/i);
     expect(breakEndTimeInputs).toHaveLength(1);
     await userEvent.type(breakEndTimeInputs[0], '12:30');
+    await userEvent.click(screen.getByRole('checkbox', { name: /Fully relieved of all duty for the entire meal/ }));
     await userEvent.type(screen.getByLabelText(/Reason for recovery/i), 'Missed clock out on meal');
     await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
 
@@ -1117,6 +1163,10 @@ describe('employee phone clock UI', () => {
     expect(recordedBodies[1].active_break_id).toBe('991');
 
     await screen.findByText(/Your active break changed/);
+    expect(screen.queryByLabelText(/Active break end time/i)).toBeNull();
+    expect((screen.getByRole('button', { name: /Save recovered time/i }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Use current shift' }));
+    expect((screen.getByRole('checkbox', { name: /Fully relieved of all duty for the entire meal/ }) as HTMLInputElement).checked).toBe(false);
     const refreshedBreakEnd = screen.getByLabelText(/Active break end time/i) as HTMLInputElement;
     expect(refreshedBreakEnd.value).toBe('');
     fireEvent.change(screen.getByLabelText(/Active break end date/i), { target: { value: '2026-12-06' } });
@@ -1124,6 +1174,63 @@ describe('employee phone clock UI', () => {
     await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
     await waitFor(() => expect(recordedBodies).toHaveLength(3));
     expect(recordedBodies[2].active_break_id).toBe('992');
+    expect(recordedBodies[2].active_break_fully_relieved).toBe(false);
+
+    await screen.findByRole('button', { name: /Retry recovery/i });
+    app.unmount();
+    render(<EmployeeApp />);
+    expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked out');
+    await userEvent.click(screen.getByRole('button', { name: /Retry recovery/i }));
+    expect(await screen.findByText(/Manual recovery already saved/)).toBeTruthy();
+    expect(recordedBodies[3]).toEqual(recordedBodies[2]);
+  });
+
+  it('keeps a missed clock-out draft tied to its shift when the server reports it already closed', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const originalShift = {
+      id: '1050',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-06T08:00:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-06',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-12-06',
+      punches: [],
+    };
+    let activeShift = originalShift;
+    const submit = vi.fn(() => {
+      activeShift = { ...originalShift, id: '1051', clocked_in_at: '2026-12-06T14:30:00+10:00' };
+      return Response.json({ code: 'shift_already_completed' }, { status: 409 });
+    });
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 19, company_name: 'Test Company', status: 'active' }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', features: { phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'working',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        local_date: '2026-12-06',
+        server_now: '2026-12-06T17:00:00+10:00',
+        active_shift: activeShift,
+        recent_shifts: [activeShift],
+      }),
+      'POST /employee/clock/recoveries': submit,
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    await userEvent.selectOptions(screen.getByLabelText(/Recovery type/i), 'missed_clock_out');
+    fireEvent.change(screen.getByLabelText(/Reason for recovery/i), { target: { value: 'Forgot to clock out of the morning shift' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Save recovered time' }));
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ shift_id: '1050' }) }));
+    expect(await screen.findByText(/The active shift changed/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Save recovered time' }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Use current shift' }));
+    expect((screen.getByLabelText(/Clock-out time/i) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText(/Reason for recovery/i) as HTMLTextAreaElement).value).toBe('');
+    expect(submit).toHaveBeenCalledTimes(1);
   });
 
   it('lets a worker select the Guam workday for a waiver before an overnight shift ends', async () => {
@@ -1146,7 +1253,17 @@ describe('employee phone clock UI', () => {
       },
       punches: [],
     };
-    const sendException = vi.fn(() => Response.json({ code: 'exception_already_recorded' }, { status: 409 }));
+    const sendException = vi.fn(({ body }: RouteContext) => {
+      if (sendException.mock.calls.length === 1) throw new TypeError('Lost the saved exception response');
+      return Response.json({
+        action: 'record_exception',
+        action_key: body?.action_key,
+        saved: true,
+        status: 'working',
+        timezone: 'Pacific/Guam',
+        shift: overnight,
+      }, { status: 201 });
+    });
     vi.stubGlobal('fetch', respond({
       '/employee/links': () => Response.json({ links: [{ id: 19, company_name: 'Test Company', status: 'active' }] }),
       '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', features: { phone_clock: true } }),
@@ -1162,7 +1279,7 @@ describe('employee phone clock UI', () => {
       'POST /employee/clock/exceptions': sendException,
     }));
 
-    render(<EmployeeApp />);
+    const app = render(<EmployeeApp />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: /Document waiver or split-shift exception/ }));
     await user.selectOptions(screen.getByLabelText(/Guam workday/), '2026-12-06');
@@ -1170,9 +1287,14 @@ describe('employee phone clock UI', () => {
     await user.type(screen.getByLabelText('Reason'), 'Mutual waiver');
     await user.type(screen.getByLabelText('Supporting documentation'), 'Signed evidence');
     await user.click(screen.getByRole('button', { name: 'Save exception' }));
-    expect(sendException).toHaveBeenCalledWith(expect.objectContaining({
-      body: expect.objectContaining({ work_date: '2026-12-06' }),
-    }));
+    await screen.findByRole('button', { name: 'Retry exception' });
+    app.unmount();
+    render(<EmployeeApp />);
+    await user.click(await screen.findByRole('button', { name: 'Retry exception' }));
+    await waitFor(() => expect(sendException).toHaveBeenCalledTimes(2));
+    expect(sendException.mock.calls[0][0].body).toEqual(expect.objectContaining({ work_date: '2026-12-06' }));
+    expect(sendException.mock.calls[1][0].body).toEqual(sendException.mock.calls[0][0].body);
+    expect(await screen.findByText('Clock action saved.')).toBeTruthy();
   });
 
   it('reconciles affected prior shift waiver status across history from authoritative GET after a policy-affecting recovery', async () => {

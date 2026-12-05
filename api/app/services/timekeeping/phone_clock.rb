@@ -1018,7 +1018,10 @@ module Timekeeping
         fully_relieved: active_break_fully_relieved,
         interrupted: active_break_interrupted
       )
-      parsed_breaks = kind == "outage_shift" ? normalize_recovery_breaks!(breaks) : []
+      if kind == "missed_clock_out" && !breaks.nil? && breaks != []
+        raise ValidationError.new("invalid_recovery_parameters", "Completed break details only apply when recovering an entire shift.")
+      end
+      parsed_breaks = normalize_recovery_breaks!(breaks)
       parsed_exceptions = normalize_recovery_exceptions!(exceptions)
 
       if kind == "outage_shift"

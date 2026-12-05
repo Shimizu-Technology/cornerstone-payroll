@@ -16,7 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { Link } from 'react-router';
-import { EmployeeApiError } from './api';
+import { EmployeeApiError, type EmployeeApi } from './api';
 import type {
   ClockBreak,
   ClockBreakType,
@@ -80,6 +80,39 @@ function writePendingAttempt(linkId: string, attempt: PendingClockAttempt | null
     else sessionStorage.removeItem(pendingStorageKey(linkId));
   } catch {
     // Ignore storage quota or privacy-mode errors; in-memory state still tracks the retry key.
+  }
+}
+
+type RecoveryInput = Parameters<EmployeeApi['recoverClockTime']>[2];
+type ExceptionInput = Parameters<EmployeeApi['recordClockException']>[2];
+type PendingRecordAttempt =
+  | { action: 'recovery'; actionKey: string; payload: RecoveryInput }
+  | { action: 'exception'; actionKey: string; payload: ExceptionInput };
+
+function pendingRecordKey(linkId: string): string {
+  return `emp-clock-record-pending:${linkId}`;
+}
+
+function readPendingRecord(linkId: string): PendingRecordAttempt | null {
+  try {
+    const attempt = JSON.parse(sessionStorage.getItem(pendingRecordKey(linkId)) ?? 'null') as PendingRecordAttempt | null;
+    if (!attempt || typeof attempt.actionKey !== 'string' || !attempt.actionKey ||
+      typeof attempt.payload?.reason !== 'string') return null;
+    if (attempt.action === 'recovery' && typeof attempt.payload.clockedOutAt === 'string') return attempt;
+    if (attempt.action === 'exception' && typeof attempt.payload.shiftId === 'string' &&
+      typeof attempt.payload.evidenceSummary === 'string') return attempt;
+  } catch {
+    // A corrupt or unavailable draft does not prevent normal use of the clock.
+  }
+  return null;
+}
+
+function writePendingRecord(linkId: string, attempt: PendingRecordAttempt | null): void {
+  try {
+    if (attempt) sessionStorage.setItem(pendingRecordKey(linkId), JSON.stringify(attempt));
+    else sessionStorage.removeItem(pendingRecordKey(linkId));
+  } catch {
+    // In-memory retry is still available when session storage is disabled.
   }
 }
 
@@ -193,7 +226,7 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'active_break_end_required':
       return 'Enter the actual time your active break ended before recovering clock-out.';
     case 'no_active_break':
-      return 'No active break is open on this shift. Remove the break end time and try again.';
+      return 'That break is no longer active. Review the current shift before saving.';
     case 'inconsistent_active_break':
       return 'Your active break state needs a refresh before recovering clock-out.';
     case 'invalid_break_time':
@@ -330,30 +363,43 @@ function usePhoneClock(refreshOnEntry = false) {
   const [submitting, setSubmitting] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
-  const activeLinkRef = useRef(linkId);
+  const [pendingRecord, setPendingRecord] = useState(() => enabled ? readPendingRecord(linkId) : null);
+  const [recordSubmitting, setRecordSubmitting] = useState(false);
+  const [recordRetryError, setRecordRetryError] = useState<string | null>(null);
+  const [savedRecordKey, setSavedRecordKey] = useState<string | null>(null);
+  const activeLinkRef = useRef<string | null>(linkId);
+  const recordSubmissionRef = useRef<PendingRecordAttempt | null>(null);
   const submissionRef = useRef<{ actionKey: string } | null>(null);
-  const mutationSeqRef = useRef(0);
-  activeLinkRef.current = linkId;
+  const refreshSeqRef = useRef(0);
+  activeLinkRef.current = enabled ? linkId : null;
 
   useEffect(() => {
     setPending(enabled ? readPendingAttempt(linkId) : null);
     setSubmitting(false);
     setSavedNotice(null);
     setErrorNotice(null);
-    mutationSeqRef.current += 1;
-    return () => { submissionRef.current = null; };
+    setPendingRecord(enabled ? readPendingRecord(linkId) : null);
+    setRecordSubmitting(false);
+    setRecordRetryError(null);
+    setSavedRecordKey(null);
+    activeLinkRef.current = enabled ? linkId : null;
+    return () => {
+      refreshSeqRef.current += 1;
+      activeLinkRef.current = null;
+      submissionRef.current = null;
+      recordSubmissionRef.current = null;
+    };
   }, [linkId, enabled]);
 
-  // Every policy-affecting mutation reconciles all affected worker history from
-  // the authoritative REPEATABLE READ clock status snapshot under one shared
-  // stale-response guard so older responses never restore stale history or state.
+  // Only a newer status read supersedes reconciliation. A POST that fails
+  // without writing must not discard the read for an earlier saved action.
   const refreshClock = useCallback(async (isStillCurrent: () => boolean) => {
-    const refreshSeq = ++mutationSeqRef.current;
+    const refreshSeq = ++refreshSeqRef.current;
     try {
       const fresh = await api.clockStatus(linkId);
-      if (isStillCurrent() && mutationSeqRef.current === refreshSeq) update(fresh);
+      if (isStillCurrent() && refreshSeqRef.current === refreshSeq) update(fresh);
     } catch (refreshError: unknown) {
-      if (!isStillCurrent() || mutationSeqRef.current !== refreshSeq) return;
+      if (!isStillCurrent() || refreshSeqRef.current !== refreshSeq) return;
       if (isSessionError(refreshError)) {
         reportError(refreshError);
         return;
@@ -374,7 +420,6 @@ function usePhoneClock(refreshOnEntry = false) {
   const submitAttempt = useCallback(async (attempt: PendingClockAttempt) => {
     const submission = { actionKey: attempt.actionKey };
     submissionRef.current = submission;
-    mutationSeqRef.current += 1;
     const isCurrent = () => activeLinkRef.current === linkId && submissionRef.current === submission;
     const completionIsCurrent = () => {
       const stored = readPendingAttempt(linkId);
@@ -412,7 +457,7 @@ function usePhoneClock(refreshOnEntry = false) {
 
       if (!completionIsCurrent()) return;
       clearPending();
-      await applyOrRefresh(result, completionIsCurrent);
+      await applyOrRefresh(result, () => activeLinkRef.current === linkId);
     } catch (error: unknown) {
       if (!completionIsCurrent()) return;
       if (isSessionError(error)) {
@@ -429,11 +474,11 @@ function usePhoneClock(refreshOnEntry = false) {
       }
       clearPending();
       setErrorNotice(error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not save that punch. Try again.');
-      reload();
+      await refreshClock(() => activeLinkRef.current === linkId);
     } finally {
       if (isCurrent()) setSubmitting(false);
     }
-  }, [api, applyOrRefresh, linkId, reload, reportError]);
+  }, [api, applyOrRefresh, linkId, refreshClock, reportError]);
 
   const clockIn = useCallback(() => {
     const attempt: PendingClockAttempt = pending?.action === 'clock_in'
@@ -479,92 +524,68 @@ function usePhoneClock(refreshOnEntry = false) {
     void submitAttempt(pending);
   }, [pending, submitAttempt]);
 
-  const recordException = useCallback(async (payload: {
-    actionKey: string;
-    shiftId: string;
-    workDate?: string | null;
-    relatedShiftId?: string | null;
-    exceptionType: ClockExceptionType;
-    reason: string;
-    evidenceSummary: string;
-    workerConsented?: boolean;
-    employerConsented?: boolean;
-    extraordinaryEmergency?: boolean;
-  }): Promise<{ ok: boolean; error?: string; retryable?: boolean }> => {
-    mutationSeqRef.current += 1;
-    try {
-      const result = await api.recordClockException(linkId, payload.actionKey, payload);
-      await applyOrRefresh(result, () => activeLinkRef.current === linkId);
-      return { ok: true };
-    } catch (error: unknown) {
-      if (isSessionError(error)) {
-        reportError(error);
-        return { ok: false, error: 'Your session expired. Sign in again.' };
-      }
-      if (isRetryableClockError(error)) {
-        return {
-          ok: false,
-          retryable: true,
-          error: "We couldn't confirm whether that exception saved. Submit again to safely retry without duplicating it.",
-        };
-      }
-      return {
-        ok: false,
-        error: error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not record that exception.',
-      };
-    }
-  }, [api, applyOrRefresh, linkId, reportError]);
+  const submitRecord = useCallback(async (attempt: PendingRecordAttempt): Promise<{ ok: boolean; error?: string }> => {
+    if (recordSubmissionRef.current) return { ok: false, error: 'A time record is already saving.' };
+    recordSubmissionRef.current = attempt;
+    setRecordSubmitting(true);
+    setPendingRecord(attempt);
+    setRecordRetryError(null);
+    setSavedNotice(null);
+    writePendingRecord(linkId, attempt);
 
-  const recoverTime = useCallback(async (payload: {
-    actionKey: string;
-    recoveryKind: ClockRecoveryKind;
-    recoverySource: ClockRecoverySource;
-    reason: string;
-    shiftId?: string | null;
-    clockedInAt?: string | null;
-    clockedOutAt: string;
-    activeBreakId?: string | null;
-    activeBreakEndedAt?: string | null;
-    activeBreakFullyRelieved?: boolean | null;
-    breaks?: Array<{
-      breakType: ClockBreakType;
-      startedAt: string;
-      endedAt: string;
-      fullyRelieved?: boolean | null;
-      notes?: string | null;
-    }>;
-  }): Promise<{ ok: boolean; error?: string; retryable?: boolean; code?: string }> => {
-    mutationSeqRef.current += 1;
+    const isCurrent = () => activeLinkRef.current === linkId && recordSubmissionRef.current === attempt;
+    const clearAttempt = () => {
+      if (readPendingRecord(linkId)?.actionKey === attempt.actionKey) writePendingRecord(linkId, null);
+      if (isCurrent()) setPendingRecord(null);
+    };
+
     try {
-      const result = await api.recoverClockTime(linkId, payload.actionKey, payload);
-      await applyOrRefresh(result, () => activeLinkRef.current === linkId);
+      const result = attempt.action === 'recovery'
+        ? await api.recoverClockTime(linkId, attempt.actionKey, attempt.payload)
+        : await api.recordClockException(linkId, attempt.actionKey, attempt.payload);
+      clearAttempt();
+      if (isCurrent()) {
+        setSavedRecordKey(attempt.actionKey);
+        await applyOrRefresh(result, isCurrent);
+      }
       return { ok: true };
     } catch (error: unknown) {
       if (isSessionError(error)) {
-        reportError(error);
+        if (isCurrent()) reportError(error);
         return { ok: false, error: 'Your session expired. Sign in again.' };
       }
       if (isRetryableClockError(error)) {
-        return {
-          ok: false,
-          retryable: true,
-          error: "We couldn't confirm whether that manual recovery saved. Submit again to safely retry without duplicating it.",
-        };
+        return { ok: false, error: "We couldn't confirm whether this record saved. Tap Retry to send the same request safely." };
       }
-      const code = error instanceof EmployeeApiError ? error.kind : undefined;
-      if (code === 'break_mismatch' || code === 'no_active_break') {
-        await refreshClock(() => activeLinkRef.current === linkId);
+      clearAttempt();
+      if (attempt.action === 'recovery' && error instanceof EmployeeApiError &&
+        (error.kind === 'break_mismatch' || error.kind === 'no_active_break' ||
+          error.kind === 'active_break_end_required' || error.kind === 'shift_already_completed' ||
+          error.kind === 'shift_mismatch' || error.kind === 'inconsistent_active_break')) {
+        await refreshClock(isCurrent);
       }
-      return {
-        ok: false,
-        code,
-        error: error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not save that manual recovery.',
-      };
+      return { ok: false, error: error instanceof EmployeeApiError ? conflictMessage(error) : 'Could not save this time record.' };
+    } finally {
+      if (isCurrent()) {
+        recordSubmissionRef.current = null;
+        setRecordSubmitting(false);
+      }
     }
   }, [api, applyOrRefresh, linkId, refreshClock, reportError]);
 
+  const recordException = (payload: ExceptionInput) =>
+    submitRecord({ action: 'exception', actionKey: createActionKey(), payload });
+  const recoverTime = (payload: RecoveryInput) =>
+    submitRecord({ action: 'recovery', actionKey: createActionKey(), payload });
+  const retryRecord = async (): Promise<void> => {
+    if (!pendingRecord) return;
+    const result = await submitRecord(pendingRecord);
+    if (activeLinkRef.current === linkId && !result.ok) setRecordRetryError(result.error ?? null);
+  };
+
   return {
     enabled,
+    linkId,
     isViewOnly,
     state,
     reload,
@@ -577,6 +598,11 @@ function usePhoneClock(refreshOnEntry = false) {
     startBreak,
     endBreak,
     retryPending,
+    pendingRecord,
+    recordSubmitting,
+    recordRetryError,
+    savedRecordKey,
+    retryRecord,
     recordException,
     recoverTime,
   };
@@ -902,8 +928,10 @@ function ShiftExceptionForm({
   shift,
   onSubmit,
   onCancel,
+  pending,
 }: {
   shift: ClockShift;
+  pending: boolean;
   onSubmit: ReturnType<typeof usePhoneClock>['recordException'];
   onCancel: () => void;
 }): ReactElement {
@@ -920,14 +948,13 @@ function ShiftExceptionForm({
   const [evidenceSummary, setEvidenceSummary] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [actionKey, setActionKey] = useState(() => createActionKey());
 
-  const handleSubmit = async (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (pending || submitting) return;
     setSubmitting(true);
     setError(null);
     const result = await onSubmit({
-      actionKey,
       shiftId: shift.id,
       ...(exceptionType === 'meal_waiver' ? { workDate: selectedWorkDate } : {}),
       exceptionType,
@@ -942,7 +969,6 @@ function ShiftExceptionForm({
       onCancel();
     } else {
       setError(result.error ?? 'Could not save exception.');
-      if (!result.retryable) setActionKey(createActionKey());
     }
   };
 
@@ -960,10 +986,7 @@ function ShiftExceptionForm({
         <select
           className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
           value={exceptionType}
-          onChange={(e) => {
-            setExceptionType(e.target.value as ClockExceptionType);
-            setActionKey(createActionKey());
-          }}
+          onChange={(e) => setExceptionType(e.target.value as ClockExceptionType)}
         >
           <option value="meal_waiver">Mutual meal waiver (workday up to 6 hours)</option>
           <option value="split_shift_emergency">14-hour split-shift extraordinary emergency</option>
@@ -978,10 +1001,7 @@ function ShiftExceptionForm({
               <select
                 className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                 value={selectedWorkDate}
-                onChange={(e) => {
-                  setWorkDate(e.target.value);
-                  setActionKey(createActionKey());
-                }}
+                onChange={(e) => setWorkDate(e.target.value)}
               >
                 {affectedWorkDates.map((date) => <option key={date} value={date}>{shortDate(date)}</option>)}
               </select>
@@ -1037,7 +1057,7 @@ function ShiftExceptionForm({
 
       {error && <FormMessage tone="bad">{error}</FormMessage>}
 
-      <EmpButton type="submit" className="emp-btn-small" disabled={submitting}>
+      <EmpButton type="submit" className="emp-btn-small" disabled={submitting || pending}>
         <FileCheck2 aria-hidden="true" className="size-4" />
         {submitting ? 'Saving…' : 'Save exception'}
       </EmpButton>
@@ -1049,9 +1069,11 @@ function ShiftHistoryRow({
   shift,
   canEdit,
   onRecordException,
+  recordPending,
 }: {
   shift: ClockShift;
   canEdit: boolean;
+  recordPending: boolean;
   onRecordException: ReturnType<typeof usePhoneClock>['recordException'];
 }): ReactElement {
   const [showExceptionForm, setShowExceptionForm] = useState(false);
@@ -1108,6 +1130,7 @@ function ShiftHistoryRow({
         <ShiftExceptionForm
           shift={shift}
           onSubmit={onRecordException}
+          pending={recordPending}
           onCancel={() => setShowExceptionForm(false)}
         />
       )}
@@ -1138,7 +1161,7 @@ function ManualRecoveryCard({
   const [startTime, setStartTime] = useState('08:00');
   const [endDate, setEndDate] = useState('');
   const [endTime, setEndTime] = useState('17:00');
-  const [expectedActiveBreakId, setExpectedActiveBreakId] = useState<string | null>(null);
+  const [target, setTarget] = useState<{ shiftId: string | null; breakId: string | null } | null>(null);
   const [activeBreakEndDate, setActiveBreakEndDate] = useState('');
   const [activeBreakEndTime, setActiveBreakEndTime] = useState('');
   const [activeBreakFullyRelieved, setActiveBreakFullyRelieved] = useState(false);
@@ -1146,7 +1169,6 @@ function ManualRecoveryCard({
   const [breaks, setBreaks] = useState<RecoveryBreakDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [actionKey, setActionKey] = useState(() => createActionKey());
 
   if (state.status !== 'ready') return null;
   const data = state.data;
@@ -1155,12 +1177,31 @@ function ManualRecoveryCard({
   const activeShift = data.activeShift;
   const activeBreak = activeShift?.activeBreak ?? null;
   const defaultDate = data.localDate;
+  const activeShiftId = activeShift?.id ?? null;
+  const activeBreakId = activeBreak?.id ?? null;
+  const hasDifferentShift = target !== null && target.shiftId !== activeShiftId;
+  const targetChanged = target === null || hasDifferentShift || target.breakId !== activeBreakId;
+  const missedClockOut = recoveryKind === 'missed_clock_out';
+
+  const bindCurrentTarget = () => {
+    if (hasDifferentShift) {
+      setEndDate(defaultDate);
+      setEndTime('');
+      setReason('');
+    }
+    if (targetChanged) {
+      setActiveBreakEndDate(activeBreak?.startWorkDate ?? defaultDate);
+      setActiveBreakEndTime('');
+      setActiveBreakFullyRelieved(false);
+    }
+    setTarget({ shiftId: activeShiftId, breakId: activeBreakId });
+    setError(null);
+  };
 
   const openForm = () => {
     setStartDate((prev) => prev || defaultDate);
     setEndDate((prev) => prev || defaultDate);
-    setExpectedActiveBreakId(activeBreak?.id ?? null);
-    setActiveBreakEndDate((prev) => prev || activeBreak?.startWorkDate || defaultDate);
+    if (missedClockOut && !target) bindCurrentTarget();
     setOpen(true);
     setError(null);
   };
@@ -1181,51 +1222,40 @@ function ManualRecoveryCard({
     ]);
   };
 
-  const handleSubmit = async (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (clock.pendingRecord || clock.recordSubmitting || submitting) return;
     setError(null);
 
+    if (missedClockOut && (!activeShift || targetChanged)) {
+      setError('Confirm the current shift before saving a missed clock-out.');
+      return;
+    }
     const outIso = guamLocalToIso(endDate || defaultDate, endTime);
     if (!outIso) {
       setError('Enter a valid Guam clock-out date and time.');
       return;
     }
 
-    let inIso: string | null = null;
-    let activeBreakEndIso: string | null = null;
-    const submittingActiveBreakId = recoveryKind === 'missed_clock_out'
-      ? (expectedActiveBreakId ?? activeBreak?.id ?? null)
-      : null;
-
-    if (recoveryKind === 'outage_shift') {
-      inIso = guamLocalToIso(startDate || defaultDate, startTime);
-      if (!inIso) {
-        setError('Enter a valid Guam clock-in date and time.');
-        return;
-      }
-    } else if (!activeShift) {
-      setError('There is no active shift to close with a missed clock-out.');
+    const inIso = missedClockOut ? null : guamLocalToIso(startDate || defaultDate, startTime);
+    if (!missedClockOut && !inIso) {
+      setError('Enter a valid Guam clock-in date and time.');
       return;
-    } else if (submittingActiveBreakId || activeBreak) {
-      activeBreakEndIso = guamLocalToIso(activeBreakEndDate || activeBreak?.startWorkDate || defaultDate, activeBreakEndTime);
-      if (!activeBreakEndIso) {
-        setError('Enter the actual Guam date and time your active break ended.');
-        return;
-      }
+    }
+    const breakToClose = missedClockOut ? activeBreak : null;
+    const activeBreakEndIso = breakToClose ? guamLocalToIso(activeBreakEndDate, activeBreakEndTime) : null;
+    if (breakToClose && !activeBreakEndIso) {
+      setError('Enter the actual Guam date and time your active break ended.');
+      return;
     }
 
-    const formattedBreaks: Array<{
-      breakType: ClockBreakType;
-      startedAt: string;
-      endedAt: string;
-      fullyRelieved?: boolean;
-    }> = [];
-    if (recoveryKind === 'outage_shift') {
+    const formattedBreaks: RecoveryInput['breaks'] = [];
+    if (!missedClockOut) {
       for (const item of breaks) {
         const bStart = guamLocalToIso(item.startDate, item.startTime);
         const bEnd = guamLocalToIso(item.endDate, item.endTime);
         if (!bStart || !bEnd) {
-          setError('Enter valid start and end times for each break.');
+          setError('Enter valid Guam dates and times for each break.');
           return;
         }
         formattedBreaks.push({
@@ -1239,40 +1269,22 @@ function ManualRecoveryCard({
 
     setSubmitting(true);
     const result = await recoverTime({
-      actionKey,
       recoveryKind,
       recoverySource,
       reason,
-      shiftId: recoveryKind === 'missed_clock_out' ? activeShift?.id : null,
+      shiftId: missedClockOut ? target?.shiftId : null,
       clockedInAt: inIso,
       clockedOutAt: outIso,
-      ...(recoveryKind === 'missed_clock_out' && (submittingActiveBreakId || activeBreak) ? {
-        activeBreakId: submittingActiveBreakId,
+      ...(breakToClose ? {
+        activeBreakId: target?.breakId,
         activeBreakEndedAt: activeBreakEndIso,
-        ...(activeBreak?.breakType === 'unpaid_meal' ? { activeBreakFullyRelieved } : {}),
+        ...(breakToClose.breakType === 'unpaid_meal' ? { activeBreakFullyRelieved } : {}),
       } : {}),
       breaks: formattedBreaks,
     });
+    if (result.ok) return;
     setSubmitting(false);
-
-    if (result.ok) {
-      setOpen(false);
-      setReason('');
-      setBreaks([]);
-      setExpectedActiveBreakId(null);
-      setActiveBreakEndTime('');
-      setActiveBreakFullyRelieved(false);
-      setActionKey(createActionKey());
-    } else {
-      setError(result.error ?? 'Could not save manual recovery.');
-      if (result.code === 'break_mismatch' || result.code === 'no_active_break') {
-        setExpectedActiveBreakId(null);
-        setActiveBreakEndDate('');
-        setActiveBreakEndTime('');
-        setActiveBreakFullyRelieved(false);
-      }
-      if (!result.retryable) setActionKey(createActionKey());
-    }
+    setError(result.error ?? 'Could not save manual recovery.');
   };
 
   return (
@@ -1298,14 +1310,11 @@ function ManualRecoveryCard({
                 onChange={(e) => {
                   const nextKind = e.target.value as ClockRecoveryKind;
                   setRecoveryKind(nextKind);
-                  if (nextKind === 'missed_clock_out') {
-                    setExpectedActiveBreakId(activeBreak?.id ?? null);
-                  }
-                  setActionKey(createActionKey());
+                  if (nextKind === 'missed_clock_out' && target === null) bindCurrentTarget();
                 }}
               >
                 <option value="outage_shift">Outage / missed shift</option>
-                {activeShift && <option value="missed_clock_out">Missed clock-out on active shift</option>}
+                {(activeShift || missedClockOut) && <option value="missed_clock_out">Missed clock-out on active shift</option>}
               </select>
             </label>
 
@@ -1314,10 +1323,7 @@ function ManualRecoveryCard({
               <select
                 className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                 value={recoverySource}
-                onChange={(e) => {
-                  setRecoverySource(e.target.value as ClockRecoverySource);
-                  setActionKey(createActionKey());
-                }}
+                onChange={(e) => setRecoverySource(e.target.value as ClockRecoverySource)}
               >
                 <option value="outage">System outage</option>
                 <option value="missed_punch">Missed punch</option>
@@ -1326,7 +1332,22 @@ function ManualRecoveryCard({
             </label>
           </div>
 
-          {recoveryKind === 'missed_clock_out' && activeBreak && (
+          {missedClockOut && !activeShift && (
+            <FormMessage tone="bad">There is no active shift to close. Choose outage recovery to record a missed shift.</FormMessage>
+          )}
+          {missedClockOut && activeShift && targetChanged && (
+            <div className="space-y-2">
+              <FormMessage tone="bad">
+                {hasDifferentShift ? 'The active shift changed.' : 'The active break changed.'} Confirm the shift that started at{' '}
+                {formatClockDateTime(activeShift.clockedInAt, activeShift.timezone)} before saving.
+              </FormMessage>
+              <EmpButton variant="secondary" type="button" className="emp-btn-small" onClick={bindCurrentTarget}>
+                Use current shift
+              </EmpButton>
+            </div>
+          )}
+
+          {missedClockOut && activeBreak && !targetChanged && (
             <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-2.5">
               <p className="text-xs font-medium text-amber-900">
                 Active {breakTypeLabel(activeBreak.breakType).toLowerCase()} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}. Enter when it actually ended:
@@ -1452,21 +1473,32 @@ function ManualRecoveryCard({
                       <Trash2 aria-hidden="true" className="size-3.5" />
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="time"
-                      aria-label={`Break ${idx + 1} start time`}
-                      className="rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs"
-                      value={item.startTime}
-                      onChange={(e) => setBreaks((curr) => curr.map((row) => row.id === item.id ? { ...row, startTime: e.target.value } : row))}
-                    />
-                    <input
-                      type="time"
-                      aria-label={`Break ${idx + 1} end time`}
-                      className="rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs"
-                      value={item.endTime}
-                      onChange={(e) => setBreaks((curr) => curr.map((row) => row.id === item.id ? { ...row, endTime: e.target.value } : row))}
-                    />
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {(['start', 'end'] as const).map((endpoint) => (
+                      <div key={endpoint} className="space-y-1">
+                        <p className="text-xs font-medium text-neutral-700">{endpoint === 'start' ? 'Start' : 'End'} (ChST)</p>
+                        <input
+                          type="date"
+                          required
+                          aria-label={`Break ${idx + 1} ${endpoint} date`}
+                          className="w-full rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs"
+                          value={endpoint === 'start' ? item.startDate : item.endDate}
+                          onChange={(e) => setBreaks((curr) => curr.map((row) => row.id === item.id
+                            ? { ...row, [`${endpoint}Date`]: e.target.value }
+                            : row))}
+                        />
+                        <input
+                          type="time"
+                          required
+                          aria-label={`Break ${idx + 1} ${endpoint} time`}
+                          className="w-full rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs"
+                          value={endpoint === 'start' ? item.startTime : item.endTime}
+                          onChange={(e) => setBreaks((curr) => curr.map((row) => row.id === item.id
+                            ? { ...row, [`${endpoint}Time`]: e.target.value }
+                            : row))}
+                        />
+                      </div>
+                    ))}
                   </div>
                   {item.breakType === 'unpaid_meal' && (
                     <label className="flex items-center gap-2 text-xs text-neutral-700">
@@ -1498,7 +1530,11 @@ function ManualRecoveryCard({
           {error && <FormMessage tone="bad">{error}</FormMessage>}
 
           <div className="flex flex-wrap gap-2">
-            <EmpButton type="submit" className="emp-btn-small" disabled={submitting}>
+            <EmpButton
+              type="submit"
+              className="emp-btn-small"
+              disabled={submitting || clock.recordSubmitting || !!clock.pendingRecord || (missedClockOut && (!activeShift || targetChanged))}
+            >
               <Wrench aria-hidden="true" className="size-4" />
               {submitting ? 'Saving recovery…' : 'Save recovered time'}
             </EmpButton>
@@ -1543,7 +1579,21 @@ export function ClockScreen(): ReactElement {
         <ClockActionControls clock={clock} showHistoryLink={false} />
       </Card>
 
-      <ManualRecoveryCard clock={clock} />
+      {canEdit && (clock.pendingRecord || clock.recordRetryError) && (
+        <Card title="Confirm saved time">
+          {clock.pendingRecord ? (
+            <>
+              <p className="text-sm text-neutral-700">Confirm whether your previous request saved. Retrying sends the same request.</p>
+              <EmpButton variant="secondary" className="emp-btn-small mt-2" disabled={clock.recordSubmitting} onClick={() => void clock.retryRecord()}>
+                {clock.recordSubmitting ? 'Saving…' : `Retry ${clock.pendingRecord.action}`}
+              </EmpButton>
+            </>
+          ) : null}
+          {clock.recordRetryError && <FormMessage tone="bad">{clock.recordRetryError}</FormMessage>}
+        </Card>
+      )}
+
+      <ManualRecoveryCard key={`${clock.linkId}:${clock.savedRecordKey}`} clock={clock} />
 
       <Card title="Recent shifts">
         {clock.state.status === 'loading' ? (
@@ -1558,9 +1608,10 @@ export function ClockScreen(): ReactElement {
           <ul className="space-y-3" aria-label="Recent shifts">
             {clock.state.data.recentShifts.map((shift) => (
               <ShiftHistoryRow
-                key={shift.id}
+                key={`${clock.linkId}:${shift.id}:${clock.savedRecordKey}`}
                 shift={shift}
                 canEdit={canEdit}
+                recordPending={!!clock.pendingRecord || clock.recordSubmitting}
                 onRecordException={clock.recordException}
               />
             ))}
