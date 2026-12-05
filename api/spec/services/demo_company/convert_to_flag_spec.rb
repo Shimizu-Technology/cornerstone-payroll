@@ -437,7 +437,7 @@ RSpec.describe DemoCompany::ConvertToFlag do
         filing_kind: "amendment",
         sequence_number: 1,
         lineage_preserved: true,
-        external_original_reference: { source: "prior_provider", confirmation_number: "PRIOR-DEMO-Q2" },
+        external_original_reference: { provider_label: "Prior Provider", confirmation_number: "PRIOR-DEMO-Q2", original_filed_on: "2026-07-15" },
         status: "submitted",
         submitted_at: 15.minutes.ago,
         confirmation_number: "DEMO-AMEND-1",

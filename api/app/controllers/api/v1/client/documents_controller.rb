@@ -112,7 +112,9 @@ module Api
         def destroy
           file_keys = nil
           disposition = nil
-          ModuleSwitch.with_open_locks(@document.company, [], expected_organization_id: authorized_company_organization_id) do
+          ModuleSwitch.with_open_locks(@document.company, [],
+            expected_organization_id: authorized_company_organization_id,
+            company_lock: "FOR NO KEY UPDATE") do
             @document.with_lock do
               file_keys = [ @document.preview_file_key, @document.file_key ].compact
               disposition = @document.archive_or_destroy!(actor: current_user)

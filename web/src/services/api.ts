@@ -3734,6 +3734,8 @@ export interface FilingDownload { id: number; created_at: string; actor_name: st
 export interface PayrollFilingEvent {
   download_audit_id?: number | null;
   file_digest?: string | null;
+  correction_record_type?: string | null;
+  correction_record_id?: number | null;
   id: number;
   event_type: PayrollFilingEventType;
   from_status: PayrollFilingStatus | null;
@@ -3754,6 +3756,14 @@ export interface PayrollFilingEvent {
   } | null;
 }
 
+export interface PayrollFilingAmendmentChain {
+  agency?: string;
+  amendment_track: '' | 'adjustment' | 'claim';
+  chain_head_id: number | null;
+  effective_baseline_id: number | null;
+  in_flight_amendment_id: number | null;
+}
+
 export interface PayrollFilingRecord {
   agency?: string;
   agency_label?: string;
@@ -3769,6 +3779,14 @@ export interface PayrollFilingRecord {
   superseded_at?: string | null;
   supersedes_filing_record_id?: number | null;
   effective_baseline_filing_record_id?: number | null;
+  correction_group_id?: string | null;
+  external_original_reference?: Record<string, unknown> | null;
+  external_original_document?: {
+    id: number;
+    file_name: string;
+    content_type: string;
+    preview_available: boolean;
+  } | null;
   status: PayrollFilingStatus;
   submitted_at: string;
   resolved_at: string | null;
@@ -3776,6 +3794,8 @@ export interface PayrollFilingRecord {
   source_fingerprint: string;
   current_source_fingerprint: string;
   source_changed: boolean;
+  /** Originals only: an amendment exists for this filing in any agency. */
+  has_amendment_children?: boolean;
   events: PayrollFilingEvent[];
 }
 
@@ -4028,14 +4048,31 @@ export const reportsApi = {
   updateQuarterlyComplianceTask: (id: number, task: Partial<QuarterlyComplianceTask>) =>
     api.patch<{ task: QuarterlyComplianceTask }>(`/admin/reports/quarterly_compliance_packet_task/${id}`, { task }),
   payrollFilingRecord: (filingType: PayrollFilingEvidenceType, taxYear: number, quarter?: number, companyId?: number, agency?: string) =>
-    api.get<{ filing: PayrollFilingRecord | null; filings?: PayrollFilingRecord[]; downloads?: FilingDownload[]; legacy_filing?: PayrollFilingRecord | null }>('/admin/payroll_filing_records', {
+    api.get<{
+      filing: PayrollFilingRecord | null;
+      filings?: PayrollFilingRecord[];
+      amendments?: PayrollFilingRecord[];
+      amendment_chains?: Record<string, PayrollFilingAmendmentChain>;
+      chain_head_id?: number | null;
+      effective_baseline_id?: number | null;
+      downloads?: FilingDownload[];
+      legacy_filing?: PayrollFilingRecord | null;
+    }>('/admin/payroll_filing_records', {
       filing_type: filingType,
       ...(agency ? { agency } : {}),
       tax_year: taxYear,
       ...(quarter ? { quarter } : {}),
     }, { companyId }),
   recordPayrollFilingEvent: (formData: FormData, companyId?: number) =>
-    api.postForm<{ filing: PayrollFilingRecord; recorded_filing?: PayrollFilingRecord; filings?: PayrollFilingRecord[] }>('/admin/payroll_filing_records/events', formData, { companyId }),
+    api.postForm<{
+      filing: PayrollFilingRecord | null;
+      recorded_filing?: PayrollFilingRecord | null;
+      filings?: PayrollFilingRecord[];
+      amendments?: PayrollFilingRecord[];
+      amendment_chains?: Record<string, PayrollFilingAmendmentChain>;
+      chain_head_id?: number | null;
+      effective_baseline_id?: number | null;
+    }>('/admin/payroll_filing_records/events', formData, { companyId }),
   quarterlyCompliancePacketOfficialFormDefaults: (year: number, quarter: number, formType: QuarterlyOfficialFormType) =>
     api.get<{ data: QuarterlyOfficialFormFields }>('/admin/reports/quarterly_compliance_packet_official_form_defaults', { year, quarter, form_type: formType }),
   quarterlyCompliancePacketOfficialFormPreview: (year: number, quarter: number, formType: QuarterlyOfficialFormType, fields: QuarterlyOfficialFormFields) =>

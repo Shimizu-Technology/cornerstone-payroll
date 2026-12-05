@@ -240,6 +240,39 @@ RSpec.describe ModuleSwitch do
       expect(queries[switch_idx]).to include('ORDER BY "company_module_switches"."key" ASC, "company_module_switches"."id" ASC')
     end
 
+    it "supports company_lock: 'FOR NO KEY UPDATE' and rejects weak company lock modes" do
+      turn_on(key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+
+      queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        next if payload[:name] == "SCHEMA" || sql.start_with?("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE")
+
+        queries << sql
+      end
+
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        described_class.with_open_locks(
+          company,
+          [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ],
+          company_lock: "FOR NO KEY UPDATE"
+        ) { |result| result }
+      end
+
+      org_idx = queries.index { |sql| sql.include?('"organizations"') && sql.include?("FOR KEY SHARE") }
+      company_idx = queries.index { |sql| sql.include?('"companies"') && sql.include?("FOR NO KEY UPDATE") }
+      switch_idx = queries.index { |sql| sql.include?('"company_module_switches"') && sql.include?("FOR SHARE") }
+      expect(org_idx).not_to be_nil
+      expect(company_idx).not_to be_nil
+      expect(switch_idx).not_to be_nil
+      expect(org_idx).to be < company_idx
+      expect(company_idx).to be < switch_idx
+
+      expect do
+        described_class.with_open_locks(company, [], company_lock: "FOR KEY SHARE") { nil }
+      end.to raise_error(described_class::Invalid, /Unsupported company lock mode/)
+    end
+
     it "skips the organization lock when lock_organization: false and yields empty activations on practice copies or OFF switches" do
       company # materialize company before capturing SQL
       queries = []
