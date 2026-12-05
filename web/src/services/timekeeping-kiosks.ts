@@ -46,6 +46,7 @@ export interface AdminKioskWorkerRow {
 
 export interface TimekeepingKiosksWorkspace {
   company_id: number;
+  module_open: boolean;
   sites: KioskSiteSummary[];
   devices: AdminKioskDevice[];
   workers: AdminKioskWorkerRow[];
@@ -60,7 +61,7 @@ export interface CreateKioskDeviceResponse {
 export const timekeepingKiosksApi = {
   getWorkspace: () => api.get<TimekeepingKiosksWorkspace>('/admin/timekeeping_kiosks'),
 
-  createDevice: (payload: { site_id: string; name: string; expires_in_days?: number }) =>
+  createDevice: (payload: { site_id: string; name: string }) =>
     api.post<CreateKioskDeviceResponse>('/admin/timekeeping_kiosks', payload),
 
   revokeDevice: (deviceId: string, reason?: string) =>

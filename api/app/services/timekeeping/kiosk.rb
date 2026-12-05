@@ -8,7 +8,6 @@ module Timekeeping
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     PAIRING_CODE_TTL = 15.minutes
     DEFAULT_DEVICE_TTL_DAYS = 30
-    MAX_DEVICE_TTL_DAYS = 90
     SESSION_TTL = 2.minutes
     CREDENTIAL_MAX_FAILED_ATTEMPTS = 5
     DEVICE_MAX_FAILED_ATTEMPTS = 10
@@ -69,6 +68,13 @@ module Timekeeping
     Result = Data.define(:status_code, :payload, :replayed)
 
     class << self
+      # Demo companies that have turned the switch on at least once keep
+      # listing and revocation after a pause.
+      def manageable_while_paused?(company)
+        ModuleSwitch.key_allowed_for_company?(company, SWITCH_KEY) &&
+          CompanyModuleSwitch.where(company_id: company.id, key: SWITCH_KEY).exists?
+      end
+
       # Narrow system lookup returning only [id, company_id] so all real work
       # runs inside TenantScope.with_company(company_id) under enforced RLS.
       def resolve_company_for_pairing_code(raw_code)
@@ -92,8 +98,12 @@ module Timekeeping
 
     # --- Admin / Operator Operations ---
 
+    # Staff can still list and revoke kiosks while the switch is paused; only
+    # new devices and credentials need it open.
     def workspace_payload(company:)
-      require_module_on!(company)
+      raise ModuleSwitch::Off, "This module is off" unless self.class.manageable_while_paused?(company)
+
+      module_open = ModuleSwitch.on?(company, SWITCH_KEY)
 
       sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
       devices = TimekeepingKioskDevice.where(company_id: company.id)
@@ -119,6 +129,7 @@ module Timekeeping
 
       {
         company_id: company.id,
+        module_open: module_open,
         sites: sites.map do |site|
           {
             id: site.id.to_s,
@@ -146,14 +157,12 @@ module Timekeeping
       }
     end
 
-    def create_device!(company:, site_id:, name:, expires_in_days: nil, authorize:)
+    def create_device!(company:, site_id:, name:, authorize:)
       parsed_site_id = parse_positive_id!(site_id, code: "invalid_site", message: "Choose a valid active site.")
       clean_name = name.to_s.strip
       unless clean_name.present? && clean_name.length <= 120
         raise ValidationError.new("invalid_device_name", "Enter a kiosk name between 1 and 120 characters.")
       end
-
-      ttl_days = parse_ttl_days!(expires_in_days)
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, activation, actor|
         site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: parsed_site_id)
@@ -189,8 +198,7 @@ module Timekeeping
             site_id: site.id,
             site_name: site.name,
             name: device.name,
-            pairing_expires_at: device.pairing_expires_at.iso8601,
-            requested_ttl_days: ttl_days
+            pairing_expires_at: device.pairing_expires_at.iso8601
           }
         )
 
@@ -209,7 +217,7 @@ module Timekeeping
         raise ValidationError.new("invalid_reason", "Revocation reason must be 240 characters or fewer.")
       end
 
-      with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
         device = TimekeepingKioskDevice.where(company_id: locked_company.id)
           .lock("FOR UPDATE")
           .find_by(id: parsed_device_id)
@@ -348,13 +356,18 @@ module Timekeeping
     def disable_worker_credential!(company:, employee_id:, authorize:)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
 
-      with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
         employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: parsed_employee_id)
         raise NotFoundError.new("employee_not_found", "Worker not found.") unless employee
 
-        credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id)
-          .lock("FOR UPDATE")
-          .first
+        # Worker lock order: Employee -> ClockSubject -> credential -> sessions,
+        # the same order kiosk sign-in and punches use.
+        subject = lock_clock_subject!(locked_company, employee, create_if_missing: false)
+        credential = if subject
+          TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id, clock_subject_id: subject.id)
+            .lock("FOR UPDATE")
+            .first
+        end
         raise NotFoundError.new("credential_not_found", "Kiosk credential not found for this worker.") unless credential
 
         now = Time.current
@@ -397,11 +410,11 @@ module Timekeeping
       code_digest = KioskPinVerifier.digest_pairing_code(pairing_code)
       raise UnauthorizedError.new("invalid_pairing_code", "Invalid or expired pairing code.") unless code_digest
 
-      with_kiosk_company_lock(company_id) do |locked_company, _activation|
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
         device = TimekeepingKioskDevice.where(company_id: locked_company.id)
           .lock("FOR UPDATE")
           .find_by(id: device_id)
-        unless device&.pending_pairing? && device.pairing_code_digest.present? &&
+        unless device&.pending_pairing? && device.module_switch_id == activation.id && device.pairing_code_digest.present? &&
             ActiveSupport::SecurityUtils.secure_compare(device.pairing_code_digest, code_digest)
           raise UnauthorizedError.new("invalid_pairing_code", "Invalid or expired pairing code.")
         end
@@ -454,9 +467,10 @@ module Timekeeping
       token_digest = KioskPinVerifier.digest_token(device_token)
       raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless token_digest
 
-      with_kiosk_company_lock(company_id) do |locked_company, _activation|
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
         device = lock_and_verify_device!(
           company: locked_company,
+          activation: activation,
           device_id: device_id,
           token_digest: token_digest,
           lock_mode: "FOR SHARE"
@@ -487,14 +501,15 @@ module Timekeeping
       response_payload = nil
 
       with_kiosk_company_lock(company_id) do |locked_company, activation|
-        now = Time.current
         device = lock_and_verify_device!(
           company: locked_company,
+          activation: activation,
           device_id: device_id,
           token_digest: token_digest,
           lock_mode: "FOR UPDATE"
         )
         site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+        now = Time.current
 
         if device.pin_locked?(now)
           retry_after = [ (device.pin_locked_until - now).ceil, 1 ].max
@@ -505,11 +520,8 @@ module Timekeeping
           )
         end
 
-        credential = TimekeepingKioskWorkerCredential
-          .where(company_id: locked_company.id)
-          .where("lower(btrim(worker_code)) = ?", clean_code.downcase)
-          .lock("FOR UPDATE")
-          .first
+        credential, employee, subject = lock_worker_by_code(locked_company, clean_code)
+        now = Time.current
 
         if credential&.locked?(now)
           retry_after = [ (credential.locked_until - now).ceil, 1 ].max
@@ -526,14 +538,9 @@ module Timekeeping
           next
         end
 
-        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: credential.employee_id)
         unless employee && employee_eligible_for_kiosk?(employee, now)
           raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
         end
-
-        subject = TimekeepingClockSubject.where(company_id: locked_company.id)
-          .lock("FOR UPDATE")
-          .find_by(id: credential.clock_subject_id, employee_id: employee.id)
         raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.") unless subject
 
         assignment = lock_and_verify_site_assignment!(
@@ -541,6 +548,13 @@ module Timekeeping
           clock_subject: subject,
           site_id: site.id
         )
+
+        # Lock waits can outlast the pairing; recheck against the time the session starts.
+        now = Time.current
+        assert_device_current!(device, now)
+        unless employee_eligible_for_kiosk?(employee, now)
+          raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
+        end
 
         # Reset failure counters on valid sign-in.
         credential.update!(failed_attempts: 0, failed_window_started_at: nil, locked_until: nil)
@@ -631,9 +645,10 @@ module Timekeeping
       raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless device_digest
       raise UnauthorizedError.new("kiosk_session_unauthorized", "No active worker session.") unless session_digest
 
-      with_kiosk_company_lock(company_id) do |locked_company, _activation|
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
         device = lock_and_verify_device!(
           company: locked_company,
+          activation: activation,
           device_id: device_id,
           token_digest: device_digest,
           lock_mode: "FOR SHARE"
@@ -675,7 +690,7 @@ module Timekeeping
         device_id: device_id,
         device_token: device_token,
         session_token: session_token
-      ) do |locked_company, activation, device, session, site, employee, subject, _assignment|
+      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck|
         fingerprint = build_fingerprint(
           action_type: "clock_in",
           company_id: locked_company.id,
@@ -722,7 +737,7 @@ module Timekeeping
           )
         end
 
-        occurred_at = capture_punch_at!(employee)
+        occurred_at = recheck.call(capture_punch_at!(employee))
         calendar = resolve_calendar(locked_company.id, occurred_at)
 
         overlapping = subject.shifts.where(company_id: locked_company.id)
@@ -790,7 +805,7 @@ module Timekeeping
         device_id: device_id,
         device_token: device_token,
         session_token: session_token
-      ) do |locked_company, activation, device, session, site, employee, subject, _assignment|
+      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck|
         fingerprint = build_fingerprint(
           action_type: "clock_out",
           company_id: locked_company.id,
@@ -808,7 +823,7 @@ module Timekeeping
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = capture_punch_at!(employee)
+        occurred_at = recheck.call(capture_punch_at!(employee))
 
         unless shift
           next record_rejected_outcome!(
@@ -894,11 +909,21 @@ module Timekeeping
           )
         end
 
+        # Same policy totals as phone clock-out, including breaks taken by phone.
+        completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
+        computed = PolicyEvaluator.worked_seconds_for(
+          clocked_in_at: shift.clocked_in_at,
+          clocked_out_at: occurred_at,
+          breaks: completed_breaks
+        )
+
         shift.update!(
           status: "completed",
           clocked_out_at: occurred_at,
           clock_out_work_date: calendar[:work_date],
-          worked_seconds: TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, occurred_at)
+          worked_seconds: computed[:worked_seconds],
+          paid_break_seconds: computed[:paid_break_seconds],
+          unpaid_break_seconds: computed[:unpaid_break_seconds]
         )
 
         record_kiosk_clock_evidence!(
@@ -923,14 +948,11 @@ module Timekeeping
 
     private
 
-    def require_module_on!(company)
-      raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, SWITCH_KEY)
-    end
-
     # Canonical parent lock order for admin mutations:
     #   Organization (FOR SHARE) -> Company (FOR SHARE) -> CompanyModuleSwitch (FOR SHARE)
     #   -> authorize.call(locked_company)
-    def with_admin_locked_company(company, authorize:)
+    #   (require_open: false skips the switch so staff can revoke while paused)
+    def with_admin_locked_company(company, authorize:, require_open: true)
       Current.prevent_view_as_side_effects!
 
       TimekeepingKioskDevice.transaction do
@@ -944,9 +966,16 @@ module Timekeeping
             end
 
             locked_company.association(:organization).target = locked_org
-            ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+            if require_open
+              ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+                actor = authorize.call(locked_company)
+                yield locked_company, activation, actor
+              end
+            else
+              raise ModuleSwitch::Off, "This module is off" unless self.class.manageable_while_paused?(locked_company)
+
               actor = authorize.call(locked_company)
-              yield locked_company, activation, actor
+              yield locked_company, nil, actor
             end
           end
         end
@@ -989,13 +1018,17 @@ module Timekeeping
     #     -> Company (FOR SHARE)
     #     -> CompanyModuleSwitch (FOR SHARE)
     #     -> TimekeepingKioskDevice (FOR SHARE)
-    #     -> TimekeepingKioskSession (FOR UPDATE)
     #     -> TimekeepingSite (FOR SHARE)
     #     -> Employee (FOR SHARE)
-    #     -> TimekeepingKioskWorkerCredential (FOR SHARE)
     #     -> TimekeepingClockSubject (FOR UPDATE)
+    #     -> TimekeepingKioskWorkerCredential (FOR SHARE)
+    #     -> TimekeepingKioskSession (FOR UPDATE)
     #     -> TimekeepingWorkerAssignment (FOR SHARE) & site membership
-    #     -> replay check -> TimekeepingShift (FOR UPDATE)
+    #     -> time recheck -> replay check -> TimekeepingShift (FOR UPDATE) -> time recheck
+    # Employee -> ClockSubject -> credential -> session is the same worker order
+    # sign-in and staff credential changes use, so they serialize on the
+    # clock subject instead of deadlocking. The yielded recheck re-reads the
+    # clock after any later lock wait.
     def with_fenced_kiosk_punch_locks(company_id:, device_id:, device_token:, session_token:)
       device_digest = KioskPinVerifier.digest_token(device_token)
       session_digest = KioskPinVerifier.digest_token(session_token)
@@ -1003,45 +1036,50 @@ module Timekeeping
       raise UnauthorizedError.new("kiosk_session_unauthorized", "Sign in with your worker code and PIN first.") unless session_digest
 
       with_kiosk_company_lock(company_id) do |locked_company, activation|
-        now = Time.current
         device = lock_and_verify_device!(
           company: locked_company,
+          activation: activation,
           device_id: device_id,
           token_digest: device_digest,
-          lock_mode: "FOR SHARE",
-          now: now
+          lock_mode: "FOR SHARE"
         )
+
+        # Unlocked probe for the worker identity; the session row is locked
+        # and re-verified after the worker locks below.
+        probe = TimekeepingKioskSession
+          .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
+          .pick(:id, :employee_id, :clock_subject_id)
+        unless probe
+          raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
+        end
+        probed_session_id, probed_employee_id, probed_subject_id = probe
+
+        site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+
+        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: probed_employee_id)
+        subject = TimekeepingClockSubject
+          .where(company_id: locked_company.id, employee_id: probed_employee_id)
+          .lock("FOR UPDATE")
+          .find_by(id: probed_subject_id)
+        credential = TimekeepingKioskWorkerCredential
+          .where(company_id: locked_company.id, employee_id: probed_employee_id, clock_subject_id: probed_subject_id)
+          .lock("FOR SHARE")
+          .first
 
         session = TimekeepingKioskSession
           .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
           .lock("FOR UPDATE")
-          .first
-        unless session&.active?
+          .find_by(id: probed_session_id)
+        unless session&.active? && session.module_switch_id == activation.id && session.site_id == site.id
           raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
         end
-        if session.expired?(now)
-          raise UnauthorizedError.new("kiosk_session_expired", "Your kiosk session expired. Sign in again.")
-        end
 
-        site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
-
-        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: session.employee_id)
-        unless employee && employee_eligible_for_kiosk?(employee, now)
+        unless employee && employee_eligible_for_kiosk?(employee, Time.current)
           raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
         end
-
-        credential = TimekeepingKioskWorkerCredential
-          .where(company_id: locked_company.id, employee_id: employee.id, clock_subject_id: session.clock_subject_id)
-          .lock("FOR SHARE")
-          .first
-        unless credential&.active? && !credential.locked?(now)
+        unless credential&.active? && !credential.locked?
           raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.")
         end
-
-        subject = TimekeepingClockSubject
-          .where(company_id: locked_company.id, employee_id: employee.id)
-          .lock("FOR UPDATE")
-          .find_by(id: session.clock_subject_id)
         raise ForbiddenError.new("worker_ineligible", "Worker clock profile is unavailable.") unless subject
 
         assignment = lock_and_verify_site_assignment!(
@@ -1050,22 +1088,64 @@ module Timekeeping
           site_id: site.id
         )
 
-        yield locked_company, activation, device, session, site, employee, subject, assignment
+        recheck = lambda do |at|
+          assert_device_current!(device, at)
+          if session.expired?(at)
+            raise UnauthorizedError.new("kiosk_session_expired", "Your kiosk session expired. Sign in again.")
+          end
+          unless employee_eligible_for_kiosk?(employee, at)
+            raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
+          end
+          raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.") if credential.locked?(at)
+
+          at
+        end
+        recheck.call(Time.current)
+
+        yield locked_company, activation, device, session, site, employee, subject, assignment, recheck
       end
     end
 
-    def lock_and_verify_device!(company:, device_id:, token_digest:, lock_mode:, now: Time.current)
+    # A device paired under an earlier activation stays unusable after the
+    # switch is paused and reopened; it must be paired again.
+    def lock_and_verify_device!(company:, activation:, device_id:, token_digest:, lock_mode:)
       device = TimekeepingKioskDevice.where(company_id: company.id).lock(lock_mode).find_by(id: device_id)
-      unless device&.paired? && device.device_token_digest.present? &&
+      unless device&.paired? && device.module_switch_id == activation.id && device.device_token_digest.present? &&
           ActiveSupport::SecurityUtils.secure_compare(device.device_token_digest, token_digest)
         raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired or has been revoked.")
       end
 
-      if device.expired?(now)
-        raise UnauthorizedError.new("kiosk_device_expired", "This kiosk pairing has expired. Ask a site manager to pair it again.")
-      end
-
+      assert_device_current!(device, Time.current)
       device
+    end
+
+    def assert_device_current!(device, now)
+      return unless device.expired?(now)
+
+      raise UnauthorizedError.new("kiosk_device_expired", "This kiosk pairing has expired. Ask a site manager to pair it again.")
+    end
+
+    # Resolves the credential by code without a lock, then takes the worker
+    # locks in canonical order and re-reads the credential so a concurrent
+    # code change cannot slip through.
+    def lock_worker_by_code(locked_company, clean_code)
+      candidate = TimekeepingKioskWorkerCredential
+        .where(company_id: locked_company.id)
+        .where("lower(btrim(worker_code)) = ?", clean_code.downcase)
+        .pick(:id, :employee_id, :clock_subject_id)
+      return [ nil, nil, nil ] unless candidate
+
+      credential_id, employee_id, subject_id = candidate
+      employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: employee_id)
+      subject = TimekeepingClockSubject.where(company_id: locked_company.id, employee_id: employee_id)
+        .lock("FOR UPDATE")
+        .find_by(id: subject_id)
+      credential = TimekeepingKioskWorkerCredential
+        .where(company_id: locked_company.id, id: credential_id)
+        .where("lower(btrim(worker_code)) = ?", clean_code.downcase)
+        .lock("FOR UPDATE")
+        .first
+      [ credential, employee, subject ]
     end
 
     def lock_and_verify_active_site!(company:, site_id:)
@@ -1593,18 +1673,6 @@ module Timekeeping
       text.to_i
     end
 
-    def parse_ttl_days!(raw)
-      return DEFAULT_DEVICE_TTL_DAYS if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
-
-      val = Integer(raw, 10)
-      unless val.between?(1, MAX_DEVICE_TTL_DAYS)
-        raise ValidationError.new("invalid_ttl", "Device expiry must be between 1 and #{MAX_DEVICE_TTL_DAYS} days.")
-      end
-
-      val
-    rescue ArgumentError, TypeError
-      raise ValidationError.new("invalid_ttl", "Device expiry must be a whole number of days.")
-    end
 
     def handle_unique_or_exclusion_error!(error)
       message = error.message.to_s

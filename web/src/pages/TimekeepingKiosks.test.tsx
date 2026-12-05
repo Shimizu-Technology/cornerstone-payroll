@@ -6,6 +6,7 @@ import TimekeepingKiosks from './TimekeepingKiosks';
 
 const baseWorkspace: TimekeepingKiosksWorkspace = {
   company_id: 1,
+  module_open: true,
   sites: [
     { id: '5', name: 'Tamuning Clinic', code: 'TAM', timezone: 'Pacific/Guam', status: 'active' },
   ],
@@ -99,6 +100,42 @@ describe('TimekeepingKiosks', () => {
 
     await waitFor(() => {
       expect(credSpy).toHaveBeenCalledWith('21', { worker_code: 'W101', pin: '2468' });
+    });
+  });
+
+  it('keeps revoke and disable available while the switch is paused but hides new pairings and PINs', async () => {
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue({
+      ...baseWorkspace,
+      module_open: false,
+      workers: [{
+        ...baseWorkspace.workers[0],
+        credential: {
+          id: '30',
+          employee_id: '21',
+          worker_code: 'W101',
+          status: 'active',
+          configured_at: '2026-12-05T08:15:00+10:00',
+          disabled_at: null,
+          locked_until: null,
+        },
+      }],
+    });
+    const revokeSpy = vi.spyOn(timekeepingKiosksApi, 'revokeDevice').mockResolvedValue({
+      device: { ...baseWorkspace.devices[0], status: 'revoked' },
+    });
+
+    render(<TimekeepingKiosks />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Phone clock is paused/)).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: 'Create pairing code' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update PIN' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke kiosk' }));
+    await waitFor(() => {
+      expect(revokeSpy).toHaveBeenCalledWith('10', 'Revoked by site operator');
     });
   });
 });

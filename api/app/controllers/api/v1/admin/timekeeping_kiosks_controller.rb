@@ -8,7 +8,9 @@ module Api
         rescue_from Timekeeping::Kiosk::Error, with: :render_kiosk_error
 
         before_action :set_no_store_headers!
-        before_action :require_module_enabled!
+        # Listing and revocation stay available while the switch is paused.
+        before_action :require_module_enabled!, only: %i[create configure_worker_credential]
+        before_action :require_switch_history!, only: %i[index revoke disable_worker_credential]
 
         def index
           render json: service.workspace_payload(company: current_company)
@@ -17,11 +19,18 @@ module Api
         def create
           skip_default_audit_log!
           input = request.request_parameters
+          # Pairings always last DEFAULT_DEVICE_TTL_DAYS; a custom expiry is not supported.
+          if input.key?("expires_in_days")
+            return render json: {
+              code: "unsupported_device_ttl",
+              error: "Kiosk pairings last #{Timekeeping::Kiosk::DEFAULT_DEVICE_TTL_DAYS} days. A custom expiry is not supported."
+            }, status: :unprocessable_entity
+          end
+
           result = service.create_device!(
             company: current_company,
             site_id: input["site_id"],
             name: input["name"],
-            expires_in_days: input["expires_in_days"],
             authorize: write_authorizer
           )
           render json: result, status: :created
@@ -75,6 +84,12 @@ module Api
 
         def require_module_enabled!
           return if ModuleSwitch.on?(current_company, Timekeeping::Kiosk::SWITCH_KEY)
+
+          render_module_switched_off
+        end
+
+        def require_switch_history!
+          return if Timekeeping::Kiosk.manageable_while_paused?(current_company)
 
           render_module_switched_off
         end

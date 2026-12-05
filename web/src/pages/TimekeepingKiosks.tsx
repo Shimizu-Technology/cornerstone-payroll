@@ -133,6 +133,7 @@ export default function TimekeepingKiosks() {
   }
 
   const activeSites = workspace?.sites.filter((s) => s.status === 'active') ?? [];
+  const moduleOpen = workspace?.module_open ?? false;
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-6">
@@ -155,6 +156,13 @@ export default function TimekeepingKiosks() {
         </div>
       )}
 
+      {workspace && !moduleOpen && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Phone clock is paused for this company. You can still revoke kiosks and disable worker PINs.
+          Kiosks paired before the pause must be paired again after it reopens.
+        </div>
+      )}
+
       {issuedPairing && (
         <section
           aria-label="New kiosk pairing code"
@@ -174,7 +182,11 @@ export default function TimekeepingKiosks() {
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-lg font-semibold text-slate-900">Pair a new kiosk</h2>
-        {activeSites.length === 0 ? (
+        {!moduleOpen ? (
+          <p className="mt-2 text-sm text-slate-600">
+            Turn phone clock back on to pair a new kiosk.
+          </p>
+        ) : activeSites.length === 0 ? (
           <p className="mt-2 text-sm text-slate-600">
             Create an active site in Schedules &amp; work choices before pairing a kiosk.
           </p>
@@ -280,17 +292,19 @@ export default function TimekeepingKiosks() {
                     </p>
                   </div>
                   <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingWorkerId(worker.employee_id);
-                        setWorkerCode(worker.credential?.worker_code ?? '');
-                        setWorkerPin('');
-                      }}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700"
-                    >
-                      {worker.credential ? 'Update PIN' : 'Set PIN'}
-                    </button>
+                    {moduleOpen && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingWorkerId(worker.employee_id);
+                          setWorkerCode(worker.credential?.worker_code ?? '');
+                          setWorkerPin('');
+                        }}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700"
+                      >
+                        {worker.credential ? 'Update PIN' : 'Set PIN'}
+                      </button>
+                    )}
                     {worker.credential?.status === 'active' && (
                       <button
                         type="button"
@@ -303,7 +317,7 @@ export default function TimekeepingKiosks() {
                   </div>
                 </div>
 
-                {editingWorkerId === worker.employee_id && (
+                {moduleOpen && editingWorkerId === worker.employee_id && (
                   <form
                     onSubmit={(e) => { void handleSaveWorkerCredential(e); }}
                     className="mt-3 grid gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-3"

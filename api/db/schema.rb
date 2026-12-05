@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_05_212100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_05_212200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6265,6 +6265,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_212100) do
     t.datetime "updated_at", null: false
     t.index ["company_id", "clock_subject_id", "started_at"], name: "idx_tk_kiosk_sessions_subject_history", order: { started_at: :desc }
     t.index ["company_id", "kiosk_device_id"], name: "idx_tk_kiosk_sessions_one_active_per_device", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["id", "company_id", "kiosk_device_id", "clock_subject_id", "site_id"], name: "idx_tk_kiosk_sessions_site_identity_key", unique: true
     t.index ["id", "company_id", "kiosk_device_id", "clock_subject_id"], name: "idx_tk_kiosk_sessions_punch_key", unique: true
     t.index ["id", "company_id"], name: "idx_tk_kiosk_sessions_tenant_key", unique: true
     t.index ["module_switch_id", "company_id"], name: "idx_tk_kiosk_sessions_module_switch"
@@ -7986,6 +7987,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_212100) do
   add_foreign_key "timekeeping_work_choice_records", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_tk_work_choice_records_employee_account_link", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_work_choice_records_subject", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_kiosk_devices", column: ["kiosk_device_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_choice_records_kiosk_device", on_delete: :restrict
+  add_foreign_key "timekeeping_work_choice_records", "timekeeping_kiosk_sessions", column: ["kiosk_session_id", "company_id", "kiosk_device_id", "clock_subject_id", "site_id"], primary_key: ["id", "company_id", "kiosk_device_id", "clock_subject_id", "site_id"], name: "fk_tk_work_choice_records_kiosk_session_site", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_kiosk_sessions", column: ["kiosk_session_id", "company_id", "kiosk_device_id", "clock_subject_id"], primary_key: ["id", "company_id", "kiosk_device_id", "clock_subject_id"], name: "fk_tk_work_choice_records_kiosk_session", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_punches", column: ["punch_id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key", "actor_user_id"], primary_key: ["id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key", "actor_user_id"], name: "fk_tk_work_choice_records_punch_action", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "timekeeping_punches", column: ["punch_id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key"], primary_key: ["id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key"], name: "fk_tk_work_choice_records_punch_identity", on_delete: :restrict

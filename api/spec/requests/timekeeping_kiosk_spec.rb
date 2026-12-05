@@ -474,6 +474,157 @@ RSpec.describe "Shared site kiosk", type: :request do
     end
   end
 
+  describe "policy totals, pause, and site binding" do
+    let(:worker_user) do
+      create(:user, role: :portal_employee, organization: organization, company: company,
+        email: "ana.kiosk.phone@demo-clock.example", clerk_id: "user_kiosk_ana_phone")
+    end
+    let(:link) { EmployeeAccountLink.create!(user: worker_user, company: company, employee: employee_a, status: "active") }
+
+    before do
+      enable_phone_clock!
+      create_site_and_assign_workers!
+      configure_worker_pin!(employee_a, worker_code: "W101", pin: "2468")
+    end
+
+    def phone_post(path, params)
+      post path, params: params.to_json,
+        headers: bearer("user_kiosk_ana_phone").merge("X-Employee-Link-Id" => link.id.to_s, "CONTENT_TYPE" => "application/json")
+    end
+
+    def kiosk_post(path, device_token, params = {}, session_token: nil)
+      headers = { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      headers["X-Kiosk-Session-Token"] = session_token if session_token
+      post path, params: params.to_json, headers: headers
+    end
+
+    def kiosk_session!(device_token)
+      kiosk_post("/api/v1/kiosk/sessions", device_token, { worker_code: "W101", pin: "2468" })
+      expect(response).to have_http_status(:created)
+      response.parsed_body.fetch("session_token")
+    end
+
+    it "clocks out on the kiosk with the phone policy totals after a qualifying unpaid meal taken by phone" do
+      _device_id, device_token = pair_site_a_kiosk!
+      t0 = Time.find_zone("Pacific/Guam").local(2026, 12, 7, 8, 0, 0)
+
+      travel_to(t0) { phone_post("/api/v1/employee/clock/in", { action_key: "meal-phone-in" }) }
+      expect(response).to have_http_status(:created)
+      travel_to(t0 + 4.hours) { phone_post("/api/v1/employee/clock/breaks/start", { action_key: "meal-start", break_type: "unpaid_meal" }) }
+      expect(response).to have_http_status(:created)
+      travel_to(t0 + 4.hours + 35.minutes) do
+        phone_post("/api/v1/employee/clock/breaks/end", { action_key: "meal-end", fully_relieved: true, interrupted: false })
+      end
+      expect(response).to have_http_status(:ok)
+
+      travel_to(t0 + 8.hours + 35.minutes) do
+        session_token = kiosk_session!(device_token)
+        kiosk_post("/api/v1/kiosk/clock/out", device_token, { action_key: "meal-kiosk-out" }, session_token: session_token)
+      end
+      expect(response).to have_http_status(:ok)
+
+      shift = TenantScope.with_company(company.id) { TimekeepingShift.find(response.parsed_body.dig("shift", "id")) }
+      expect(shift.status).to eq("completed")
+      expect(shift.unpaid_break_seconds).to eq(35 * 60)
+      expect(shift.paid_break_seconds).to eq(0)
+      expect(shift.worked_seconds).to eq(8 * 3600)
+      expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(8 * 3600)
+    end
+
+    it "refuses a kiosk clock-out while a phone break is still active" do
+      _device_id, device_token = pair_site_a_kiosk!
+      phone_post("/api/v1/employee/clock/in", { action_key: "brk-phone-in" })
+      phone_post("/api/v1/employee/clock/breaks/start", { action_key: "brk-start", break_type: "paid_rest" })
+      expect(response).to have_http_status(:created)
+
+      session_token = kiosk_session!(device_token)
+      kiosk_post("/api/v1/kiosk/clock/out", device_token, { action_key: "brk-kiosk-out" }, session_token: session_token)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("shift_on_break")
+      expect(TenantScope.with_company(company.id) { TimekeepingShift.where(company_id: company.id).active.pick(:status) }).to eq("on_break")
+    end
+
+    it "keeps revoke and PIN disable working while paused and refuses devices from an earlier activation after reopening" do
+      revoked_id, _revoked_token = pair_site_a_kiosk!
+      _stale_id, stale_token = pair_site_a_kiosk!
+      stale_session = kiosk_session!(stale_token)
+
+      disable_phone_clock!
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["module_open"]).to be(false)
+
+      post "/api/v1/admin/timekeeping_kiosks/#{revoked_id}/revoke", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("device", "status")).to eq("revoked")
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/credential/disable", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("credential", "status")).to eq("disabled")
+
+      post "/api/v1/admin/timekeeping_kiosks", params: { site_id: @site_a.id, name: "Paused Tablet" }.to_json, headers: admin_headers
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers(viewer_user)
+      expect(response).not_to have_http_status(:ok)
+      post "/api/v1/admin/timekeeping_kiosks/#{revoked_id}/revoke", params: {}.to_json, headers: admin_headers(viewer_user)
+      expect(response).not_to have_http_status(:ok)
+
+      TenantScope.with_company(company.id) do
+        latest = CompanyModuleSwitch.where(company: company, key: Timekeeping::Kiosk::SWITCH_KEY).order(:id).last
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: latest.id)
+      end
+      configure_worker_pin!(employee_a, worker_code: "W101", pin: "2468")
+
+      get "/api/v1/kiosk/status", headers: { "X-Kiosk-Device-Token" => stale_token }
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body["code"]).to eq("kiosk_device_unauthorized")
+      kiosk_post("/api/v1/kiosk/sessions", stale_token, { worker_code: "W101", pin: "2468" })
+      expect(response).to have_http_status(:unauthorized)
+      kiosk_post("/api/v1/kiosk/clock/in", stale_token, { action_key: "stale-in" }, session_token: stale_session)
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    it "rejects the unsupported custom device expiry instead of ignoring it" do
+      post "/api/v1/admin/timekeeping_kiosks",
+        params: { site_id: @site_a.id, name: "Lobby Tablet", expires_in_days: 7 }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("unsupported_device_ttl")
+    end
+
+    it "binds a kiosk work choice to the session site in the database" do
+      TenantScope.with_company(company.id) do
+        Timekeeping::Assignments.new.assign_worker!(
+          company: company,
+          employee_id: employee_a.id,
+          params: { site_ids: [ @site_a.id, @site_b.id ], primary_site_id: @site_a.id, work_category_ids: [ @cat_front.id ] },
+          authorize: ->(_locked) { admin }
+        )
+      end
+      _device_id, device_token = pair_site_a_kiosk!
+      session = kiosk_session!(device_token)
+      assignment_version = response.parsed_body.dig("worker", "assignment_version")
+      kiosk_post("/api/v1/kiosk/clock/in", device_token,
+        { action_key: "site-bound-in", work_category_id: @cat_front.id, assignment_version: assignment_version },
+        session_token: session)
+      expect(response).to have_http_status(:created)
+
+      TenantScope.with_company(company.id) do
+        record = TimekeepingWorkChoiceRecord.find_by!(company_id: company.id, client_action_key: "site-bound-in")
+        expect(record.site_id).to eq(@site_a.id)
+        conn = ActiveRecord::Base.connection
+        expect do
+          conn.transaction(requires_new: true) do
+            conn.execute("ALTER TABLE timekeeping_work_choice_records DISABLE TRIGGER USER")
+            conn.execute("UPDATE timekeeping_work_choice_records SET site_id = #{@site_b.id.to_i} WHERE id = #{record.id.to_i}")
+          end
+        end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_tk_work_choice_records_kiosk_session_site/)
+      end
+    end
+  end
+
   describe "process role mounting" do
     it "mounts kiosk routes in APP_PROCESS_ROLE=employee_web and refuses them in APP_PROCESS_ROLE=payroll_web" do
       check_script = <<~RUBY

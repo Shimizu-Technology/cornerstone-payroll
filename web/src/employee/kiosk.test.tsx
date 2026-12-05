@@ -2,7 +2,106 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KioskScreen } from './kiosk';
-import { KIOSK_DEVICE_TOKEN_STORAGE_KEY, kioskApi, KioskApiError } from './kiosk-api';
+import {
+  KIOSK_DEVICE_TOKEN_STORAGE_KEY,
+  kioskApi,
+  KioskApiError,
+  type KioskClockActionResponse,
+  type KioskSessionResponse,
+} from './kiosk-api';
+
+const fixtureDevice = {
+  id: '10',
+  name: 'Lobby Tablet',
+  company_name: 'Harbor Demo Co',
+  site_id: '5',
+  site_name: 'Tamuning Clinic',
+  timezone: 'Pacific/Guam',
+  paired_at: '2026-12-05T08:00:00+10:00',
+  expires_at: '2027-01-04T08:00:00+10:00',
+};
+
+function fixtureSession(name: string, token: string, overrides: Partial<KioskSessionResponse> = {}): KioskSessionResponse {
+  return {
+    session_token: token,
+    expires_at: '2026-12-05T08:03:00+10:00',
+    ttl_seconds: 120,
+    timezone: 'Pacific/Guam',
+    server_now: '2026-12-05T08:01:00+10:00',
+    local_date: '2026-12-05',
+    site: { id: '5', name: 'Tamuning Clinic', timezone: 'Pacific/Guam' },
+    worker: {
+      display_name: name,
+      status: 'clocked_out',
+      active_shift: null,
+      assignment_version: 3,
+      allowed_work_categories: [
+        { id: '41', name: 'Front desk', code: 'FD' },
+        { id: '42', name: 'Cleaning', code: 'CL' },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+const fixtureClockIn: KioskClockActionResponse = {
+  action: 'clock_in',
+  action_key: 'kiosk-in-1',
+  saved: true,
+  status: 'working',
+  timezone: 'Pacific/Guam',
+  site: { id: '5', name: 'Tamuning Clinic' },
+  punch: {
+    id: '101',
+    punch_type: 'clock_in',
+    capture_channel: 'kiosk',
+    occurred_at: '2026-12-05T08:01:15+10:00',
+    work_date: '2026-12-05',
+    timezone: 'Pacific/Guam',
+  },
+  shift: {
+    id: '201',
+    status: 'working',
+    timezone: 'Pacific/Guam',
+    clocked_in_at: '2026-12-05T08:01:15+10:00',
+    clocked_out_at: null,
+    clock_in_work_date: '2026-12-05',
+    clock_out_work_date: null,
+    workweek_started_on: '2026-11-29',
+    crosses_midnight: false,
+    worked_seconds: null,
+  },
+};
+
+async function renderPairedKiosk() {
+  window.localStorage.setItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY, 'kiosk_dev_fixture');
+  vi.spyOn(kioskApi, 'status').mockResolvedValue({
+    device: fixtureDevice,
+    timezone: 'Pacific/Guam',
+    server_now: '2026-12-05T08:01:00+10:00',
+    local_date: '2026-12-05',
+  });
+  render(<KioskScreen />);
+  await waitFor(() => {
+    expect(screen.getByLabelText('Worker code')).toBeTruthy();
+  });
+}
+
+async function signIn(code: string, displayName: string) {
+  fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: code } });
+  fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  await waitFor(() => {
+    expect(screen.getByText(displayName)).toBeTruthy();
+  });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 
 describe('KioskScreen', () => {
   beforeEach(() => {
@@ -188,5 +287,105 @@ describe('KioskScreen', () => {
     });
     expect(screen.getByRole('alert').textContent).toContain('revoked');
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBeNull();
+  });
+
+  it('clears an idle worker session at the server-issued expiry', async () => {
+    await renderPairedKiosk();
+    vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
+      server_now: '2026-12-05T08:01:00.000+10:00',
+      expires_at: '2026-12-05T08:01:00.050+10:00',
+    }));
+
+    await signIn('W101', 'Ana C.');
+
+    await waitFor(() => {
+      expect(screen.queryByText('Ana C.')).toBeNull();
+    });
+    expect(screen.getByLabelText('Worker code')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('expired');
+  });
+
+  it('ignores a late punch failure or success from a cleared session after the next worker signs in', async () => {
+    await renderPairedKiosk();
+    vi.spyOn(kioskApi, 'startSession')
+      .mockResolvedValueOnce(fixtureSession('Ana C.', 'kiosk_ses_ana'))
+      .mockResolvedValueOnce(fixtureSession('Ben S.', 'kiosk_ses_ben'));
+    vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
+    const anaFailure = deferred<KioskClockActionResponse>();
+    const anaSuccess = deferred<KioskClockActionResponse>();
+    vi.spyOn(kioskApi, 'clockIn')
+      .mockReturnValueOnce(anaFailure.promise)
+      .mockReturnValueOnce(anaSuccess.promise);
+
+    await signIn('W101', 'Ana C.');
+    fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await signIn('W102', 'Ben S.');
+
+    anaFailure.reject(new KioskApiError('Your kiosk session is no longer active. Sign in again.', 401, 'kiosk_session_unauthorized'));
+    await Promise.resolve();
+    await waitFor(() => {
+      expect(screen.getByText('Ben S.')).toBeTruthy();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear screen' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Ben S.')).toBeNull();
+    });
+    anaSuccess.resolve(fixtureClockIn);
+    await Promise.resolve();
+    await waitFor(() => {
+      expect(screen.getByLabelText('Worker code')).toBeTruthy();
+    });
+    expect(screen.queryByText(/Clocked in at/)).toBeNull();
+  });
+
+  it('retries with the exact submitted key and choice in the same session, and starts fresh after the session clears', async () => {
+    await renderPairedKiosk();
+    vi.spyOn(kioskApi, 'startSession')
+      .mockResolvedValueOnce(fixtureSession('Ana C.', 'kiosk_ses_ana'))
+      .mockResolvedValueOnce(fixtureSession('Ana C.', 'kiosk_ses_ana_2'));
+    vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
+    const clockIn = vi.spyOn(kioskApi, 'clockIn')
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(fixtureClockIn);
+
+    await signIn('W101', 'Ana C.');
+    fireEvent.change(screen.getByLabelText('Work category'), { target: { value: '42' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Network request failed');
+    });
+    expect((screen.getByLabelText('Work category') as HTMLSelectElement).disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('Work category'), { target: { value: '41' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
+    await waitFor(() => {
+      expect(clockIn).toHaveBeenCalledTimes(2);
+    });
+    const [, firstSession, firstParams] = clockIn.mock.calls[0];
+    const [, retrySession, retryParams] = clockIn.mock.calls[1];
+    expect(firstSession).toBe('kiosk_ses_ana');
+    expect(retrySession).toBe('kiosk_ses_ana');
+    expect(retryParams).toEqual(firstParams);
+    expect(firstParams).toMatchObject({ workCategoryId: '42', assignmentVersion: 3 });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Clock in' })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await signIn('W101', 'Ana C.');
+    expect((screen.getByLabelText('Work category') as HTMLSelectElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
+    await waitFor(() => {
+      expect(clockIn).toHaveBeenCalledTimes(3);
+    });
+    const [, freshSession, freshParams] = clockIn.mock.calls[2];
+    expect(freshSession).toBe('kiosk_ses_ana_2');
+    expect(freshParams.actionKey).not.toBe(firstParams.actionKey);
+    expect(freshParams.workCategoryId).toBe('41');
   });
 });

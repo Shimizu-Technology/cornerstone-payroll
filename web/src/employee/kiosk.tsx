@@ -12,6 +12,28 @@ import {
 } from './kiosk-api';
 
 const AUTO_CLEAR_AFTER_PUNCH_MS = 5000;
+const SESSION_EXPIRED_MESSAGE = 'Your kiosk session expired. Sign in again.';
+
+// The exact request a worker submitted, kept only for a retry in the same
+// session so a changed choice cannot alter what the server already saw.
+interface PendingPunch {
+  epoch: number;
+  action: 'clock_in' | 'clock_out';
+  actionKey: string;
+  workCategoryId: string | null;
+  assignmentVersion: number;
+  shiftId: string | null;
+}
+
+// Uses the server's own clock for both instants, so tablet clock drift
+// cannot stretch the session.
+function sessionLifetimeMs(session: KioskSessionResponse): number {
+  const issued = Date.parse(session.server_now);
+  const expires = Date.parse(session.expires_at);
+  const fromServer = expires - issued;
+  if (Number.isFinite(fromServer) && fromServer > 0) return fromServer;
+  return Math.max(session.ttl_seconds, 0) * 1000;
+}
 
 function readStoredDeviceToken(): string | null {
   try {
@@ -62,28 +84,40 @@ export function KioskScreen(): ReactElement {
   const [session, setSession] = useState<KioskSessionResponse | null>(null);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
   const [punchBusy, setPunchBusy] = useState(false);
+  const [retryPending, setRetryPending] = useState(false);
   const [confirmation, setConfirmation] = useState<KioskClockActionResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const pendingActionKeyRef = useRef<string | null>(null);
+  // Bumped whenever a worker session is cleared or replaced. A response or
+  // timer from an older epoch must never touch the current screen.
+  const epochRef = useRef(0);
+  const pendingPunchRef = useRef<PendingPunch | null>(null);
   const clearTimerRef = useRef<number | null>(null);
+  const expiryTimerRef = useRef<number | null>(null);
 
-  const cancelClearTimer = useCallback(() => {
+  const cancelTimers = useCallback(() => {
     if (clearTimerRef.current !== null) {
       window.clearTimeout(clearTimerRef.current);
       clearTimerRef.current = null;
     }
+    if (expiryTimerRef.current !== null) {
+      window.clearTimeout(expiryTimerRef.current);
+      expiryTimerRef.current = null;
+    }
   }, []);
 
   const wipeWorkerDisplay = useCallback(() => {
-    cancelClearTimer();
-    pendingActionKeyRef.current = null;
+    epochRef.current += 1;
+    cancelTimers();
+    pendingPunchRef.current = null;
+    setRetryPending(false);
+    setPunchBusy(false);
     setSession(null);
     setSelectedCategoryId('');
     setConfirmation(null);
     setWorkerCode('');
     setPin('');
-  }, [cancelClearTimer]);
+  }, [cancelTimers]);
 
   const unpairDevice = useCallback((message?: string) => {
     wipeWorkerDisplay();
@@ -97,10 +131,13 @@ export function KioskScreen(): ReactElement {
   const endAndClearSession = useCallback(async (activeToken: string | null, activeSession: KioskSessionResponse | null) => {
     wipeWorkerDisplay();
     setErrorMessage(null);
+    const clearedEpoch = epochRef.current;
     if (activeToken && activeSession?.session_token) {
       try {
         await kioskApi.endSession(activeToken, activeSession.session_token);
       } catch (err) {
+        // Another worker may have signed in since; leave their screen alone.
+        if (epochRef.current !== clearedEpoch) return;
         if (err instanceof KioskApiError && isDeviceRevokedOrExpiredCode(err.code)) {
           unpairDevice(err.message);
         }
@@ -135,7 +172,7 @@ export function KioskScreen(): ReactElement {
     return () => { cancelled = true; };
   }, [deviceToken, unpairDevice]);
 
-  useEffect(() => () => cancelClearTimer(), [cancelClearTimer]);
+  useEffect(() => () => cancelTimers(), [cancelTimers]);
 
   async function handlePair(event: FormEvent) {
     event.preventDefault();
@@ -158,17 +195,28 @@ export function KioskScreen(): ReactElement {
   async function handleStartSession(event: FormEvent) {
     event.preventDefault();
     if (!deviceToken) return;
+    const startEpoch = epochRef.current;
+    const activeToken = deviceToken;
     setSignInBusy(true);
     setErrorMessage(null);
     try {
-      const res = await kioskApi.startSession(deviceToken, workerCode.trim(), pin);
+      const res = await kioskApi.startSession(activeToken, workerCode.trim(), pin);
+      if (epochRef.current !== startEpoch) {
+        // The screen was cleared while this sign-in was in flight; close it unseen.
+        void kioskApi.endSession(activeToken, res.session_token).catch(() => undefined);
+        return;
+      }
+      wipeWorkerDisplay();
+      const sessionEpoch = epochRef.current;
       setSession(res);
-      setConfirmation(null);
-      setWorkerCode('');
-      setPin('');
       setSelectedCategoryId(res.worker.allowed_work_categories[0]?.id ?? '');
-      pendingActionKeyRef.current = null;
+      expiryTimerRef.current = window.setTimeout(() => {
+        if (epochRef.current !== sessionEpoch) return;
+        wipeWorkerDisplay();
+        setErrorMessage(SESSION_EXPIRED_MESSAGE);
+      }, sessionLifetimeMs(res));
     } catch (err) {
+      if (epochRef.current !== startEpoch) return;
       setPin('');
       if (err instanceof KioskApiError && isDeviceRevokedOrExpiredCode(err.code)) {
         unpairDevice(err.message);
@@ -182,50 +230,73 @@ export function KioskScreen(): ReactElement {
 
   async function handleClockAction(action: 'clock_in' | 'clock_out') {
     if (!deviceToken || !session) return;
+    const epoch = epochRef.current;
+    const activeToken = deviceToken;
+    const activeSession = session;
+
+    let pending = pendingPunchRef.current;
+    if (!pending || pending.epoch !== epoch || pending.action !== action) {
+      pending = {
+        epoch,
+        action,
+        actionKey: generateKioskActionKey(action === 'clock_in' ? 'kiosk-in' : 'kiosk-out'),
+        workCategoryId: selectedCategoryId || null,
+        assignmentVersion: activeSession.worker.assignment_version,
+        shiftId: activeSession.worker.active_shift?.id ?? null,
+      };
+      pendingPunchRef.current = pending;
+    }
+    const submitted = pending;
+
     setPunchBusy(true);
     setErrorMessage(null);
-
-    const actionKey = pendingActionKeyRef.current
-      ?? generateKioskActionKey(action === 'clock_in' ? 'kiosk-in' : 'kiosk-out');
-    pendingActionKeyRef.current = actionKey;
-
     try {
-      const result = action === 'clock_in'
-        ? await kioskApi.clockIn(deviceToken, session.session_token, {
-            actionKey,
-            workCategoryId: selectedCategoryId || null,
-            assignmentVersion: session.worker.assignment_version,
+      const result = submitted.action === 'clock_in'
+        ? await kioskApi.clockIn(activeToken, activeSession.session_token, {
+            actionKey: submitted.actionKey,
+            workCategoryId: submitted.workCategoryId,
+            assignmentVersion: submitted.assignmentVersion,
           })
-        : await kioskApi.clockOut(deviceToken, session.session_token, {
-            actionKey,
-            shiftId: session.worker.active_shift?.id ?? null,
+        : await kioskApi.clockOut(activeToken, activeSession.session_token, {
+            actionKey: submitted.actionKey,
+            shiftId: submitted.shiftId,
           });
+      if (epochRef.current !== epoch) return;
 
-      pendingActionKeyRef.current = null;
+      pendingPunchRef.current = null;
+      setRetryPending(false);
       setConfirmation(result);
-
-      const activeToken = deviceToken;
-      const activeSession = session;
-      cancelClearTimer();
+      if (clearTimerRef.current !== null) window.clearTimeout(clearTimerRef.current);
       clearTimerRef.current = window.setTimeout(() => {
+        if (epochRef.current !== epoch) return;
         void endAndClearSession(activeToken, activeSession);
       }, AUTO_CLEAR_AFTER_PUNCH_MS);
     } catch (err) {
+      if (epochRef.current !== epoch) return;
       if (err instanceof KioskApiError) {
         if (isDeviceRevokedOrExpiredCode(err.code)) {
           unpairDevice(err.message);
-        } else if (isSessionInvalidCode(err.code)) {
+          return;
+        }
+        if (isSessionInvalidCode(err.code)) {
           wipeWorkerDisplay();
           setErrorMessage(err.message);
-        } else {
-          pendingActionKeyRef.current = null;
-          setErrorMessage(err.message);
+          return;
         }
+        // The server answered with a final refusal; a new attempt gets a new key.
+        if (err.status < 500) {
+          pendingPunchRef.current = null;
+          setRetryPending(false);
+        } else {
+          setRetryPending(true);
+        }
+        setErrorMessage(err.message);
       } else {
+        setRetryPending(true);
         setErrorMessage(err instanceof Error ? err.message : 'Unable to record punch. Try again.');
       }
     } finally {
-      setPunchBusy(false);
+      if (epochRef.current === epoch) setPunchBusy(false);
     }
   }
 
@@ -355,6 +426,7 @@ export function KioskScreen(): ReactElement {
                   <select
                     id="kiosk-work-category"
                     value={selectedCategoryId}
+                    disabled={retryPending}
                     onChange={(e) => setSelectedCategoryId(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-base"
                   >
@@ -365,6 +437,11 @@ export function KioskScreen(): ReactElement {
                       </option>
                     ))}
                   </select>
+                  {retryPending && (
+                    <p className="mt-1 text-xs text-slate-600">
+                      Trying again sends the same clock-in you already submitted.
+                    </p>
+                  )}
                 </div>
               )}
 
