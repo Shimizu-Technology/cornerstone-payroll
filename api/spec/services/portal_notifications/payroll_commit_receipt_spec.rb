@@ -202,4 +202,151 @@ RSpec.describe "Staff-only payroll_commit_receipt notifications", :portal_notifi
       end
     end
   end
+
+  it "uses receipt_email channel hidden from previous-release email queries and skips unknown future events safely" do
+    travel_to(Time.find_zone!("Pacific/Guam").local(2026, 11, 27, 10, 0, 0)) do
+      list_portal_recipient!(company, user: committing_staff)
+      receipt = create_receipt
+
+      with_portal_email do
+        PortalNotifications.payroll_commit_receipt!(receipt, actor: committing_staff)
+        receipt_event = PortalNotificationEvent.find_by!(event_type: "payroll_commit_receipt", subject: receipt)
+        receipt_delivery = receipt_event.deliveries.sole
+        expect(receipt_delivery.channel).to eq("receipt_email")
+
+        # Previous-release worker query ignores receipt_email rows completely
+        legacy_due = PortalNotificationDelivery.pending.where(channel: "email", module_send_authorization_key: nil)
+        expect(legacy_due.pluck(:id)).not_to include(receipt_delivery.id)
+
+        # Also create a normal "email" delivery for the same staff user
+        normal_event = PortalNotifications.record!(
+          event_type: "admin_override",
+          company: company,
+          actor: second_staff,
+          subject: company,
+          dedupe_key: "admin_override:compat:#{SecureRandom.hex(4)}",
+          metadata: { recipient_scope: "account_team" }
+        )
+        normal_delivery = normal_event.deliveries.pending.first!
+        expect(normal_delivery.channel).to eq("email")
+
+        # Insert an unknown future event/category/subject_type row via raw SQL
+        now_sql = ActiveRecord::Base.connection.quote(Time.current)
+        future_event_id = ActiveRecord::Base.connection.select_value(<<~SQL).to_i
+          INSERT INTO portal_notification_events
+            (organization_id, company_id, event_type, category, subject_type, subject_id, dedupe_key, recipient_status, occurred_at, metadata, created_at, updated_at)
+          VALUES
+            (#{company.organization_id}, #{company.id}, 'future_unknown_event_v99', 'future_unknown_category_v99', 'FutureUnknownModelV99', 999999,
+             'future:v99:#{SecureRandom.hex(6)}', 'recipients', #{now_sql}, '{}'::jsonb, #{now_sql}, #{now_sql})
+          RETURNING id
+        SQL
+        future_delivery_id = ActiveRecord::Base.connection.select_value(<<~SQL).to_i
+          INSERT INTO portal_notification_deliveries
+            (portal_notification_event_id, company_id, user_id, recipient_key, channel, delivery_mode, status, deliver_after, created_at, updated_at)
+          VALUES
+            (#{future_event_id}, #{company.id}, #{committing_staff.id}, 'user:#{committing_staff.id}', 'email', 'immediate', 'pending', #{now_sql}, #{now_sql}, #{now_sql})
+          RETURNING id
+        SQL
+
+        expect do
+          PortalNotifications::Dispatcher.run!(now: Time.current + 3.minutes)
+        end.not_to raise_error
+
+        expect(receipt_delivery.reload.status).to eq("sent")
+        expect(normal_delivery.reload.status).to eq("sent")
+        # Future unknown delivery was skipped safely without raising
+        expect(PortalNotificationDelivery.find(future_delivery_id).status).to eq("pending")
+        expect(captured_portal_emails.size).to eq(2)
+      end
+    end
+  end
+
+  it "renders frozen receipt snapshot pay_date in queued email even if live pay_period.pay_date changes before dispatch" do
+    travel_to(Time.find_zone!("Pacific/Guam").local(2026, 11, 27, 10, 0, 0)) do
+      list_portal_recipient!(company, user: committing_staff)
+      period = create(
+        :pay_period,
+        :committed,
+        company: company,
+        start_date: Date.new(2026, 11, 1),
+        end_date: Date.new(2026, 11, 14),
+        pay_date: Date.new(2026, 11, 20),
+        committed_at: Time.current,
+        committed_by_id: committing_staff.id
+      )
+      employee = create(:employee, company: company)
+      create(:payroll_item, company: company, pay_period: period, employee: employee, gross_pay: 1000, net_pay: 800, total_deductions: 200)
+      receipt = PayrollRunReceipts::Generator.create!(pay_period: period, run_kind: "regular", issued_at: Time.current)
+
+      with_portal_email do
+        PortalNotifications.payroll_commit_receipt!(receipt, actor: committing_staff)
+
+        # Mutate live pay_period pay_date after receipt snapshot was frozen and before dispatch
+        period.update_columns(pay_date: Date.new(2026, 12, 5))
+
+        PortalNotifications::Dispatcher.run!(now: Time.current + 3.minutes)
+
+        payload = captured_portal_emails.sole
+        expect(payload[:text]).to include("Nov 20, 2026")
+        expect(payload[:text]).not_to include("Dec 5, 2026")
+      end
+    end
+  end
+
+  it "rolls back partial delivery ledgers atomically on enqueue failure and recovers durably via NotificationEnqueuer in Dispatcher#run!" do
+    travel_to(Time.find_zone!("Pacific/Guam").local(2026, 11, 27, 10, 0, 0)) do
+      create(:tax_table, tax_year: 2026)
+      switch = ModuleSwitch.turn_on!(company, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: committing_staff, expected_id: nil, checks: {})
+      list_portal_recipient!(company, user: committing_staff)
+      list_portal_recipient!(company, user: second_staff)
+
+      employee = create(:employee, company: company, pay_rate: 25, pay_frequency: "biweekly", allowances: 0)
+      period = create(
+        :pay_period,
+        :calculated,
+        company: company,
+        start_date: Date.new(2026, 11, 1),
+        end_date: Date.new(2026, 11, 14),
+        pay_date: Date.new(2026, 11, 20),
+        calculated_by_id: committing_staff.id,
+        calculated_at: Time.current - 1.hour
+      )
+      item = period.payroll_items.build(employee: employee, employment_type: "hourly", pay_rate: 25, hours_worked: 40)
+      PayrollCalculator.for(employee, item).calculate
+      item.save!
+      PayPeriodLifecycleService.new(pay_period: period, actor: committing_staff).approve!
+
+      with_portal_email do
+        create_calls = 0
+        allow(PortalNotificationDelivery).to receive(:create!).and_wrap_original do |method, *args, **kwargs|
+          attrs = args.first || kwargs
+          if attrs[:channel] == "receipt_email"
+            create_calls += 1
+            raise ActiveRecord::StatementInvalid, "simulated delivery #2 write failure" if create_calls == 2
+          end
+          method.call(*args, **kwargs)
+        end
+
+        PayPeriodLifecycleService.new(pay_period: period, actor: committing_staff).commit!
+
+        receipt = period.reload.payroll_run_receipt
+        expect(receipt).to be_present
+        expect(receipt.enqueue_staff_notification).to be(true)
+        # Zero partial ledger rows left behind!
+        expect(PortalNotificationEvent.where(event_type: "payroll_commit_receipt", subject: receipt)).to be_empty
+        expect(PortalNotificationDelivery.where(channel: "receipt_email")).to be_empty
+
+        # Even if switch is turned OFF before recovery, Dispatcher#run! recovers and sends to ALL recipients
+        ModuleSwitch.turn_off!(company, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: committing_staff, expected_id: switch.id, reason: "Turn off after commit")
+        allow(PortalNotificationDelivery).to receive(:create!).and_call_original
+
+        PortalNotifications::Dispatcher.run!(now: Time.current + 3.minutes)
+
+        event = PortalNotificationEvent.find_by!(event_type: "payroll_commit_receipt", subject: receipt)
+        expect(event.deliveries.order(:id).pluck(:user_id)).to contain_exactly(committing_staff.id, second_staff.id)
+        expect(event.deliveries.pluck(:status).uniq).to eq([ "sent" ])
+        expect(captured_portal_emails.pluck(:to)).to contain_exactly("committer@example.test", "second@example.test")
+      end
+    end
+  end
 end

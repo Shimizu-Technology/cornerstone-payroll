@@ -43,6 +43,7 @@ module TimeTracking
       # Committed replay remains available while the remote source is offline.
       remote_proof = fetch_remote_proof unless existing_disposition
       disposition = nil
+      created_receipt = nil
       ModuleSwitch.with_open_locks(@source.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
         @import.pay_period.lock!
         @source.lock!
@@ -66,7 +67,9 @@ module TimeTracking
         period, item = IssueCorrectivePaycheckService.new(
           original_pay_period: context[:original].pay_period, employee: context[:original].employee,
           corrected_inputs: context[:inputs], pay_date: @import.pay_period.pay_date,
-          reason: reason, actor: @actor, source_accounting_target: context[:target_resolver]).issue!
+          reason: reason, actor: @actor, source_accounting_target: context[:target_resolver],
+          defer_receipt_notification: true).issue!
+        created_receipt = period.payroll_run_receipt
         disposition = TimeTrackingCorrectionDisposition.create!(
           company_id: @source.company_id, time_tracking_source: @source, time_tracking_import: @import,
           original_allocation: context[:allocation], corrective_payroll_item: item, created_by: @actor,
@@ -79,6 +82,7 @@ module TimeTracking
         TimeTrackingCorrectionReceipt.create!(time_tracking_correction_disposition: disposition,
           event_id: event_id, payload: receipt_payload(disposition, period, item, event_id))
       end
+      PortalNotifications.payroll_commit_receipt!(created_receipt, actor: @actor) if created_receipt
       ActiveRecord.after_all_transactions_commit { disposition.time_tracking_correction_receipt.dispatch! }
       disposition
     rescue IssueCorrectivePaycheckService::CorrectionError => e

@@ -259,6 +259,8 @@ function PayRunOverview({ companyId, payRun, items, returnTo, workspaceReturnTo,
           companyId={companyId}
           payPeriodId={payRun.id}
           status={payRun.status}
+          correctionStatus={payRun.correction_status}
+          voidedAt={payRun.voided_at}
         />
       )}
 

@@ -173,6 +173,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
             companyId={companyId}
             payPeriodId={payPeriod.id}
             status={payPeriod.status}
+            correctionStatus={payPeriod.correction_status}
+            voidedAt={payPeriod.voided_at}
           />
         )}
         {payPeriod.status === 'committed' && <p className="text-sm text-neutral-700">Check preparation, tax checks, payment holds and manual reconciliation: <Link className="font-semibold text-primary-700 underline" to={route('checks')}>Checks &amp; payments</Link></p>}

@@ -137,6 +137,7 @@ describe('PayrollCommitReceiptCard', () => {
 
   afterEach(() => {
     cleanup();
+    window.history.replaceState(null, '', '/');
     vi.unstubAllGlobals();
   });
 
@@ -264,5 +265,75 @@ describe('PayrollCommitReceiptCard', () => {
       expect(apiMocks.clientReceipt).toHaveBeenCalledWith(9, 2);
     });
     expect(container.firstChild).toBeNull();
+  });
+
+  it('refetches and displays VOIDED banner when correctionStatus or voidedAt updates in-page', async () => {
+    apiMocks.staffReceipt
+      .mockResolvedValueOnce({ receipt: buildReceipt({ voided: false, void_banner: null }) })
+      .mockResolvedValueOnce({
+        receipt: buildReceipt({
+          voided: true,
+          voided_at: '2026-08-21T04:00:00Z',
+          voided_at_chst: 'Aug 21, 2026 2:00 PM ChST',
+          void_banner: 'VOIDED on Aug 21, 2026 2:00 PM ChST',
+        }),
+      });
+
+    const { rerender } = render(
+      <PayrollCommitReceiptCard
+        audience="staff"
+        companyId={2}
+        payPeriodId={9}
+        status="committed"
+        correctionStatus={null}
+        voidedAt={null}
+      />,
+    );
+
+    expect(await screen.findByText('Commit & Approval Receipt')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(apiMocks.staffReceipt).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <PayrollCommitReceiptCard
+        audience="staff"
+        companyId={2}
+        payPeriodId={9}
+        status="committed"
+        correctionStatus="voided"
+        voidedAt="2026-08-21T04:00:00Z"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.staffReceipt).toHaveBeenCalledTimes(2);
+    });
+    expect((await screen.findByRole('alert')).textContent).toContain('VOIDED on Aug 21, 2026 2:00 PM ChST');
+  });
+
+  it('keeps #commit-receipt anchor mounted while loading and scrolls into view when hash matches', async () => {
+    window.history.replaceState(null, '', '#commit-receipt');
+    let resolveReceipt!: (value: { receipt: PayrollRunReceipt }) => void;
+    apiMocks.staffReceipt.mockReturnValue(
+      new Promise<{ receipt: PayrollRunReceipt }>((resolve) => {
+        resolveReceipt = resolve;
+      }),
+    );
+
+    const scrollIntoViewMock = vi.fn();
+    const { container } = render(
+      <PayrollCommitReceiptCard audience="staff" companyId={2} payPeriodId={9} status="committed" />,
+    );
+
+    const anchorDuringLoad = container.querySelector('#commit-receipt') as HTMLElement | null;
+    expect(anchorDuringLoad).not.toBeNull();
+    anchorDuringLoad!.scrollIntoView = scrollIntoViewMock;
+
+    resolveReceipt({ receipt: buildReceipt() });
+
+    expect(await screen.findByText('Commit & Approval Receipt')).toBeTruthy();
+    await waitFor(() => {
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'start' });
+    });
   });
 });

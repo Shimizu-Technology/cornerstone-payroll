@@ -177,8 +177,6 @@ module PayrollRunReceipts
       if approval[:approval_recorded_by_name].present? && approval[:approval_recorded_by_name] != approval[:approved_by_name]
         approval_rows << [ "Approval recorded by", approval[:approval_recorded_by_name] ]
       end
-      approval_rows << [ "Override reason", approval[:override_reason] ] if approval[:override_reason].present?
-      approval_rows << [ "Approval notes", approval[:approval_notes] ] if approval[:approval_notes].present?
       approval_rows << [ "Evidence reference", approval[:approval_evidence_reference] ] if approval[:approval_evidence_reference].present?
 
       pdf.table(approval_rows, width: pdf.bounds.width, column_widths: [ 145, pdf.bounds.width - 145 ], cell_style: {
@@ -191,6 +189,9 @@ module PayrollRunReceipts
         table.columns(0).font_style = :bold
         table.columns(0).background_color = ROW_ALT
       end
+
+      render_free_text_block(pdf, "Override reason", approval[:override_reason]) if approval[:override_reason].present?
+      render_free_text_block(pdf, "Approval notes", approval[:approval_notes]) if approval[:approval_notes].present?
 
       pdf.move_down 10
 
@@ -238,6 +239,15 @@ module PayrollRunReceipts
         text_color: TEXT_DARK
       }) do |table|
         table.row(0).background_color = HEADER_BG
+      end
+    end
+
+    def render_free_text_block(pdf, label, content)
+      pdf.move_down 8
+      pdf.font_size(8.5) do
+        pdf.text label, style: :bold, color: TEXT_DARK
+        pdf.move_down 2
+        pdf.text content.to_s, color: TEXT_DARK, leading: 2
       end
     end
 

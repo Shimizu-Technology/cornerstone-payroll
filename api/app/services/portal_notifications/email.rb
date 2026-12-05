@@ -373,9 +373,9 @@ module PortalNotifications
       data = PayrollRunReceipts::Presenter.call(receipt, audience: :staff)
       totals = data[:totals] || {}
       approval = data[:approval] || {}
-      period = receipt.pay_period
-      period_text = format_period_range(period)
-      pay_date_text = period&.pay_date&.strftime("%b %-d, %Y")
+      snapshot_period = data[:pay_period] || {}
+      period_text = format_iso_period_range(snapshot_period["start_date"], snapshot_period["end_date"])
+      pay_date_text = format_iso_date(snapshot_period["pay_date"])
       period_suffix = period_text ? " (#{period_text})" : ""
       heading = "#{data[:title]} #{receipt.receipt_number}"
       subject = "#{demo_prefix}#{heading} — #{company_name}#{period_suffix}"
@@ -591,6 +591,28 @@ module PortalNotifications
       else
         "#{pay_period.start_date.strftime('%b %-d, %Y')} – #{pay_period.end_date.strftime('%b %-d, %Y')}"
       end
+    end
+
+    def format_iso_period_range(start_iso, end_iso)
+      return unless start_iso.present? && end_iso.present?
+
+      start_date = Date.iso8601(start_iso.to_s)
+      end_date = Date.iso8601(end_iso.to_s)
+      if start_date.year == end_date.year
+        "#{start_date.strftime('%b %-d')} – #{end_date.strftime('%b %-d, %Y')}"
+      else
+        "#{start_date.strftime('%b %-d, %Y')} – #{end_date.strftime('%b %-d, %Y')}"
+      end
+    rescue ArgumentError
+      nil
+    end
+
+    def format_iso_date(iso)
+      return if iso.blank?
+
+      Date.iso8601(iso.to_s).strftime("%b %-d, %Y")
+    rescue ArgumentError
+      nil
     end
 
     def safe_display_text(value)

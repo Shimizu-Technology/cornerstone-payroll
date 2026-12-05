@@ -156,6 +156,8 @@ export function ClientPayPeriodDetail(): ReactElement {
                 companyId={companyId}
                 payPeriodId={resolvedPayPeriod.id}
                 status={resolvedPayPeriod.status}
+                correctionStatus={resolvedPayPeriod.correction_status}
+                voidedAt={resolvedPayPeriod.voided_at}
               />
             )}
 

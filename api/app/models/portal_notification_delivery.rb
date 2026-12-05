@@ -3,6 +3,8 @@
 # One email ledger row per event and recipient. Provider acceptance is recorded
 # as "sent"; it is not proof the person read the email or the portal item.
 class PortalNotificationDelivery < ApplicationRecord
+  CHANNELS = %w[email receipt_email].freeze
+  EMAIL_CHANNELS = CHANNELS
   STATUSES = %w[pending sent failed skipped].freeze
   DELIVERY_MODES = %w[immediate digest].freeze
   RECIPIENT_SOURCES = %w[explicit_list fallback_staff].freeze
@@ -17,7 +19,7 @@ class PortalNotificationDelivery < ApplicationRecord
   serialize :attempted_payload, coder: JSON
   encrypts :attempted_payload
 
-  validates :channel, inclusion: { in: %w[email] }
+  validates :channel, inclusion: { in: CHANNELS }
   validates :status, inclusion: { in: STATUSES }
   validates :delivery_mode, inclusion: { in: DELIVERY_MODES }
   validates :skip_reason, inclusion: { in: SKIP_REASONS }, allow_nil: true

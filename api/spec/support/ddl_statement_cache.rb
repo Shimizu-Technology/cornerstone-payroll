@@ -10,6 +10,18 @@ module DdlStatementCache
 
   class << self
     attr_accessor :dirty
+
+    def reset!
+      ActiveRecord::Base.connection_handler.connection_pool_list(:all).each do |pool|
+        pool.connections.each do |conn|
+          conn.clear_cache!
+          conn.execute("DISCARD PLANS") if conn.open_transactions.zero?
+        end
+      end
+      ActiveRecord::Base.connection.clear_cache!
+      PayrollRunReceipt.reset_column_information if defined?(PayrollRunReceipt)
+      PortalNotificationDelivery.reset_column_information if defined?(PortalNotificationDelivery)
+    end
   end
 end
 
@@ -22,7 +34,6 @@ RSpec.configure do |config|
     next unless DdlStatementCache.dirty
 
     DdlStatementCache.dirty = false
-    ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
-    ActiveRecord::Base.connection.clear_cache!
+    DdlStatementCache.reset!
   end
 end

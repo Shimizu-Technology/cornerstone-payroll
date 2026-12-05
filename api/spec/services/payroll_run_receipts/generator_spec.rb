@@ -279,5 +279,39 @@ RSpec.describe PayrollRunReceipts::Generator, :portal_notifications do
         expect(demo_text).to include("DEMO", DemoPdfFooter::TEXT)
       end
     end
+
+    it "renders long multiline approval_notes and override_reason across pages without clipping in both staff and client PDFs" do
+      travel_to(Time.find_zone!("Pacific/Guam").local(2024, 1, 20, 10, 30, 0)) do
+        company.update!(client_payroll_approval_required: true)
+        enable_filing_corrections_switch!
+
+        period = build_calculated_period(employees: [ employee_check ])
+        PayPeriodLifecycleService.new(pay_period: period, actor: approve_staff).approve!
+        pkg = period.payroll_review_packages.current.first
+
+        override_sentinel = "OVERRIDE-SENTINEL-FINAL-LINE-908"
+        notes_sentinel = "APPROVAL-NOTES-SENTINEL-FINAL-LINE-908"
+        long_override = (1..5).map { |i| "Override detail line #{i}: verified written authorization before cutoff." }.join("\n") + "\n#{override_sentinel}"
+        long_notes = (1..30).map { |i| "Approval note line #{i}: reconciled overtime hours, bonus schedules, and department cost allocations." }.join("\n") + "\n#{notes_sentinel}"
+        expect(long_notes.length).to be > 1500
+
+        PayrollReview::RevisionService.new(pay_period: period, actor: commit_staff).override!(
+          revision_id: pkg.id,
+          acknowledgement: PayrollReviewPackage::OVERRIDE_ACKNOWLEDGEMENT,
+          override_reason: long_override
+        )
+        pkg.reload.update_columns(approval_notes: long_notes)
+        PayPeriodLifecycleService.new(pay_period: period, actor: commit_staff).commit!
+        receipt = period.reload.payroll_run_receipt
+
+        staff_pdf = described_class.new(receipt: receipt, audience: :staff).generate
+        staff_text = PDF::Reader.new(StringIO.new(staff_pdf)).pages.map(&:text).join("\n")
+        expect(staff_text).to include(override_sentinel, notes_sentinel)
+
+        client_pdf = described_class.new(receipt: receipt, audience: :client).generate
+        client_text = PDF::Reader.new(StringIO.new(client_pdf)).pages.map(&:text).join("\n")
+        expect(client_text).to include(override_sentinel, notes_sentinel)
+      end
+    end
   end
 end

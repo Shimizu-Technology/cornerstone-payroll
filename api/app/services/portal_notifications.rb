@@ -427,17 +427,30 @@ module PortalNotifications
       )
       targets, event.recipient_status = Recipients.resolve(event, now: event.occurred_at, w2_posting_availability: w2_posting_availability)
       begin
-        PortalNotificationEvent.transaction(requires_new: true) { event.save! }
+        PortalNotificationEvent.transaction(requires_new: true) do
+          event.save!
+          if targets.empty?
+            # Never silently dropped: the ledger shows there was nobody to notify.
+            PortalNotificationDelivery.create!(
+              portal_notification_event: event,
+              company_id: event.company_id,
+              channel: delivery_channel_for(event),
+              recipient_key: "none",
+              delivery_mode: CATEGORIES.dig(event.category, :default_mode),
+              status: "skipped",
+              skip_reason: event.recipient_status,
+              deliver_after: event.occurred_at,
+              completed_at: Time.current
+            )
+          end
+          targets.each { |target| create_delivery!(event, target) }
+        end
       rescue ActiveRecord::RecordNotUnique
-        return PortalNotificationEvent.find_by!(dedupe_key: dedupe_key)
+        existing = PortalNotificationEvent.find_by(dedupe_key: dedupe_key)
+        return existing if existing
+
+        raise
       end
-      if targets.empty?
-        # Never silently dropped: the ledger shows there was nobody to notify.
-        PortalNotificationDelivery.create!(portal_notification_event: event, company_id: event.company_id, channel: "email",
-          recipient_key: "none", delivery_mode: CATEGORIES.dig(event.category, :default_mode), status: "skipped",
-          skip_reason: event.recipient_status, deliver_after: event.occurred_at, completed_at: Time.current)
-      end
-      targets.each { |target| create_delivery!(event, target) }
       event
     end
 
@@ -450,6 +463,10 @@ module PortalNotifications
 
     def deliver_after_for(mode, occurred_at)
       mode == "digest" ? next_digest_at(occurred_at) : occurred_at + BATCH_WINDOW
+    end
+
+    def delivery_channel_for(event)
+      event.event_type == "payroll_commit_receipt" ? "receipt_email" : "email"
     end
 
     private
@@ -481,7 +498,8 @@ module PortalNotifications
       intended_email = PortalNotificationRecipient.normalize_email(target.user&.email || target.email)
       attrs = { portal_notification_event: event, user: target.user, recipient_email: target.email,
                 intended_recipient_email: intended_email, recipient_key: target.key,
-                recipient_source: target.recipient_source, company_id: event.company_id, channel: "email" }
+                recipient_source: target.recipient_source, company_id: event.company_id,
+                channel: delivery_channel_for(event) }
       skipped = ->(reason, delivery_mode = ledger_mode, deliver_after: event.occurred_at) do
         PortalNotificationDelivery.create!(attrs.merge(delivery_mode: delivery_mode, status: "skipped", skip_reason: reason,
           deliver_after: deliver_after, completed_at: Time.current))

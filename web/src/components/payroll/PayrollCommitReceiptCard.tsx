@@ -13,13 +13,8 @@ interface PayrollCommitReceiptCardProps {
   companyId: number;
   payPeriodId: number;
   status?: string;
-}
-
-function isNotFoundError(error: unknown): boolean {
-  if (typeof error === 'object' && error !== null && 'status' in error) {
-    return (error as { status?: unknown }).status === 404;
-  }
-  return false;
+  correctionStatus?: string | null;
+  voidedAt?: string | null;
 }
 
 function amountNumber(value: string | null | undefined): number {
@@ -43,11 +38,17 @@ export function PayrollCommitReceiptCard({
   companyId,
   payPeriodId,
   status,
+  correctionStatus,
+  voidedAt,
 }: PayrollCommitReceiptCardProps): ReactElement | null {
   const [receipt, setReceipt] = useState<PayrollRunReceipt | null>(null);
+  const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'not_found'>('loading');
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError, downloadErrorAttempt] = useFeedbackState<string | null>(null);
   const requestIdRef = useRef(0);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const lastPeriodIdentityRef = useRef<string | null>(null);
+  const scrolledHashKeyRef = useRef<string | null>(null);
 
   const shouldLoad =
     (!status || status === 'committed') &&
@@ -56,16 +57,33 @@ export function PayrollCommitReceiptCard({
     Number.isInteger(payPeriodId) &&
     payPeriodId > 0;
 
+  const periodIdentity = `${audience}:${companyId}:${payPeriodId}`;
+  const lifecycleSignature = `${correctionStatus ?? ''}|${voidedAt ?? ''}`;
+
   useEffect(() => {
     const requestId = ++requestIdRef.current;
-    setReceipt(null);
+    void lifecycleSignature;
     setDownloadError(null);
 
-    if (!shouldLoad) return;
+    if (lastPeriodIdentityRef.current !== periodIdentity) {
+      lastPeriodIdentityRef.current = periodIdentity;
+      setReceipt(null);
+      setLoadState(shouldLoad ? 'loading' : 'not_found');
+    }
+
+    if (!shouldLoad) {
+      setReceipt(null);
+      setLoadState('not_found');
+      return;
+    }
 
     const fetcher =
       audience === 'staff' ? payPeriodsApi.receipt : clientPayPeriodsApi.receipt;
-    if (typeof fetcher !== 'function') return;
+    if (typeof fetcher !== 'function') {
+      setReceipt(null);
+      setLoadState('not_found');
+      return;
+    }
 
     let active = true;
     void fetcher(payPeriodId, companyId)
@@ -74,21 +92,37 @@ export function PayrollCommitReceiptCard({
         const loaded = response?.receipt;
         if (loaded && loaded.pay_period_id === payPeriodId) {
           setReceipt(loaded);
+          setLoadState('loaded');
+        } else {
+          setReceipt(null);
+          setLoadState('not_found');
         }
       })
-      .catch((error: unknown) => {
+      .catch(() => {
         if (!active || requestIdRef.current !== requestId) return;
-        if (isNotFoundError(error)) {
-          setReceipt(null);
-        }
+        setReceipt(null);
+        setLoadState('not_found');
       });
 
     return () => {
       active = false;
     };
-  }, [audience, companyId, payPeriodId, setDownloadError, shouldLoad]);
+  }, [audience, companyId, lifecycleSignature, payPeriodId, periodIdentity, setDownloadError, shouldLoad]);
 
-  if (!receipt) return null;
+  useEffect(() => {
+    if (!receipt) return;
+    if (window.location.hash !== '#commit-receipt') return;
+    const hashKey = `${companyId}:${payPeriodId}`;
+    if (scrolledHashKeyRef.current === hashKey) return;
+    scrolledHashKeyRef.current = hashKey;
+    anchorRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [companyId, payPeriodId, receipt]);
+
+  if (!shouldLoad || loadState === 'not_found') return null;
+
+  if (!receipt) {
+    return <div id="commit-receipt" ref={anchorRef} tabIndex={-1} />;
+  }
 
   const handleDownloadPdf = async (): Promise<void> => {
     if (downloading) return;
@@ -195,7 +229,8 @@ export function PayrollCommitReceiptCard({
         ];
 
   return (
-    <Card id="commit-receipt" className="min-w-0 overflow-hidden border-primary-200">
+    <div id="commit-receipt" ref={anchorRef} tabIndex={-1}>
+      <Card className="min-w-0 overflow-hidden border-primary-200">
       <CardHeader className="space-y-3 border-b border-neutral-200 bg-neutral-50/70 p-4 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 items-start gap-3">
@@ -346,6 +381,7 @@ export function PayrollCommitReceiptCard({
           </ol>
         </section>
       </CardContent>
-    </Card>
+      </Card>
+    </div>
   );
 }

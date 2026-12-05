@@ -14,6 +14,7 @@ class CreatePayrollRunReceipts < ActiveRecord::Migration[8.1]
       t.integer :review_revision
       t.string :review_calculation_checksum
       t.jsonb :snapshot, null: false, default: {}
+      t.boolean :enqueue_staff_notification, null: false, default: false
       t.datetime :issued_at, null: false
       t.timestamps
 
@@ -21,6 +22,7 @@ class CreatePayrollRunReceipts < ActiveRecord::Migration[8.1]
       t.index %i[company_id pay_period_id], unique: true, name: :idx_payroll_run_receipts_company_pay_period_unique
       t.index %i[company_id receipt_number], unique: true, name: :idx_payroll_run_receipts_company_receipt_number_unique
       t.index %i[company_id issued_at], name: :idx_payroll_run_receipts_company_issued_at
+      t.index %i[company_id id], where: "enqueue_staff_notification = true", name: :idx_payroll_run_receipts_pending_notify
 
       t.check_constraint "run_kind IN ('regular', 'off_cycle', 'corrective_paycheck')",
         name: :payroll_run_receipts_run_kind_check

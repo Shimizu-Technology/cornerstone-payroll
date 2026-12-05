@@ -4867,9 +4867,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140200) do
     t.integer "review_revision"
     t.string "review_calculation_checksum"
     t.jsonb "snapshot", default: {}, null: false
+    t.boolean "enqueue_staff_notification", default: false, null: false
     t.datetime "issued_at", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.index [ "company_id", "id" ], name: "idx_payroll_run_receipts_pending_notify", where: "(enqueue_staff_notification = true)"
     t.index [ "company_id", "issued_at" ], name: "idx_payroll_run_receipts_company_issued_at"
     t.index [ "company_id", "pay_period_id" ], name: "idx_payroll_run_receipts_company_pay_period_unique", unique: true
     t.index [ "company_id", "receipt_number" ], name: "idx_payroll_run_receipts_company_receipt_number_unique", unique: true

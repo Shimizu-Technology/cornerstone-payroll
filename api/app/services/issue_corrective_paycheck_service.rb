@@ -156,7 +156,8 @@ class IssueCorrectivePaycheckService
   end
 
   def initialize(original_pay_period:, employee:, corrected_inputs:,
-                 pay_date: nil, reason: nil, actor: nil, notes: nil, expected_review_digest: nil, source_accounting_target: nil)
+                 pay_date: nil, reason: nil, actor: nil, notes: nil, expected_review_digest: nil, source_accounting_target: nil,
+                 defer_receipt_notification: false)
     @original_pay_period = original_pay_period
     @employee            = employee
     @corrected_inputs    = (corrected_inputs || {}).symbolize_keys
@@ -167,6 +168,7 @@ class IssueCorrectivePaycheckService
     @notes               = notes
     @expected_review_digest = expected_review_digest
     @source_accounting_target = source_accounting_target
+    @defer_receipt_notification = defer_receipt_notification
   end
 
   # Returns the original snapshot, the recomputed corrected snapshot, and
@@ -200,7 +202,8 @@ class IssueCorrectivePaycheckService
 
   def issue!
     validate_for_issue!
-    ModuleSwitch.with_open_locks(@original_pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+    created_receipt = nil
+    result = ModuleSwitch.with_open_locks(@original_pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
       filing_corrections_enabled = locked.fetch(:activations).key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
       # Lock the original to prevent a concurrent void/correction on top
       # of us. We also re-read the latest state under lock.
@@ -255,12 +258,12 @@ class IssueCorrectivePaycheckService
 
       commit_supplemental!(supplemental)
       if filing_corrections_enabled
-        receipt = PayrollRunReceipts::Generator.create!(
+        created_receipt = PayrollRunReceipts::Generator.create!(
           pay_period: supplemental,
           run_kind: "corrective_paycheck",
-          issued_at: supplemental.committed_at || Time.current
+          issued_at: supplemental.committed_at || Time.current,
+          enqueue_staff_notification: !@original_pay_period.company.practice_copy?
         )
-        PortalNotifications.payroll_commit_receipt!(receipt, actor: @actor || Current.user)
       end
       if @legacy_employer_evidence.present?
         user = @actor || Current.user
@@ -277,6 +280,10 @@ class IssueCorrectivePaycheckService
 
       [ supplemental, corrective_item ]
     end
+    if created_receipt && !@defer_receipt_notification
+      PortalNotifications.payroll_commit_receipt!(created_receipt, actor: @actor || Current.user)
+    end
+    result
   rescue *PayrollCalculationHistory::ERRORS => e
     raise MissingHistoricalContextError, e.message
   end

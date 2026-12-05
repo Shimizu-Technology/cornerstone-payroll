@@ -8,15 +8,22 @@ module PayrollRunReceipts
   class Generator
     SCHEMA_VERSION = "v1"
 
-    def self.create!(pay_period:, run_kind:, issued_at: Time.current, lock_company: false)
-      new(pay_period: pay_period, run_kind: run_kind, issued_at: issued_at, lock_company: lock_company).create!
+    def self.create!(pay_period:, run_kind:, issued_at: Time.current, lock_company: false, enqueue_staff_notification: false)
+      new(
+        pay_period: pay_period,
+        run_kind: run_kind,
+        issued_at: issued_at,
+        lock_company: lock_company,
+        enqueue_staff_notification: enqueue_staff_notification
+      ).create!
     end
 
-    def initialize(pay_period:, run_kind:, issued_at: Time.current, lock_company: false)
+    def initialize(pay_period:, run_kind:, issued_at: Time.current, lock_company: false, enqueue_staff_notification: false)
       @pay_period = pay_period
       @run_kind = run_kind.to_s
       @issued_at = issued_at || Time.current
       @lock_company = lock_company
+      @enqueue_staff_notification = ActiveModel::Type::Boolean.new.cast(enqueue_staff_notification) == true
     end
 
     def create!
@@ -37,6 +44,7 @@ module PayrollRunReceipts
         review_revision: review&.revision,
         review_calculation_checksum: review&.calculation_checksum,
         snapshot: snapshot,
+        enqueue_staff_notification: @enqueue_staff_notification,
         issued_at: issued_at
       )
     end
