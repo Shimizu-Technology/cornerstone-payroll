@@ -42,6 +42,7 @@ module PortalNotifications
       "w9_applied" => [ "Form W-9 on file", "Your Form W-9 was reviewed and placed on file." ],
       "w9_invalid" => [ "Form W-9 could not be used", "Please submit a new Form W-9 or give the requester a signed paper Form W-9." ],
       "payroll_committed" => [ "Payroll committed", "Payroll is final. Pay statements post on pay date." ],
+      "payroll_commit_receipt" => [ "Payroll commit receipt", "A payroll run was committed and its firm receipt is ready." ],
       "admin_override" => [ "Administrative change recorded", "Sign in to review your client workspace." ],
       "payroll_reopened" => [ "Payroll rolled back or reopened", "View the current payroll status in the portal." ],
       "employee_change_submitted" => [ "Employee change request", "An employee change request is pending." ],
@@ -87,7 +88,9 @@ module PortalNotifications
       end
 
       unless legacy_renderer
-        @branded_message = if self.class.payroll_review_batch?(events)
+        @branded_message = if events.one? && events.first.event_type == "payroll_commit_receipt"
+          build_payroll_commit_receipt_message(event: events.first, app_user: app_user)
+        elsif self.class.payroll_review_batch?(events)
           build_payroll_review_message(audience: audience, events: events, app_user: app_user)
         else
           build_portal_message(audience: audience, delivery_mode: delivery_mode, events: events)
@@ -169,6 +172,9 @@ module PortalNotifications
         return [ event.event_type.to_sym, event.company_id ]
       end
 
+      if event.event_type == "payroll_commit_receipt"
+        return [ :payroll_commit_receipt, event.company_id, event.subject_id ]
+      end
       if event.event_type.in?(%w[payroll_committed payroll_reopened])
         return [ event.event_type, event.company_id, event.subject_id, event.metadata["self_override"] ]
       end
@@ -314,6 +320,10 @@ module PortalNotifications
 
       group = self.class.destination_group(event)
       base = "#{self.class.frontend_url}/companies/#{event.company_id}"
+      if event.event_type == "payroll_commit_receipt"
+        period_id = event.subject.is_a?(PayrollRunReceipt) ? event.subject.pay_period_id : event.metadata["pay_period_id"]
+        return "#{payroll_review_url(audience: 'staff', company_id: event.company_id, pay_period_id: period_id)}#commit-receipt"
+      end
       if event.event_type.in?(%w[payroll_committed payroll_reopened])
         # Voided originals are hidden in the client portal.
         return "#{base}/pay-runs" if event.event_type == "payroll_reopened" && audience == "client"
@@ -346,6 +356,69 @@ module PortalNotifications
       else audience == "staff" ? "client-documents" : "documents"
       end
       "#{base}/#{path}"
+    end
+
+    def build_payroll_commit_receipt_message(event:, app_user:)
+      receipt = event.subject
+      company = event.company
+      company_name = safe_display_text(company&.name) || "your client"
+      demo = company&.demo? == true
+      demo_prefix = demo ? "[Demo] " : ""
+      brand = portal_brand(audience: "staff", events: [ event ], subtitle: "Account team")
+
+      unless receipt.is_a?(PayrollRunReceipt)
+        return build_portal_message(audience: "staff", delivery_mode: "immediate", events: [ event ])
+      end
+
+      data = PayrollRunReceipts::Presenter.call(receipt, audience: :staff)
+      totals = data[:totals] || {}
+      approval = data[:approval] || {}
+      snapshot_period = data[:pay_period] || {}
+      period_text = format_iso_period_range(snapshot_period["start_date"], snapshot_period["end_date"])
+      pay_date_text = format_iso_date(snapshot_period["pay_date"])
+      period_suffix = period_text ? " (#{period_text})" : ""
+      heading = "#{data[:title]} #{receipt.receipt_number}"
+      subject = "#{demo_prefix}#{heading} — #{company_name}#{period_suffix}"
+
+      gross = format_receipt_currency(totals["gross_pay"])
+      net = format_receipt_currency(totals["net_pay"])
+      total_cost = format_receipt_currency(totals["total_payroll_cost"])
+      non_disbursed = BigDecimal(totals["non_disbursed_adjustment"].to_s.presence || "0")
+
+      paragraphs = [
+        "#{company_name}#{period_text ? " · Pay period #{period_text}" : ''}#{pay_date_text ? " · Pay date #{pay_date_text}" : ''}.",
+        "Paychecks: #{totals['paycheck_count'].to_i} · Gross pay: #{gross} · Net pay: #{net} · Total payroll cost: #{total_cost}."
+      ]
+      if non_disbursed.nonzero?
+        disbursed = BigDecimal(totals["check_disbursement_total"].to_s.presence || "0") +
+          BigDecimal(totals["direct_deposit_disbursement_total"].to_s.presence || "0")
+        paragraphs << "Disbursed: #{format_receipt_currency(disbursed)} · Non-disbursed adjustment: #{format_receipt_currency(non_disbursed)}."
+      end
+      paragraphs << "Approval method: #{approval[:approval_method_label]} · Committed: #{data.dig(:lifecycle, :committed, :at_chst) || data[:issued_at_chst]}."
+
+      footer_lines = [ "Employee details stay behind sign-in." ]
+      footer_lines << "Demo company. Not a real payroll record." if demo
+      footer_lines << (app_user ? FOOTER_LINE : EXTRA_ADDRESS_FOOTER_LINE)
+
+      EmployeeEmails::Message.new(
+        brand: brand,
+        subject: subject,
+        preheader: "#{heading} for #{company_name}#{period_suffix}.",
+        heading: heading,
+        paragraphs: paragraphs,
+        action: { label: "View commit receipt", url: scoped_url("staff", event) },
+        footer_lines: footer_lines
+      )
+    end
+
+    def format_receipt_currency(raw)
+      amount = BigDecimal(raw.to_s.presence || "0").round(2)
+      sign = amount.negative? ? "-" : ""
+      whole, frac = format("%.2f", amount.abs).split(".")
+      whole_with_commas = whole.reverse.gsub(/(\d{3})(?=\d)/, '\\1,').reverse
+      "#{sign}$#{whole_with_commas}.#{frac}"
+    rescue ArgumentError
+      "$0.00"
     end
 
     def build_payroll_review_message(audience:, events:, app_user:)
@@ -518,6 +591,28 @@ module PortalNotifications
       else
         "#{pay_period.start_date.strftime('%b %-d, %Y')} – #{pay_period.end_date.strftime('%b %-d, %Y')}"
       end
+    end
+
+    def format_iso_period_range(start_iso, end_iso)
+      return unless start_iso.present? && end_iso.present?
+
+      start_date = Date.iso8601(start_iso.to_s)
+      end_date = Date.iso8601(end_iso.to_s)
+      if start_date.year == end_date.year
+        "#{start_date.strftime('%b %-d')} – #{end_date.strftime('%b %-d, %Y')}"
+      else
+        "#{start_date.strftime('%b %-d, %Y')} – #{end_date.strftime('%b %-d, %Y')}"
+      end
+    rescue ArgumentError
+      nil
+    end
+
+    def format_iso_date(iso)
+      return if iso.blank?
+
+      Date.iso8601(iso.to_s).strftime("%b %-d, %Y")
+    rescue ArgumentError
+      nil
     end
 
     def safe_display_text(value)

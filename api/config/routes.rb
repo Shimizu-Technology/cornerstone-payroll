@@ -231,6 +231,8 @@ Rails.application.routes.draw do
           post :approve_review, on: :member
           post :request_changes, on: :member
           get :preview_pdf, on: :member
+          get :receipt, on: :member, to: "payroll_run_receipts#show"
+          get "receipt/pdf", on: :member, to: "payroll_run_receipts#pdf"
         end
         resources :payroll_submission_periods, only: [ :index, :show ], param: :ref do
           member do
@@ -845,6 +847,8 @@ Rails.application.routes.draw do
         get "pay_periods/:pay_period_id/final_record.xlsx", to: "payroll_final_records#xlsx"
         get "pay_periods/:pay_period_id/final_record.pdf", to: "payroll_final_records#pdf"
         get "pay_periods/:pay_period_id/final_record", to: "payroll_final_records#show"
+        get "pay_periods/:id/receipt", to: "payroll_run_receipts#show"
+        get "pay_periods/:id/receipt/pdf", to: "payroll_run_receipts#pdf"
 
         # CPR-66: Per-item check actions (payroll_item_id param)
         get  "payroll_items/:payroll_item_id/check",             to: "checks#show",           as: :payroll_item_check
