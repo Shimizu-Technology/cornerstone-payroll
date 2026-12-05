@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
-# M4.5 p1.02 companion migration: validates the staged lineage check constraints
-# and composite tenant foreign keys, drops the two legacy unconditional identity
-# indexes, installs the preserved-lineage immutability BEFORE UPDATE trigger on
-# payroll_filing_records, and extends client_documents retention triggers to
-# protect external_original_document_id references.
+# M4.5 p1.02 finalizer migration: adds NOT VALID composite tenant foreign keys
+# backed by the concurrent tenant-key indexes, validates all lineage check
+# constraints and FKs, drops the two legacy unconditional identity indexes,
+# installs the lineage immutability/validation triggers (BEFORE INSERT OR UPDATE
+# and DEFERRABLE INITIALLY DEFERRED supersession-replacement constraint trigger)
+# on payroll_filing_records, and updates client_documents retention triggers.
+#
+# Deployment prerequisite: run this final trigger & legacy-index swap during
+# WRITE_MAINTENANCE with background workers drained.
 class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
   # Keep #down above #up so DatabaseIntegrity's migration function scanner
   # records the current (#up) versions of updated functions last.
@@ -30,10 +34,12 @@ class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
     SQL
     if has_lineage
       raise ActiveRecord::IrreversibleMigration,
-        "Lineage-preserved or multi-attempt payroll filing records exist and must be retained. Roll back at the application layer."
+        "Lineage-preserved or multi-attempt payroll filing records exist and must be retained. Roll back only to a lineage-aware build, or fix forward."
     end
 
     execute <<~SQL
+      DROP TRIGGER IF EXISTS payroll_filing_records_supersession_replacement ON payroll_filing_records;
+      DROP FUNCTION IF EXISTS enforce_payroll_filing_record_supersession_replacement();
       DROP TRIGGER IF EXISTS payroll_filing_records_lineage_immutability ON payroll_filing_records;
       DROP FUNCTION IF EXISTS protect_payroll_filing_records_lineage();
 
@@ -71,6 +77,10 @@ class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
       $$ LANGUAGE plpgsql;
     SQL
 
+    remove_foreign_key :payroll_filing_records, name: "fk_payroll_filing_records_external_original_doc_tenant"
+    remove_foreign_key :payroll_filing_records, name: "fk_payroll_filing_records_effective_baseline_tenant"
+    remove_foreign_key :payroll_filing_records, name: "fk_payroll_filing_records_supersedes_tenant"
+
     add_index :payroll_filing_records,
       %i[company_id filing_type tax_year agency],
       unique: true,
@@ -84,6 +94,27 @@ class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
   end
 
   def up
+    execute "SET LOCAL lock_timeout = '5s'"
+
+    add_foreign_key :payroll_filing_records, :payroll_filing_records,
+      column: %i[supersedes_filing_record_id company_id],
+      primary_key: %i[id company_id],
+      name: "fk_payroll_filing_records_supersedes_tenant",
+      on_delete: :restrict,
+      validate: false
+    add_foreign_key :payroll_filing_records, :payroll_filing_records,
+      column: %i[effective_baseline_filing_record_id company_id],
+      primary_key: %i[id company_id],
+      name: "fk_payroll_filing_records_effective_baseline_tenant",
+      on_delete: :restrict,
+      validate: false
+    add_foreign_key :payroll_filing_records, :client_documents,
+      column: %i[external_original_document_id company_id],
+      primary_key: %i[id company_id],
+      name: "fk_payroll_filing_records_external_original_doc_tenant",
+      on_delete: :restrict,
+      validate: false
+
     validate_check_constraint :payroll_filing_records, name: "payroll_filing_records_filing_kind"
     validate_check_constraint :payroll_filing_records, name: "payroll_filing_records_sequence_number"
     validate_check_constraint :payroll_filing_records, name: "payroll_filing_records_amendment_track"
@@ -91,19 +122,80 @@ class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
     validate_check_constraint :payroll_filing_records, name: "payroll_filing_records_amendment_origin"
     validate_check_constraint :payroll_filing_records, name: "payroll_filing_records_replacement_original_parent"
     validate_check_constraint :payroll_filing_records, name: "payroll_filing_records_lineage_preserved_required"
+    validate_check_constraint :payroll_filing_events, name: "payroll_filing_events_request_target_consistency"
 
     validate_foreign_key :payroll_filing_records, name: "fk_payroll_filing_records_supersedes_tenant"
     validate_foreign_key :payroll_filing_records, name: "fk_payroll_filing_records_effective_baseline_tenant"
     validate_foreign_key :payroll_filing_records, name: "fk_payroll_filing_records_external_original_doc_tenant"
-
-    execute "SET LOCAL lock_timeout = '5s'"
 
     remove_index :payroll_filing_records, name: "idx_payroll_filings_annual_identity"
     remove_index :payroll_filing_records, name: "idx_payroll_filings_quarterly_identity"
 
     execute <<~SQL
       CREATE OR REPLACE FUNCTION protect_payroll_filing_records_lineage() RETURNS trigger AS $$
+      DECLARE
+        doc_archived_at timestamp without time zone;
+        parent_row payroll_filing_records%ROWTYPE;
       BEGIN
+        IF NEW.external_original_document_id IS NOT NULL
+          AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
+          SELECT archived_at INTO doc_archived_at
+          FROM client_documents
+          WHERE id = NEW.external_original_document_id
+            AND company_id = NEW.company_id
+          FOR SHARE;
+          IF FOUND AND doc_archived_at IS NOT NULL THEN
+            RAISE EXCEPTION 'External original evidence document must be active and unarchived'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+
+        IF NEW.filing_kind = 'original'
+          AND NEW.supersedes_filing_record_id IS NOT NULL
+          AND (
+            TG_OP = 'INSERT'
+            OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
+            OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
+            OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+            OR NEW.quarter IS DISTINCT FROM OLD.quarter
+            OR NEW.agency IS DISTINCT FROM OLD.agency
+            OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+          ) THEN
+          SELECT * INTO parent_row
+          FROM payroll_filing_records
+          WHERE id = NEW.supersedes_filing_record_id
+            AND company_id = NEW.company_id;
+          IF FOUND THEN
+            IF parent_row.filing_kind <> 'original'
+              OR parent_row.filing_type <> NEW.filing_type
+              OR parent_row.tax_year <> NEW.tax_year
+              OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+              OR parent_row.agency <> NEW.agency
+              OR parent_row.sequence_number >= NEW.sequence_number THEN
+              RAISE EXCEPTION 'Replacement original must supersede an earlier original for the same filing identity'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END IF;
+        END IF;
+
+        IF TG_OP = 'INSERT' THEN
+          RETURN NEW;
+        END IF;
+
+        IF EXISTS (
+          SELECT 1 FROM payroll_filing_records child
+          WHERE child.company_id = OLD.company_id
+            AND child.filing_kind = 'amendment'
+            AND child.supersedes_filing_record_id = OLD.id
+        ) THEN
+          IF NEW.superseded_at IS NOT NULL AND OLD.superseded_at IS NULL THEN
+            RAISE EXCEPTION 'Filing record cannot be superseded once an amendment exists';
+          END IF;
+          IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status IN ('needs_correction', 'submitted') THEN
+            RAISE EXCEPTION 'Filing record with an amendment cannot transition from % to %', OLD.status, NEW.status;
+          END IF;
+        END IF;
+
         IF OLD.lineage_preserved = false AND NEW.lineage_preserved = false THEN
           IF OLD.superseded_at IS NOT NULL OR NEW.superseded_at IS NOT NULL THEN
             RAISE EXCEPTION 'Superseded filing records must preserve lineage';
@@ -146,13 +238,7 @@ class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
             OR OLD.status NOT IN ('rejected', 'accepted_with_errors', 'needs_correction')
             OR NEW.status IS DISTINCT FROM OLD.status
             OR NEW.resolved_at IS DISTINCT FROM OLD.resolved_at
-            OR NEW.lineage_preserved <> true
-            OR EXISTS (
-              SELECT 1 FROM payroll_filing_records child
-              WHERE child.company_id = OLD.company_id
-                AND child.filing_kind = 'amendment'
-                AND child.supersedes_filing_record_id = OLD.id
-            ) THEN
+            OR NEW.lineage_preserved <> true THEN
             RAISE EXCEPTION 'Filing record cannot be superseded in its current state';
           END IF;
           RETURN NEW;
@@ -163,13 +249,7 @@ class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
             RETURN NEW;
           ELSIF OLD.status IN ('accepted', 'accepted_with_errors')
             AND NEW.status = 'needs_correction'
-            AND NEW.resolved_at IS NOT DISTINCT FROM OLD.resolved_at
-            AND NOT EXISTS (
-              SELECT 1 FROM payroll_filing_records child
-              WHERE child.company_id = OLD.company_id
-                AND child.filing_kind = 'amendment'
-                AND child.supersedes_filing_record_id = OLD.id
-            ) THEN
+            AND NEW.resolved_at IS NOT DISTINCT FROM OLD.resolved_at THEN
             RETURN NEW;
           ELSE
             RAISE EXCEPTION 'Invalid status transition for preserved filing record from % to %', OLD.status, NEW.status;
@@ -185,8 +265,45 @@ class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
       $$ LANGUAGE plpgsql;
 
       DROP TRIGGER IF EXISTS payroll_filing_records_lineage_immutability ON payroll_filing_records;
-      CREATE TRIGGER payroll_filing_records_lineage_immutability BEFORE UPDATE ON payroll_filing_records
+      CREATE TRIGGER payroll_filing_records_lineage_immutability BEFORE INSERT OR UPDATE ON payroll_filing_records
         FOR EACH ROW EXECUTE FUNCTION protect_payroll_filing_records_lineage();
+
+      CREATE OR REPLACE FUNCTION enforce_payroll_filing_record_supersession_replacement() RETURNS trigger AS $$
+      DECLARE
+        current_row payroll_filing_records%ROWTYPE;
+      BEGIN
+        SELECT * INTO current_row
+        FROM payroll_filing_records
+        WHERE id = NEW.id;
+
+        IF NOT FOUND OR current_row.superseded_at IS NULL THEN
+          RETURN NULL;
+        END IF;
+
+        IF current_row.filing_kind <> 'original'
+          OR current_row.lineage_preserved <> true
+          OR NOT EXISTS (
+            SELECT 1 FROM payroll_filing_records repl
+            WHERE repl.company_id = current_row.company_id
+              AND repl.filing_kind = 'original'
+              AND repl.supersedes_filing_record_id = current_row.id
+              AND repl.sequence_number > current_row.sequence_number
+          ) THEN
+          RAISE EXCEPTION 'Superseded original filing record requires a replacement original'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        RETURN NULL;
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS payroll_filing_records_supersession_replacement ON payroll_filing_records;
+      CREATE CONSTRAINT TRIGGER payroll_filing_records_supersession_replacement
+        AFTER INSERT OR UPDATE OF superseded_at ON payroll_filing_records
+        DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW
+        WHEN ((new.superseded_at IS NOT NULL))
+        EXECUTE FUNCTION enforce_payroll_filing_record_supersession_replacement();
 
       CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$
       BEGIN
@@ -210,11 +327,13 @@ class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
         IF OLD.evidence_retained = true AND NEW.evidence_retained = false THEN
           RAISE EXCEPTION 'Retained compliance evidence flag cannot be cleared';
         END IF;
-        IF (OLD.evidence_retained = true OR NEW.evidence_retained = true OR
+        IF OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL THEN
+          PERFORM 1 FROM client_documents WHERE id = OLD.id FOR UPDATE;
+          IF OLD.evidence_retained = true OR NEW.evidence_retained = true OR
             EXISTS (SELECT 1 FROM payroll_filing_events WHERE company_id = OLD.company_id AND evidence_document_id = OLD.id) OR
-            EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id)) AND
-          OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL THEN
-          RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
+            EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) THEN
+            RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
+          END IF;
         END IF;
         IF OLD.evidence_retained = false AND NEW.evidence_retained = true AND NEW.archived_at IS NOT NULL THEN
           RAISE EXCEPTION 'Archived files cannot be marked as retained compliance evidence';

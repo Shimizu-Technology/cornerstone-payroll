@@ -420,4 +420,100 @@ describe('FilingEvidencePanel', () => {
     expect(historySection.textContent).toContain('Confirmation W1-Q3-ORIG-1');
     expect(historySection.textContent).toContain('EIN typo on Q3 Guam W-1');
   });
+
+  it('selects the preferred current original from filings on delayed replay after a newer replacement exists', async () => {
+    const attempt1Superseded: PayrollFilingRecord = {
+      ...submitted,
+      id: 101,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: 'rejected',
+      resolved_at: '2026-10-16T01:00:00Z',
+      superseded_at: '2026-10-17T02:00:00Z',
+      confirmation_number: 'W1-Q3-ORIG-1',
+    };
+    const attempt2Superseded: PayrollFilingRecord = {
+      ...submitted,
+      id: 102,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 2,
+      lineage_preserved: true,
+      supersedes_filing_record_id: 101,
+      status: 'rejected',
+      resolved_at: '2026-10-18T01:00:00Z',
+      superseded_at: '2026-10-19T02:00:00Z',
+      confirmation_number: 'W1-Q3-ORIG-2',
+    };
+    const attempt3Submitted: PayrollFilingRecord = {
+      ...submitted,
+      id: 103,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 3,
+      lineage_preserved: true,
+      supersedes_filing_record_id: 102,
+      status: 'submitted',
+      resolved_at: null,
+      superseded_at: null,
+      confirmation_number: 'W1-Q3-ORIG-3',
+    };
+    const attempt3Accepted: PayrollFilingRecord = {
+      ...attempt3Submitted,
+      status: 'accepted',
+      resolved_at: '2026-10-20T03:00:00Z',
+    };
+
+    const initialRejected: PayrollFilingRecord = { ...attempt1Superseded, superseded_at: null };
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing: initialRejected, filings: [initialRejected] });
+    apiMocks.recordPayrollFilingEvent
+      .mockResolvedValueOnce({
+        // Even if a stale response set `filing` to superseded attempt2, the panel derives Attempt #3 from `filings`.
+        filing: attempt2Superseded,
+        recorded_filing: attempt2Superseded,
+        filings: [attempt1Superseded, attempt2Superseded, attempt3Submitted],
+      })
+      .mockResolvedValueOnce({
+        filing: attempt3Accepted,
+        recorded_filing: attempt3Accepted,
+        filings: [attempt1Superseded, attempt2Superseded, attempt3Accepted],
+      });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w1"
+        taxYear={2026}
+        quarter={3}
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record resubmission' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'W1-Q3-ORIG-2' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Authorized signer'), { target: { value: 'Client Owner' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'w1-attempt-2.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+
+    expect(await screen.findByText('Filing history (3 attempts)')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Record resubmission' })).toBeNull();
+
+    // Next action targets Attempt #3 (103), not superseded Attempt #2 (102)
+    fireEvent.click(screen.getByRole('button', { name: 'Record acceptance' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'DRT-ACC-3' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'w1-attempt-3-acc.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(2));
+    const acceptFormData = apiMocks.recordPayrollFilingEvent.mock.calls[1][0] as FormData;
+    expect(acceptFormData.get('filing_record_id')).toBe('103');
+  });
 });

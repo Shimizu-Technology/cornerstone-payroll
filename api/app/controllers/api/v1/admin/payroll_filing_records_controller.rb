@@ -81,6 +81,12 @@ module Api
           end
 
           render_event_response(event, identity, status: :created)
+        rescue PayrollFilingEvidenceRecorder::Conflict => e
+          cleanup_upload(upload_result)
+          existing_event = find_idempotent_event
+          return render_idempotent_event(existing_event, identity) if existing_event
+
+          render json: { error: e.message }, status: :conflict
         rescue PayrollFilingEvidenceRecorder::Error => e
           cleanup_upload(upload_result)
           existing_event = find_idempotent_event
@@ -164,11 +170,13 @@ module Api
 
         def render_event_response(event, identity, status:)
           originals = load_original_chain(identity)
-          record = originals.find { |attempt| attempt.id == event.payroll_filing_record_id } ||
+          recorded = originals.find { |attempt| attempt.id == event.payroll_filing_record_id } ||
             PayrollFilingRecord.includes(events: [ :recorded_by, :evidence_document, :download_audit ]).find(event.payroll_filing_record_id)
-          current_source = current_source_snapshot(record.company, identity)
+          actionable = PayrollFilingRecord.preferred_original_from(originals) || recorded
+          current_source = current_source_snapshot(actionable.company, identity)
           render json: {
-            filing: serialize_record(record, current_source: current_source),
+            filing: serialize_record(actionable, current_source: current_source),
+            recorded_filing: serialize_record(recorded, current_source: current_source),
             filings: originals.map { |attempt| serialize_record(attempt, current_source: current_source) }
           }, status: status
         end
@@ -238,19 +246,29 @@ module Api
             event.signer_title.to_s == params[:signer_title].to_s.strip &&
             event.download_audit_id.to_s == params[:download_audit_id].to_s &&
             event.notes.to_s == params[:notes].to_s &&
-            same_target_record?(record) &&
+            same_target_record?(event) &&
             same_occurred_at?(event) &&
             record.attributes.slice("company_id", "filing_type", "tax_year", "quarter", "agency") == identity.stringify_keys &&
             evidence_digest(event.evidence_document) == uploaded_file_digest
         end
 
-        def same_target_record?(record)
-          return true if params[:filing_record_id].blank?
+        def same_target_record?(event)
+          requested_id = parsed_filing_record_id
+          return false if requested_id == :invalid
 
-          target_id = Integer(params[:filing_record_id].to_s, 10, exception: false)
-          return false unless target_id
+          if event.request_target_omitted?
+            requested_id.nil?
+          elsif event.request_target_record_id.present?
+            requested_id == event.request_target_record_id
+          else
+            requested_id.nil? || requested_id == event.payroll_filing_record_id
+          end
+        end
 
-          record.id == target_id || record.supersedes_filing_record_id == target_id
+        def parsed_filing_record_id
+          return nil if params[:filing_record_id].blank?
+
+          Integer(params[:filing_record_id].to_s, 10, exception: false) || :invalid
         end
 
         def same_occurred_at?(event)

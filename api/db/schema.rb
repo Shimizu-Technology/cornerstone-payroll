@@ -4188,6 +4188,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_130100) do
     t.datetime "updated_at", null: false
     t.bigint "download_audit_id"
     t.string "file_digest"
+    t.bigint "request_target_record_id"
+    t.boolean "request_target_omitted", default: false, null: false
     t.index [ "company_id", "idempotency_key" ], name: "idx_payroll_filing_events_idempotency", unique: true
     t.index [ "company_id" ], name: "index_payroll_filing_events_on_company_id"
     t.index [ "download_audit_id" ], name: "index_payroll_filing_events_on_download_audit_id"
@@ -4195,6 +4197,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_130100) do
     t.index [ "payroll_filing_record_id", "occurred_at", "id" ], name: "idx_payroll_filing_events_timeline"
     t.index [ "payroll_filing_record_id" ], name: "index_payroll_filing_events_on_payroll_filing_record_id"
     t.index [ "recorded_by_id" ], name: "index_payroll_filing_events_on_recorded_by_id"
+    t.check_constraint "NOT (request_target_omitted AND request_target_record_id IS NOT NULL)", name: "payroll_filing_events_request_target_consistency"
     t.check_constraint "event_type::text = ANY (ARRAY['submitted'::character varying::text, 'resubmitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'correction_needed'::character varying::text])", name: "payroll_filing_events_type"
     t.check_constraint "from_status IS NULL OR (from_status::text = ANY (ARRAY['submitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'needs_correction'::character varying::text]))", name: "payroll_filing_events_from_status"
     t.check_constraint "to_status::text = ANY (ARRAY['submitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'needs_correction'::character varying::text])", name: "payroll_filing_events_to_status"
@@ -4242,7 +4245,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_130100) do
     t.check_constraint "NOT (filing_kind::text = 'original'::text AND sequence_number > 1) OR supersedes_filing_record_id IS NOT NULL", name: "payroll_filing_records_replacement_original_parent"
     t.check_constraint "amendment_track::text = ''::text OR filing_type::text = 'federal_941'::text AND filing_kind::text = 'amendment'::text AND (amendment_track::text = ANY (ARRAY['adjustment'::character varying, 'claim'::character varying]::text[]))", name: "payroll_filing_records_amendment_track"
     t.check_constraint "filing_kind::text <> 'amendment'::text OR supersedes_filing_record_id IS NOT NULL OR external_original_reference IS NOT NULL", name: "payroll_filing_records_amendment_origin"
-    t.check_constraint "filing_kind::text = 'original'::text AND sequence_number = 1 OR lineage_preserved = true", name: "payroll_filing_records_lineage_preserved_required"
+    t.check_constraint "filing_kind::text = 'original'::text AND sequence_number = 1 AND superseded_at IS NULL OR lineage_preserved = true", name: "payroll_filing_records_lineage_preserved_required"
     t.check_constraint "filing_kind::text = ANY (ARRAY['original'::character varying, 'amendment'::character varying]::text[])", name: "payroll_filing_records_filing_kind"
     t.check_constraint "filing_type::text = 'w2_gu_w3_ss'::text AND (agency::text = ANY (ARRAY['ssa'::character varying::text, 'drt'::character varying::text, 'legacy'::character varying::text])) OR filing_type::text = 'form_1099_nec'::text AND agency::text = 'drt'::text OR quarter IS NOT NULL AND agency::text = ''::text", name: "payroll_filing_records_agency"
     t.check_constraint "sequence_number >= 1", name: "payroll_filing_records_sequence_number"

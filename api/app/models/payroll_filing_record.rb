@@ -10,6 +10,7 @@ class PayrollFilingRecord < ApplicationRecord
   FILING_KINDS = %w[original amendment].freeze
   AMENDMENT_TRACKS = %w[adjustment claim].freeze
   FROZEN_PRESERVED_ATTRIBUTES = %w[
+    id
     company_id
     filing_type
     tax_year
@@ -27,6 +28,7 @@ class PayrollFilingRecord < ApplicationRecord
     source_fingerprint
     external_original_reference
     external_original_document_id
+    created_at
   ].freeze
 
   belongs_to :company
@@ -168,16 +170,31 @@ class PayrollFilingRecord < ApplicationRecord
       errors.add(:lineage_preserved, "must be true when a filing record is superseded")
     end
 
-    if supersedes_filing_record && supersedes_filing_record.company_id != company_id
-      errors.add(:supersedes_filing_record, "must belong to the company")
+    if supersedes_filing_record
+      if supersedes_filing_record.company_id != company_id
+        errors.add(:supersedes_filing_record, "must belong to the company")
+      elsif original? && (
+        !supersedes_filing_record.original? ||
+        supersedes_filing_record.filing_type != filing_type ||
+        supersedes_filing_record.tax_year != tax_year ||
+        supersedes_filing_record.quarter != quarter ||
+        supersedes_filing_record.agency != agency ||
+        supersedes_filing_record.sequence_number.to_i >= sequence_number.to_i
+      )
+        errors.add(:supersedes_filing_record, "must be an earlier original for the same filing identity")
+      end
     end
 
     if effective_baseline_filing_record && effective_baseline_filing_record.company_id != company_id
       errors.add(:effective_baseline_filing_record, "must belong to the company")
     end
 
-    if external_original_document && external_original_document.company_id != company_id
-      errors.add(:external_original_document, "must belong to the company")
+    if external_original_document
+      if external_original_document.company_id != company_id
+        errors.add(:external_original_document, "must belong to the company")
+      elsif (new_record? || will_save_change_to_external_original_document_id?) && external_original_document.archived?
+        errors.add(:external_original_document, "must be active and unarchived")
+      end
     end
   end
 
@@ -219,6 +236,18 @@ class PayrollFilingRecord < ApplicationRecord
     now_preserved = lineage_preserved == true
     was_superseded = attribute_in_database("superseded_at").present?
     now_superseded = superseded_at.present?
+    old_status = attribute_in_database("status")
+
+    if has_amendment_children?
+      if now_superseded && !was_superseded
+        errors.add(:base, "Filing record cannot be superseded once an amendment exists")
+        return
+      end
+      if will_save_change_to_status? && status.in?(%w[needs_correction submitted])
+        errors.add(:status, "cannot transition from #{old_status} to #{status} once an amendment exists")
+        return
+      end
+    end
 
     if !was_preserved && !now_preserved
       if was_superseded || now_superseded
@@ -242,7 +271,6 @@ class PayrollFilingRecord < ApplicationRecord
       return
     end
 
-    old_status = attribute_in_database("status")
     old_kind = attribute_in_database("filing_kind")
 
     if now_superseded
@@ -250,8 +278,7 @@ class PayrollFilingRecord < ApplicationRecord
         old_status.in?(SUPERSEDABLE_STATUSES) &&
         !will_save_change_to_status? &&
         !will_save_change_to_resolved_at? &&
-        now_preserved &&
-        !has_amendment_children?
+        now_preserved
       errors.add(:base, "Filing record cannot be superseded in its current state") unless valid_supersession
       return
     end
@@ -260,8 +287,7 @@ class PayrollFilingRecord < ApplicationRecord
       valid_outcome = old_status == "submitted" && status.in?(OUTCOME_STATUSES)
       valid_correction = old_status.in?(%w[accepted accepted_with_errors]) &&
         status == "needs_correction" &&
-        !will_save_change_to_resolved_at? &&
-        !has_amendment_children?
+        !will_save_change_to_resolved_at?
       unless valid_outcome || valid_correction
         errors.add(:status, "cannot transition from #{old_status} to #{status} on a preserved filing record")
       end

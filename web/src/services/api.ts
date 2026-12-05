@@ -3932,7 +3932,7 @@ export const reportsApi = {
       ...(quarter ? { quarter } : {}),
     }, { companyId }),
   recordPayrollFilingEvent: (formData: FormData, companyId?: number) =>
-    api.postForm<{ filing: PayrollFilingRecord; filings?: PayrollFilingRecord[] }>('/admin/payroll_filing_records/events', formData, { companyId }),
+    api.postForm<{ filing: PayrollFilingRecord; recorded_filing?: PayrollFilingRecord; filings?: PayrollFilingRecord[] }>('/admin/payroll_filing_records/events', formData, { companyId }),
   quarterlyCompliancePacketOfficialFormDefaults: (year: number, quarter: number, formType: QuarterlyOfficialFormType) =>
     api.get<{ data: QuarterlyOfficialFormFields }>('/admin/reports/quarterly_compliance_packet_official_form_defaults', { year, quarter, form_type: formType }),
   quarterlyCompliancePacketOfficialFormPreview: (year: number, quarter: number, formType: QuarterlyOfficialFormType, fields: QuarterlyOfficialFormFields) =>

@@ -354,6 +354,7 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       t4 = Time.zone.parse("2026-10-18T16:15:00+10:00")
 
       submit1 = record_event(event_type: "submitted", quarter: 3, occurred_at: t1.iso8601, reference_number: "W1-Q3-ORIG-1")
+      expect(submit1).to have_attributes(request_target_record_id: nil, request_target_omitted: true)
       attempt1 = submit1.payroll_filing_record.reload
       expect(attempt1).to have_attributes(
         filing_kind: "original",
@@ -368,14 +369,30 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       # Turn the switch OFF before outcome & replacement original to prove OFF-safe behavior
       disable_filing_corrections_switch!(activation)
 
+      # Omitting filing_record_id on a preserved chain raises Conflict
+      expect do
+        record_event(
+          event_type: "rejected",
+          quarter: 3,
+          occurred_at: t2.iso8601,
+          reference_number: "DRT-REJ-OMITTED",
+          notes: "Omitted ID must conflict"
+        )
+      end.to raise_error(described_class::Conflict, /Specify filing_record_id/)
+
       reject1 = record_event(
         event_type: "rejected",
         quarter: 3,
+        filing_record_id: attempt1.id,
         occurred_at: t2.iso8601,
         reference_number: "DRT-REJ-1",
         notes: "Incorrect EIN formatting on Guam W-1"
       )
-      expect(reject1.payroll_filing_record_id).to eq(attempt1.id)
+      expect(reject1).to have_attributes(
+        payroll_filing_record_id: attempt1.id,
+        request_target_record_id: attempt1.id,
+        request_target_omitted: false
+      )
       expect(attempt1.reload).to have_attributes(
         status: "rejected",
         confirmation_number: "W1-Q3-ORIG-1",
@@ -394,8 +411,13 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       resubmit2 = record_event(
         event_type: "resubmitted",
         quarter: 3,
+        filing_record_id: attempt1.id,
         occurred_at: t3.iso8601,
         reference_number: "W1-Q3-ORIG-2"
+      )
+      expect(resubmit2).to have_attributes(
+        request_target_record_id: attempt1.id,
+        request_target_omitted: false
       )
       attempt2 = resubmit2.payroll_filing_record.reload
 
@@ -425,13 +447,38 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       )
       expect(attempt2.events.pluck(:event_type)).to eq(%w[resubmitted])
 
+      # Targeting superseded Attempt #1 or omitting filing_record_id both raise Conflict
+      expect do
+        record_event(
+          event_type: "accepted",
+          quarter: 3,
+          filing_record_id: attempt1.id,
+          occurred_at: t4.iso8601,
+          reference_number: "DRT-STALE-1"
+        )
+      end.to raise_error(described_class::Conflict, /Superseded filing records cannot be updated/)
+
+      expect do
+        record_event(
+          event_type: "accepted",
+          quarter: 3,
+          occurred_at: t4.iso8601,
+          reference_number: "DRT-OMIT-2"
+        )
+      end.to raise_error(described_class::Conflict, /Specify filing_record_id/)
+
       accept2 = record_event(
         event_type: "accepted",
         quarter: 3,
+        filing_record_id: attempt2.id,
         occurred_at: t4.iso8601,
         reference_number: "DRT-ACC-2"
       )
-      expect(accept2.payroll_filing_record_id).to eq(attempt2.id)
+      expect(accept2).to have_attributes(
+        payroll_filing_record_id: attempt2.id,
+        request_target_record_id: attempt2.id,
+        request_target_omitted: false
+      )
       expect(attempt2.reload).to have_attributes(
         status: "accepted",
         confirmation_number: "W1-Q3-ORIG-2",
@@ -457,7 +504,7 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       # Turn switch ON before recording outcome
       enable_filing_corrections_switch!
 
-      record_event(event_type: "accepted_with_errors", quarter: 3, occurred_at: t2.iso8601, reference_number: "DRT-ERR-1", notes: "Minor wage discrepancy")
+      record_event(event_type: "accepted_with_errors", quarter: 3, filing_record_id: attempt1.id, occurred_at: t2.iso8601, reference_number: "DRT-ERR-1", notes: "Minor wage discrepancy")
       expect(attempt1.reload).to have_attributes(
         lineage_preserved: true,
         status: "accepted_with_errors",
@@ -465,14 +512,14 @@ RSpec.describe PayrollFilingEvidenceRecorder do
         resolved_at: t2
       )
 
-      record_event(event_type: "correction_needed", quarter: 3, occurred_at: t3.iso8601, reference_number: "CORR-REQ-1", notes: "Agency requested replacement original")
+      record_event(event_type: "correction_needed", quarter: 3, filing_record_id: attempt1.id, occurred_at: t3.iso8601, reference_number: "CORR-REQ-1", notes: "Agency requested replacement original")
       expect(attempt1.reload).to have_attributes(
         status: "needs_correction",
         resolved_at: t2,
         confirmation_number: "W1-LEGACY-1"
       )
 
-      resubmit = record_event(event_type: "resubmitted", quarter: 3, occurred_at: t4.iso8601, reference_number: "W1-REPLACE-2")
+      resubmit = record_event(event_type: "resubmitted", quarter: 3, filing_record_id: attempt1.id, occurred_at: t4.iso8601, reference_number: "W1-REPLACE-2")
       expect(attempt1.reload).to have_attributes(status: "needs_correction", superseded_at: t4)
       expect(resubmit.payroll_filing_record).to have_attributes(
         sequence_number: 2,
@@ -483,7 +530,7 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       )
     end
 
-    it "refuses correction_needed and replacement original when an amendment child already references the original" do
+    it "refuses correction_needed and replacement original with a clear amendment message across accepted and accepted_with_errors when an amendment child exists" do
       ready_q3_w1_workflow
       enable_filing_corrections_switch!
 
@@ -492,8 +539,8 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       t3 = Time.zone.parse("2026-10-17T09:00:00+10:00")
 
       submit1 = record_event(event_type: "submitted", quarter: 3, occurred_at: t1.iso8601, reference_number: "W1-ORIG-AMEND")
-      record_event(event_type: "accepted", quarter: 3, occurred_at: t2.iso8601, reference_number: "DRT-ACC-1")
       original = submit1.payroll_filing_record.reload
+      record_event(event_type: "accepted_with_errors", quarter: 3, filing_record_id: original.id, occurred_at: t2.iso8601, reference_number: "DRT-AWE-1", notes: "Accepted with wage notice")
 
       PayrollFilingRecord.create!(
         company: company,
@@ -511,8 +558,12 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       )
 
       expect do
-        record_event(event_type: "correction_needed", quarter: 3, occurred_at: (t3 + 1.hour).iso8601, reference_number: "CORR-BLOCK", notes: "Should fail")
-      end.to raise_error(described_class::Error, /already has an amendment filed against it/)
+        record_event(event_type: "correction_needed", quarter: 3, filing_record_id: original.id, occurred_at: (t3 + 1.hour).iso8601, reference_number: "CORR-BLOCK", notes: "Should fail")
+      end.to raise_error(described_class::Error, /already has an amendment filed against it\. Further corrections must proceed as a new amendment/)
+
+      expect do
+        record_event(event_type: "resubmitted", quarter: 3, filing_record_id: original.id, occurred_at: (t3 + 1.hour).iso8601, reference_number: "RESUB-BLOCK")
+      end.to raise_error(described_class::Error, /already has an amendment filed against it\. Further corrections must proceed as a new amendment/)
     end
   end
 end

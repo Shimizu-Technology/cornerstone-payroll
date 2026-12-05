@@ -2,6 +2,7 @@
 
 class PayrollFilingEvidenceRecorder
   class Error < StandardError; end
+  class Conflict < Error; end
 
   OUTCOME_EVENTS = %w[accepted accepted_with_errors rejected].freeze
 
@@ -20,8 +21,9 @@ class PayrollFilingEvidenceRecorder
       locked_company = locked.fetch(:company)
       switch_on = locked.fetch(:activations).key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
       identity_records = PayrollFilingRecord.where(identity).order(:id).lock.to_a
-      record = resolve_target_record!(identity_records)
-      preserve_lineage = preserve_lineage?(switch_on: switch_on, record: record, identity_records: identity_records)
+      preserved_chain = preserved_chain?(switch_on: switch_on, identity_records: identity_records)
+      record = resolve_target_record!(identity_records, preserved_chain: preserved_chain)
+      preserve_lineage = preserved_chain || record&.lineage_preserved? || false
       validate_transition!(record)
 
       download = submission_download!
@@ -115,25 +117,43 @@ class PayrollFilingEvidenceRecorder
     tax_year < YearEnd::Checklist::FIRST_TAX_YEAR ? "legacy" : attributes[:agency].presence || "legacy"
   end
 
-  def resolve_target_record!(identity_records)
-    if attributes[:filing_record_id].present?
-      target_id = Integer(attributes[:filing_record_id].to_s, 10)
+  def resolve_target_record!(identity_records, preserved_chain:)
+    target_id = requested_filing_record_id
+    if target_id
       record = identity_records.find { |candidate| candidate.id == target_id }
       raise Error, "Filing record not found" unless record
       raise Error, "Use the amendment workflow for amendment filings" if record.amendment?
-      raise Error, "Superseded filing records cannot be updated" if record.superseded?
+      raise Conflict, "Superseded filing records cannot be updated" if record.superseded?
+
+      if preserved_chain
+        current_original = PayrollFilingRecord.preferred_original_from(identity_records)
+        if current_original && current_original.id != record.id
+          raise Conflict, "This filing attempt is no longer the current filing attempt. Reload and try again."
+        end
+      end
 
       return record
     end
 
+    return nil if identity_records.empty?
+
+    if preserved_chain && event_type != "submitted"
+      raise Conflict, "Specify filing_record_id when updating a preserved filing lineage."
+    end
+
     PayrollFilingRecord.preferred_original_from(identity_records)
+  end
+
+  def requested_filing_record_id
+    return nil if attributes[:filing_record_id].blank?
+
+    @requested_filing_record_id ||= Integer(attributes[:filing_record_id].to_s, 10)
   rescue ArgumentError
     raise Error, "Filing record not found"
   end
 
-  def preserve_lineage?(switch_on:, record:, identity_records:)
+  def preserved_chain?(switch_on:, identity_records:)
     return true if switch_on
-    return true if record&.lineage_preserved?
 
     identity_records.size > 1 || identity_records.any? do |row|
       row.lineage_preserved? || row.amendment? || row.sequence_number > 1 || row.superseded?
@@ -241,6 +261,8 @@ class PayrollFilingEvidenceRecorder
       source_snapshot: source.snapshot,
       download_audit: download,
       file_digest: download&.metadata&.fetch("file_digest", nil),
+      request_target_record_id: requested_filing_record_id,
+      request_target_omitted: requested_filing_record_id.nil?,
       idempotency_key: attributes[:idempotency_key].presence || SecureRandom.uuid
     )
   end
@@ -300,7 +322,7 @@ class PayrollFilingEvidenceRecorder
       return
     end
 
-    raise Error, "Superseded filing records cannot be updated" if record.superseded?
+    raise Conflict, "Superseded filing records cannot be updated" if record.superseded?
 
     allowed = {
       "submitted" => OUTCOME_EVENTS,
@@ -311,16 +333,11 @@ class PayrollFilingEvidenceRecorder
     }.fetch(record.status)
     raise Error, "#{record.display_name} cannot move from #{record.status.humanize.downcase} to #{event_type.humanize.downcase}" unless event_type.in?(allowed)
 
-    if event_type == "correction_needed" && record.has_amendment_children?
-      raise Error, "#{record.display_name} already has an amendment filed against it"
+    if event_type.in?(%w[correction_needed resubmitted]) && record.has_amendment_children?
+      raise Error, "#{record.display_name} already has an amendment filed against it. Further corrections must proceed as a new amendment."
     end
 
-    if event_type == "resubmitted"
-      if record.has_amendment_children?
-        raise Error, "#{record.display_name} already has an amendment filed against it"
-      end
-      validate_ready_to_submit!
-    end
+    validate_ready_to_submit! if event_type == "resubmitted"
   end
 
   def validate_ready_to_submit!

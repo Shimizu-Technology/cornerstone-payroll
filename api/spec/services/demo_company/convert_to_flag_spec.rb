@@ -396,30 +396,47 @@ RSpec.describe DemoCompany::ConvertToFlag do
       conversion_id = result.conversion_ids.fetch(old_demo.id)
       old_demo.reload
 
-      rejected_original = PayrollFilingRecord.create!(
-        company: old_demo,
-        filing_type: "w1",
-        tax_year: 2026,
-        quarter: 3,
-        filing_kind: "original",
-        sequence_number: 1,
-        lineage_preserved: true,
-        status: "rejected",
-        submitted_at: 2.hours.ago,
-        resolved_at: 1.hour.ago,
-        confirmation_number: "DEMO-REJ-1",
-        source_fingerprint: "a" * 64
-      )
-      rejected_original.update!(superseded_at: 30.minutes.ago)
+      ApplicationRecord.transaction do
+        rejected_original = PayrollFilingRecord.create!(
+          company: old_demo,
+          filing_type: "w1",
+          tax_year: 2026,
+          quarter: 3,
+          filing_kind: "original",
+          sequence_number: 1,
+          lineage_preserved: true,
+          status: "rejected",
+          submitted_at: 2.hours.ago,
+          resolved_at: 1.hour.ago,
+          confirmation_number: "DEMO-REJ-1",
+          source_fingerprint: "a" * 64
+        )
+        rejected_original.update!(superseded_at: 30.minutes.ago)
+        PayrollFilingRecord.create!(
+          company: old_demo,
+          filing_type: "w1",
+          tax_year: 2026,
+          quarter: 3,
+          filing_kind: "original",
+          sequence_number: 2,
+          lineage_preserved: true,
+          supersedes_filing_record: rejected_original,
+          status: "rejected",
+          submitted_at: 25.minutes.ago,
+          resolved_at: 20.minutes.ago,
+          confirmation_number: "DEMO-REJ-2",
+          source_fingerprint: "c" * 64
+        )
+      end
       PayrollFilingRecord.create!(
         company: old_demo,
         filing_type: "w1",
         tax_year: 2026,
-        quarter: 3,
+        quarter: 2,
         filing_kind: "amendment",
         sequence_number: 1,
         lineage_preserved: true,
-        supersedes_filing_record: rejected_original,
+        external_original_reference: { source: "prior_provider", confirmation_number: "PRIOR-DEMO-Q2" },
         status: "submitted",
         submitted_at: 15.minutes.ago,
         confirmation_number: "DEMO-AMEND-1",

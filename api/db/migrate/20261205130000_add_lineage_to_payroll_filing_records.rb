@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
-# M4.5 p1.02: adds additive lineage columns, composite tenant foreign keys,
-# NOT VALID check constraints, and staged partial/composite unique indexes to
-# payroll_filing_records while keeping the two legacy unconditional identity
-# indexes in place until the companion migration validates constraints and
-# swaps the indexes.
+# M4.5 p1.02: adds additive lineage columns on payroll_filing_records, exact
+# request-target columns on payroll_filing_events, and NOT VALID check
+# constraints under a bounded lock_timeout. Concurrent indexes are built in
+# 20261205130050 so live filing traffic is not blocked by index builds, and
+# composite tenant FKs, validations, triggers, and legacy index removal happen
+# in 20261205130100.
 class AddLineageToPayrollFilingRecords < ActiveRecord::Migration[8.1]
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -20,37 +21,8 @@ class AddLineageToPayrollFilingRecords < ActiveRecord::Migration[8.1]
     add_column :payroll_filing_records, :external_original_reference, :jsonb
     add_column :payroll_filing_records, :external_original_document_id, :bigint
 
-    add_index :payroll_filing_records, :supersedes_filing_record_id,
-      name: "idx_payroll_filings_supersedes_record",
-      where: "supersedes_filing_record_id IS NOT NULL"
-    add_index :payroll_filing_records, :effective_baseline_filing_record_id,
-      name: "idx_payroll_filings_effective_baseline",
-      where: "effective_baseline_filing_record_id IS NOT NULL"
-    add_index :payroll_filing_records, :external_original_document_id,
-      name: "idx_payroll_filings_external_original_doc",
-      where: "external_original_document_id IS NOT NULL"
-    add_index :payroll_filing_records, %i[company_id correction_group_id],
-      name: "idx_payroll_filings_correction_group",
-      where: "correction_group_id IS NOT NULL"
-
-    add_foreign_key :payroll_filing_records, :payroll_filing_records,
-      column: %i[supersedes_filing_record_id company_id],
-      primary_key: %i[id company_id],
-      name: "fk_payroll_filing_records_supersedes_tenant",
-      on_delete: :restrict,
-      validate: false
-    add_foreign_key :payroll_filing_records, :payroll_filing_records,
-      column: %i[effective_baseline_filing_record_id company_id],
-      primary_key: %i[id company_id],
-      name: "fk_payroll_filing_records_effective_baseline_tenant",
-      on_delete: :restrict,
-      validate: false
-    add_foreign_key :payroll_filing_records, :client_documents,
-      column: %i[external_original_document_id company_id],
-      primary_key: %i[id company_id],
-      name: "fk_payroll_filing_records_external_original_doc_tenant",
-      on_delete: :restrict,
-      validate: false
+    add_column :payroll_filing_events, :request_target_record_id, :bigint
+    add_column :payroll_filing_events, :request_target_omitted, :boolean, default: false, null: false
 
     add_check_constraint :payroll_filing_records,
       "filing_kind IN ('original', 'amendment')",
@@ -77,50 +49,14 @@ class AddLineageToPayrollFilingRecords < ActiveRecord::Migration[8.1]
       name: "payroll_filing_records_replacement_original_parent",
       validate: false
     add_check_constraint :payroll_filing_records,
-      "(filing_kind = 'original' AND sequence_number = 1) OR lineage_preserved = true",
+      "(filing_kind = 'original' AND sequence_number = 1 AND superseded_at IS NULL) OR lineage_preserved = true",
       name: "payroll_filing_records_lineage_preserved_required",
       validate: false
 
-    # Staged partial/composite unique indexes (created before dropping legacy
-    # unconditional identity indexes in the companion migration).
-    add_index :payroll_filing_records,
-      %i[company_id filing_type tax_year agency],
-      unique: true,
-      where: "quarter IS NULL AND filing_kind = 'original' AND status <> 'rejected' AND superseded_at IS NULL",
-      name: "idx_payroll_filings_active_original_annual"
-    add_index :payroll_filing_records,
-      %i[company_id filing_type tax_year quarter],
-      unique: true,
-      where: "quarter IS NOT NULL AND filing_kind = 'original' AND status <> 'rejected' AND superseded_at IS NULL",
-      name: "idx_payroll_filings_active_original_quarterly"
-
-    add_index :payroll_filing_records,
-      %i[company_id filing_type tax_year agency filing_kind amendment_track sequence_number],
-      unique: true,
-      where: "quarter IS NULL",
-      name: "idx_payroll_filings_sequence_annual"
-    add_index :payroll_filing_records,
-      %i[company_id filing_type tax_year quarter filing_kind amendment_track sequence_number],
-      unique: true,
-      where: "quarter IS NOT NULL",
-      name: "idx_payroll_filings_sequence_quarterly"
-
-    add_index :payroll_filing_records,
-      %i[company_id supersedes_filing_record_id agency amendment_track],
-      unique: true,
-      where: "supersedes_filing_record_id IS NOT NULL AND status <> 'rejected'",
-      name: "idx_payroll_filings_non_forking_parent"
-
-    add_index :payroll_filing_records,
-      %i[company_id filing_type tax_year agency amendment_track],
-      unique: true,
-      where: "quarter IS NULL AND filing_kind = 'amendment' AND status = 'submitted'",
-      name: "idx_payroll_filings_inflight_amendment_annual"
-    add_index :payroll_filing_records,
-      %i[company_id filing_type tax_year quarter amendment_track],
-      unique: true,
-      where: "quarter IS NOT NULL AND filing_kind = 'amendment' AND status = 'submitted'",
-      name: "idx_payroll_filings_inflight_amendment_quarterly"
+    add_check_constraint :payroll_filing_events,
+      "NOT (request_target_omitted AND request_target_record_id IS NOT NULL)",
+      name: "payroll_filing_events_request_target_consistency",
+      validate: false
   end
 
   def down
@@ -145,16 +81,10 @@ class AddLineageToPayrollFilingRecords < ActiveRecord::Migration[8.1]
     SQL
     if has_lineage
       raise ActiveRecord::IrreversibleMigration,
-        "Lineage-preserved or multi-attempt payroll filing records exist and must be retained. Roll back at the application layer."
+        "Lineage-preserved or multi-attempt payroll filing records exist and must be retained. Roll back only to a lineage-aware build, or fix forward."
     end
 
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_inflight_amendment_quarterly"
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_inflight_amendment_annual"
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_non_forking_parent"
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_sequence_quarterly"
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_sequence_annual"
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_active_original_quarterly"
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_active_original_annual"
+    remove_check_constraint :payroll_filing_events, name: "payroll_filing_events_request_target_consistency"
 
     remove_check_constraint :payroll_filing_records, name: "payroll_filing_records_lineage_preserved_required"
     remove_check_constraint :payroll_filing_records, name: "payroll_filing_records_replacement_original_parent"
@@ -164,14 +94,8 @@ class AddLineageToPayrollFilingRecords < ActiveRecord::Migration[8.1]
     remove_check_constraint :payroll_filing_records, name: "payroll_filing_records_sequence_number"
     remove_check_constraint :payroll_filing_records, name: "payroll_filing_records_filing_kind"
 
-    remove_foreign_key :payroll_filing_records, name: "fk_payroll_filing_records_external_original_doc_tenant"
-    remove_foreign_key :payroll_filing_records, name: "fk_payroll_filing_records_effective_baseline_tenant"
-    remove_foreign_key :payroll_filing_records, name: "fk_payroll_filing_records_supersedes_tenant"
-
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_correction_group"
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_external_original_doc"
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_effective_baseline"
-    remove_index :payroll_filing_records, name: "idx_payroll_filings_supersedes_record"
+    remove_column :payroll_filing_events, :request_target_omitted
+    remove_column :payroll_filing_events, :request_target_record_id
 
     remove_column :payroll_filing_records, :external_original_document_id
     remove_column :payroll_filing_records, :external_original_reference
