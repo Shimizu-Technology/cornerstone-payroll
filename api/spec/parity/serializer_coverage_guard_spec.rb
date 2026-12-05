@@ -49,6 +49,7 @@ module Parity
       "app/services/non_employee_check_generator.rb" => "Non-employee / FIT deposit vendor check PDF",
       "app/services/paycheck_history_pdf_generator.rb" => "QuickBooks-style paycheck history ledger PDF (outside paycheck statement parity boundary)",
       "app/services/payroll_register_pdf_generator.rb" => "Payroll register PDF (imported hours parity covered in spec/parity/imported_regular_hours_parity_spec.rb)",
+      "app/services/payroll_run_receipts/pdf_generator.rb" => "Immutable run-level commit & approval receipt PDF (reconciled run totals verified against PayrollFinalRecordService in spec/services/payroll_run_receipts/generator_spec.rb; no per-employee paycheck figures)",
       "app/services/transmittal_log_pdf_generator.rb" => "Operational check transmittal cover sheet (print/handover log)",
       "app/services/w2_gu_pdf_generator.rb" => "Internal W-2GU summary worksheet PDF (official Copy B/C W-2GU PDF is covered via W2GuPdfExtractor)",
       "app/services/w4_official_pdf.rb" => "Form W-4 election input PDF (additional_withholding is a W-4 election input, not a calculated paycheck result)"

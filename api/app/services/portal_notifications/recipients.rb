@@ -11,7 +11,7 @@ module PortalNotifications
   module Recipients
     STAFF_ROLES = %w[super_admin org_admin admin manager accountant].freeze
 
-    Target = Struct.new(:user, :email) do
+    Target = Struct.new(:user, :email, :recipient_source) do
       def key
         user ? "user:#{user.id}" : "email:#{email}"
       end
@@ -29,12 +29,37 @@ module PortalNotifications
         end
         return [ targets, "recipients" ] if targets.any?
 
-        if event.audience == "staff" && event.actor_id && !event.super_admin_alert?
+        if event.audience == "staff" && event.actor_id && !event.super_admin_alert? && event.event_type != "payroll_commit_receipt"
           without_actor = event.dup
           without_actor.actor = nil
           return [ [], "actor_only" ] if staff_targets(without_actor).any? { |target| target.user&.id == event.actor_id }
         end
         [ [], "no_recipients" ]
+      end
+
+      # Active identifiable staff rows listed for this company in the same organization.
+      def identifiable_staff_recipient_rows(company)
+        PortalNotificationRecipient.joins(:user)
+          .where(company_id: company.id)
+          .merge(User.active.where(organization_id: company.organization_id, role: STAFF_ROLES))
+      end
+
+      # Read-only commit-time snapshot of staff notification routing. Preserves
+      # the explicit_list vs fallback_staff decision across durable outbox retries
+      # without acquiring any user locks or performing any writes.
+      def commit_receipt_staff_plan(company)
+        explicit_rows = identifiable_staff_recipient_rows(company)
+        if explicit_rows.exists?
+          {
+            "source" => "explicit_list",
+            "user_ids" => User.where(id: explicit_rows.select(:user_id)).order(:id).pluck(:id)
+          }
+        else
+          {
+            "source" => "fallback_staff",
+            "user_ids" => eligible_staff_for(company).map(&:id).sort
+          }
+        end
       end
 
       # Staff users who could be ticked for this client: active, same
@@ -54,6 +79,26 @@ module PortalNotifications
         end
         if event.exclude_actor_address? && actor_address?(delivery.address, event)
           return "access_revoked"
+        end
+        if event.event_type == "payroll_commit_receipt"
+          return "recipient_removed" if delivery.user_id.nil?
+
+          company = event.company
+          case delivery.recipient_source
+          when "explicit_list"
+            return "recipient_removed" unless listed_user?(company.id, delivery.user_id)
+            return "access_revoked" unless identifiable_staff_recipient_rows(company).where(user_id: delivery.user_id).exists?
+          when "fallback_staff"
+            return "recipient_removed" unless identifiable_staff_recipient_rows(company).none?
+            return "access_revoked" unless eligible_user?(delivery.user, event)
+            return "recipient_removed" unless eligible_staff_for(company).any? { |user| user.id == delivery.user_id }
+
+            return nil
+          else
+            return "recipient_removed"
+          end
+
+          return eligible_user?(delivery.user, event) ? nil : "access_revoked"
         end
         if event.audience == "staff" && !event.super_admin_alert?
           if delivery.user_id
@@ -142,6 +187,8 @@ module PortalNotifications
         end
 
         case event.event_type
+        when "payroll_commit_receipt"
+          return subject.is_a?(PayrollRunReceipt) && subject.company_id == event.company_id && subject.pay_period.present?
         when "payroll_committed"
           return subject.is_a?(PayPeriod) && subject.company_id == event.company_id && subject.committed? &&
             subject.correction_status != "voided" && subject.committed_at&.utc&.iso8601(6) == event.metadata["revision"]
@@ -299,6 +346,8 @@ module PortalNotifications
       end
 
       def staff_targets(event)
+        return commit_receipt_staff_targets(event) if event.event_type == "payroll_commit_receipt"
+
         listed = PortalNotificationRecipient.where(company_id: event.company_id)
         candidates = if event.super_admin_alert?
           User.active.where(organization_id: event.organization_id, role: "super_admin")
@@ -354,6 +403,54 @@ module PortalNotifications
         users.map { |user| Target.new(user, nil) } + extra_targets
       end
 
+      def commit_receipt_staff_targets(event)
+        company = event.company
+        explicit_rows = identifiable_staff_recipient_rows(company)
+        plan = event.subject.is_a?(PayrollRunReceipt) && event.subject.staff_notification_plan.is_a?(Hash) ? event.subject.staff_notification_plan : {}
+        plan_source = plan["source"].presence
+
+        if plan_source == "explicit_list"
+          plan_user_ids = Array(plan["user_ids"]).map(&:to_i).uniq
+          return [] if plan_user_ids.empty?
+
+          remaining_ids = explicit_rows.where(user_id: plan_user_ids).pluck(:user_id)
+          return [] if remaining_ids.empty?
+
+          candidates = User.where(id: remaining_ids).order(:id).to_a
+          source = "explicit_list"
+        elsif plan_source == "fallback_staff"
+          return [] if explicit_rows.exists?
+
+          plan_user_ids = Array(plan["user_ids"]).map(&:to_i).uniq
+          return [] if plan_user_ids.empty?
+
+          candidates = eligible_staff_for(company).select { |user| plan_user_ids.include?(user.id) }
+          source = "fallback_staff"
+        elsif explicit_rows.exists?
+          candidates = User.where(id: explicit_rows.select(:user_id)).order(:id).to_a
+          source = "explicit_list"
+        else
+          candidates = eligible_staff_for(company)
+          source = "fallback_staff"
+        end
+
+        eligible = candidates.select { |user| eligible_user?(user, event) }
+        opted_in, opted_out = eligible.partition { |user| Preferences.mode_for(user, event.preference_category(user)) != "off" }
+        taken_emails = Set.new
+        targets = []
+        (opted_in + opted_out).each do |user|
+          normalized = PortalNotificationRecipient.normalize_email(user.email)
+          canonical = PortalNotificationRecipient.canonical_email(user.email)
+          next if normalized.blank?
+          next if taken_emails.include?(normalized) || (canonical.present? && taken_emails.include?(canonical))
+
+          targets << Target.new(user, nil, source)
+          taken_emails << normalized
+          taken_emails << canonical if canonical.present?
+        end
+        targets
+      end
+
       def client_targets(event)
         candidates = if event.category == "employee_change_decisions"
           # Change request history is requester-only in the client API.
@@ -375,7 +472,7 @@ module PortalNotifications
         user = User.includes(:organization).find_by(id: user&.id)
         company = Company.includes(:organization).find_by(id: event.company_id)
         return false unless user && company
-        return false if event.actor_id == user.id && !event.activation_fallback_user?(user)
+        return false if event.actor_id == user.id && !event.activation_fallback_user?(user) && event.event_type != "payroll_commit_receipt"
         return false if event.exclude_actor_address? && actor_address?(user.email, event)
 
         if event.audience == "staff"
@@ -383,7 +480,9 @@ module PortalNotifications
           return false if event.event_type.in?(%w[payroll_reopened admin_override]) && !event.super_admin_alert? && user.super_admin?
           return false unless staff_can_view_company?(user, company)
 
-          if event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due w4_renewal_staff w4_lapsed_staff w9_submitted])
+          if event.event_type == "payroll_commit_receipt"
+            CompanyStaffAccess.active_staff_for_company?(user_id: user.id, company: company, capability: :payroll_operations)
+          elsif event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due w4_renewal_staff w4_lapsed_staff w9_submitted])
             StaffRolePolicy.allowed?(user, :payroll_operations, company: company)
           else
             !event.category.in?(%w[employee_changes employee_verifications]) ||
