@@ -45,8 +45,11 @@ RSpec.describe "Employee phone clock", type: :request do
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
     ENV[DemoOutbound::ENV_KEY] = "ana.clock@demo-clock.example,ben.clock@demo-clock.example,cara.clock@demo-clock.example"
+    # Make the portal profile effective before the examples' fixed Guam dates.
+    travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 4))
     example.run
   ensure
+    travel_back
     ENV[DemoOutbound::ENV_KEY] = saved
   end
 
@@ -564,13 +567,14 @@ RSpec.describe "Employee phone clock", type: :request do
     end
 
     it "allows touching endpoints and ignores empty future intervals when starting or completing a shift" do
-      headers = headers_for("user_clock_ana", link)
       base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 8)
       travel_to(base) do
+        headers = headers_for("user_clock_ana", link)
         post "/api/v1/employee/clock/in", params: { action_key: "range-first-in" }, headers: headers, as: :json
         expect(response).to have_http_status(:created)
       end
       travel_to(base + 1.hour) do
+        headers = headers_for("user_clock_ana", link)
         post "/api/v1/employee/clock/out", params: { action_key: "range-first-out" }, headers: headers, as: :json
         expect(response).to have_http_status(:ok)
 
@@ -579,6 +583,7 @@ RSpec.describe "Employee phone clock", type: :request do
         expect(response).to have_http_status(:created)
       end
       travel_to(base + 3.hours) do
+        headers = headers_for("user_clock_ana", link)
         post "/api/v1/employee/clock/out", params: { action_key: "range-second-out" }, headers: headers, as: :json
         expect(response).to have_http_status(:ok)
         expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(7200)
@@ -588,9 +593,9 @@ RSpec.describe "Employee phone clock", type: :request do
     end
 
     it "preserves the active shift when newer empty intervals fill the capped history" do
-      headers = headers_for("user_clock_ana", link)
       base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 8)
       travel_to(base) do
+        headers = headers_for("user_clock_ana", link)
         post "/api/v1/employee/clock/in", params: { action_key: "cap-active-in" }, headers: headers, as: :json
         expect(response).to have_http_status(:created)
         original = TimekeepingShift.sole
@@ -608,9 +613,9 @@ RSpec.describe "Employee phone clock", type: :request do
     end
 
     it "bounds worked seconds in the model and database while keeping nearest-second and zero-duration clock-outs" do
-      headers = headers_for("user_clock_ana", link)
       base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 8)
       travel_to(base) do
+        headers = headers_for("user_clock_ana", link)
         post "/api/v1/employee/clock/in", params: { action_key: "duration-in" }, headers: headers, as: :json
         expect(response).to have_http_status(:created)
       end
@@ -628,6 +633,7 @@ RSpec.describe "Employee phone clock", type: :request do
       expect(TimekeepingPunch.count).to eq(1)
 
       travel_to(finish, with_usec: true) do
+        headers = headers_for("user_clock_ana", link)
         post "/api/v1/employee/clock/out", params: { action_key: "duration-out" }, headers: headers, as: :json
         expect(response).to have_http_status(:ok)
         expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(1)
