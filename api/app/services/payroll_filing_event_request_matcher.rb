@@ -110,7 +110,7 @@ class PayrollFilingEventRequestMatcher
       return false unless event.signer_name.to_s == attrs[:signer_name].to_s.strip
       return false unless event.signer_title.to_s == attrs[:signer_title].to_s.strip
       return false unless event.download_audit_id.to_s == attrs[:download_audit_id].to_s
-      return false unless event.notes.to_s == attrs[:notes].to_s
+      return false unless event.notes.to_s.presence == attrs[:notes].to_s.presence
       return false unless same_occurred_at?(event, attrs[:occurred_at])
       return false unless same_target_record?(event, attrs[:filing_record_id])
       stored_filing_kind = event.request_filing_kind.presence || record.filing_kind
@@ -135,6 +135,18 @@ class PayrollFilingEventRequestMatcher
       return :invalid unless parsed && parsed >= 1
 
       parsed
+    end
+
+    # Requires an explicit calendar date: a time-only value such as "09:00"
+    # would resolve against the current day and stop matching on replay.
+    def parse_occurred_at(raw)
+      value = raw.to_s
+      parts = Date._parse(value)
+      return nil unless parts.key?(:year) && parts.key?(:mon) && parts.key?(:mday)
+
+      Time.zone.parse(value)
+    rescue ArgumentError
+      nil
     end
 
     def parse_requested_sequence_number(attrs)
@@ -184,7 +196,7 @@ class PayrollFilingEventRequestMatcher
     end
 
     def same_target_record?(event, raw_id)
-      requested_id = parse_optional_positive_integer(raw_id)
+      requested_id = parse_optional_positive_integer(raw_id.presence)
       return false if requested_id == :invalid
 
       if event.request_target_omitted?
@@ -228,18 +240,16 @@ class PayrollFilingEventRequestMatcher
       if event.request_occurred_at_omitted.nil?
         return true if raw_occurred_at.blank?
 
-        parsed = Time.zone.parse(raw_occurred_at.to_s)
+        parsed = parse_occurred_at(raw_occurred_at)
         parsed.present? && microsecond_epoch(event.occurred_at) == microsecond_epoch(parsed)
       elsif event.request_occurred_at_omitted
         raw_occurred_at.blank?
       else
         return false if raw_occurred_at.blank?
 
-        parsed = Time.zone.parse(raw_occurred_at.to_s)
+        parsed = parse_occurred_at(raw_occurred_at)
         parsed.present? && microsecond_epoch(event.occurred_at) == microsecond_epoch(parsed)
       end
-    rescue ArgumentError
-      false
     end
 
     def microsecond_epoch(time)
@@ -258,6 +268,8 @@ class PayrollFilingEventRequestMatcher
       legacy_digest.present? && legacy_digest == uploaded_file_digest
     end
 
+    # A storage outage raises (R2StorageService::DownloadError) so the caller
+    # can retry; only a missing object reads as a different request.
     def legacy_evidence_document_digest(event)
       doc = event.evidence_document
       return nil unless doc&.file_key.present?
@@ -266,8 +278,6 @@ class PayrollFilingEventRequestMatcher
       return nil if bytes.nil?
 
       Digest::SHA256.hexdigest(bytes)
-    rescue R2StorageService::DownloadError, StandardError
-      nil
     end
   end
 end

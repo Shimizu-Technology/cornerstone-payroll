@@ -75,6 +75,16 @@ function selectActionableFiling(
   )[0] ?? originalFallback;
 }
 
+const AGENCY_LABELS: Record<string, string> = {
+  ssa: 'Social Security (BSO)',
+  drt: 'Guam DRT (GuamTax)',
+};
+
+function amendmentAgencyLabel(amendment: PayrollFilingRecord) {
+  if (amendment.agency && amendment.agency !== 'legacy') return amendment.agency_label || AGENCY_LABELS[amendment.agency] || amendment.agency;
+  return 'Legacy';
+}
+
 function eventLabel(eventType: PayrollFilingEventType, isPayment: boolean) {
   if (!isPayment) return EVENT_LABELS[eventType];
   return {
@@ -206,6 +216,7 @@ function FilingEvidencePanelContent({
   const [formSession, setFormSession] = useState(0);
   const [saving, setSaving] = useState(false);
   const loadGenerationRef = useRef(0);
+  const appliedLoadsRef = useRef(0);
   const idempotencyKeyRef = useRef<string | null>(null);
   const isPayment = filingType === 'form_500_payment';
 
@@ -218,6 +229,7 @@ function FilingEvidencePanelContent({
     void reportsApi.payrollFilingRecord(filingType, taxYear, quarter, companyId, agency)
       .then((response) => {
         if (isCurrent()) {
+          appliedLoadsRef.current += 1;
           const nextFilings = (response.filings ?? (response.filing ? [response.filing] : []))
             .filter((attempt) => (attempt.filing_kind ?? 'original') === 'original');
           setFilings(nextFilings);
@@ -255,7 +267,7 @@ function FilingEvidencePanelContent({
 
   async function submitEvent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!eventType || saving || formTargetChanged) return;
+    if (!eventType || saving || formStale) return;
 
     const form = event.currentTarget;
     const data = new FormData(form);
@@ -274,8 +286,19 @@ function FilingEvidencePanelContent({
     data.append('idempotency_key', idempotencyKey);
     setSaving(true);
     setError(null);
+    const saveStartedGeneration = loadGenerationRef.current;
+    const saveStartedAppliedLoads = appliedLoadsRef.current;
     try {
       const response = await reportsApi.recordPayrollFilingEvent(data, companyId);
+      if (loadGenerationRef.current !== saveStartedGeneration || appliedLoadsRef.current !== saveStartedAppliedLoads) {
+        // A refresh started or landed while this save was in flight, so the
+        // panel may already show newer records than this response. Reload
+        // instead of overwriting them.
+        closeForm();
+        form.reset();
+        setLoadAttempt((value) => value + 1);
+        return;
+      }
       // A refresh may have read the old filing before this save completed.
       loadGenerationRef.current += 1;
       setLoading(false);
@@ -308,10 +331,14 @@ function FilingEvidencePanelContent({
     }
   }
 
-  const hasAmendmentChildren = Boolean(
+  // The API reads every agency's amendments; the loaded list only covers the
+  // agency on screen, so it is a fallback for older responses.
+  const hasAmendmentChildren = activeFiling?.has_amendment_children ?? Boolean(
     activeFiling && amendments.some((amendment) => amendment.supersedes_filing_record_id === activeFiling.id),
   );
   const availableEvents = nextEvents(activeFiling, hasAmendmentChildren);
+  const formEventUnavailable = eventType !== null && !availableEvents.includes(eventType);
+  const formStale = formTargetChanged || formEventUnavailable;
   const tone = toneForStatus(activeFiling?.status);
   const annual = !quarter && taxYear >= 2026;
   const needsSigner = !annual && !isPayment && eventType && ['submitted', 'resubmitted'].includes(eventType);
@@ -323,6 +350,7 @@ function FilingEvidencePanelContent({
   const orderedAmendments = [...amendments].sort(
     (a, b) => (b.sequence_number ?? 1) - (a.sequence_number ?? 1) || b.id - a.id,
   );
+  const showAmendmentAgency = filingType === 'w2_gu_w3_ss' || new Set(amendments.map((amendment) => amendment.agency ?? '')).size > 1;
   const currentAttemptNumber = activeFiling?.sequence_number ?? (filings.length || 1);
   const preservesLineageOnResubmit = eventType === 'resubmitted' && Boolean(activeFiling?.lineage_preserved || hasMultipleAttempts);
 
@@ -381,7 +409,7 @@ function FilingEvidencePanelContent({
           <div>
             <p className="text-sm font-semibold text-neutral-950">{eventLabel(eventType, isPayment)}</p>
             <p className="mt-1 text-xs text-neutral-500">{annual ? 'Add a portal receipt or agency response if available (optional).' : 'Attach the portal receipt or agency response.'}</p>
-            {preservesLineageOnResubmit && !formTargetChanged && (
+            {preservesLineageOnResubmit && !formStale && (
               <p className="mt-1 text-xs text-neutral-600">
                 Records Attempt #{currentAttemptNumber + 1} as a replacement original while preserving Attempt #{currentAttemptNumber} immutably.
               </p>
@@ -390,6 +418,11 @@ function FilingEvidencePanelContent({
           {formTargetChanged && (
             <div role="status" className="rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-xs text-warning-900">
               A newer filing attempt was loaded after you opened this form. Close and reopen the form to record against the latest filing attempt.
+            </div>
+          )}
+          {!formTargetChanged && formEventUnavailable && (
+            <div role="status" className="rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-xs text-warning-900">
+              This filing changed after you opened this form, and this action is no longer available. Close the form to continue.
             </div>
           )}
           {annual && ['submitted', 'resubmitted'].includes(eventType) && <div>
@@ -437,7 +470,7 @@ function FilingEvidencePanelContent({
             </label>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" disabled={saving || formTargetChanged}>{saving ? 'Saving evidence…' : 'Save evidence'}</Button>
+            <Button type="submit" size="sm" disabled={saving || formStale}>{saving ? 'Saving evidence…' : 'Save evidence'}</Button>
             <Button
               type="button"
               size="sm"
@@ -521,6 +554,7 @@ function FilingEvidencePanelContent({
                 : amendment.amendment_track === 'claim'
                   ? 'Claim'
                   : null;
+              const agencyLabel = showAmendmentAgency ? amendmentAgencyLabel(amendment) : null;
               return (
                 <li
                   key={amendment.id}
@@ -529,7 +563,7 @@ function FilingEvidencePanelContent({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-neutral-900">
-                        Amendment #{amendmentNumber}{trackLabel ? ` · ${trackLabel}` : ''}
+                        {agencyLabel ? `${agencyLabel} · ` : ''}Amendment #{amendmentNumber}{trackLabel ? ` · ${trackLabel}` : ''}
                       </p>
                       <p className="mt-0.5 text-xs text-neutral-600">
                         Confirmation {amendment.confirmation_number} · Submitted {formatGuamDateTime(amendment.submitted_at, { second: undefined })}

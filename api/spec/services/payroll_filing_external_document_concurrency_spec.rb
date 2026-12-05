@@ -1111,9 +1111,11 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
   end
 
   it "prevents REPEATABLE READ mixed-origin forks between a parentless external root and an in-app-original first amendment" do
+    # The external root is refused outright beside the in-app original, so the
+    # in-app chain keeps its own sequence rules and no mixed-origin row lands.
     [
-      { quarter: 3, t2_sequence: 1, expected_error: ActiveRecord::RecordNotUnique, expected_message: /idx_payroll_filings_sequence_quarterly/ },
-      { quarter: 4, t2_sequence: 2, expected_error: ActiveRecord::StatementInvalid, expected_message: /First amendment in a chain must use sequence_number 1/ }
+      { quarter: 3, t2_sequence: 1, expected_error: nil, expected_amendments: [ [ 1, "INAPP-MIXED-T2" ] ] },
+      { quarter: 4, t2_sequence: 2, expected_error: ActiveRecord::StatementInvalid, expected_message: /First amendment in a chain must use sequence_number 1/, expected_amendments: [] }
     ].each do |scenario|
       original = PayrollFilingRecord.create!(
         company: @company,
@@ -1215,11 +1217,17 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
       Timeout.timeout(10) { t1_thread.join }
       Timeout.timeout(10) { t2_thread.join }
 
-      expect(t1_result.pop).to eq(:committed)
+      t1_outcome = t1_result.pop
+      expect(t1_outcome).to be_a(ActiveRecord::StatementInvalid)
+      expect(t1_outcome.message).to match(/External original references are only allowed when no in-app original exists for this filing/)
 
       t2_outcome = t2_result.pop
-      expect(t2_outcome).to be_a(scenario[:expected_error])
-      expect(t2_outcome.message).to match(scenario[:expected_message])
+      if scenario[:expected_error]
+        expect(t2_outcome).to be_a(scenario[:expected_error])
+        expect(t2_outcome.message).to match(scenario[:expected_message])
+      else
+        expect(t2_outcome).to eq(:committed)
+      end
 
       amendments = PayrollFilingRecord.where(
         company_id: @company.id,
@@ -1228,7 +1236,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
         quarter: scenario[:quarter],
         filing_kind: "amendment"
       ).order(:sequence_number)
-      expect(amendments.pluck(:sequence_number, :confirmation_number)).to eq([ [ 1, "EXT-MIXED-T1" ] ])
+      expect(amendments.pluck(:sequence_number, :confirmation_number)).to eq(scenario[:expected_amendments])
     ensure
       stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t2_snapshot_ready, t1_committed ])
     end

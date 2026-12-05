@@ -1082,4 +1082,208 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
       end.to raise_error(PayrollFilingEvidenceRecorder::Conflict, /already used for different filing evidence/)
     end
   end
+
+  describe "replay normalization, evidence binding, and amended-original guards" do
+    before { enable_switch! }
+
+    def original_outcome_attrs(record, **overrides)
+      {
+        filing_type: record.filing_type,
+        filing_kind: "original",
+        tax_year: record.tax_year,
+        quarter: record.quarter,
+        filing_record_id: record.id,
+        event_type: "accepted",
+        occurred_at: Time.zone.parse("2026-08-01T10:00:00+10:00").iso8601,
+        reference_number: "W1-ACC-1",
+        preparer_name: "Dana Accountant",
+        idempotency_key: SecureRandom.uuid,
+        **overrides
+      }
+    end
+
+    def call_recorder(attributes, evidence: evidence_doc, uploaded_file_digest: nil)
+      recorder = PayrollFilingEvidenceRecorder.new(
+        company: company,
+        actor: actor,
+        attributes: attributes,
+        evidence_document: evidence,
+        uploaded_file_digest: uploaded_file_digest
+      )
+      [ recorder.call, recorder.replayed? ]
+    end
+
+    def external_root_amendment(filing_type: "w1", tax_year: 2026, quarter: 2, agency: "")
+      PayrollFilingRecord.create!(
+        company: company,
+        filing_type: filing_type,
+        tax_year: tax_year,
+        quarter: quarter,
+        agency: agency,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        external_original_reference: {
+          "provider_label" => "Prior Payroll Co",
+          "confirmation_number" => "PRIOR-#{SecureRandom.hex(3)}",
+          "original_filed_on" => "2026-01-25"
+        },
+        status: "accepted",
+        submitted_at: 2.days.ago,
+        resolved_at: 1.day.ago,
+        confirmation_number: "EXT-#{SecureRandom.hex(3)}",
+        source_fingerprint: "a" * 64
+      )
+    end
+
+    it "replays blank notes and a whitespace-only target as omitted, and still rejects a malformed or different target" do
+      original = create_original(status: "submitted")
+      attrs = original_outcome_attrs(original, notes: " ", filing_record_id: original.id)
+      event, = call_recorder(attrs)
+      expect(event.notes).to be_nil
+
+      [ { notes: " " }, { notes: nil }, { notes: "" } ].each do |variant|
+        replay, replayed = call_recorder(attrs.merge(variant))
+        expect(replayed).to be(true)
+        expect(replay.id).to eq(event.id)
+      end
+      expect { call_recorder(attrs.merge(notes: "Accepted by DRT")) }
+        .to raise_error(PayrollFilingEvidenceRecorder::Conflict, /already used for different filing evidence/)
+
+      q3_original = create_original(quarter: 3, status: "accepted")
+      omitted = {
+        filing_type: "w1",
+        filing_kind: "amendment",
+        tax_year: 2026,
+        quarter: 3,
+        event_type: "submitted",
+        filing_record_id: " ",
+        expected_head_id: q3_original.id,
+        expected_effective_baseline_id: q3_original.id,
+        occurred_at: Time.zone.parse("2026-08-01T10:00:00+10:00").iso8601,
+        reference_number: "W1-AMEND-WS",
+        preparer_name: "Dana Accountant",
+        notes: "Corrected Q3 withholding",
+        idempotency_key: SecureRandom.uuid
+      }
+      omitted_event, = call_recorder(omitted)
+      expect(omitted_event.request_target_omitted).to be(true)
+      _, replayed = call_recorder(omitted.merge(filing_record_id: nil))
+      expect(replayed).to be(true)
+      _, replayed = call_recorder(omitted.merge(filing_record_id: " "))
+      expect(replayed).to be(true)
+      %w[abc 0 -1].each do |bad_id|
+        expect { call_recorder(omitted.merge(filing_record_id: bad_id)) }
+          .to raise_error(PayrollFilingEvidenceRecorder::Conflict, /already used for different filing evidence/)
+        expect { call_recorder(omitted.merge(filing_record_id: bad_id, idempotency_key: SecureRandom.uuid)) }
+          .to raise_error(PayrollFilingEvidenceRecorder::Error, /Filing record not found/)
+      end
+    end
+
+    it "rejects a time-only occurred_at that has no calendar date" do
+      original = create_original(status: "submitted")
+      expect { call_recorder(original_outcome_attrs(original, occurred_at: "09:00")) }
+        .to raise_error(PayrollFilingEvidenceRecorder::Error, /Event date and time is invalid/)
+      expect(original.reload.status).to eq("submitted")
+
+      event, = call_recorder(original_outcome_attrs(original, occurred_at: "2026-08-01"))
+      expect(event.occurred_at).to eq(Time.zone.parse("2026-08-01"))
+    end
+
+    it "raises a storage outage while replaying a pre-deploy event instead of reporting a conflict" do
+      original = create_original(status: "submitted")
+      evidence_doc.update!(file_key: "filing_evidence/pre-deploy-outage.txt")
+      occurred_at = 2.hours.ago.change(usec: 0)
+      key = SecureRandom.uuid
+      PayrollFilingEvent.create!(
+        payroll_filing_record: original,
+        company: company,
+        recorded_by: actor,
+        evidence_document: evidence_doc,
+        event_type: "accepted",
+        from_status: "submitted",
+        to_status: "accepted",
+        occurred_at: occurred_at,
+        reference_number: "PRE-DEPLOY-ACC",
+        preparer_name: "Dana Accountant",
+        source_fingerprint: "a" * 64,
+        source_snapshot: { schema_version: "v1" },
+        request_target_record_id: nil,
+        request_target_omitted: false,
+        request_filing_kind: nil,
+        request_occurred_at_omitted: nil,
+        request_evidence_digest: nil,
+        idempotency_key: key
+      )
+      allow_any_instance_of(R2StorageService).to receive(:download).and_raise(R2StorageService::DownloadError, "Storage outage")
+
+      expect do
+        call_recorder(
+          original_outcome_attrs(original, filing_record_id: nil, occurred_at: occurred_at.iso8601, reference_number: "PRE-DEPLOY-ACC", idempotency_key: key),
+          uploaded_file_digest: Digest::SHA256.hexdigest("receipt")
+        )
+      end.to raise_error(R2StorageService::DownloadError)
+    end
+
+    it "binds a preselected evidence document to the idempotency key when no upload digest is given" do
+      original = create_original(status: "submitted")
+      other_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false)
+      attrs = original_outcome_attrs(original)
+
+      event, = call_recorder(attrs, evidence: evidence_doc)
+      expect(event.request_evidence_digest).to match(/\A[0-9a-f]{64}\z/)
+      replay, replayed = call_recorder(attrs, evidence: evidence_doc)
+      expect([ replay.id, replayed ]).to eq([ event.id, true ])
+      expect { call_recorder(attrs, evidence: other_doc) }
+        .to raise_error(PayrollFilingEvidenceRecorder::Conflict, /already used for different filing evidence/)
+    end
+
+    it "refuses correction record links on amendment outcome events" do
+      original = create_original(status: "accepted")
+      amendment = record_event(
+        event_type: "submitted",
+        expected_head_id: original.id,
+        expected_effective_baseline_id: original.id
+      ).payroll_filing_record
+
+      expect do
+        record_event(
+          event_type: "accepted",
+          filing_record_id: amendment.id,
+          correction_record_type: "Form941xCorrection",
+          correction_record_id: 999_999
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Error, /Correction record links can only be set when submitting or resubmitting an amendment/)
+      expect(amendment.reload.status).to eq("submitted")
+    end
+
+    it "refuses a new original or an original correction once an external-original amendment exists for the filing" do
+      external_root_amendment(quarter: 2)
+      new_original = {
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 2,
+        event_type: "submitted",
+        reference_number: "W1-NEW-ORIG",
+        preparer_name: "Dana Accountant",
+        signer_name: "Authorized Owner",
+        idempotency_key: SecureRandom.uuid
+      }
+      expect { call_recorder(new_original) }.to raise_error(PayrollFilingEvidenceRecorder::Error, /An amendment already exists for this filing/)
+      expect(PayrollFilingRecord.originals.where(company: company, quarter: 2)).to be_empty
+
+      external_root_amendment(quarter: 3)
+      accepted = create_original(quarter: 3, status: "accepted")
+      expect { call_recorder(original_outcome_attrs(accepted, quarter: 3, event_type: "correction_needed", notes: "Agency notice")) }
+        .to raise_error(PayrollFilingEvidenceRecorder::Error, /already has an amendment filed against it/)
+
+      external_root_amendment(filing_type: "w2_gu_w3_ss", tax_year: 2025, quarter: nil, agency: "drt")
+      legacy = create_original(filing_type: "w2_gu_w3_ss", tax_year: 2025, agency: "legacy", status: "accepted_with_errors")
+      expect do
+        call_recorder(original_outcome_attrs(legacy, event_type: "resubmitted", signer_name: "Authorized Owner"))
+      end.to raise_error(PayrollFilingEvidenceRecorder::Error, /already has an amendment filed against it/)
+      expect(accepted.reload.status).to eq("accepted")
+      expect(legacy.reload.status).to eq("accepted_with_errors")
+    end
+  end
 end

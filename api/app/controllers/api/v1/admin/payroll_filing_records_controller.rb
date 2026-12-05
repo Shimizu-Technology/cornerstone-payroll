@@ -158,6 +158,11 @@ module Api
         rescue R2StorageService::UploadError => e
           cleanup_uploaded_keys(uploaded_keys, committed: committed)
           render json: { error: e.message }, status: :unprocessable_entity
+        rescue R2StorageService::DownloadError
+          # Replaying an older event can need its stored evidence; an outage
+          # there is retryable, not a conflict for this idempotency key.
+          cleanup_uploaded_keys(uploaded_keys, committed: committed)
+          render json: { error: "Unable to verify the earlier filing evidence right now. Try again." }, status: :service_unavailable
         rescue StandardError
           cleanup_uploaded_keys(uploaded_keys, committed: committed)
           raise
@@ -486,7 +491,7 @@ module Api
             tax_year: record.tax_year,
             quarter: record.quarter
           ).call
-          {
+          serialized = {
             id: record.id,
             filing_type: record.filing_type,
             display_name: record.display_name,
@@ -518,6 +523,10 @@ module Api
             source_changed: source_changed?(record, current_source),
             events: record.events.map { |event| serialize_event(event) }
           }
+          # Read from every amendment for the filing, not just the agency this
+          # view shows, so the panel offers the same actions the recorder allows.
+          serialized[:has_amendment_children] = record.filing_amended? if record.original?
+          serialized
         end
 
         def source_changed?(record, current_source)

@@ -875,11 +875,25 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
       expect(response).to have_http_status(:conflict), response.body
     end
 
-    # Retry fails closed (409) if R2 download errors
+    # A storage outage is retryable (503), never a permanent 409 for this key
     allow_any_instance_of(R2StorageService).to receive(:download).and_raise(R2StorageService::DownloadError, "Storage outage")
-    post "/api/v1/admin/payroll_filing_records/events", params: legacy_retry_params.merge(file: uploaded_file(legacy_file_bytes))
-    expect(response).to have_http_status(:conflict), response.body
+    expect do
+      post "/api/v1/admin/payroll_filing_records/events", params: legacy_retry_params.merge(file: uploaded_file(legacy_file_bytes))
+    end.not_to change(PayrollFilingEvent, :count)
+    expect(response).to have_http_status(:service_unavailable), response.body
     allow_any_instance_of(R2StorageService).to receive(:download).and_call_original
+    post "/api/v1/admin/payroll_filing_records/events", params: legacy_retry_params.merge(file: uploaded_file(legacy_file_bytes))
+    expect(response).to have_http_status(:ok), response.body
+
+    # A whitespace-only target reads as omitted, like the pre-deploy event; the
+    # event's own record still matches, and a different record ID conflicts.
+    post "/api/v1/admin/payroll_filing_records/events", params: legacy_retry_params.merge(filing_record_id: " ", file: uploaded_file(legacy_file_bytes))
+    expect(response).to have_http_status(:ok), response.body
+    post "/api/v1/admin/payroll_filing_records/events", params: legacy_retry_params.merge(filing_record_id: orig_w1.id, file: uploaded_file(legacy_file_bytes))
+    expect(response).to have_http_status(:ok), response.body
+    other_w1 = create_accepted_original(filing_type: "w1", quarter: 3)
+    post "/api/v1/admin/payroll_filing_records/events", params: legacy_retry_params.merge(filing_record_id: other_w1.id, file: uploaded_file(legacy_file_bytes))
+    expect(response).to have_http_status(:conflict), response.body
 
     # (b) Pre-deploy receipt-free annual event with omitted occurred_at
     orig_ssa = create_accepted_original(filing_type: "w2_gu_w3_ss", tax_year: 2026, agency: "ssa")
@@ -985,19 +999,6 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
     )
 
     # (b) Pre-2026 W-2 original POST (agency omitted) preserves existing ssa/drt amendments instead of returning []
-    submitted_2025_legacy = PayrollFilingRecord.create!(
-      company: company,
-      filing_type: "w2_gu_w3_ss",
-      tax_year: 2025,
-      agency: "legacy",
-      filing_kind: "original",
-      sequence_number: 1,
-      lineage_preserved: true,
-      status: "submitted",
-      submitted_at: 3.days.ago,
-      confirmation_number: "2025-LEGACY-SUB",
-      source_fingerprint: "c" * 64
-    )
     ext_2025_drt_amend = PayrollFilingRecord.create!(
       company: company,
       filing_type: "w2_gu_w3_ss",
@@ -1015,6 +1016,21 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
       submitted_at: 2.days.ago,
       resolved_at: 1.day.ago,
       confirmation_number: "2025-DRT-EXT-W2C",
+      source_fingerprint: "c" * 64
+    )
+    # The external-original amendment came first: the trigger refuses one
+    # beside an existing original, so the legacy original is recorded after it.
+    submitted_2025_legacy = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2025,
+      agency: "legacy",
+      filing_kind: "original",
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: "submitted",
+      submitted_at: 3.days.ago,
+      confirmation_number: "2025-LEGACY-SUB",
       source_fingerprint: "c" * 64
     )
 
@@ -1061,19 +1077,6 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
     expect(response.parsed_body.dig("amendment_chains", "drt:", "chain_head_id")).to eq(ext_2025_drt_amend.id)
     expect(response.parsed_body.dig("amendment_chains", "ssa:", "chain_head_id")).to eq(ssa_2025_amend.id)
 
-    submitted_2024_legacy = PayrollFilingRecord.create!(
-      company: company,
-      filing_type: "w2_gu_w3_ss",
-      tax_year: 2024,
-      agency: "legacy",
-      filing_kind: "original",
-      sequence_number: 1,
-      lineage_preserved: true,
-      status: "submitted",
-      submitted_at: 3.days.ago,
-      confirmation_number: "2024-LEGACY-SUB",
-      source_fingerprint: "c" * 64
-    )
     ext_2024_drt_amend = PayrollFilingRecord.create!(
       company: company,
       filing_type: "w2_gu_w3_ss",
@@ -1112,6 +1115,21 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
       confirmation_number: "2024-SSA-EXT-W2C",
       source_fingerprint: "c" * 64
     )
+    # The external-original amendments came first: the trigger refuses one
+    # beside an existing original, so the legacy original is recorded after them.
+    submitted_2024_legacy = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2024,
+      agency: "legacy",
+      filing_kind: "original",
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: "submitted",
+      submitted_at: 3.days.ago,
+      confirmation_number: "2024-LEGACY-SUB",
+      source_fingerprint: "c" * 64
+    )
 
     post "/api/v1/admin/payroll_filing_records/events", params: {
       filing_type: "w2_gu_w3_ss",
@@ -1131,5 +1149,107 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
     expect(response.parsed_body.dig("amendment_chains", "ssa:", "chain_head_id")).to eq(ext_2024_ssa_amend.id)
     expect(response.parsed_body.fetch("chain_head_id")).to be_nil
     expect(response.parsed_body.fetch("effective_baseline_id")).to be_nil
+  end
+
+  it "removes the stored receipt and its document row when a duplicate key aborts the save before commit" do
+    enable_switch!
+    original = create_accepted_original(filing_type: "w1", quarter: 2)
+    stored_keys = []
+    allow_any_instance_of(ClientDocumentUploadService).to receive(:upload!).and_wrap_original do |upload, *args|
+      result = upload.call(*args)
+      stored_keys.concat(result.uploaded_keys)
+      expect(ClientDocument.where(file_key: result.uploaded_keys)).to exist
+      result.uploaded_keys.each { |key| expect(R2StorageService.new.download(key)).to eq("lost-race-bytes") }
+      result
+    end
+    allow(PayrollFilingEvent).to receive(:create!)
+      .and_raise(ActiveRecord::RecordNotUnique, "duplicate key value violates unique constraint \"idx_payroll_filing_events_idempotency\"")
+
+    expect do
+      post "/api/v1/admin/payroll_filing_records/events", params: {
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 2,
+        filing_kind: "amendment",
+        event_type: "submitted",
+        expected_head_id: original.id,
+        expected_effective_baseline_id: original.id,
+        occurred_at: 1.hour.ago.iso8601,
+        reference_number: "W1-LOST-RACE",
+        preparer_name: "Dana Accountant",
+        notes: "Corrected Q2 withholding",
+        idempotency_key: SecureRandom.uuid,
+        file: uploaded_file("lost-race-bytes")
+      }
+    end.not_to change(ClientDocument, :count)
+    expect(response).to have_http_status(:conflict), response.body
+    expect(stored_keys).not_to be_empty
+    expect(ClientDocument.where(file_key: stored_keys)).to be_empty
+    stored_keys.each { |key| expect(R2StorageService.new.download(key)).to be_nil }
+    expect(PayrollFilingRecord.amendments.where(company: company)).to be_empty
+  end
+
+  it "flags a pre-2026 legacy W-2 original as amended by a DRT amendment even in the SSA view" do
+    enable_switch!
+    legacy_original = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2025,
+      agency: "legacy",
+      filing_kind: "original",
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: "accepted_with_errors",
+      submitted_at: 3.days.ago,
+      resolved_at: 2.days.ago,
+      confirmation_number: "2025-LEGACY-AWE",
+      source_fingerprint: "c" * 64
+    )
+
+    get "/api/v1/admin/payroll_filing_records", params: { filing_type: "w2_gu_w3_ss", tax_year: 2025, agency: "ssa" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("filing", "has_amendment_children")).to be(false)
+
+    drt_amendment = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2025,
+      agency: "drt",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      lineage_preserved: true,
+      supersedes_filing_record: legacy_original,
+      effective_baseline_filing_record: legacy_original,
+      status: "submitted",
+      submitted_at: 1.day.ago,
+      confirmation_number: "2025-DRT-W2C",
+      source_fingerprint: "c" * 64
+    )
+
+    get "/api/v1/admin/payroll_filing_records", params: { filing_type: "w2_gu_w3_ss", tax_year: 2025, agency: "ssa" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("amendments")).to eq([])
+    expect(response.parsed_body.dig("filing", "id")).to eq(legacy_original.id)
+    expect(response.parsed_body.dig("filing", "has_amendment_children")).to be(true)
+    expect(response.parsed_body.fetch("filings").map { |row| row["has_amendment_children"] }).to eq([ true ])
+
+    get "/api/v1/admin/payroll_filing_records", params: { filing_type: "w2_gu_w3_ss", tax_year: 2025, agency: "drt" }
+    amendment_row = response.parsed_body.fetch("amendments").find { |row| row["id"] == drt_amendment.id }
+    expect(amendment_row).not_to have_key("has_amendment_children")
+
+    post "/api/v1/admin/payroll_filing_records/events", params: {
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2025,
+      filing_record_id: legacy_original.id,
+      event_type: "resubmitted",
+      occurred_at: 1.hour.ago.iso8601,
+      reference_number: "2025-LEGACY-RESUB",
+      preparer_name: "Dana Accountant",
+      signer_name: "Client Owner",
+      idempotency_key: SecureRandom.uuid,
+      file: uploaded_file("2025-legacy-resub")
+    }
+    expect(response).to have_http_status(:unprocessable_entity), response.body
+    expect(response.parsed_body.fetch("error")).to match(/already has an amendment filed against it/)
   end
 end

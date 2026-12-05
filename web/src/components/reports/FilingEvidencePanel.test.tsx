@@ -872,4 +872,155 @@ describe('FilingEvidencePanel', () => {
     expect(screen.queryByRole('button', { name: 'Record accepted with errors' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Record submission' })).toBeTruthy();
   });
+
+  it('uses the API amendment flag so an SSA view of a 2025 legacy original amended at DRT offers no resubmission', async () => {
+    const legacyOriginal: PayrollFilingRecord = {
+      ...submitted,
+      id: 401,
+      filing_type: 'w2_gu_w3_ss',
+      agency: 'legacy',
+      quarter: null,
+      tax_year: 2025,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: 'accepted_with_errors',
+      resolved_at: '2026-02-10T02:00:00Z',
+      confirmation_number: 'W2-2025-LEGACY',
+    };
+
+    apiMocks.payrollFilingRecord.mockResolvedValueOnce({
+      filing: { ...legacyOriginal, has_amendment_children: false },
+      filings: [{ ...legacyOriginal, has_amendment_children: false }],
+      amendments: [],
+    });
+    render(<FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2025} agency="ssa" preparationReady readinessMessage="Ready" />);
+    expect(await screen.findByRole('button', { name: 'Record resubmission' })).toBeTruthy();
+    cleanup();
+
+    // The DRT amendment is outside the SSA-filtered amendment list.
+    apiMocks.payrollFilingRecord.mockResolvedValueOnce({
+      filing: { ...legacyOriginal, has_amendment_children: true },
+      filings: [{ ...legacyOriginal, has_amendment_children: true }],
+      amendments: [],
+    });
+    render(<FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2025} agency="ssa" preparationReady readinessMessage="Ready" />);
+    expect(await screen.findByText('Accepted with errors; correct the filing and record the resubmission.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Record resubmission' })).toBeNull();
+  });
+
+  it('reloads instead of wiping an amendment that a refresh loaded while the save was in flight', async () => {
+    const download = { id: 91, created_at: '2026-11-20T01:00:00Z', actor_name: 'Dana', file_digest: 'b'.repeat(64), current: true };
+    const rejected: PayrollFilingRecord = { ...submitted, id: 501, filing_type: 'w2_gu_w3_ss', agency: 'ssa', quarter: null, filing_kind: 'original', status: 'rejected', confirmation_number: 'SSA-REJ' };
+    const saved: PayrollFilingRecord = { ...rejected, status: 'submitted', confirmation_number: 'SSA-RETRY' };
+    const newerAmendment: PayrollFilingRecord = {
+      ...rejected,
+      id: 502,
+      filing_kind: 'amendment',
+      sequence_number: 1,
+      status: 'submitted',
+      confirmation_number: 'SSA-W2C-1',
+      events: [],
+    };
+    let resolveRefresh!: (response: unknown) => void;
+    const refresh = new Promise((resolve) => { resolveRefresh = resolve; });
+    let resolveSave!: (response: unknown) => void;
+    const save = new Promise((resolve) => { resolveSave = resolve; });
+    apiMocks.payrollFilingRecord
+      .mockResolvedValueOnce({ filing: rejected, filings: [rejected], amendments: [], downloads: [download] })
+      .mockReturnValueOnce(refresh)
+      .mockResolvedValueOnce({ filing: saved, filings: [saved], amendments: [newerAmendment], downloads: [download] });
+    apiMocks.recordPayrollFilingEvent.mockReturnValue(save);
+
+    render(<FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2026} agency="ssa" preparationReady readinessMessage="Ready" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record resubmission' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh files' }));
+    await waitFor(() => expect(apiMocks.payrollFilingRecord).toHaveBeenCalledTimes(2));
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      resolveRefresh({ filing: rejected, filings: [rejected], amendments: [newerAmendment], downloads: [download] });
+      await refresh;
+    });
+    expect(await screen.findByText(/Confirmation SSA-W2C-1/)).toBeTruthy();
+
+    await act(async () => {
+      resolveSave({ filing: saved, filings: [saved], amendments: [] });
+      await save;
+    });
+    await waitFor(() => expect(apiMocks.payrollFilingRecord).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText('Submitted; waiting for the agency result.')).toBeTruthy();
+    expect(screen.getByText(/Confirmation SSA-W2C-1/)).toBeTruthy();
+  });
+
+  it('blocks saving an open resubmission form once a refresh shows the original was amended', async () => {
+    const download = { id: 91, created_at: '2026-11-20T01:00:00Z', actor_name: 'Dana', file_digest: 'b'.repeat(64), current: true };
+    const withErrors: PayrollFilingRecord = { ...submitted, id: 601, filing_type: 'w2_gu_w3_ss', agency: 'ssa', quarter: null, filing_kind: 'original', status: 'accepted_with_errors', confirmation_number: 'SSA-AWE' };
+    const amendment: PayrollFilingRecord = {
+      ...withErrors,
+      id: 602,
+      filing_kind: 'amendment',
+      sequence_number: 1,
+      supersedes_filing_record_id: 601,
+      status: 'submitted',
+      confirmation_number: 'SSA-W2C-1',
+      events: [],
+    };
+    apiMocks.payrollFilingRecord
+      .mockResolvedValueOnce({ filing: withErrors, filings: [withErrors], amendments: [], downloads: [download] })
+      .mockResolvedValueOnce({ filing: withErrors, filings: [withErrors], amendments: [amendment], downloads: [download] });
+
+    render(<FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2026} agency="ssa" preparationReady readinessMessage="Ready" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record resubmission' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'SSA-RETRY' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh files' }));
+
+    expect(await screen.findByText(/this action is no longer available/)).toBeTruthy();
+    const saveButton = screen.getByRole('button', { name: 'Save evidence' });
+    expect(saveButton.hasAttribute('disabled')).toBe(true);
+    fireEvent.submit(saveButton.closest('form')!);
+    expect(apiMocks.recordPayrollFilingEvent).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Record resubmission' })).toBeNull();
+  });
+
+  it('names the agency on each W-2 amendment so SSA and DRT chains read apart', async () => {
+    const legacyOriginal: PayrollFilingRecord = {
+      ...submitted,
+      id: 701,
+      filing_type: 'w2_gu_w3_ss',
+      agency: 'legacy',
+      quarter: null,
+      tax_year: 2025,
+      filing_kind: 'original',
+      status: 'accepted',
+      confirmation_number: 'W2-2025',
+      has_amendment_children: true,
+    };
+    const amendmentFor = (id: number, agency: string, agencyLabel: string | undefined, confirmation: string): PayrollFilingRecord => ({
+      ...legacyOriginal,
+      id,
+      agency,
+      agency_label: agencyLabel,
+      filing_kind: 'amendment',
+      sequence_number: 1,
+      supersedes_filing_record_id: 701,
+      confirmation_number: confirmation,
+      has_amendment_children: undefined,
+      events: [],
+    });
+    apiMocks.payrollFilingRecord.mockResolvedValue({
+      filing: legacyOriginal,
+      filings: [legacyOriginal],
+      amendments: [
+        amendmentFor(702, 'ssa', 'Social Security (BSO)', 'SSA-W2C-1'),
+        amendmentFor(703, 'drt', undefined, 'DRT-W2C-1'),
+      ],
+    });
+
+    render(<FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2025} preparationReady readinessMessage="Ready" />);
+    const amendmentSection = await screen.findByLabelText('Amendment history');
+    expect(within(amendmentSection).getByText('Social Security (BSO) · Amendment #1')).toBeTruthy();
+    expect(within(amendmentSection).getByText('Guam DRT (GuamTax) · Amendment #1')).toBeTruthy();
+  });
 });

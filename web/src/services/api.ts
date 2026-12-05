@@ -3794,6 +3794,8 @@ export interface PayrollFilingRecord {
   source_fingerprint: string;
   current_source_fingerprint: string;
   source_changed: boolean;
+  /** Originals only: an amendment exists for this filing in any agency. */
+  has_amendment_children?: boolean;
   events: PayrollFilingEvent[];
 }
 

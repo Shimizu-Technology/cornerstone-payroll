@@ -199,6 +199,27 @@ class PayrollFilingRecord < ApplicationRecord
     self.class.where(company_id: company_id, filing_kind: "amendment", supersedes_filing_record_id: id).exists?
   end
 
+  # True when any amendment exists for this original's filing, chained to it
+  # or not. A pre-2026 annual W-2 original with no agency recorded also counts
+  # SSA and DRT amendments. A correction or resubmission on the original would
+  # then fork the filing history.
+  def self.original_filing_amended?(company_id:, filing_type:, tax_year:, quarter:, agency:)
+    agencies = [ agency ]
+    if filing_type == "w2_gu_w3_ss" && tax_year.to_i < YearEnd::Checklist::FIRST_TAX_YEAR && agency == "legacy"
+      agencies += %w[ssa drt]
+    end
+
+    amendments.where(company_id: company_id, filing_type: filing_type, tax_year: tax_year, quarter: quarter, agency: agencies).exists?
+  end
+
+  def filing_amended?
+    return has_amendment_children? unless original?
+    return false unless persisted?
+
+    has_amendment_children? ||
+      self.class.original_filing_amended?(company_id: company_id, filing_type: filing_type, tax_year: tax_year, quarter: quarter, agency: agency)
+  end
+
   def display_name
     {
       "form_500_payment" => "Form 500 deposit",

@@ -653,19 +653,26 @@ RSpec.describe PayrollFilingRecord do
 
       # Direct SQL literal "v" for provider_label and confirmation_number is accepted (PostgreSQL btrim uses \x0B, not \v)
       ApplicationRecord.transaction(requires_new: true) do
-        described_class.connection.execute(
+        inserted = described_class.connection.select_rows(
           ApplicationRecord.sanitize_sql_array([
-            "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'SWICA-SQL-V', ?, '{}', NOW(), NOW())",
+            "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'SWICA-SQL-V', ?, '{}', NOW(), NOW()) RETURNING id",
             company.id,
             { provider_label: "v", confirmation_number: "v", original_filed_on: "2026-04-10" }.to_json,
             "a" * 64
           ])
         )
+        expect(inserted.length).to eq(1)
         raise ActiveRecord::Rollback
       end
 
+      # The trigger compares against PostgreSQL's Guam date, so the SQL
+      # boundary cases read the same clock instead of Ruby's.
+      pg_guam_today = Date.iso8601(
+        described_class.connection.select_value("SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Pacific/Guam')::date").to_s
+      )
+
       # Direct SQL tomorrow in Pacific/Guam (ChST) MUST be rejected strictly (no +1 day grace)
-      guam_tomorrow = (guam_today + 1.day).iso8601
+      guam_tomorrow = (pg_guam_today + 1.day).iso8601
       expect do
         ApplicationRecord.transaction(requires_new: true) do
           described_class.connection.execute(
@@ -681,14 +688,15 @@ RSpec.describe PayrollFilingRecord do
 
       # Direct SQL today in Pacific/Guam (ChST) is accepted
       ApplicationRecord.transaction(requires_new: true) do
-        described_class.connection.execute(
+        inserted = described_class.connection.select_rows(
           ApplicationRecord.sanitize_sql_array([
-            "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'SWICA-SQL-TODAY', ?, '{}', NOW(), NOW())",
+            "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'SWICA-SQL-TODAY', ?, '{}', NOW(), NOW()) RETURNING id",
             company.id,
-            { provider_label: "PriorPay", confirmation_number: "EXT-TODAY", original_filed_on: guam_today.iso8601 }.to_json,
+            { provider_label: "PriorPay", confirmation_number: "EXT-TODAY", original_filed_on: pg_guam_today.iso8601 }.to_json,
             "a" * 64
           ])
         )
+        expect(inserted.length).to eq(1)
         raise ActiveRecord::Rollback
       end
 
@@ -855,6 +863,45 @@ RSpec.describe PayrollFilingRecord do
             )
           end
         end.to raise_error(ActiveRecord::StatementInvalid, /External original evidence document is blocked by safety scan status/)
+      end
+    end
+    it "rejects a direct SQL external-original root amendment beside an in-app original, including a pre-2026 legacy W-2 original" do
+      ext_ref = { provider_label: "PriorPay", confirmation_number: "EXT-BESIDE", original_filed_on: "2026-04-10" }.to_json
+      insert_external_root = lambda do |filing_type:, tax_year:, quarter:, agency:, confirmation:|
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.select_rows(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'amendment', 1, '', true, ?, 'submitted', NOW(), ?, ?, '{}', NOW(), NOW()) RETURNING id",
+              company.id,
+              filing_type,
+              tax_year,
+              quarter,
+              agency,
+              ext_ref,
+              confirmation,
+              "a" * 64
+            ])
+          )
+        end
+      end
+      beside_original = /External original references are only allowed when no in-app original exists for this filing/
+
+      quarterly_filing(filing_type: "swica", quarter: 2, status: "rejected", resolved_at: 1.hour.ago, confirmation_number: "SWICA-Q2-ORIG").save!
+      expect do
+        insert_external_root.call(filing_type: "swica", tax_year: 2026, quarter: 2, agency: "", confirmation: "SWICA-Q2-EXT")
+      end.to raise_error(ActiveRecord::StatementInvalid, beside_original)
+
+      filing(agency: "legacy", tax_year: 2025, status: "accepted", resolved_at: 1.hour.ago, confirmation_number: "W2-2025-LEGACY").save!
+      %w[ssa drt].each do |agency|
+        expect do
+          insert_external_root.call(filing_type: "w2_gu_w3_ss", tax_year: 2025, quarter: nil, agency: agency, confirmation: "W2-2025-EXT-#{agency}")
+        end.to raise_error(ActiveRecord::StatementInvalid, beside_original)
+      end
+
+      ApplicationRecord.transaction(requires_new: true) do
+        inserted = insert_external_root.call(filing_type: "swica", tax_year: 2026, quarter: 1, agency: "", confirmation: "SWICA-Q1-EXT")
+        expect(inserted.length).to eq(1)
+        raise ActiveRecord::Rollback
       end
     end
   end

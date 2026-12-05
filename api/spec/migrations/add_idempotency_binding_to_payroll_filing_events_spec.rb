@@ -18,15 +18,30 @@ RSpec.describe "PayrollFilingEvent idempotency binding migrations", :ddl do
     end
   end
 
+  CONCURRENT_INDEX_NAMES = %w[
+    idx_payroll_filing_events_correction_record
+    idx_payroll_filings_unique_amendment_parent
+    idx_payroll_filings_unique_external_root_annual
+    idx_payroll_filings_unique_external_root_quarterly
+  ].freeze
+
+  # An interrupted concurrent build leaves an invalid index behind under the
+  # same name; the index migration drops and rebuilds those.
+  def valid_index?(name)
+    ApplicationRecord.connection.select_value(
+      ApplicationRecord.sanitize_sql_array([
+        "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = ?",
+        name
+      ])
+    ) == true
+  end
+
   def ensure_migrations_up!
     connection = ApplicationRecord.connection
     unless connection.column_exists?(:payroll_filing_events, :request_filing_kind)
       run_transactional(add_migration, :up)
     end
-    unless connection.index_exists?(:payroll_filing_events, name: "idx_payroll_filing_events_correction_record") &&
-        connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_amendment_parent") &&
-        connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_external_root_annual") &&
-        connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_external_root_quarterly")
+    unless CONCURRENT_INDEX_NAMES.all? { |name| valid_index?(name) }
       index_migration.suppress_messages { index_migration.up }
     end
     run_transactional(validate_migration, :up)

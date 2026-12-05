@@ -2956,6 +2956,28 @@ BEGIN
             RAISE EXCEPTION 'First external-original amendment cannot set effective_baseline_filing_record_id'
               USING ERRCODE = 'check_violation';
           END IF;
+          IF (NEW.external_original_reference IS NOT NULL OR NEW.external_original_document_id IS NOT NULL)
+            AND EXISTS (
+              SELECT 1
+              FROM payroll_filing_records
+              WHERE company_id = NEW.company_id
+                AND filing_kind = 'original'
+                AND filing_type = NEW.filing_type
+                AND tax_year = NEW.tax_year
+                AND quarter IS NOT DISTINCT FROM NEW.quarter
+                AND (
+                  agency = NEW.agency
+                  OR (
+                    NEW.filing_type = 'w2_gu_w3_ss'
+                    AND NEW.tax_year < 2026
+                    AND NEW.agency IN ('ssa', 'drt')
+                    AND agency = 'legacy'
+                  )
+                )
+            ) THEN
+            RAISE EXCEPTION 'External original references are only allowed when no in-app original exists for this filing'
+              USING ERRCODE = 'check_violation';
+          END IF;
         END IF;
         IF NEW.sequence_number <> 1 THEN
           RAISE EXCEPTION 'First amendment in a chain must use sequence_number 1'

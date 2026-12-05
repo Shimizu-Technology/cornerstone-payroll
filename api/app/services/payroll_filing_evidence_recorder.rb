@@ -13,7 +13,7 @@ class PayrollFilingEvidenceRecorder
     @attributes = attributes.to_h.with_indifferent_access
     @evidence_document = evidence_document
     @evidence_document_builder = evidence_document_builder
-    @uploaded_file_digest = uploaded_file_digest.presence
+    @uploaded_file_digest = uploaded_file_digest.presence || evidence_document_binding_digest(evidence_document)
     @replayed = false
   end
 
@@ -117,6 +117,15 @@ class PayrollFilingEvidenceRecorder
 
   attr_reader :company, :actor, :attributes, :evidence_document, :evidence_document_builder, :uploaded_file_digest
 
+  # A caller that passes an existing document has no upload bytes to hash, so
+  # the idempotency key is bound to that document: a different document under
+  # the same key is a conflict, not a replay.
+  def evidence_document_binding_digest(document)
+    return nil if document.nil?
+
+    Digest::SHA256.hexdigest("client_document:#{document.id}")
+  end
+
   def filing_type
     attributes[:filing_type].to_s
   end
@@ -173,6 +182,9 @@ class PayrollFilingEvidenceRecorder
   def call_original!(locked_company:, switch_on:, identity_records:)
     preserved_chain = preserved_chain?(switch_on: switch_on, identity_records: identity_records)
     record = resolve_target_record!(identity_records, preserved_chain: preserved_chain)
+    if record.nil? && PayrollFilingRecord.original_filing_amended?(**identity)
+      raise Error, "An amendment already exists for this filing. Record further corrections as a new amendment."
+    end
     preserve_lineage = preserved_chain || record&.lineage_preserved? || false
     validate_transition!(record)
     validate_original_sequence!(record, identity_records, preserve_lineage: preserve_lineage)
@@ -534,7 +546,7 @@ class PayrollFilingEvidenceRecorder
   def requested_filing_record_id
     return @requested_filing_record_id if defined?(@requested_filing_record_id)
 
-    parsed = PayrollFilingEventRequestMatcher.parse_optional_positive_integer(attributes[:filing_record_id])
+    parsed = PayrollFilingEventRequestMatcher.parse_optional_positive_integer(attributes[:filing_record_id].presence)
     raise Error, "Filing record not found" if parsed == :invalid
 
     @requested_filing_record_id = parsed
@@ -814,6 +826,9 @@ class PayrollFilingEvidenceRecorder
 
     raise Error, "Correction record type and ID must be provided together" unless type.present? && record_id.present?
     raise Error, "Correction record links are only valid for amendments" unless amendment?
+    unless event_type.in?(AMENDMENT_SUBMISSION_EVENTS)
+      raise Error, "Correction record links can only be set when submitting or resubmitting an amendment"
+    end
     unless type.in?(PayrollFilingEvent::CORRECTION_RECORD_TYPES)
       raise Error, "Unsupported correction record type"
     end
@@ -921,7 +936,7 @@ class PayrollFilingEvidenceRecorder
     }.fetch(record.status)
     raise Error, "#{record.display_name} cannot move from #{record.status.humanize.downcase} to #{event_type.humanize.downcase}" unless event_type.in?(allowed)
 
-    if event_type.in?(%w[correction_needed resubmitted]) && record.has_amendment_children?
+    if event_type.in?(%w[correction_needed resubmitted]) && record.filing_amended?
       raise Error, "#{record.display_name} already has an amendment filed against it. Further corrections must proceed as a new amendment."
     end
 
@@ -1050,9 +1065,7 @@ class PayrollFilingEvidenceRecorder
     value = attributes[:occurred_at].presence
     return Time.current unless value
 
-    Time.zone.parse(value.to_s) || raise(ArgumentError)
-  rescue ArgumentError
-    raise Error, "Event date and time is invalid"
+    PayrollFilingEventRequestMatcher.parse_occurred_at(value) || raise(Error, "Event date and time is invalid")
   end
 
   def occurred_at_for_submission(record, occurred_at)
