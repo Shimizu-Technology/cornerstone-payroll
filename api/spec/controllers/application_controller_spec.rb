@@ -73,5 +73,39 @@ RSpec.describe ApplicationController do
 
       expect(controller.authorized_company_organization_id).to eq(user_org.id)
     end
+
+    it "skips eager pre-action org resolution on GET/HEAD requests and for non-User test doubles" do
+      get_request = instance_double(
+        ActionDispatch::Request,
+        request_id: "req-get-test",
+        remote_ip: "127.0.0.1",
+        user_agent: "RSpec",
+        get?: true,
+        head?: false,
+        headers: {}
+      )
+      allow(controller).to receive(:request).and_return(get_request)
+      allow(controller).to receive(:auth_disabled?).and_return(true)
+      allow(controller).to receive(:current_user).and_return(nil)
+      expect(controller).not_to receive(:resolve_authorized_company_organization_id)
+
+      controller.set_current_context
+
+      post_request = instance_double(
+        ActionDispatch::Request,
+        request_id: "req-double-test",
+        remote_ip: "127.0.0.1",
+        user_agent: "RSpec",
+        get?: false,
+        head?: false,
+        headers: {}
+      )
+      double_user = instance_double(User, super_admin?: true)
+      allow(controller).to receive(:request).and_return(post_request)
+      allow(controller).to receive(:current_user).and_return(double_user)
+      expect(controller).not_to receive(:resolve_authorized_company_organization_id)
+
+      controller.set_current_context
+    end
   end
 end

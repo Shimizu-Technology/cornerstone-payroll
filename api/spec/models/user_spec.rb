@@ -111,6 +111,32 @@ RSpec.describe User, type: :model do
       expect(legacy_manager.can_access_company?(home_company.id)).to be(true)
     end
 
+    it "preserves legacy home-company fallback after a temporary practice-copy grant is deleted" do
+      organization = create(:organization)
+      home_company = create(:company, organization: organization)
+      sandbox = create(
+        :company,
+        organization: organization,
+        payroll_environment: "migration_rehearsal",
+        migration_source_company: home_company,
+        migration_rehearsal_status: "ready",
+        test_workspace_purpose: "sandbox",
+        test_workspace_expires_at: 1.day.from_now
+      )
+      staff = create(:user, company: home_company, organization: organization, role: "accountant")
+      grant = create(:company_assignment, user: staff, company: sandbox, workspace_access_level: "operator", expires_at: 1.hour.from_now)
+
+      expect(staff.reload.explicit_company_assignments?).to be(false)
+      expect(staff.governed_by_explicit_assignments?).to be(false)
+      expect(staff.accessible_company_ids).to eq([ sandbox.id ])
+
+      grant.destroy!
+      expect(staff.reload.explicit_company_assignments?).to be(false)
+      expect(staff.governed_by_explicit_assignments?).to be(false)
+      expect(staff.accessible_company_ids).to eq([ home_company.id ])
+      expect(staff.can_access_company?(home_company.id)).to be(true)
+    end
+
     it "rejects users whose home company belongs to another organization" do
       company = create(:company)
       other_org = create(:organization)

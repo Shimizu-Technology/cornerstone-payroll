@@ -43,10 +43,15 @@ class CompanyStaffAccess
       return true if user.organization_admin?
 
       assignments = CompanyAssignment.where(user_id: user.id)
-      if user.explicit_company_assignments? || assignments.exists?
+      if user.governed_by_explicit_assignments?
         assignments.active_access.where(company_id: company.id).exists?
       else
-        user.company_id == company.id
+        active_assignments = assignments.active_access
+        if active_assignments.exists?
+          active_assignments.where(company_id: company.id).exists?
+        else
+          user.company_id == company.id
+        end
       end
     end
   end

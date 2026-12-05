@@ -238,10 +238,15 @@ class User < ApplicationRecord
     organization_admin? || manager? || accountant?
   end
 
+  def governed_by_explicit_assignments?
+    explicit_company_assignments? ||
+      company_assignments.joins(:company).where(Company::OPERATING_SQL).exists?
+  end
+
   # Returns all companies this user can access:
   # - super admins: all companies across all organizations
   # - org admins / legacy admins: every company in their organization
-  # - managers/accountants: explicitly assigned companies (or home company if no explicit grants were ever created)
+  # - managers/accountants: explicitly assigned companies (or home company if no explicit operating-company grants were ever created)
   # - clients: explicitly assigned companies only (never falls back to home company)
   # - employee-only identities: no staff/client company access
   def accessible_company_ids
@@ -262,7 +267,7 @@ class User < ApplicationRecord
         assigned_ids = active_assigned_company_ids
         assigned_ids &= organization_company_ids
 
-        if explicit_company_assignments? || company_assignments.exists?
+        if governed_by_explicit_assignments?
           assigned_ids
         else
           assigned_ids.presence || Array(company_id)

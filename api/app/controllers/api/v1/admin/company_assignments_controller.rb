@@ -110,7 +110,9 @@ module Api
             current_assignment = locked_user.company_assignments.find_by(id: assignment.id)
             next unless current_assignment
 
-            locked_user.update_column(:explicit_company_assignments, true) unless locked_user.explicit_company_assignments?
+            if !current_assignment.company.practice_copy? && !locked_user.explicit_company_assignments?
+              locked_user.update_column(:explicit_company_assignments, true)
+            end
             had_effective_grant = locked_user.client? && locked_user.active? && locked_user.has_effective_client_grant?
             current_assignment.destroy!
             if had_effective_grant && !locked_user.has_effective_client_grant?
@@ -154,7 +156,9 @@ module Api
             end
             # This endpoint replaces the full membership list, including
             # expired grants. Retained grants keep their original metadata.
-            if (existing_assignments.any? || company_ids.any?) && !locked_user.explicit_company_assignments?
+            removing_operating = (existing_assignments - retained_assignments).any? { |assignment| !assignment.company.practice_copy? }
+            adding_operating = new_company_ids.any? { |cid| locked_companies[cid]&.operating? }
+            if (removing_operating || adding_operating) && !locked_user.explicit_company_assignments?
               locked_user.update_column(:explicit_company_assignments, true)
             end
             (existing_assignments - retained_assignments).each(&:destroy!)

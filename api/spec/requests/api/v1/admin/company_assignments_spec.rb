@@ -154,6 +154,39 @@ RSpec.describe "Api::V1::Admin::CompanyAssignments", type: :request do
       expect(ClientInboxQuery.new(user: legacy_staff).companies.pluck(:id)).to include(staff_company.id)
     end
 
+    it "preserves legacy home-company access when deleting a temporary practice-copy assignment" do
+      sandbox = create(
+        :company,
+        organization: organization,
+        payroll_environment: "migration_rehearsal",
+        migration_source_company: staff_company,
+        migration_rehearsal_status: "ready",
+        test_workspace_purpose: "sandbox",
+        test_workspace_expires_at: 1.day.from_now
+      )
+      sandbox_staff = User.create!(
+        company: staff_company,
+        organization: organization,
+        email: "delete-sandbox-only-accountant@example.com",
+        name: "Sandbox Accountant",
+        role: "accountant",
+        active: true
+      )
+      sandbox_assignment = CompanyAssignment.create!(
+        user: sandbox_staff,
+        company: sandbox,
+        workspace_access_level: "operator",
+        expires_at: 1.hour.from_now
+      )
+
+      delete "/api/v1/admin/company_assignments/#{sandbox_assignment.id}"
+
+      expect(response).to have_http_status(:no_content)
+      expect(sandbox_staff.reload.explicit_company_assignments?).to be(false)
+      expect(CompanyStaffAccess.active_staff_for_company?(user_id: sandbox_staff.id, company: staff_company)).to be(true)
+      expect(ClientInboxQuery.new(user: sandbox_staff).companies.pluck(:id)).to include(staff_company.id)
+    end
+
     it "revokes ordinary company-scoped admin payroll endpoint access immediately after deleting the last home-company grant" do
       home_staff = User.create!(
         company: staff_company,

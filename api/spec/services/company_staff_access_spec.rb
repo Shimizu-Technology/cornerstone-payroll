@@ -61,6 +61,29 @@ RSpec.describe CompanyStaffAccess do
         expect(described_class.active_staff_for_company?(user_id: staff.id, company: company)).to be(false)
         expect(described_class.active_staff_user(user_id: staff.id, company: company)).to be_nil
       end
+
+      it "preserves legacy home-company access for a #{role} after deleting a temporary practice-copy grant" do
+        sandbox = create(
+          :company,
+          organization: organization,
+          payroll_environment: "migration_rehearsal",
+          migration_source_company: company,
+          migration_rehearsal_status: "ready",
+          test_workspace_purpose: "sandbox",
+          test_workspace_expires_at: 1.day.from_now
+        )
+        staff = create(:user, company: company, organization: organization, role: role, active: true)
+        grant = create(:company_assignment, user: staff, company: sandbox, workspace_access_level: "operator", expires_at: 1.hour.from_now)
+
+        expect(staff.reload.explicit_company_assignments?).to be(false)
+        expect(described_class.active_staff_for_company?(user_id: staff.id, company: sandbox)).to be(true)
+
+        grant.destroy!
+
+        expect(staff.reload.explicit_company_assignments?).to be(false)
+        expect(described_class.active_staff_for_company?(user_id: staff.id, company: sandbox)).to be(false)
+        expect(described_class.active_staff_for_company?(user_id: staff.id, company: company)).to be(true)
+      end
     end
 
     it "refuses a deactivated staff user and bypasses ActiveRecord query cache" do

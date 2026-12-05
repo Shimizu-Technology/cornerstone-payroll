@@ -43,7 +43,9 @@ class ApplicationController < ActionController::API
       Current.organization_id = current_organization_id
       Current.company_id = current_company_id
     end
-    @authorized_company_organization_id = resolve_authorized_company_organization_id(authenticated_user)
+    if !(request.get? || request.head?) && (authenticated_user.nil? || authenticated_user.is_a?(User))
+      @authorized_company_organization_id = resolve_authorized_company_organization_id(authenticated_user)
+    end
     Current.request_id = request.request_id
     Current.ip_address = request.remote_ip
     Current.user_agent = request.user_agent
