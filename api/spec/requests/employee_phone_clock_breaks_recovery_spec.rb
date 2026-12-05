@@ -121,10 +121,11 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
 
       travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 00:15:00")) do
         post "/api/v1/employee/clock/breaks/end",
-          params: { action_key: "ov-meal-end", shift_id: shift_id }.to_json,
+          params: { action_key: "ov-meal-end", shift_id: shift_id, fully_relieved: true }.to_json,
           headers: auth_headers("CONTENT_TYPE" => "application/json")
         expect(response).to have_http_status(:ok)
         expect(response.parsed_body.dig("break", "duration_seconds")).to eq(1800)
+        expect(response.parsed_body.dig("break", "fully_relieved")).to be(true)
         expect(response.parsed_body.dig("break", "paid")).to be(false)
         expect(response.parsed_body.dig("break", "qualifying_unpaid_meal")).to be(true)
         expect(response.parsed_body.dig("break", "start_work_date")).to eq("2026-12-05")
@@ -226,22 +227,23 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
         post "/api/v1/employee/clock/out", params: { action_key: "mw-out", shift_id: shift_id }.to_json, headers: auth_headers("CONTENT_TYPE" => "application/json")
         expect(response).to have_http_status(:ok)
 
-        # Missing employer consent -> 422
+        # Missing worker consent -> 422
         post "/api/v1/employee/clock/exceptions",
           params: {
             action_key: "mw-no-consent",
             shift_id: shift_id,
             exception_type: "meal_waiver",
-            worker_consented: true,
-            employer_consented: false,
+            worker_consented: false,
+            employer_consented: true,
             reason: "Short workday",
-            evidence_summary: "Worker only"
+            evidence_summary: "Missing worker consent"
           }.to_json,
           headers: auth_headers("CONTENT_TYPE" => "application/json")
         expect(response).to have_http_status(:unprocessable_entity)
         expect(response.parsed_body["code"]).to eq("mutual_consent_required")
 
-        # Valid mutual waiver -> 201
+        # Worker report with worker-supplied employer_consented flag records evidence
+        # but NEVER publishes as effective without authoritative employer attestation.
         post "/api/v1/employee/clock/exceptions",
           params: {
             action_key: "mw-valid",
@@ -254,8 +256,49 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
           }.to_json,
           headers: auth_headers("CONTENT_TYPE" => "application/json")
         expect(response).to have_http_status(:created)
-        expect(response.parsed_body.dig("exception", "effective_eligible")).to be(true)
-        expect(response.parsed_body.dig("shift", "policy_summary", "meal_waiver_effective")).to be(true)
+        expect(response.parsed_body.dig("exception", "authority_kind")).to eq("worker_report")
+        expect(response.parsed_body.dig("exception", "worker_consented")).to be(true)
+        expect(response.parsed_body.dig("exception", "employer_consented")).to be(false)
+        expect(response.parsed_body.dig("exception", "authorization_status")).to eq("pending_employer_attestation")
+        expect(response.parsed_body.dig("exception", "effective_eligible")).to be(false)
+        expect(response.parsed_body.dig("exception", "metadata", "worker_reported_employer_consent")).to be(true)
+        expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(19_800) # work remains recorded and payable
+        expect(response.parsed_body.dig("shift", "policy_summary", "meal_waiver_recorded")).to be(true)
+        expect(response.parsed_body.dig("shift", "policy_summary", "meal_waiver_pending_employer_attestation")).to be(true)
+        expect(response.parsed_body.dig("shift", "policy_summary", "meal_waiver_effective")).to be(false)
+
+        # Unauthorized worker cannot self-attest as employer
+        expect do
+          TenantScope.with_company(company.id) do
+            Timekeeping::PhoneClock.attest_exception!(
+              company: company,
+              actor: worker,
+              shift_id: shift_id,
+              exception_type: "meal_waiver",
+              action_key: "mw-self-attest",
+              reason: "Self attest attempt",
+              evidence_summary: "Invalid"
+            )
+          end
+        end.to raise_error(Timekeeping::PhoneClock::AuthorizationError)
+
+        # Authorized employer attestation makes the eligible mutual waiver effective
+        attest_result = TenantScope.with_company(company.id) do
+          Timekeeping::PhoneClock.attest_exception!(
+            company: company,
+            actor: admin,
+            shift_id: shift_id,
+            exception_type: "meal_waiver",
+            action_key: "mw-admin-attest",
+            reason: "Manager confirmed mutual waiver for 5.5h shift",
+            evidence_summary: "Signed mutual waiver form #MW-101"
+          )
+        end
+        expect(attest_result.status_code).to eq(201)
+        expect(attest_result.payload.dig("exception", "authority_kind")).to eq("employer_attestation")
+        expect(attest_result.payload.dig("exception", "employer_consented")).to be(true)
+        expect(attest_result.payload.dig("exception", "authorization_status")).to eq("effective")
+        expect(attest_result.payload.dig("shift", "policy_summary", "meal_waiver_effective")).to be(true)
       end
 
       # Ineligible longer day: 6h30m shift on Dec 6 (08:00 -> 14:30)
@@ -372,7 +415,7 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
             clocked_out_at: "2026-12-05T16:30:00+10:00",
             breaks: [
               { break_type: "paid_rest", started_at: "2026-12-05T10:00:00+10:00", ended_at: "2026-12-05T10:15:00+10:00" },
-              { break_type: "unpaid_meal", started_at: "2026-12-05T12:00:00+10:00", ended_at: "2026-12-05T12:30:00+10:00" }
+              { break_type: "unpaid_meal", started_at: "2026-12-05T12:00:00+10:00", ended_at: "2026-12-05T12:30:00+10:00", fully_relieved: true }
             ]
           }.to_json,
           headers: auth_headers("CONTENT_TYPE" => "application/json")
@@ -401,7 +444,7 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
             clocked_out_at: "2026-12-05T16:30:00+10:00",
             breaks: [
               { break_type: "paid_rest", started_at: "2026-12-05T10:00:00+10:00", ended_at: "2026-12-05T10:15:00+10:00" },
-              { break_type: "unpaid_meal", started_at: "2026-12-05T12:00:00+10:00", ended_at: "2026-12-05T12:30:00+10:00" }
+              { break_type: "unpaid_meal", started_at: "2026-12-05T12:00:00+10:00", ended_at: "2026-12-05T12:30:00+10:00", fully_relieved: true }
             ]
           }.to_json,
           headers: auth_headers("CONTENT_TYPE" => "application/json")
@@ -459,6 +502,448 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
           "UPDATE timekeeping_recovery_events SET reason = 'tampered' WHERE id = #{recovery_row.id}"
         )
       end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+    end
+
+    it "recovers a missed clock-out while on an active break only with an explicit truthful historical break endpoint" do
+      shift_id = nil
+      break_id = nil
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-05 08:00:00")) do
+        post "/api/v1/employee/clock/in", params: { action_key: "ab-in" }.to_json, headers: auth_headers("CONTENT_TYPE" => "application/json")
+        shift_id = response.parsed_body.dig("shift", "id")
+      end
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-05 12:00:00")) do
+        post "/api/v1/employee/clock/breaks/start",
+          params: { action_key: "ab-brk-start", break_type: "unpaid_meal", shift_id: shift_id, notes: "Lunch before outage" }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        break_id = response.parsed_body.dig("break", "id")
+      end
+
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 09:00:00")) do
+        # Missing active_break_ended_at -> actionable refusal without mutating evidence
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "ab-rec-missing-end",
+            recovery_kind: "missed_clock_out",
+            recovery_source: "outage",
+            shift_id: shift_id,
+            clocked_out_at: "2026-12-05T17:00:00+10:00",
+            reason: "Outage while on lunch"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("active_break_end_required")
+        expect(TimekeepingShift.find(shift_id).status).to eq("on_break")
+        expect(TimekeepingBreak.find(break_id).status).to eq("active")
+
+        # Break end after shift clock-out -> actionable refusal without mutating evidence
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "ab-rec-bad-end",
+            recovery_kind: "missed_clock_out",
+            recovery_source: "outage",
+            shift_id: shift_id,
+            clocked_out_at: "2026-12-05T17:00:00+10:00",
+            active_break_ended_at: "2026-12-05T17:15:00+10:00",
+            active_break_fully_relieved: true,
+            reason: "Inconsistent break end"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("invalid_break_time")
+        expect(TimekeepingShift.find(shift_id).status).to eq("on_break")
+
+        # Valid explicit historical break endpoint -> atomically closes break and shift
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "ab-rec-valid",
+            recovery_kind: "missed_clock_out",
+            recovery_source: "outage",
+            shift_id: shift_id,
+            clocked_out_at: "2026-12-05T17:00:00+10:00",
+            active_break_ended_at: "2026-12-05T12:35:00+10:00",
+            active_break_fully_relieved: true,
+            reason: "Outage prevented ending lunch and clocking out"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:ok)
+        shift = response.parsed_body["shift"]
+        expect(shift["status"]).to eq("completed")
+        expect(shift["worked_seconds"]).to eq(9 * 3600 - 35 * 60) # 9h - 35m qualifying unpaid meal
+        expect(shift["unpaid_break_seconds"]).to eq(35 * 60)
+        expect(response.parsed_body.dig("recovery", "changes_summary", "before", "status")).to eq("on_break")
+        expect(response.parsed_body.dig("recovery", "changes_summary", "after", "closed_active_break", "id")).to eq(break_id)
+        expect(response.parsed_body.dig("recovery", "changes_summary", "after", "closed_active_break", "qualifying_unpaid_meal")).to be(true)
+
+        # Retained original break start facts
+        brk = TimekeepingBreak.find(break_id)
+        expect(brk.start_action_key).to eq("ab-brk-start")
+        expect(brk.notes).to eq("Lunch before outage")
+        expect(brk.capture_channel).to eq("phone")
+      end
+    end
+  end
+
+  describe "qualifying unpaid meal unrounded 30-minute boundary and relief facts" do
+    it "treats 29:59.5, interrupted, and unknown-relief unpaid meals as compensable on both live and recovered paths" do
+      # Live path: 29:59.5 unpaid meal with fully_relieved: true must stay PAID (unrounded < 1800s)
+      shift_id = nil
+      start_at = Time.find_zone("Pacific/Guam").parse("2026-12-05 08:00:00")
+      travel_to(start_at) do
+        post "/api/v1/employee/clock/in", params: { action_key: "um-in" }.to_json, headers: auth_headers("CONTENT_TYPE" => "application/json")
+        shift_id = response.parsed_body.dig("shift", "id")
+      end
+
+      meal_start = Time.find_zone("Pacific/Guam").parse("2026-12-05 11:00:00")
+      travel_to(meal_start) do
+        post "/api/v1/employee/clock/breaks/start",
+          params: { action_key: "um-29595-start", break_type: "unpaid_meal", shift_id: shift_id }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+      end
+
+      travel_to(meal_start + 1799.5) do
+        post "/api/v1/employee/clock/breaks/end",
+          params: { action_key: "um-29595-end", shift_id: shift_id, fully_relieved: true }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("break", "duration_seconds")).to eq(1799)
+        expect(response.parsed_body.dig("break", "qualifying_unpaid_meal")).to be(false)
+        expect(response.parsed_body.dig("break", "paid")).to be(true)
+      end
+
+      # 35-minute unpaid meal interrupted (fully_relieved: false) -> paid
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-05 13:00:00")) do
+        post "/api/v1/employee/clock/breaks/start",
+          params: { action_key: "um-int-start", break_type: "unpaid_meal", shift_id: shift_id }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+      end
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-05 13:35:00")) do
+        post "/api/v1/employee/clock/breaks/end",
+          params: { action_key: "um-int-end", shift_id: shift_id, interrupted: true }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("break", "fully_relieved")).to be(false)
+        expect(response.parsed_body.dig("break", "qualifying_unpaid_meal")).to be(false)
+        expect(response.parsed_body.dig("break", "paid")).to be(true)
+      end
+
+      # 35-minute unpaid meal with unknown relief (omitted) -> paid
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-05 15:00:00")) do
+        post "/api/v1/employee/clock/breaks/start",
+          params: { action_key: "um-unk-start", break_type: "unpaid_meal", shift_id: shift_id }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+      end
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-05 15:35:00")) do
+        post "/api/v1/employee/clock/breaks/end",
+          params: { action_key: "um-unk-end", shift_id: shift_id }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("break", "fully_relieved")).to be_nil
+        expect(response.parsed_body.dig("break", "qualifying_unpaid_meal")).to be(false)
+        expect(response.parsed_body.dig("break", "paid")).to be(true)
+      end
+
+      # Recovered shift with 29:59.5 meal and exact 30:00.0 relieved meal
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 12:00:00")) do
+        post "/api/v1/employee/clock/out", params: { action_key: "um-out", shift_id: shift_id }.to_json, headers: auth_headers("CONTENT_TYPE" => "application/json")
+
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "um-rec-meals",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Recovered shift with boundary meals",
+            clocked_in_at: "2026-12-04T08:00:00+10:00",
+            clocked_out_at: "2026-12-04T16:00:00+10:00",
+            breaks: [
+              { break_type: "unpaid_meal", started_at: "2026-12-04T10:00:00.000000+10:00", ended_at: "2026-12-04T10:29:59.500000+10:00", fully_relieved: true },
+              { break_type: "unpaid_meal", started_at: "2026-12-04T13:00:00.000000+10:00", ended_at: "2026-12-04T13:30:00.000000+10:00", fully_relieved: true }
+            ]
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+        shift = response.parsed_body["shift"]
+        expect(shift["unpaid_break_seconds"]).to eq(1800) # only the exact 30:00 meal deducted
+        expect(shift["paid_break_seconds"]).to eq(1799)   # 29:59.5 stays paid
+        expect(shift["worked_seconds"]).to eq(8 * 3600 - 1800)
+      end
+    end
+  end
+
+  describe "Guam workday midnight splitting and waiver re-evaluation" do
+    it "splits overnight shift 22:00-02:00 across midnight so 08:00-13:00 on day 2 counts 7h and rejects waiver, and re-evaluates prior attested waivers when new work pushes the day over 6h" do
+      # Day 1 22:00 -> Day 2 02:00 (2h on Day 1, 2h on Day 2)
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 14:00:00")) do
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "gd-ov-shift",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Overnight shift",
+            clocked_in_at: "2026-12-04T22:00:00+10:00",
+            clocked_out_at: "2026-12-05T02:00:00+10:00"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+
+        # Day 2 08:00 -> 13:00 (5h on Day 2; combined Day 2 = 2h + 5h = 7h = 25,200s)
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "gd-day2-shift",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Day 2 morning shift",
+            clocked_in_at: "2026-12-05T08:00:00+10:00",
+            clocked_out_at: "2026-12-05T13:00:00+10:00"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+        day2_shift_id = response.parsed_body.dig("shift", "id")
+        expect(response.parsed_body.dig("shift", "policy_summary", "workday_worked_seconds")).to eq(7 * 3600)
+        expect(response.parsed_body.dig("shift", "policy_summary", "meal_waiver_eligible")).to be(false)
+
+        # Writer rejects meal waiver on Day 2 with exact 7h (25,200s) workday total
+        post "/api/v1/employee/clock/exceptions",
+          params: {
+            action_key: "gd-day2-waiver-reject",
+            shift_id: day2_shift_id,
+            exception_type: "meal_waiver",
+            worker_consented: true,
+            reason: "Attempted waiver on Day 2",
+            evidence_summary: "Ref #GD-1"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("meal_waiver_ineligible_duration")
+        expect(response.parsed_body["workday_worked_seconds"]).to eq(7 * 3600)
+
+        # GET /employee/clock reports the exact same 7h Day 2 total
+        get "/api/v1/employee/clock", headers: auth_headers
+        expect(response).to have_http_status(:ok)
+        read_day2 = response.parsed_body["recent_shifts"].find { |row| row["id"] == day2_shift_id }
+        expect(read_day2.dig("policy_summary", "workday_worked_seconds")).to eq(7 * 3600)
+
+        # Re-evaluation test: Day 3 starts with a 5h shift (eligible & attested), then a 2h shift is added
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "gd-day3-shift-1",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Day 3 morning",
+            clocked_in_at: "2026-12-06T06:00:00+10:00",
+            clocked_out_at: "2026-12-06T11:00:00+10:00",
+            exceptions: [
+              {
+                exception_type: "meal_waiver",
+                worker_consented: true,
+                reason: "5h day waiver",
+                evidence_summary: "Waiver #D3"
+              }
+            ]
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+        day3_shift_id = response.parsed_body.dig("shift", "id")
+        # Shared exception builder populated workday metadata in manual recovery
+        expect(response.parsed_body.dig("shift", "exceptions", 0, "metadata", "workday_worked_seconds_at_capture")).to eq(5 * 3600)
+
+        # Employer attests -> becomes effective
+        TenantScope.with_company(company.id) do
+          attest = Timekeeping::PhoneClock.attest_exception!(
+            company: company,
+            actor: admin,
+            shift_id: day3_shift_id,
+            exception_type: "meal_waiver",
+            action_key: "gd-day3-attest",
+            reason: "Approved 5h waiver",
+            evidence_summary: "Signed #D3"
+          )
+          expect(attest.payload.dig("shift", "policy_summary", "meal_waiver_effective")).to be(true)
+        end
+
+        # Adding 2h more on Day 3 (11:30 -> 13:30) pushes Day 3 to 7h -> prior attested waiver re-evaluates to ineligible
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "gd-day3-shift-2",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Extra afternoon work",
+            clocked_in_at: "2026-12-06T11:30:00+10:00",
+            clocked_out_at: "2026-12-06T13:30:00+10:00"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+
+        get "/api/v1/employee/clock", headers: auth_headers
+        re_evaluated = response.parsed_body["recent_shifts"].find { |row| row["id"] == day3_shift_id }
+        expect(re_evaluated.dig("policy_summary", "workday_worked_seconds")).to eq(7 * 3600)
+        expect(re_evaluated.dig("policy_summary", "meal_waiver_eligible")).to be(false)
+        expect(re_evaluated.dig("policy_summary", "meal_waiver_effective")).to be(false)
+        expect(re_evaluated["exceptions"].all? { |exc| exc["authorization_status"] == "ineligible" }).to be(true)
+      end
+    end
+  end
+
+  describe "extraordinary emergency split-shift isolation and disjoint derived recovery keys" do
+    it "rejects split-shift emergency for <=14h spans, requires employer approval, and prevents a newly recovered unrelated shift from inheriting an earlier approval" do
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do
+        # Shift A: 06:00 -> 10:00, Shift B: 12:00 -> 16:00 (10h span <= 14h)
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "sp-iso-a",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Shift A",
+            clocked_in_at: "2026-12-05T06:00:00+10:00",
+            clocked_out_at: "2026-12-05T10:00:00+10:00"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "sp-iso-b",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Shift B (10h span)",
+            clocked_in_at: "2026-12-05T12:00:00+10:00",
+            clocked_out_at: "2026-12-05T16:00:00+10:00"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        shift_b_id = response.parsed_body.dig("shift", "id")
+
+        # <= 14h split span cannot record split_shift_emergency
+        post "/api/v1/employee/clock/exceptions",
+          params: {
+            action_key: "sp-under-14h",
+            shift_id: shift_b_id,
+            exception_type: "split_shift_emergency",
+            extraordinary_emergency: true,
+            reason: "Not over 14h",
+            evidence_summary: "Ref"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("split_shift_required")
+
+        # Shift C: 19:00 -> 22:00 (16h span with Shift A > 14h)
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "sp-iso-c",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Shift C (16h span with A)",
+            clocked_in_at: "2026-12-05T19:00:00+10:00",
+            clocked_out_at: "2026-12-05T22:00:00+10:00"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        shift_c_id = response.parsed_body.dig("shift", "id")
+
+        # Worker report records evidence, NOT approval
+        post "/api/v1/employee/clock/exceptions",
+          params: {
+            action_key: "sp-c-worker-report",
+            shift_id: shift_c_id,
+            exception_type: "split_shift_emergency",
+            extraordinary_emergency: true,
+            reason: "Power outage emergency",
+            evidence_summary: "Incident #55"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+        expect(response.parsed_body.dig("shift", "policy_summary", "split_shift_emergency_recorded")).to be(true)
+        expect(response.parsed_body.dig("shift", "policy_summary", "split_shift_emergency_approved")).to be(false)
+        expect(response.parsed_body.dig("exception", "authorization_status")).to eq("pending_employer_approval")
+
+        # Employer approves the specific (A, C) span
+        TenantScope.with_company(company.id) do
+          attest = Timekeeping::PhoneClock.attest_exception!(
+            company: company,
+            actor: admin,
+            shift_id: shift_c_id,
+            exception_type: "split_shift_emergency",
+            action_key: "sp-c-admin-approve",
+            reason: "Confirmed power emergency",
+            evidence_summary: "Incident #55 signed"
+          )
+          expect(attest.payload.dig("shift", "policy_summary", "split_shift_emergency_approved")).to be(true)
+        end
+
+        # Introduce a new unrelated recovered shift D at 04:00 -> 05:00 (18h span with C)
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "sp-iso-d",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "New unrelated early shift D",
+            clocked_in_at: "2026-12-05T04:00:00+10:00",
+            clocked_out_at: "2026-12-05T05:00:00+10:00"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+
+        # Neither D nor C inherits (A, C)'s approval for the new (D, C) >14h span
+        get "/api/v1/employee/clock", headers: auth_headers
+        shift_c_after = response.parsed_body["recent_shifts"].find { |row| row["id"] == shift_c_id }
+        expect(shift_c_after.dig("policy_summary", "split_shift_emergency_approved")).to be(false)
+        expect(shift_c_after.dig("policy_summary", "split_shift_emergency_effective")).to be(false)
+      end
+    end
+
+    it "prevents derived manual-recovery keys from colliding with valid user action keys and enforces DB break immutability and containment" do
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do
+        # Manual recovery with action_key = "rec1"
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "rec1",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Outage shift",
+            clocked_in_at: "2026-12-05T08:00:00+10:00",
+            clocked_out_at: "2026-12-05T12:00:00+10:00"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+
+        # Unrelated user clock_in with action_key = "rec1:in" must NOT collide!
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "rec1:in" }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+        shift_id = response.parsed_body.dig("shift", "id")
+
+        # Start a break to verify DB immutability of notes/metadata and shift transition guard
+        post "/api/v1/employee/clock/breaks/start",
+          params: { action_key: "rec1:bs0", break_type: "paid_rest", shift_id: shift_id, notes: "Original note" }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created)
+        break_id = response.parsed_body.dig("break", "id")
+
+        # DB trigger rejects mutating notes on an active break
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ActiveRecord::Base.connection.execute(
+              "UPDATE timekeeping_breaks SET notes = 'Tampered note' WHERE id = #{break_id.to_i}"
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /notes, and metadata are immutable/)
+
+        # DB trigger rejects mutating metadata on an active break
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ActiveRecord::Base.connection.execute(
+              "UPDATE timekeeping_breaks SET metadata = '{\"tampered\":true}'::jsonb WHERE id = #{break_id.to_i}"
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /notes, and metadata are immutable/)
+
+        # DB trigger rejects transitioning shift to working while break is still active
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ActiveRecord::Base.connection.execute(
+              "UPDATE timekeeping_shifts SET status = 'working' WHERE id = #{shift_id.to_i}"
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /while a break is still active/)
+      end
     end
   end
 end

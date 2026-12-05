@@ -52,23 +52,106 @@ module Timekeeping
       end_instant = shift.clocked_out_at || now
       return 0 if end_instant < shift.clocked_in_at
 
-      break_rows = breaks || shift.breaks.to_a
+      break_rows = breaks || loaded_or_fetched_breaks(shift)
       worked_seconds_for(clocked_in_at: shift.clocked_in_at, clocked_out_at: end_instant, breaks: break_rows)[:worked_seconds]
     end
 
-    def workday_worked_seconds(shifts:, work_date:, now:, extra_shift_worked_seconds: 0)
-      total = extra_shift_worked_seconds.to_i
-      shifts.each do |row|
-        next unless row.clock_in_work_date == work_date
+    def guam_day_bounds(work_date)
+      zone = Time.find_zone!(PayrollBusinessClock::TIME_ZONE)
+      day_start = zone.local(work_date.year, work_date.month, work_date.day, 0, 0, 0).utc
+      [ day_start, day_start + 1.day ]
+    end
 
-        total += effective_worked_seconds(row, now: now)
+    # Exact compensable seconds (as Rational) that a single shift contributes to a
+    # specific Pacific/Guam calendar workday [00:00, 24:00 ChST), splitting both the
+    # shift span and any qualifying unpaid meal (non-work) intervals across midnight.
+    def shift_compensable_rational_on_day(shift, work_date:, now:, breaks: nil)
+      shift_end = shift.clocked_out_at || now
+      return 0r if shift_end <= shift.clocked_in_at
+
+      day_start, day_end = guam_day_bounds(work_date)
+      clamped_start = [ shift.clocked_in_at, day_start ].max
+      clamped_end = [ shift_end, day_end ].min
+      return 0r if clamped_end <= clamped_start
+
+      elapsed = clamped_end.to_r - clamped_start.to_r
+      break_rows = breaks || loaded_or_fetched_breaks(shift)
+      unpaid = 0r
+      break_rows.each do |brk|
+        next unless brk.completed? && !brk.paid? && brk.started_at && brk.ended_at
+
+        b_start = [ brk.started_at, clamped_start ].max
+        b_end = [ brk.ended_at, clamped_end ].min
+        unpaid += (b_end.to_r - b_start.to_r) if b_end > b_start
       end
-      total
+
+      net = elapsed - unpaid
+      net.positive? ? net : 0r
+    end
+
+    def affected_work_dates(shift, now:, breaks: nil)
+      start_date = shift.clock_in_work_date
+      end_instant = shift.clocked_out_at || now
+      end_date = shift.clock_out_work_date || PayrollBusinessClock.date_for(end_instant)
+      return [ start_date ] if end_date <= start_date
+
+      dates = (start_date..end_date).select do |date|
+        shift_compensable_rational_on_day(shift, work_date: date, now: now, breaks: breaks).positive?
+      end
+      dates.any? ? dates : [ start_date ]
+    end
+
+    def workday_worked_rational(shifts:, work_date:, now:, breaks_by_shift_key: {})
+      unique_shifts(shifts).sum(0r) do |row|
+        override = breaks_by_shift_key[shift_identity_key(row)]
+        shift_compensable_rational_on_day(row, work_date: work_date, now: now, breaks: override)
+      end
+    end
+
+    def workday_worked_seconds(shifts:, work_date:, now:, breaks_by_shift_key: {})
+      workday_worked_rational(
+        shifts: shifts,
+        work_date: work_date,
+        now: now,
+        breaks_by_shift_key: breaks_by_shift_key
+      ).round
+    end
+
+    def workday_evaluation_for_shift(shift:, related_shifts:, now:, breaks: nil)
+      all_shifts = unique_shifts(Array(related_shifts) + [ shift ])
+      overrides = breaks ? { shift_identity_key(shift) => breaks } : {}
+      dates = affected_work_dates(shift, now: now, breaks: breaks)
+
+      breakdown = {}
+      max_rational = 0r
+      governing_date = shift.clock_in_work_date
+
+      dates.each do |date|
+        day_rational = workday_worked_rational(
+          shifts: all_shifts,
+          work_date: date,
+          now: now,
+          breaks_by_shift_key: overrides
+        )
+        breakdown[date.iso8601] = day_rational.round
+        if day_rational >= max_rational
+          max_rational = day_rational
+          governing_date = date
+        end
+      end
+
+      {
+        breakdown: breakdown,
+        max_workday_rational: max_rational,
+        max_workday_seconds: max_rational.round,
+        governing_work_date: governing_date
+      }
     end
 
     def split_shift_analysis(shift:, related_shifts:, now:)
-      candidates = related_shifts.reject { |other| other.id.present? && shift.id.present? && other.id == shift.id }
+      candidates = unique_shifts(related_shifts).reject { |other| same_shift?(other, shift) }
       shift_end = shift.clocked_out_at || now
+      pairs = []
       best = nil
 
       candidates.each do |other|
@@ -81,29 +164,44 @@ module Timekeeping
         # whose start times fall within the same 24-hour window.
         next unless first.clocked_out_at.present?
         next unless second.clocked_in_at > first_end
-        next unless (second.clocked_in_at - first.clocked_in_at) < SPLIT_SHIFT_WINDOW_SECONDS
+        next unless (second.clocked_in_at.to_r - first.clocked_in_at.to_r) < SPLIT_SHIFT_WINDOW_SECONDS
 
-        span_seconds = TimekeepingShift.rounded_interval_seconds(first.clocked_in_at, second_end)
+        span_rational = second_end.to_r - first.clocked_in_at.to_r
+        span_seconds = span_rational.round
         first_date = first.clock_in_work_date
         second_end_date = second.clock_out_work_date || PayrollBusinessClock.date_for(second_end)
         overnight = second_end_date > first_date
+        exceeds = span_rational > SPLIT_SHIFT_MAX_SPAN_SECONDS
 
-        if best.nil? || span_seconds > best[:span_seconds]
-          best = {
-            span_seconds: span_seconds,
-            overnight: overnight,
-            related_shift_id: other.id
-          }
+        pair = {
+          related_shift: other,
+          related_shift_id: other.id,
+          first_shift: first,
+          second_shift: second,
+          span_seconds: span_seconds,
+          span_rational: span_rational,
+          exceeds_14_hours: exceeds,
+          overnight: overnight
+        }
+        pairs << pair
+
+        if best.nil? || span_rational > best[:span_rational]
+          best = pair
         end
       end
+
+      exceeding_pairs = pairs.select { |pair| pair[:exceeds_14_hours] }
 
       if best
         {
           split_shift_detected: true,
           split_shift_span_seconds: best[:span_seconds],
-          split_shift_exceeds_14_hours: best[:span_seconds] > SPLIT_SHIFT_MAX_SPAN_SECONDS,
+          split_shift_exceeds_14_hours: exceeding_pairs.any?,
           overnight_split_shift: best[:overnight],
-          related_shift_id: best[:related_shift_id]
+          related_shift_id: best[:related_shift_id],
+          best_pair: best,
+          pairs: pairs,
+          exceeding_pairs: exceeding_pairs
         }
       else
         {
@@ -111,50 +209,137 @@ module Timekeeping
           split_shift_span_seconds: nil,
           split_shift_exceeds_14_hours: false,
           overnight_split_shift: false,
-          related_shift_id: nil
+          related_shift_id: nil,
+          best_pair: nil,
+          pairs: [],
+          exceeding_pairs: []
         }
       end
+    end
+
+    def split_pair_metadata(pair)
+      {
+        "related_shift_id" => pair[:related_shift].id&.to_s,
+        "originating_shift_id" => pair[:first_shift].id&.to_s,
+        "originating_shift_clocked_in_at" => pair[:first_shift].clocked_in_at.utc.iso8601(6),
+        "paired_shift_id" => pair[:second_shift].id&.to_s,
+        "paired_shift_clocked_in_at" => pair[:second_shift].clocked_in_at.utc.iso8601(6),
+        "split_shift_span_seconds" => pair[:span_seconds],
+        "overnight_split_shift" => pair[:overnight]
+      }
+    end
+
+    # Matches an exception strictly to a specific qualifying >14h split-work span
+    # and its immutable originating shift evidence, so an unrelated recovered shift
+    # never inherits an earlier approval.
+    def exception_matches_split_pair?(exc, pair:)
+      return false unless exc.exception_type == "split_shift_emergency" && exc.extraordinary_emergency?
+      return false unless pair[:exceeds_14_hours]
+      return false unless exc.related_shift_id.present? && pair[:related_shift].id.present?
+      return false unless exc.related_shift_id == pair[:related_shift].id
+
+      meta = exc.metadata || {}
+      meta["originating_shift_id"].to_s == pair[:first_shift].id.to_s &&
+        meta["originating_shift_clocked_in_at"].to_s == pair[:first_shift].clocked_in_at.utc.iso8601(6) &&
+        meta["paired_shift_id"].to_s == pair[:second_shift].id.to_s &&
+        meta["paired_shift_clocked_in_at"].to_s == pair[:second_shift].clocked_in_at.utc.iso8601(6)
     end
 
     def shift_policy_summary(shift:, breaks:, exceptions:, related_shifts:, now:)
       totals = break_totals(breaks)
       end_instant = shift.clocked_out_at || now
       elapsed_seconds = end_instant >= shift.clocked_in_at ? TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, end_instant) : 0
-      shift_worked = effective_worked_seconds(shift, now: now, breaks: breaks)
 
-      same_day_shifts = related_shifts.select { |row| row.clock_in_work_date == shift.clock_in_work_date }
-      same_day_shifts = same_day_shifts + [ shift ] unless same_day_shifts.any? { |row| row.id.present? && row.id == shift.id }
-      day_worked = same_day_shifts.sum do |row|
-        row.id.present? && row.id == shift.id ? shift_worked : effective_worked_seconds(row, now: now)
-      end
+      workday_eval = workday_evaluation_for_shift(
+        shift: shift,
+        related_shifts: related_shifts,
+        now: now,
+        breaks: breaks
+      )
+      day_worked = workday_eval[:max_workday_seconds]
+      day_worked_rational = workday_eval[:max_workday_rational]
 
       qualifying_unpaid_meal_taken = totals.fetch("qualifying_unpaid_meal_count").positive?
       on_duty_meal_taken = breaks.any? { |b| b.completed? && b.on_duty_meal? }
-      meal_required = day_worked > MEAL_REQUIRED_THRESHOLD_SECONDS
-      meal_waiver_eligible = day_worked <= MEAL_WAIVER_MAX_WORKDAY_SECONDS
-      meal_waiver_recorded = exceptions.any? { |e| e.exception_type == "meal_waiver" && e.worker_consented? && e.employer_consented? }
-      meal_waiver_effective = meal_waiver_recorded && meal_waiver_eligible
+      meal_required = day_worked_rational > MEAL_REQUIRED_THRESHOLD_SECONDS
+      meal_waiver_eligible = day_worked_rational <= MEAL_WAIVER_MAX_WORKDAY_SECONDS
+
+      worker_meal_waiver_recorded = exceptions.any? { |e| e.exception_type == "meal_waiver" && e.worker_consented? }
+      employer_meal_waiver_attested = exceptions.any? do |e|
+        e.exception_type == "meal_waiver" && e.employer_attestation? && e.employer_consented?
+      end
+      meal_waiver_recorded = worker_meal_waiver_recorded || employer_meal_waiver_attested
+      meal_waiver_pending_employer_attestation = worker_meal_waiver_recorded && !employer_meal_waiver_attested
+      meal_waiver_effective = worker_meal_waiver_recorded && employer_meal_waiver_attested && meal_waiver_eligible
 
       split = split_shift_analysis(shift: shift, related_shifts: related_shifts, now: now)
-      split_emergency_recorded = exceptions.any? do |e|
-        e.exception_type == "split_shift_emergency" && e.extraordinary_emergency?
+      exceeding = split[:exceeding_pairs]
+      if exceeding.any?
+        split_emergency_recorded = exceeding.all? do |pair|
+          exceptions.any? { |e| exception_matches_split_pair?(e, pair: pair) }
+        end
+        split_emergency_approved = exceeding.all? do |pair|
+          exceptions.any? { |e| e.employer_attestation? && exception_matches_split_pair?(e, pair: pair) }
+        end
+        split_emergency_pending_approval = split_emergency_recorded && !split_emergency_approved
+      else
+        split_emergency_recorded = false
+        split_emergency_approved = false
+        split_emergency_pending_approval = false
       end
 
       {
         "elapsed_seconds" => elapsed_seconds,
         "workday_worked_seconds" => day_worked,
+        "workday_worked_breakdown" => workday_eval[:breakdown],
         "qualifying_unpaid_meal_taken" => qualifying_unpaid_meal_taken,
         "on_duty_meal_taken" => on_duty_meal_taken,
         "meal_required" => meal_required,
         "meal_waiver_eligible" => meal_waiver_eligible,
         "meal_waiver_recorded" => meal_waiver_recorded,
+        "meal_waiver_employer_attested" => employer_meal_waiver_attested,
+        "meal_waiver_pending_employer_attestation" => meal_waiver_pending_employer_attestation,
         "meal_waiver_effective" => meal_waiver_effective,
         "split_shift_detected" => split[:split_shift_detected],
         "split_shift_span_seconds" => split[:split_shift_span_seconds],
         "split_shift_exceeds_14_hours" => split[:split_shift_exceeds_14_hours],
         "overnight_split_shift" => split[:overnight_split_shift],
-        "split_shift_emergency_recorded" => split_emergency_recorded
+        "split_shift_emergency_recorded" => split_emergency_recorded,
+        "split_shift_emergency_approved" => split_emergency_approved,
+        "split_shift_emergency_pending_approval" => split_emergency_pending_approval,
+        "split_shift_emergency_effective" => split_emergency_approved
       }
+    end
+
+    def loaded_or_fetched_breaks(shift)
+      return [] unless shift.respond_to?(:breaks)
+      return shift.breaks.target if shift.association(:breaks).loaded?
+      return [] if shift.new_record?
+
+      shift.breaks.to_a
+    end
+
+    def unique_shifts(shifts)
+      seen = {}
+      shifts.each_with_object([]) do |row, result|
+        next unless row
+
+        key = shift_identity_key(row)
+        next if seen[key]
+
+        seen[key] = true
+        result << row
+      end
+    end
+
+    def shift_identity_key(shift)
+      shift.id.present? ? [ :id, shift.id ] : [ :obj, shift.object_id ]
+    end
+
+    def same_shift?(a, b)
+      return true if a.equal?(b)
+
+      a.id.present? && b.id.present? && a.id == b.id
     end
   end
 end

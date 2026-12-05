@@ -54,7 +54,9 @@ module Api
           result = phone_clock.end_break!(
             action_key: extract_action_key!,
             shift_id: input["shift_id"],
-            break_id: input["break_id"]
+            break_id: input["break_id"],
+            fully_relieved: input["fully_relieved"],
+            interrupted: input["interrupted"]
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
@@ -66,6 +68,7 @@ module Api
           result = phone_clock.record_exception!(
             action_key: extract_action_key!,
             shift_id: input["shift_id"],
+            related_shift_id: input["related_shift_id"],
             exception_type: input["exception_type"],
             reason: input["reason"],
             evidence_summary: input["evidence_summary"],
@@ -88,6 +91,9 @@ module Api
             shift_id: input["shift_id"],
             clocked_in_at: input["clocked_in_at"],
             clocked_out_at: input["clocked_out_at"],
+            active_break_ended_at: input["active_break_ended_at"],
+            active_break_fully_relieved: input["active_break_fully_relieved"],
+            active_break_interrupted: input["active_break_interrupted"],
             breaks: input["breaks"] || [],
             exceptions: input["exceptions"] || []
           )

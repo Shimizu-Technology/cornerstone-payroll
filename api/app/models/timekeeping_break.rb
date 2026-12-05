@@ -38,6 +38,38 @@ class TimekeepingBreak < ApplicationRecord
   validate :compensation_fields_consistent
   validate :workweek_on_or_before_start_work_date
 
+  # Exact unrounded interval in whole seconds (floor) so a 29:59.5 meal never rounds up to 30:00.
+  def self.actual_interval_seconds(starts_at, ends_at)
+    (ends_at.to_r - starts_at.to_r).floor
+  end
+
+  # Shared compensation evaluator used by both live break_end and manual recovery write paths.
+  # Unknown (nil), interrupted/not-relieved (false), under-30-minute unrounded, or on-duty
+  # intervals are all treated as compensable (paid: true, qualifying_unpaid_meal: false).
+  def self.evaluate_compensation(break_type:, started_at:, ended_at:, fully_relieved:)
+    actual_elapsed = ended_at.to_r - started_at.to_r
+    duration_seconds = actual_elapsed.floor
+    normalized_relieved = case break_type
+    when "on_duty_meal"
+      false
+    when "paid_rest"
+      nil
+    else
+      fully_relieved.nil? ? nil : (fully_relieved == true)
+    end
+
+    qualifying = break_type == "unpaid_meal" &&
+      normalized_relieved == true &&
+      actual_elapsed >= QUALIFYING_UNPAID_MEAL_SECONDS
+
+    {
+      duration_seconds: duration_seconds,
+      fully_relieved: normalized_relieved,
+      qualifying_unpaid_meal: qualifying,
+      paid: !qualifying
+    }
+  end
+
   def active?
     status == "active"
   end
@@ -97,6 +129,7 @@ class TimekeepingBreak < ApplicationRecord
       errors.add(:duration_seconds, "must be blank while break is active") unless duration_seconds.nil?
       errors.add(:end_action_key, "must be blank while break is active") if end_action_key.present?
       errors.add(:qualifying_unpaid_meal, "must be false while break is active") if qualifying_unpaid_meal?
+      errors.add(:fully_relieved, "cannot be true while break is active") if fully_relieved == true
     elsif completed?
       errors.add(:ended_at, "must be present when break is completed") if ended_at.blank?
       errors.add(:end_work_date, "must be present when break is completed") if end_work_date.blank?
@@ -112,8 +145,8 @@ class TimekeepingBreak < ApplicationRecord
         errors.add(:duration_seconds, "must be greater than or equal to 0")
       end
       if duration_seconds && started_at && ended_at && ended_at >= started_at &&
-          duration_seconds > TimekeepingShift.rounded_interval_seconds(started_at, ended_at)
-        errors.add(:duration_seconds, "cannot exceed the elapsed break interval")
+          duration_seconds != self.class.actual_interval_seconds(started_at, ended_at)
+        errors.add(:duration_seconds, "must match the exact unrounded elapsed break interval in whole seconds")
       end
     end
   end
@@ -122,13 +155,19 @@ class TimekeepingBreak < ApplicationRecord
     if paid_rest? || on_duty_meal?
       errors.add(:paid, "must be true for paid rest and on-duty meal breaks") unless paid?
       errors.add(:qualifying_unpaid_meal, "must be false for paid rest and on-duty meal breaks") if qualifying_unpaid_meal?
-    elsif unpaid_meal? && completed? && !duration_seconds.nil?
-      expected_qualifying = duration_seconds >= QUALIFYING_UNPAID_MEAL_SECONDS
-      if qualifying_unpaid_meal? != expected_qualifying
-        errors.add(:qualifying_unpaid_meal, "must reflect whether unpaid meal duration is at least 30 minutes")
+      errors.add(:fully_relieved, "cannot be true for an on-duty meal") if on_duty_meal? && fully_relieved == true
+    elsif unpaid_meal? && completed? && started_at && ended_at && ended_at >= started_at
+      expected = self.class.evaluate_compensation(
+        break_type: break_type,
+        started_at: started_at,
+        ended_at: ended_at,
+        fully_relieved: fully_relieved
+      )
+      if qualifying_unpaid_meal? != expected[:qualifying_unpaid_meal]
+        errors.add(:qualifying_unpaid_meal, "requires an unrounded 30-minute meal with recorded full relief from duty")
       end
-      if paid? != !expected_qualifying
-        errors.add(:paid, "must be false for qualifying unpaid meals and true for non-qualifying short meals")
+      if paid? != expected[:paid]
+        errors.add(:paid, "must be false for qualifying unpaid meals and true for compensable meals")
       end
     end
   end

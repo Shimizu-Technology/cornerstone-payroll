@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_05_210000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6080,6 +6080,57 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
     t.index [ "pay_period_id" ], name: "index_timecards_on_pay_period_id"
   end
 
+  create_table "timekeeping_breaks", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id"
+    t.bigint "shift_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.bigint "employee_account_link_id"
+    t.string "break_type", null: false
+    t.string "capture_channel", default: "phone", null: false
+    t.string "status", default: "active", null: false
+    t.datetime "started_at", null: false
+    t.datetime "ended_at"
+    t.date "start_work_date", null: false
+    t.date "end_work_date"
+    t.date "workweek_started_on", null: false
+    t.string "timezone", default: "Pacific/Guam", null: false
+    t.integer "duration_seconds"
+    t.boolean "fully_relieved"
+    t.boolean "paid", default: true, null: false
+    t.boolean "qualifying_unpaid_meal", default: false, null: false
+    t.text "notes"
+    t.string "start_action_key", null: false
+    t.string "end_action_key"
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "actor_user_id" ], name: "index_timekeeping_breaks_on_actor_user_id"
+    t.index [ "company_id", "clock_subject_id", "end_action_key" ], name: "idx_timekeeping_breaks_scoped_end_key", unique: true, where: "(end_action_key IS NOT NULL)"
+    t.index [ "company_id", "clock_subject_id", "start_action_key" ], name: "idx_timekeeping_breaks_scoped_start_key", unique: true
+    t.index [ "company_id", "shift_id", "started_at", "id" ], name: "idx_timekeeping_breaks_shift_history"
+    t.index [ "company_id", "shift_id" ], name: "idx_timekeeping_breaks_one_active_per_shift", unique: true, where: "((status)::text = 'active'::text)"
+    t.index [ "employee_account_link_id" ], name: "index_timekeeping_breaks_on_employee_account_link_id"
+    t.index [ "id", "company_id" ], name: "idx_timekeeping_breaks_tenant_key", unique: true
+    t.index [ "module_switch_id", "company_id" ], name: "idx_timekeeping_breaks_module_switch"
+    t.check_constraint "((break_type::text <> ALL (ARRAY['paid_rest'::character varying, 'on_duty_meal'::character varying]::text[])) OR paid = true AND qualifying_unpaid_meal = false) AND (break_type::text <> 'on_duty_meal'::text OR fully_relieved IS DISTINCT FROM true) AND (qualifying_unpaid_meal = false OR break_type::text = 'unpaid_meal'::text AND status::text = 'completed'::text AND fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval AND duration_seconds >= 1800 AND paid = false) AND (break_type::text <> 'unpaid_meal'::text OR status::text <> 'completed'::text OR qualifying_unpaid_meal = (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval) AND paid = (NOT (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval)))", name: "timekeeping_breaks_compensation_check"
+    t.check_constraint "break_type::text = ANY (ARRAY['paid_rest'::character varying, 'unpaid_meal'::character varying, 'on_duty_meal'::character varying]::text[])", name: "timekeeping_breaks_type_check"
+    t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL", name: "timekeeping_breaks_phone_link_check"
+    t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying, 'manual_recovery'::character varying]::text[])", name: "timekeeping_breaks_channel_check"
+    t.check_constraint "char_length(btrim(start_action_key::text)) >= 1 AND char_length(btrim(start_action_key::text)) <= 128", name: "timekeeping_breaks_start_key_check"
+    t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_breaks_timezone_check"
+    t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_breaks_link_employee_check"
+    t.check_constraint "end_action_key IS NULL OR char_length(btrim(end_action_key::text)) >= 1 AND char_length(btrim(end_action_key::text)) <= 128", name: "timekeeping_breaks_end_key_check"
+    t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_breaks_metadata_check"
+    t.check_constraint "notes IS NULL OR char_length(notes) <= 500", name: "timekeeping_breaks_notes_check"
+    t.check_constraint "status::text = 'active'::text AND ended_at IS NULL AND end_work_date IS NULL AND duration_seconds IS NULL AND end_action_key IS NULL AND qualifying_unpaid_meal = false AND fully_relieved IS DISTINCT FROM true OR status::text = 'completed'::text AND ended_at IS NOT NULL AND end_work_date IS NOT NULL AND ended_at >= started_at AND end_work_date >= start_work_date AND duration_seconds IS NOT NULL AND duration_seconds >= 0 AND duration_seconds::numeric = floor(EXTRACT(epoch FROM ended_at - started_at)) AND end_action_key IS NOT NULL", name: "timekeeping_breaks_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'completed'::character varying]::text[])", name: "timekeeping_breaks_status_check"
+    t.check_constraint "workweek_started_on <= start_work_date", name: "timekeeping_breaks_workweek_check"
+    t.exclusion_constraint "company_id WITH =, shift_id WITH =, tsrange(started_at, ended_at, '[)'::text) WITH &&", using: :gist, name: "timekeeping_breaks_no_overlapping_intervals"
+  end
+
   create_table "timekeeping_clock_actions", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -6102,14 +6153,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
     t.index [ "employee_account_link_id" ], name: "index_timekeeping_clock_actions_on_employee_account_link_id"
     t.index [ "punch_id", "company_id" ], name: "idx_timekeeping_clock_actions_punch", where: "(punch_id IS NOT NULL)"
     t.index [ "punch_id" ], name: "idx_timekeeping_clock_actions_unique_punch", unique: true, where: "(punch_id IS NOT NULL)"
-    t.check_constraint "action_type::text = ANY (ARRAY['clock_in'::character varying, 'clock_out'::character varying]::text[])", name: "timekeeping_clock_actions_type_check"
+    t.check_constraint "action_type::text = ANY (ARRAY['clock_in'::character varying, 'clock_out'::character varying, 'break_start'::character varying, 'break_end'::character varying, 'record_exception'::character varying, 'manual_recovery'::character varying]::text[])", name: "timekeeping_clock_actions_type_check"
     t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL", name: "timekeeping_clock_actions_phone_link_check"
-    t.check_constraint "capture_channel::text = 'phone'::text", name: "timekeeping_clock_actions_channel_check"
+    t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying, 'manual_recovery'::character varying]::text[])", name: "timekeeping_clock_actions_channel_check"
     t.check_constraint "char_length(btrim(action_key::text)) >= 1 AND char_length(btrim(action_key::text)) <= 128", name: "timekeeping_clock_actions_key_check"
     t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_clock_actions_link_employee_check"
     t.check_constraint "jsonb_typeof(outcome_payload) = 'object'::text", name: "timekeeping_clock_actions_payload_check"
-    t.check_constraint "outcome_kind::text = 'succeeded'::text AND response_status >= 200 AND response_status <= 299 AND shift_id IS NOT NULL AND punch_id IS NOT NULL OR outcome_kind::text = 'rejected'::text AND response_status = 409 AND shift_id IS NULL AND punch_id IS NULL", name: "timekeeping_clock_actions_outcome_check"
-    t.check_constraint "outcome_kind::text = ANY (ARRAY['succeeded'::character varying, 'rejected'::character varying]::text[])", name: "timekeeping_clock_actions_outcome_kind_check"
+    t.check_constraint "outcome_kind::text = 'succeeded'::text AND response_status >= 200 AND response_status <= 299 AND shift_id IS NOT NULL AND ((action_type::text <> ALL (ARRAY['clock_in'::character varying, 'clock_out'::character varying]::text[])) OR punch_id IS NOT NULL) OR outcome_kind::text = 'rejected'::text AND response_status = 409 AND shift_id IS NULL AND punch_id IS NULL", name: "timekeeping_clock_actions_outcome_check"
+    t.check_constraint "outcome_kind::text = ANY (ARRAY['succeeded'::character varying::text, 'rejected'::character varying::text])", name: "timekeeping_clock_actions_outcome_kind_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "timekeeping_clock_actions_fingerprint_check"
   end
 
@@ -6153,13 +6204,95 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
     t.index [ "id", "company_id" ], name: "idx_timekeeping_punches_tenant_key", unique: true
     t.index [ "module_switch_id", "company_id" ], name: "idx_timekeeping_punches_module_switch"
     t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL", name: "timekeeping_punches_phone_link_check"
-    t.check_constraint "capture_channel::text = 'phone'::text", name: "timekeeping_punches_channel_check"
+    t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying, 'manual_recovery'::character varying]::text[])", name: "timekeeping_punches_channel_check"
     t.check_constraint "char_length(btrim(client_action_key::text)) >= 1 AND char_length(btrim(client_action_key::text)) <= 128", name: "timekeeping_punches_action_key_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_punches_timezone_check"
     t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_punches_link_employee_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_punches_metadata_check"
-    t.check_constraint "punch_type::text = ANY (ARRAY['clock_in'::character varying, 'clock_out'::character varying]::text[])", name: "timekeeping_punches_type_check"
+    t.check_constraint "punch_type::text = ANY (ARRAY['clock_in'::character varying::text, 'clock_out'::character varying::text])", name: "timekeeping_punches_type_check"
     t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_punches_workweek_check"
+  end
+
+  create_table "timekeeping_recovery_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id"
+    t.bigint "shift_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.bigint "employee_account_link_id"
+    t.string "recovery_kind", null: false
+    t.string "recovery_source", null: false
+    t.text "reason", null: false
+    t.datetime "occurred_at", null: false
+    t.date "work_date", null: false
+    t.date "workweek_started_on", null: false
+    t.string "timezone", default: "Pacific/Guam", null: false
+    t.string "client_action_key", null: false
+    t.jsonb "changes_summary", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "index_timekeeping_recovery_events_on_actor_user_id"
+    t.index [ "company_id", "clock_subject_id", "client_action_key" ], name: "idx_timekeeping_recovery_events_scoped_key", unique: true
+    t.index [ "company_id", "shift_id", "occurred_at", "id" ], name: "idx_timekeeping_recovery_events_shift_history"
+    t.index [ "employee_account_link_id" ], name: "index_timekeeping_recovery_events_on_employee_account_link_id"
+    t.index [ "id", "company_id" ], name: "idx_timekeeping_recovery_events_tenant_key", unique: true
+    t.index [ "module_switch_id", "company_id" ], name: "idx_timekeeping_recovery_events_module_switch"
+    t.check_constraint "char_length(btrim(client_action_key::text)) >= 1 AND char_length(btrim(client_action_key::text)) <= 128", name: "timekeeping_recovery_events_action_key_check"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 1000", name: "timekeeping_recovery_events_reason_check"
+    t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_recovery_events_timezone_check"
+    t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_recovery_events_link_employee_check"
+    t.check_constraint "jsonb_typeof(changes_summary) = 'object'::text", name: "timekeeping_recovery_events_changes_check"
+    t.check_constraint "recovery_kind::text = ANY (ARRAY['outage_shift'::character varying, 'missed_clock_out'::character varying]::text[])", name: "timekeeping_recovery_events_kind_check"
+    t.check_constraint "recovery_source::text = ANY (ARRAY['outage'::character varying, 'missed_punch'::character varying, 'device_offline'::character varying]::text[])", name: "timekeeping_recovery_events_source_check"
+    t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_recovery_events_workweek_check"
+  end
+
+  create_table "timekeeping_shift_exceptions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id"
+    t.bigint "shift_id", null: false
+    t.bigint "related_shift_id"
+    t.bigint "module_switch_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.bigint "employee_account_link_id"
+    t.string "exception_type", null: false
+    t.string "authority_kind", default: "worker_report", null: false
+    t.string "capture_channel", default: "phone", null: false
+    t.datetime "recorded_at", null: false
+    t.date "work_date", null: false
+    t.date "workweek_started_on", null: false
+    t.string "timezone", default: "Pacific/Guam", null: false
+    t.boolean "worker_consented", default: false, null: false
+    t.boolean "employer_consented", default: false, null: false
+    t.boolean "extraordinary_emergency", default: false, null: false
+    t.text "reason", null: false
+    t.text "evidence_summary", null: false
+    t.string "client_action_key", null: false
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "index_timekeeping_shift_exceptions_on_actor_user_id"
+    t.index [ "company_id", "clock_subject_id", "client_action_key" ], name: "idx_timekeeping_shift_exceptions_scoped_key", unique: true
+    t.index [ "company_id", "shift_id", "exception_type", "authority_kind" ], name: "idx_timekeeping_shift_exceptions_meal_waiver_unique", unique: true, where: "(related_shift_id IS NULL)"
+    t.index [ "company_id", "shift_id", "exception_type", "related_shift_id", "authority_kind" ], name: "idx_timekeeping_shift_exceptions_split_unique", unique: true, where: "(related_shift_id IS NOT NULL)"
+    t.index [ "employee_account_link_id" ], name: "index_timekeeping_shift_exceptions_on_employee_account_link_id"
+    t.index [ "id", "company_id" ], name: "idx_timekeeping_shift_exceptions_tenant_key", unique: true
+    t.index [ "module_switch_id", "company_id" ], name: "idx_timekeeping_shift_exceptions_module_switch"
+    t.check_constraint "authority_kind::text <> 'employer_attestation'::text OR capture_channel::text = 'employer_review'::text AND employee_account_link_id IS NULL", name: "timekeeping_shift_exceptions_employer_attestation_check"
+    t.check_constraint "authority_kind::text <> 'worker_report'::text OR (capture_channel::text = ANY (ARRAY['phone'::character varying, 'manual_recovery'::character varying]::text[])) AND employer_consented = false", name: "timekeeping_shift_exceptions_worker_report_check"
+    t.check_constraint "authority_kind::text = ANY (ARRAY['worker_report'::character varying, 'employer_attestation'::character varying]::text[])", name: "timekeeping_shift_exceptions_authority_check"
+    t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL", name: "timekeeping_shift_exceptions_phone_link_check"
+    t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying, 'manual_recovery'::character varying, 'employer_review'::character varying]::text[])", name: "timekeeping_shift_exceptions_channel_check"
+    t.check_constraint "char_length(btrim(client_action_key::text)) >= 1 AND char_length(btrim(client_action_key::text)) <= 128", name: "timekeeping_shift_exceptions_action_key_check"
+    t.check_constraint "char_length(btrim(evidence_summary)) >= 1 AND char_length(btrim(evidence_summary)) <= 1000", name: "timekeeping_shift_exceptions_evidence_check"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 1000", name: "timekeeping_shift_exceptions_reason_check"
+    t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_shift_exceptions_timezone_check"
+    t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_shift_exceptions_link_employee_check"
+    t.check_constraint "exception_type::text <> 'meal_waiver'::text OR related_shift_id IS NULL AND (authority_kind::text = 'worker_report'::text AND worker_consented = true AND employer_consented = false OR authority_kind::text = 'employer_attestation'::text AND employer_consented = true)", name: "timekeeping_shift_exceptions_meal_waiver_consent_check"
+    t.check_constraint "exception_type::text <> 'split_shift_emergency'::text OR extraordinary_emergency = true AND related_shift_id IS NOT NULL AND related_shift_id <> shift_id", name: "timekeeping_shift_exceptions_split_emergency_check"
+    t.check_constraint "exception_type::text = ANY (ARRAY['meal_waiver'::character varying, 'split_shift_emergency'::character varying]::text[])", name: "timekeeping_shift_exceptions_type_check"
+    t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_shift_exceptions_metadata_check"
+    t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_shift_exceptions_workweek_check"
   end
 
   create_table "timekeeping_shifts", force: :cascade do |t|
@@ -6176,15 +6309,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
     t.integer "worked_seconds"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "entry_source", default: "phone", null: false
+    t.integer "paid_break_seconds", default: 0, null: false
+    t.integer "unpaid_break_seconds", default: 0, null: false
     t.index [ "company_id", "clock_in_work_date" ], name: "idx_timekeeping_shifts_company_work_date"
     t.index [ "company_id", "clock_subject_id", "clocked_in_at", "id" ], name: "idx_timekeeping_shifts_subject_history", order: { clocked_in_at: :desc, id: :desc }
-    t.index [ "company_id", "clock_subject_id" ], name: "idx_timekeeping_shifts_one_active_per_subject", unique: true, where: "((status)::text = ANY ((ARRAY['working'::character varying, 'on_break'::character varying])::text[]))"
+    t.index [ "company_id", "clock_subject_id" ], name: "idx_timekeeping_shifts_one_active_per_subject", unique: true, where: "((status)::text = ANY (ARRAY[('working'::character varying)::text, ('on_break'::character varying)::text]))"
     t.index [ "id", "company_id", "clock_subject_id" ], name: "idx_timekeeping_shifts_subject_key", unique: true
     t.index [ "id", "company_id" ], name: "idx_timekeeping_shifts_tenant_key", unique: true
     t.index [ "module_switch_id", "company_id" ], name: "idx_timekeeping_shifts_module_switch"
-    t.check_constraint "(status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying]::text[])) AND clocked_out_at IS NULL AND clock_out_work_date IS NULL AND worked_seconds IS NULL OR status::text = 'completed'::text AND clocked_out_at IS NOT NULL AND clock_out_work_date IS NOT NULL AND clocked_out_at >= clocked_in_at AND clock_out_work_date >= clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds >= 0", name: "timekeeping_shifts_lifecycle_check"
+    t.check_constraint "(status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text])) AND clocked_out_at IS NULL AND clock_out_work_date IS NULL AND worked_seconds IS NULL OR status::text = 'completed'::text AND clocked_out_at IS NOT NULL AND clock_out_work_date IS NOT NULL AND clocked_out_at >= clocked_in_at AND clock_out_work_date >= clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds >= 0", name: "timekeeping_shifts_lifecycle_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_shifts_timezone_check"
-    t.check_constraint "status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying, 'completed'::character varying]::text[])", name: "timekeeping_shifts_status_check"
+    t.check_constraint "entry_source::text = ANY (ARRAY['phone'::character varying, 'manual_recovery'::character varying]::text[])", name: "timekeeping_shifts_entry_source_check"
+    t.check_constraint "paid_break_seconds >= 0", name: "timekeeping_shifts_paid_break_seconds_check"
+    t.check_constraint "status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text, 'completed'::character varying::text])", name: "timekeeping_shifts_status_check"
+    t.check_constraint "unpaid_break_seconds >= 0", name: "timekeeping_shifts_unpaid_break_seconds_check"
     t.check_constraint "worked_seconds::numeric <= round(EXTRACT(epoch FROM clocked_out_at - clocked_in_at))", name: "timekeeping_shifts_worked_seconds_within_interval"
     t.check_constraint "workweek_started_on <= clock_in_work_date", name: "timekeeping_shifts_workweek_check"
     t.exclusion_constraint "company_id WITH =, clock_subject_id WITH =, tsrange(clocked_in_at, clocked_out_at, '[)'::text) WITH &&", using: :gist, name: "timekeeping_shifts_no_overlapping_intervals"
@@ -7436,6 +7575,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
   add_foreign_key "timecards", "employees", column: "applied_employee_id"
   add_foreign_key "timecards", "pay_periods"
   add_foreign_key "timecards", "payroll_items", column: "applied_payroll_item_id"
+  add_foreign_key "timekeeping_breaks", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_breaks", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_breaks_module_switch", on_delete: :restrict
+  add_foreign_key "timekeeping_breaks", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id", "actor_user_id" ], primary_key: [ "id", "employee_id", "company_id", "user_id" ], name: "fk_timekeeping_breaks_employee_account_link", on_delete: :restrict
+  add_foreign_key "timekeeping_breaks", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_timekeeping_breaks_subject_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_breaks", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_breaks_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_breaks", "timekeeping_shifts", column: [ "shift_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_timekeeping_breaks_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_breaks", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_clock_actions", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_clock_actions", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id", "actor_user_id" ], primary_key: [ "id", "employee_id", "company_id", "user_id" ], name: "fk_timekeeping_clock_actions_employee_account_link", on_delete: :restrict
   add_foreign_key "timekeeping_clock_actions", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_timekeeping_clock_actions_subject_employee", on_delete: :restrict
@@ -7453,6 +7599,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
   add_foreign_key "timekeeping_punches", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_punches_subject", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "timekeeping_shifts", column: [ "shift_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_timekeeping_punches_shift", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_recovery_events", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_recovery_events", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_recovery_events_module_switch", on_delete: :restrict
+  add_foreign_key "timekeeping_recovery_events", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id", "actor_user_id" ], primary_key: [ "id", "employee_id", "company_id", "user_id" ], name: "fk_timekeeping_recovery_events_employee_account_link", on_delete: :restrict
+  add_foreign_key "timekeeping_recovery_events", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_timekeeping_recovery_events_subject_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_recovery_events", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_recovery_events_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_recovery_events", "timekeeping_shifts", column: [ "shift_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_timekeeping_recovery_events_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_recovery_events", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_exceptions", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_exceptions", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_shift_exceptions_module_switch", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_exceptions", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id", "actor_user_id" ], primary_key: [ "id", "employee_id", "company_id", "user_id" ], name: "fk_timekeeping_shift_exceptions_employee_account_link", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_exceptions", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_timekeeping_shift_exceptions_subject_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_exceptions", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_shift_exceptions_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_exceptions", "timekeeping_shifts", column: [ "related_shift_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_timekeeping_shift_exceptions_related_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_exceptions", "timekeeping_shifts", column: [ "shift_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_timekeeping_shift_exceptions_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_exceptions", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_shifts", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_shifts", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_shifts_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_shifts", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_shifts_subject", on_delete: :restrict

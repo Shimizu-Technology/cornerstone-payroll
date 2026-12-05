@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "timeout"
 
 RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurrency do
   self.use_transactional_tests = false
@@ -95,27 +96,33 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
   def run_parallel(&block_a)
     barrier = Queue.new
     go = Queue.new
-    t1 = Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection do
-        barrier << :ready
-        go.pop
-        TenantScope.with_company(company.id) { block_a.call(:a) }
+    threads = %i[a b].map do |side|
+      Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          barrier << side
+          Timeout.timeout(10) { go.pop }
+          TenantScope.with_company(company.id) { block_a.call(side) }
+        end
       end
     end
-    t2 = Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection do
-        barrier << :ready
-        go.pop
-        TenantScope.with_company(company.id) { block_a.call(:b) }
-      end
-    end
-    2.times { barrier.pop }
+
+    2.times { Timeout.timeout(10) { barrier.pop } }
     2.times { go << :go }
-    [ t1.value, t2.value ]
+    Timeout.timeout(15) { threads.map(&:value) }
+  ensure
+    2.times { go << :go }
+    threads&.each do |thread|
+      next if thread.join(15)
+
+      thread.kill
+      thread.join(5)
+    end
   end
 
   def build_clock
-    Timekeeping::PhoneClock.new(context: link, actor: worker, link: link)
+    fresh_link = EmployeeAccountLink.find(link.id)
+    fresh_user = User.find(worker.id)
+    Timekeeping::PhoneClock.new(context: fresh_link, actor: fresh_user, link: fresh_link)
   end
 
   it "preserves one break when concurrent break_start requests race with distinct keys" do
@@ -189,6 +196,86 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
     TenantScope.with_company(company.id) do
       expect(TimekeepingShift.where(company_id: company.id).count).to eq(1)
       expect(TimekeepingRecoveryEvent.where(company_id: company.id).count).to eq(1)
+    end
+  end
+
+  it "preserves one consistent result when end_break and active-break missed_clock_out recovery race" do
+    shift_id = nil
+    break_id = nil
+    TenantScope.with_company(company.id) do
+      shift_id = build_clock.clock_in!(action_key: "conc-ab-in-#{token}").payload.dig("shift", "id")
+      break_id = build_clock.start_break!(
+        action_key: "conc-ab-start-#{token}",
+        break_type: "paid_rest",
+        shift_id: shift_id
+      ).payload.dig("break", "id")
+    end
+    recovery_end = Time.current.floor(6)
+
+    results = run_parallel do |side|
+      if side == :a
+        build_clock.end_break!(action_key: "conc-ab-end-#{token}", shift_id: shift_id, break_id: break_id)
+      else
+        build_clock.recover!(
+          action_key: "conc-ab-rec-#{token}",
+          recovery_kind: "missed_clock_out",
+          recovery_source: "outage",
+          shift_id: shift_id,
+          clocked_out_at: recovery_end,
+          active_break_ended_at: recovery_end,
+          reason: "Racing active-break recovery"
+        )
+      end
+    end
+
+    expect(results.map(&:status_code).sort).to eq([ 200, 409 ])
+    rejected = results.find { |r| r.status_code == 409 }
+    expect(%w[not_clocked_in not_on_break no_active_break]).to include(rejected.payload["code"])
+
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingBreak.where(shift_id: shift_id).count).to eq(1)
+      expect(TimekeepingBreak.find(break_id).status).to eq("completed")
+    end
+  end
+
+  it "reads shifts and linked break/recovery evidence from one consistent REPEATABLE READ snapshot" do
+    shift_id = nil
+    TenantScope.with_company(company.id) do
+      shift_id = build_clock.clock_in!(action_key: "snap-in-#{token}").payload.dig("shift", "id")
+      build_clock.start_break!(action_key: "snap-brk-in-#{token}", break_type: "paid_rest", shift_id: shift_id)
+    end
+    recovery_end = Time.current.floor(6)
+
+    # Run status_payload concurrently with missed_clock_out active-break recovery
+    # and assert the read snapshot never mixes pre-commit active shift with post-commit completed break/recovery.
+    results = run_parallel do |side|
+      if side == :a
+        build_clock.status_payload
+      else
+        build_clock.recover!(
+          action_key: "snap-rec-#{token}",
+          recovery_kind: "missed_clock_out",
+          recovery_source: "outage",
+          shift_id: shift_id,
+          clocked_out_at: recovery_end,
+          active_break_ended_at: recovery_end,
+          reason: "Concurrent snapshot consistency test"
+        )
+      end
+    end
+
+    status_result = results.find { |r| r.is_a?(Hash) }
+    shift_view = status_result["recent_shifts"].find { |row| row["id"] == shift_id }
+    expect(shift_view).to be_present
+    if shift_view["status"] == "on_break"
+      expect(shift_view["punches"].map { |p| p["punch_type"] }).to eq([ "clock_in" ])
+      expect(shift_view["breaks"].map { |b| b["status"] }).to eq([ "active" ])
+      expect(shift_view["recoveries"]).to be_empty
+    else
+      expect(shift_view["status"]).to eq("completed")
+      expect(shift_view["punches"].map { |p| p["punch_type"] }).to eq([ "clock_in", "clock_out" ])
+      expect(shift_view["breaks"].map { |b| b["status"] }).to eq([ "completed" ])
+      expect(shift_view["recoveries"].length).to eq(1)
     end
   end
 end

@@ -32,6 +32,8 @@ export type EmployeeApiErrorKind =
   | 'email_mismatch' | 'code_retired'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
+  | 'active_break_end_required' | 'no_active_break' | 'inconsistent_active_break' | 'invalid_break_time'
+  | 'invalid_break_relief' | 'invalid_recovery_parameters'
   | 'shift_not_found' | 'shift_already_completed' | 'exception_already_recorded'
   | 'meal_waiver_ineligible_duration' | 'split_shift_required'
   | 'mutual_consent_required' | 'extraordinary_emergency_required' | 'future_recovery_time' | 'invalid_recovery_interval'
@@ -151,6 +153,8 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'extraordinary_emergency_required'
     || code === 'future_recovery_time'
     || code === 'invalid_recovery_interval'
+    || code === 'invalid_break_relief'
+    || code === 'invalid_recovery_parameters'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -167,6 +171,10 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'not_on_break'
     || code === 'break_mismatch'
     || code === 'overlapping_break'
+    || code === 'active_break_end_required'
+    || code === 'no_active_break'
+    || code === 'inconsistent_active_break'
+    || code === 'invalid_break_time'
     || code === 'shift_not_found'
     || code === 'shift_already_completed'
     || code === 'exception_already_recorded'
@@ -521,11 +529,12 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     async endBreak(
       linkId: string,
       actionKey: string,
-      payload: { shiftId?: string | null; breakId?: string | null } = {},
+      payload: { shiftId?: string | null; breakId?: string | null; fullyRelieved?: boolean | null } = {},
     ): Promise<PhoneClockActionResult> {
-      const body: Record<string, string> = { action_key: actionKey };
+      const body: Record<string, unknown> = { action_key: actionKey };
       if (payload.shiftId) body.shift_id = payload.shiftId;
       if (payload.breakId) body.break_id = payload.breakId;
+      if (typeof payload.fullyRelieved === 'boolean') body.fully_relieved = payload.fullyRelieved;
       const response = await send(
         employeeUrl(base, '/employee/clock/breaks/end'),
         { linkId, method: 'POST', body },
@@ -579,9 +588,18 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         shiftId?: string | null;
         clockedInAt?: string | null;
         clockedOutAt: string;
-        breaks?: Array<{ breakType: ClockBreakType; startedAt: string; endedAt: string; notes?: string | null }>;
+        activeBreakEndedAt?: string | null;
+        activeBreakFullyRelieved?: boolean | null;
+        breaks?: Array<{
+          breakType: ClockBreakType;
+          startedAt: string;
+          endedAt: string;
+          fullyRelieved?: boolean | null;
+          notes?: string | null;
+        }>;
         exceptions?: Array<{
           exceptionType: ClockExceptionType;
+          relatedShiftId?: string | null;
           reason: string;
           evidenceSummary: string;
           workerConsented?: boolean;
@@ -599,17 +617,23 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       };
       if (payload.shiftId) body.shift_id = payload.shiftId;
       if (payload.clockedInAt) body.clocked_in_at = payload.clockedInAt;
+      if (payload.activeBreakEndedAt) body.active_break_ended_at = payload.activeBreakEndedAt;
+      if (typeof payload.activeBreakFullyRelieved === 'boolean') {
+        body.active_break_fully_relieved = payload.activeBreakFullyRelieved;
+      }
       if (payload.breaks && payload.breaks.length > 0) {
         body.breaks = payload.breaks.map((item) => ({
           break_type: item.breakType,
           started_at: item.startedAt,
           ended_at: item.endedAt,
+          ...(typeof item.fullyRelieved === 'boolean' ? { fully_relieved: item.fullyRelieved } : {}),
           ...(item.notes?.trim() ? { notes: item.notes.trim() } : {}),
         }));
       }
       if (payload.exceptions && payload.exceptions.length > 0) {
         body.exceptions = payload.exceptions.map((item) => ({
           exception_type: item.exceptionType,
+          ...(item.relatedShiftId ? { related_shift_id: item.relatedShiftId } : {}),
           reason: item.reason.trim(),
           evidence_summary: item.evidenceSummary.trim(),
           worker_consented: Boolean(item.workerConsented),

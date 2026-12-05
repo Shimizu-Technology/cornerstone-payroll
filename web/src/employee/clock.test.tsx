@@ -843,4 +843,137 @@ describe('employee phone clock UI', () => {
     expect(within(shiftsList).getByText(/Reason: Network outage prevented phone punch/)).toBeTruthy();
     expect(within(shiftsList).getByText(/Changed: Created recovered shift \(outage\)/)).toBeTruthy();
   });
+
+  it('does not let an older manual recovery response clobber a newer live clock-in or regress Guam localDate', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+
+    const liveShift = {
+      id: '980',
+      status: 'working',
+      entry_source: 'phone',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-06T09:05:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-06',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-12-06',
+      crosses_midnight: false,
+      worked_seconds: null,
+      paid_break_seconds: 0,
+      unpaid_break_seconds: 0,
+      break_totals: {
+        paid_rest_seconds: 0,
+        unpaid_meal_seconds: 0,
+        on_duty_meal_seconds: 0,
+        qualifying_unpaid_meal_seconds: 0,
+        paid_break_seconds: 0,
+        unpaid_break_seconds: 0,
+        qualifying_unpaid_meal_count: 0,
+      },
+      active_break: null,
+      punches: [
+        {
+          id: '981',
+          punch_type: 'clock_in',
+          capture_channel: 'phone',
+          occurred_at: '2026-12-06T09:05:00+10:00',
+          work_date: '2026-12-06',
+          workweek_started_on: '2026-12-06',
+          timezone: 'Pacific/Guam',
+        },
+      ],
+      breaks: [],
+      exceptions: [],
+      recoveries: [],
+    };
+
+    const historicalRecoveredShift = {
+      ...liveShift,
+      id: '979',
+      status: 'completed',
+      entry_source: 'manual_recovery',
+      clocked_in_at: '2026-12-03T08:00:00+10:00',
+      clocked_out_at: '2026-12-03T16:00:00+10:00',
+      clock_in_work_date: '2026-12-03',
+      clock_out_work_date: '2026-12-03',
+      workweek_started_on: '2026-11-29',
+      worked_seconds: 28800,
+      punches: [],
+      recoveries: [
+        {
+          id: '978',
+          recovery_kind: 'outage_shift',
+          recovery_source: 'outage',
+          reason: 'Older outage shift',
+          occurred_at: '2026-12-06T09:00:00+10:00',
+          work_date: '2026-12-03',
+          workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+          actor_name: 'Ana Cruz',
+          changes_summary: { summary: 'Created recovered shift (outage)', before: null, after: { status: 'completed' } },
+        },
+      ],
+    };
+
+    let resolveRecovery!: (response: Response) => void;
+    let clockedIn = false;
+
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: clockedIn ? 'working' : 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:05:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: clockedIn ? liveShift : null,
+        recent_shifts: clockedIn ? [liveShift, historicalRecoveredShift] : [],
+      }),
+      'POST /employee/clock/in': ({ body }) => {
+        clockedIn = true;
+        return Response.json({
+          action: 'clock_in',
+          action_key: body?.action_key,
+          saved: true,
+          status: 'working',
+          timezone: 'Pacific/Guam',
+          punch: liveShift.punches[0],
+          shift: liveShift,
+        }, { status: 201 });
+      },
+      'POST /employee/clock/recoveries': () => new Promise<Response>((resolve) => {
+        resolveRecovery = resolve;
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    await userEvent.type(await screen.findByLabelText(/Reason for recovery/i), 'Older outage shift');
+    await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
+
+    // While manual recovery is in flight, user clocks in on the live clock
+    await userEvent.click(screen.getByRole('button', { name: 'Clock in' }));
+    expect(await screen.findByTestId('clock-status-chip')).toHaveProperty('textContent', 'Clocked in');
+
+    // Now the older recovery response arrives
+    await act(async () => {
+      resolveRecovery(Response.json({
+        action: 'manual_recovery',
+        action_key: 'rec-stale-key',
+        saved: true,
+        status: 'completed',
+        timezone: 'Pacific/Guam',
+        recovery: historicalRecoveredShift.recoveries[0],
+        shift: historicalRecoveredShift,
+      }, { status: 201 }));
+    });
+
+    // Live clocked-in state survives and localDate did not regress to 2026-12-03
+    expect(await screen.findByText(/Manual recovery saved/)).toBeTruthy();
+    expect(screen.getByTestId('clock-status-chip').textContent).toBe('Clocked in');
+    expect(screen.queryByText(/Continues past midnight/)).toBeNull();
+  });
 });

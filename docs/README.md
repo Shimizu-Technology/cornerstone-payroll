@@ -20,6 +20,8 @@ Tests, a merged PR, a deploy preview, or a Greptile 5/5 do not establish operati
 
 ## Current authority
 
+- [Timekeeping: phone clock, breaks, exceptions, and manual recovery](TIMEKEEPING_PHONE_CLOCK.md) — Phase 1 (`p1.01`/`p1.02`) append-only clock evidence, Guam meal/split-shift rules, worker-report vs. employer-attestation boundaries, and auditable manual recovery (Implemented; PR `#910` merge commit pending).
+
 - [Incomplete employee entry](EMPLOYEE_INCOMPLETE_INTAKE.md) — scoped temporary intake, persistent profile gaps, payroll review and document permissions.
 
 - [Official W-2GU copies](W2GU_OFFICIAL_COPIES.md) — employee Copies B and C, DRT Copy 1, draft/final gating, SSN controls and the print layout.

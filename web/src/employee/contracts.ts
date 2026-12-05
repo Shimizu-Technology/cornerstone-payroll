@@ -911,6 +911,7 @@ export interface ClockBreak {
   workweekStartedOn: string;
   timezone: string;
   durationSeconds: number | null;
+  fullyRelieved: boolean | null;
   paid: boolean;
   qualifyingUnpaidMeal: boolean;
   notes: string | null;
@@ -926,10 +927,20 @@ export interface ClockBreakTotals {
   qualifyingUnpaidMealCount: number;
 }
 
+export type ClockExceptionAuthorityKind = 'worker_report' | 'employer_attestation';
+export type ClockExceptionAuthorizationStatus =
+  | 'effective'
+  | 'pending_employer_attestation'
+  | 'pending_employer_approval'
+  | 'ineligible'
+  | 'not_applicable';
+
 export interface ClockShiftException {
   id: string;
   exceptionType: ClockExceptionType;
+  authorityKind: ClockExceptionAuthorityKind;
   captureChannel: string;
+  relatedShiftId: string | null;
   recordedAt: string;
   workDate: string;
   workweekStartedOn: string;
@@ -940,6 +951,7 @@ export interface ClockShiftException {
   reason: string;
   evidenceSummary: string;
   actorName: string;
+  authorizationStatus: ClockExceptionAuthorizationStatus;
   effectiveEligible: boolean;
 }
 
@@ -968,12 +980,17 @@ export interface ClockPolicySummary {
   mealRequired: boolean;
   mealWaiverEligible: boolean;
   mealWaiverRecorded: boolean;
+  mealWaiverEmployerAttested: boolean;
+  mealWaiverPendingEmployerAttestation: boolean;
   mealWaiverEffective: boolean;
   splitShiftDetected: boolean;
   splitShiftSpanSeconds: number | null;
   splitShiftExceeds14Hours: boolean;
   overnightSplitShift: boolean;
   splitShiftEmergencyRecorded: boolean;
+  splitShiftEmergencyApproved: boolean;
+  splitShiftEmergencyPendingApproval: boolean;
+  splitShiftEmergencyEffective: boolean;
 }
 
 export interface ClockShift {
@@ -1075,6 +1092,7 @@ export function parseClockBreak(value: unknown): ClockBreak | null {
     workweekStartedOn,
     timezone,
     durationSeconds: nonNegativeInt(row.duration_seconds),
+    fullyRelieved: typeof row.fully_relieved === 'boolean' ? row.fully_relieved : null,
     paid: row.paid !== false,
     qualifyingUnpaidMeal: bool(row.qualifying_unpaid_meal),
     notes: text(row.notes),
@@ -1106,10 +1124,17 @@ export function parseClockException(value: unknown): ClockShiftException | null 
   if (!row || !exceptionId || !exceptionType || !recordedAt || !workDate || !workweekStartedOn || !reason || !evidenceSummary) {
     return null;
   }
+  const authorityKind = oneOf(row.authority_kind, ['worker_report', 'employer_attestation'] as const) ?? 'worker_report';
+  const authorizationStatus = oneOf(
+    row.authorization_status,
+    ['effective', 'pending_employer_attestation', 'pending_employer_approval', 'ineligible', 'not_applicable'] as const,
+  ) ?? (bool(row.effective_eligible) ? 'effective' : exceptionType === 'meal_waiver' ? 'pending_employer_attestation' : 'pending_employer_approval');
   return {
     id: exceptionId,
     exceptionType,
+    authorityKind,
     captureChannel: text(row.capture_channel) ?? 'phone',
+    relatedShiftId: id(row.related_shift_id),
     recordedAt,
     workDate,
     workweekStartedOn,
@@ -1120,7 +1145,8 @@ export function parseClockException(value: unknown): ClockShiftException | null 
     reason,
     evidenceSummary,
     actorName: text(row.actor_name) ?? 'Recorded user',
-    effectiveEligible: row.effective_eligible !== false,
+    authorizationStatus,
+    effectiveEligible: bool(row.effective_eligible),
   };
 }
 
@@ -1166,12 +1192,17 @@ export function parseClockPolicySummary(value: unknown): ClockPolicySummary | nu
     mealRequired: bool(row.meal_required),
     mealWaiverEligible: bool(row.meal_waiver_eligible),
     mealWaiverRecorded: bool(row.meal_waiver_recorded),
+    mealWaiverEmployerAttested: bool(row.meal_waiver_employer_attested),
+    mealWaiverPendingEmployerAttestation: bool(row.meal_waiver_pending_employer_attestation),
     mealWaiverEffective: bool(row.meal_waiver_effective),
     splitShiftDetected: bool(row.split_shift_detected),
     splitShiftSpanSeconds: nonNegativeInt(row.split_shift_span_seconds),
     splitShiftExceeds14Hours: bool(row.split_shift_exceeds_14_hours),
     overnightSplitShift: bool(row.overnight_split_shift),
     splitShiftEmergencyRecorded: bool(row.split_shift_emergency_recorded),
+    splitShiftEmergencyApproved: bool(row.split_shift_emergency_approved),
+    splitShiftEmergencyPendingApproval: bool(row.split_shift_emergency_pending_approval),
+    splitShiftEmergencyEffective: bool(row.split_shift_emergency_effective),
   };
 }
 

@@ -42,6 +42,7 @@ interface PendingClockAttempt {
   shiftId?: string | null;
   breakId?: string | null;
   breakType?: ClockBreakType;
+  fullyRelieved?: boolean | null;
 }
 
 function pendingStorageKey(linkId: string): string {
@@ -64,6 +65,7 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         shiftId: parsed.shiftId ?? null,
         breakId: parsed.breakId ?? null,
         breakType: parsed.breakType,
+        ...(typeof parsed.fullyRelieved === 'boolean' ? { fullyRelieved: parsed.fullyRelieved } : {}),
       };
     }
     return null;
@@ -188,6 +190,18 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'Your active break changed. We refreshed your current status below.';
     case 'overlapping_break':
       return 'That break overlaps another break on this shift.';
+    case 'active_break_end_required':
+      return 'Enter the actual time your active break ended before recovering clock-out.';
+    case 'no_active_break':
+      return 'No active break is open on this shift. Remove the break end time and try again.';
+    case 'inconsistent_active_break':
+      return 'Your active break state needs a refresh before recovering clock-out.';
+    case 'invalid_break_time':
+      return 'Check the break start and end times (breaks must fall within the shift and cannot end before they start).';
+    case 'invalid_break_relief':
+      return 'Check the meal relief selection (an on-duty or interrupted meal stays paid).';
+    case 'invalid_recovery_parameters':
+      return 'Check the recovery fields and try again.';
     case 'shift_mismatch':
       return 'Your active shift changed. We refreshed your current status below.';
     case 'shift_already_completed':
@@ -219,35 +233,73 @@ function conflictMessage(error: EmployeeApiError): string {
   }
 }
 
+function isLiveClockAction(action: PhoneClockActionResult['action']): boolean {
+  return action === 'clock_in'
+    || action === 'clock_out'
+    || action === 'break_start'
+    || action === 'break_end';
+}
+
 function applyActionResult(previous: PhoneClockState, result: PhoneClockActionResult): PhoneClockState {
   const withoutCurrent = previous.recentShifts.filter((item) => item.id !== result.shift.id);
   const nextShifts = [result.shift, ...withoutCurrent]
     .sort((a, b) => Date.parse(b.clockedInAt) - Date.parse(a.clockedInAt))
     .slice(0, 20);
-  const activeFromList = nextShifts.find((item) => item.status === 'working' || item.status === 'on_break') ?? null;
-  const nextActive = result.shift.status === 'completed'
-    ? (previous.activeShift?.id === result.shift.id ? null : (previous.activeShift ?? activeFromList))
-    : result.shift;
+
+  let nextActive: ClockShift | null;
+  if (isLiveClockAction(result.action)) {
+    const activeFromList = nextShifts.find((item) => item.status === 'working' || item.status === 'on_break') ?? null;
+    nextActive = result.shift.status === 'completed'
+      ? (previous.activeShift?.id === result.shift.id ? null : (previous.activeShift ?? activeFromList))
+      : result.shift;
+  } else if (result.action === 'manual_recovery') {
+    // Closing the active shift via missed_clock_out clears activeShift;
+    // an outage_shift recovery for a historical period must never replace a live active shift.
+    nextActive = result.shift.status === 'completed' && previous.activeShift?.id === result.shift.id
+      ? null
+      : previous.activeShift;
+  } else {
+    // record_exception: only update activeShift in place when targeting the same active shift
+    // without downgrading a newer live status (e.g. on_break vs working).
+    if (previous.activeShift?.id === result.shift.id && previous.activeShift.status === result.shift.status) {
+      nextActive = result.shift;
+    } else {
+      nextActive = previous.activeShift;
+    }
+  }
+
   const nextStatus: PhoneClockState['status'] = nextActive && nextActive.status !== 'completed'
     ? nextActive.status
     : 'clocked_out';
-  const latestTimestamp = result.punch?.occurredAt
-    ?? result.breakEntry?.endedAt
-    ?? result.breakEntry?.startedAt
-    ?? result.exception?.recordedAt
-    ?? result.recovery?.occurredAt
-    ?? previous.serverNow;
-  const latestDate = result.punch?.workDate
-    ?? result.breakEntry?.endWorkDate
-    ?? result.breakEntry?.startWorkDate
-    ?? result.exception?.workDate
-    ?? result.recovery?.workDate
-    ?? previous.localDate;
+
+  // Only advance serverNow / localDate from live server-time actions, never regressing
+  // to historical shift, exception, or manual-recovery work dates.
+  let nextServerNow = previous.serverNow;
+  let nextLocalDate = previous.localDate;
+  if (isLiveClockAction(result.action)) {
+    const candidateTimestamp = result.punch?.occurredAt
+      ?? result.breakEntry?.endedAt
+      ?? result.breakEntry?.startedAt
+      ?? null;
+    const candidateDate = result.punch?.workDate
+      ?? result.breakEntry?.endWorkDate
+      ?? result.breakEntry?.startWorkDate
+      ?? null;
+    const prevMs = Date.parse(previous.serverNow);
+    const candMs = candidateTimestamp ? Date.parse(candidateTimestamp) : Number.NaN;
+    if (candidateTimestamp && !Number.isNaN(candMs) && (Number.isNaN(prevMs) || candMs >= prevMs)) {
+      nextServerNow = candidateTimestamp;
+    }
+    if (candidateDate && candidateDate >= previous.localDate) {
+      nextLocalDate = candidateDate;
+    }
+  }
+
   return {
     ...previous,
     status: nextStatus,
-    serverNow: latestTimestamp,
-    localDate: latestDate,
+    serverNow: nextServerNow,
+    localDate: nextLocalDate,
     activeShift: nextActive,
     recentShifts: nextShifts,
   };
@@ -342,22 +394,32 @@ function usePhoneClock(refreshOnEntry = false) {
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const activeLinkRef = useRef(linkId);
   const submissionRef = useRef<{ actionKey: string } | null>(null);
+  const latestStateRef = useRef<PhoneClockState | null>(null);
+  const liveMutationSeqRef = useRef(0);
   activeLinkRef.current = linkId;
+  latestStateRef.current = state.status === 'ready' ? state.data : null;
 
   useEffect(() => {
     setPending(enabled ? readPendingAttempt(linkId) : null);
     setSubmitting(false);
     setSavedNotice(null);
     setErrorNotice(null);
+    liveMutationSeqRef.current += 1;
     return () => { submissionRef.current = null; };
   }, [linkId, enabled]);
 
-  const applyOrRefresh = useCallback(async (result: PhoneClockActionResult, isStillCurrent: () => boolean) => {
+  const applyOrRefresh = useCallback(async (
+    result: PhoneClockActionResult,
+    isStillCurrent: () => boolean,
+    forceRefresh = false,
+  ) => {
     setSavedNotice(confirmationText(result));
-    if (result.replayed) {
+    const currentSnapshot = latestStateRef.current;
+    if (result.replayed || forceRefresh || !currentSnapshot) {
+      const refreshSeq = liveMutationSeqRef.current;
       try {
         const fresh = await api.clockStatus(linkId);
-        if (isStillCurrent()) update(fresh);
+        if (isStillCurrent() && liveMutationSeqRef.current === refreshSeq) update(fresh);
       } catch (refreshError: unknown) {
         if (!isStillCurrent()) return;
         if (isSessionError(refreshError)) {
@@ -366,16 +428,15 @@ function usePhoneClock(refreshOnEntry = false) {
         }
         reload();
       }
-    } else if (state.status === 'ready') {
-      update(applyActionResult(state.data, result));
     } else {
-      reload();
+      update(applyActionResult(currentSnapshot, result));
     }
-  }, [api, linkId, reload, reportError, state, update]);
+  }, [api, linkId, reload, reportError, update]);
 
   const submitAttempt = useCallback(async (attempt: PendingClockAttempt) => {
     const submission = { actionKey: attempt.actionKey };
     submissionRef.current = submission;
+    liveMutationSeqRef.current += 1;
     const isCurrent = () => activeLinkRef.current === linkId && submissionRef.current === submission;
     const completionIsCurrent = () => {
       const stored = readPendingAttempt(linkId);
@@ -407,11 +468,13 @@ function usePhoneClock(refreshOnEntry = false) {
         result = await api.endBreak(linkId, attempt.actionKey, {
           shiftId: attempt.shiftId,
           breakId: attempt.breakId,
+          ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
         });
       }
 
       if (!completionIsCurrent()) return;
       clearPending();
+      liveMutationSeqRef.current += 1;
       await applyOrRefresh(result, completionIsCurrent);
     } catch (error: unknown) {
       if (!completionIsCurrent()) return;
@@ -458,12 +521,19 @@ function usePhoneClock(refreshOnEntry = false) {
     void submitAttempt(attempt);
   }, [pending, submitAttempt]);
 
-  const endBreak = useCallback((shiftId?: string | null, breakId?: string | null) => {
+  const endBreak = useCallback((shiftId?: string | null, breakId?: string | null, fullyRelieved?: boolean | null) => {
     const attempt: PendingClockAttempt = pending?.action === 'break_end'
       && (pending.shiftId ?? null) === (shiftId ?? null)
       && (pending.breakId ?? null) === (breakId ?? null)
+      && (pending.fullyRelieved ?? null) === (fullyRelieved ?? null)
       ? pending
-      : { action: 'break_end', actionKey: createActionKey(), shiftId: shiftId ?? null, breakId: breakId ?? null };
+      : {
+        action: 'break_end',
+        actionKey: createActionKey(),
+        shiftId: shiftId ?? null,
+        breakId: breakId ?? null,
+        ...(typeof fullyRelieved === 'boolean' ? { fullyRelieved } : {}),
+      };
     void submitAttempt(attempt);
   }, [pending, submitAttempt]);
 
@@ -482,9 +552,11 @@ function usePhoneClock(refreshOnEntry = false) {
     employerConsented?: boolean;
     extraordinaryEmergency?: boolean;
   }): Promise<{ ok: boolean; error?: string; retryable?: boolean }> => {
+    const startLiveSeq = liveMutationSeqRef.current;
     try {
       const result = await api.recordClockException(linkId, payload.actionKey, payload);
-      await applyOrRefresh(result, () => activeLinkRef.current === linkId);
+      const staleAgainstLive = liveMutationSeqRef.current !== startLiveSeq;
+      await applyOrRefresh(result, () => activeLinkRef.current === linkId, staleAgainstLive);
       return { ok: true };
     } catch (error: unknown) {
       if (isSessionError(error)) {
@@ -513,11 +585,21 @@ function usePhoneClock(refreshOnEntry = false) {
     shiftId?: string | null;
     clockedInAt?: string | null;
     clockedOutAt: string;
-    breaks?: Array<{ breakType: ClockBreakType; startedAt: string; endedAt: string; notes?: string | null }>;
+    activeBreakEndedAt?: string | null;
+    activeBreakFullyRelieved?: boolean | null;
+    breaks?: Array<{
+      breakType: ClockBreakType;
+      startedAt: string;
+      endedAt: string;
+      fullyRelieved?: boolean | null;
+      notes?: string | null;
+    }>;
   }): Promise<{ ok: boolean; error?: string; retryable?: boolean }> => {
+    const startLiveSeq = liveMutationSeqRef.current;
     try {
       const result = await api.recoverClockTime(linkId, payload.actionKey, payload);
-      await applyOrRefresh(result, () => activeLinkRef.current === linkId);
+      const staleAgainstLive = liveMutationSeqRef.current !== startLiveSeq;
+      await applyOrRefresh(result, () => activeLinkRef.current === linkId, staleAgainstLive);
       return { ok: true };
     } catch (error: unknown) {
       if (isSessionError(error)) {
@@ -580,6 +662,12 @@ function ClockActionControls({
     state, reload, isViewOnly, pending, submitting, savedNotice, errorNotice,
     clockIn, clockOut, startBreak, endBreak, retryPending,
   } = clock;
+  const [mealFullyRelieved, setMealFullyRelieved] = useState(false);
+
+  const activeBreakId = state.status === 'ready' ? (state.data.activeShift?.activeBreak?.id ?? null) : null;
+  useEffect(() => {
+    setMealFullyRelieved(false);
+  }, [activeBreakId]);
 
   if (state.status === 'loading') return <SkeletonRows rows={2} label="Loading your time clock" />;
   if (state.status === 'error') return <LoadProblem kind={state.kind} onRetry={reload} what="your time clock" />;
@@ -692,10 +780,31 @@ function ClockActionControls({
             </>
           )}
           {data.status === 'on_break' && active && (
-            <EmpButton block disabled={submitting} onClick={() => endBreak(active.id, activeBreak?.id)}>
-              <CheckCircle2 aria-hidden="true" className="size-5" />
-              End break
-            </EmpButton>
+            <div className="space-y-2">
+              {activeBreak?.breakType === 'unpaid_meal' && (
+                <label className="flex items-start gap-2 rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-sm text-neutral-800">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={mealFullyRelieved}
+                    onChange={(e) => setMealFullyRelieved(e.target.checked)}
+                  />
+                  <span>I was fully relieved of all duty for the entire meal period (uninterrupted)</span>
+                </label>
+              )}
+              <EmpButton
+                block
+                disabled={submitting}
+                onClick={() => endBreak(
+                  active.id,
+                  activeBreak?.id,
+                  activeBreak?.breakType === 'unpaid_meal' ? mealFullyRelieved : undefined,
+                )}
+              >
+                <CheckCircle2 aria-hidden="true" className="size-5" />
+                End break
+              </EmpButton>
+            </div>
           )}
         </div>
       )}
@@ -751,7 +860,7 @@ function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement |
             : brk.qualifyingUnpaidMeal
               ? 'Unpaid · qualifying 30m+'
               : brk.breakType === 'unpaid_meal'
-                ? 'Paid · under 30m'
+                ? (brk.fullyRelieved === false ? 'Paid · interrupted' : brk.fullyRelieved === null ? 'Paid · relief unconfirmed' : 'Paid · under 30m')
                 : 'Paid';
           return (
             <li key={brk.id} className="flex flex-wrap items-center justify-between gap-2">
@@ -772,32 +881,48 @@ function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement |
   );
 }
 
+function exceptionStatusChip(exc: ClockShiftException): { label: string; tone: 'good' | 'warn' | 'neutral' } {
+  switch (exc.authorizationStatus) {
+    case 'effective':
+      return { label: 'Effective (attested)', tone: 'good' };
+    case 'pending_employer_attestation':
+      return { label: 'Pending employer attestation', tone: 'warn' };
+    case 'pending_employer_approval':
+      return { label: 'Pending employer approval', tone: 'warn' };
+    case 'ineligible':
+      return { label: 'Ineligible (>6h)', tone: 'warn' };
+    case 'not_applicable':
+      return { label: 'Not applicable', tone: 'neutral' };
+  }
+}
+
 function ExceptionEvidenceList({ exceptions }: { exceptions: ClockShiftException[] }): ReactElement | null {
   if (exceptions.length === 0) return null;
   return (
     <div className="mt-2 border-t border-neutral-100 pt-2">
       <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Documented exceptions</p>
       <ul className="mt-1 space-y-1.5 text-sm text-neutral-700" aria-label="Recorded exceptions">
-        {exceptions.map((exc) => (
-          <li key={exc.id} className="rounded-lg bg-neutral-50 p-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-neutral-900">
-                {exc.exceptionType === 'meal_waiver'
-                  ? 'Mutual meal waiver'
-                  : 'Extraordinary-emergency split-shift exception'}
-              </span>
-              <Chip tone={exc.effectiveEligible ? 'good' : 'warn'}>
-                {exc.effectiveEligible ? 'Documented' : 'Ineligible (>6h)'}
-              </Chip>
-            </div>
-            <p className="mt-0.5 text-xs text-neutral-600">
-              Reason: {exc.reason} · Evidence: {exc.evidenceSummary}
-            </p>
-            <p className="text-xs text-neutral-500">
-              Recorded by {exc.actorName} at {formatClockDateTime(exc.recordedAt, exc.timezone)}
-            </p>
-          </li>
-        ))}
+        {exceptions.map((exc) => {
+          const status = exceptionStatusChip(exc);
+          return (
+            <li key={exc.id} className="rounded-lg bg-neutral-50 p-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-neutral-900">
+                  {exc.exceptionType === 'meal_waiver'
+                    ? 'Mutual meal waiver'
+                    : 'Extraordinary-emergency split-shift exception'}
+                </span>
+                <Chip tone={status.tone}>{status.label}</Chip>
+              </div>
+              <p className="mt-0.5 text-xs text-neutral-600">
+                Reason: {exc.reason} · Evidence: {exc.evidenceSummary}
+              </p>
+              <p className="text-xs text-neutral-500">
+                {exc.authorityKind === 'employer_attestation' ? 'Attested' : 'Reported'} by {exc.actorName} at {formatClockDateTime(exc.recordedAt, exc.timezone)}
+              </p>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -841,7 +966,6 @@ function ShiftExceptionForm({
 }): ReactElement {
   const [exceptionType, setExceptionType] = useState<ClockExceptionType>('meal_waiver');
   const [workerConsented, setWorkerConsented] = useState(false);
-  const [employerConsented, setEmployerConsented] = useState(false);
   const [extraordinaryEmergency, setExtraordinaryEmergency] = useState(false);
   const [reason, setReason] = useState('');
   const [evidenceSummary, setEvidenceSummary] = useState('');
@@ -860,7 +984,7 @@ function ShiftExceptionForm({
       reason,
       evidenceSummary,
       workerConsented: exceptionType === 'meal_waiver' ? workerConsented : false,
-      employerConsented: exceptionType === 'meal_waiver' ? employerConsented : false,
+      employerConsented: false,
       extraordinaryEmergency: exceptionType === 'split_shift_emergency' ? extraordinaryEmergency : false,
     });
     setSubmitting(false);
@@ -902,20 +1026,24 @@ function ShiftExceptionForm({
             <input type="checkbox" checked={workerConsented} onChange={(e) => setWorkerConsented(e.target.checked)} />
             <span>Worker explicitly agrees to waive the 30-minute meal period</span>
           </label>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={employerConsented} onChange={(e) => setEmployerConsented(e.target.checked)} />
-            <span>Employer explicitly agrees to the mutual meal waiver</span>
-          </label>
+          <p className="text-xs text-neutral-600">
+            Employer attestation is recorded separately by an authorized reviewer before this waiver takes effect.
+          </p>
         </div>
       ) : (
-        <label className="flex items-center gap-2 text-sm text-neutral-800">
-          <input
-            type="checkbox"
-            checked={extraordinaryEmergency}
-            onChange={(e) => setExtraordinaryEmergency(e.target.checked)}
-          />
-          <span>Confirmed extraordinary emergency requiring a split shift over 14 hours</span>
-        </label>
+        <div className="space-y-1.5 text-sm text-neutral-800">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={extraordinaryEmergency}
+              onChange={(e) => setExtraordinaryEmergency(e.target.checked)}
+            />
+            <span>Report extraordinary emergency requiring a split shift over 14 hours</span>
+          </label>
+          <p className="text-xs text-neutral-600">
+            Your report is saved as evidence; employer approval is recorded separately.
+          </p>
+        </div>
       )}
 
       <label className="block text-xs font-medium text-neutral-700">
@@ -1029,6 +1157,7 @@ interface RecoveryBreakDraft {
   startTime: string;
   endDate: string;
   endTime: string;
+  fullyRelieved: boolean;
 }
 
 function ManualRecoveryCard({
@@ -1044,6 +1173,9 @@ function ManualRecoveryCard({
   const [startTime, setStartTime] = useState('08:00');
   const [endDate, setEndDate] = useState('');
   const [endTime, setEndTime] = useState('17:00');
+  const [activeBreakEndDate, setActiveBreakEndDate] = useState('');
+  const [activeBreakEndTime, setActiveBreakEndTime] = useState('');
+  const [activeBreakFullyRelieved, setActiveBreakFullyRelieved] = useState(false);
   const [reason, setReason] = useState('');
   const [breaks, setBreaks] = useState<RecoveryBreakDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -1055,11 +1187,13 @@ function ManualRecoveryCard({
   if (!data.canClock || isViewOnly) return null;
 
   const activeShift = data.activeShift;
+  const activeBreak = activeShift?.activeBreak ?? null;
   const defaultDate = data.localDate;
 
   const openForm = () => {
     setStartDate((prev) => prev || defaultDate);
     setEndDate((prev) => prev || defaultDate);
+    setActiveBreakEndDate((prev) => prev || activeBreak?.startWorkDate || defaultDate);
     setOpen(true);
     setError(null);
   };
@@ -1075,6 +1209,7 @@ function ManualRecoveryCard({
         startTime: '12:00',
         endDate: baseDate,
         endTime: '12:30',
+        fullyRelieved: false,
       },
     ]);
   };
@@ -1090,6 +1225,7 @@ function ManualRecoveryCard({
     }
 
     let inIso: string | null = null;
+    let activeBreakEndIso: string | null = null;
     if (recoveryKind === 'outage_shift') {
       inIso = guamLocalToIso(startDate || defaultDate, startTime);
       if (!inIso) {
@@ -1099,9 +1235,20 @@ function ManualRecoveryCard({
     } else if (!activeShift) {
       setError('There is no active shift to close with a missed clock-out.');
       return;
+    } else if (activeBreak) {
+      activeBreakEndIso = guamLocalToIso(activeBreakEndDate || activeBreak.startWorkDate || defaultDate, activeBreakEndTime);
+      if (!activeBreakEndIso) {
+        setError('Enter the actual Guam date and time your active break ended.');
+        return;
+      }
     }
 
-    const formattedBreaks: Array<{ breakType: ClockBreakType; startedAt: string; endedAt: string }> = [];
+    const formattedBreaks: Array<{
+      breakType: ClockBreakType;
+      startedAt: string;
+      endedAt: string;
+      fullyRelieved?: boolean;
+    }> = [];
     if (recoveryKind === 'outage_shift') {
       for (const item of breaks) {
         const bStart = guamLocalToIso(item.startDate, item.startTime);
@@ -1110,7 +1257,12 @@ function ManualRecoveryCard({
           setError('Enter valid start and end times for each break.');
           return;
         }
-        formattedBreaks.push({ breakType: item.breakType, startedAt: bStart, endedAt: bEnd });
+        formattedBreaks.push({
+          breakType: item.breakType,
+          startedAt: bStart,
+          endedAt: bEnd,
+          ...(item.breakType === 'unpaid_meal' ? { fullyRelieved: item.fullyRelieved } : {}),
+        });
       }
     }
 
@@ -1123,6 +1275,8 @@ function ManualRecoveryCard({
       shiftId: recoveryKind === 'missed_clock_out' ? activeShift?.id : null,
       clockedInAt: inIso,
       clockedOutAt: outIso,
+      activeBreakEndedAt: activeBreakEndIso,
+      activeBreakFullyRelieved: activeBreak?.breakType === 'unpaid_meal' ? activeBreakFullyRelieved : null,
       breaks: formattedBreaks,
     });
     setSubmitting(false);
@@ -1131,6 +1285,8 @@ function ManualRecoveryCard({
       setOpen(false);
       setReason('');
       setBreaks([]);
+      setActiveBreakEndTime('');
+      setActiveBreakFullyRelieved(false);
       setActionKey(createActionKey());
     } else {
       setError(result.error ?? 'Could not save manual recovery.');
@@ -1185,6 +1341,46 @@ function ManualRecoveryCard({
             </label>
           </div>
 
+          {recoveryKind === 'missed_clock_out' && activeBreak && (
+            <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-2.5">
+              <p className="text-xs font-medium text-amber-900">
+                Active {breakTypeLabel(activeBreak.breakType).toLowerCase()} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}. Enter when it actually ended:
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block text-xs font-medium text-neutral-700">
+                  Active break end date (ChST)
+                  <input
+                    type="date"
+                    required
+                    className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                    value={activeBreakEndDate}
+                    onChange={(e) => setActiveBreakEndDate(e.target.value)}
+                  />
+                </label>
+                <label className="block text-xs font-medium text-neutral-700">
+                  Active break end time (ChST)
+                  <input
+                    type="time"
+                    required
+                    className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                    value={activeBreakEndTime}
+                    onChange={(e) => setActiveBreakEndTime(e.target.value)}
+                  />
+                </label>
+              </div>
+              {activeBreak.breakType === 'unpaid_meal' && (
+                <label className="flex items-center gap-2 text-xs text-neutral-800">
+                  <input
+                    type="checkbox"
+                    checked={activeBreakFullyRelieved}
+                    onChange={(e) => setActiveBreakFullyRelieved(e.target.checked)}
+                  />
+                  <span>Fully relieved of all duty for the entire meal period (uninterrupted)</span>
+                </label>
+              )}
+            </div>
+          )}
+
           {recoveryKind === 'outage_shift' && (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <label className="block text-xs font-medium text-neutral-700">
@@ -1232,6 +1428,46 @@ function ManualRecoveryCard({
               />
             </label>
           </div>
+
+          {recoveryKind === 'missed_clock_out' && activeBreak && (
+            <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-2.5">
+              <p className="text-xs font-medium text-amber-900">
+                Active {breakTypeLabel(activeBreak.breakType).toLowerCase()} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}. Enter when it actually ended:
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block text-xs font-medium text-neutral-700">
+                  Active break end date (ChST)
+                  <input
+                    type="date"
+                    required
+                    className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                    value={activeBreakEndDate}
+                    onChange={(e) => setActiveBreakEndDate(e.target.value)}
+                  />
+                </label>
+                <label className="block text-xs font-medium text-neutral-700">
+                  Active break end time (ChST)
+                  <input
+                    type="time"
+                    required
+                    className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                    value={activeBreakEndTime}
+                    onChange={(e) => setActiveBreakEndTime(e.target.value)}
+                  />
+                </label>
+              </div>
+              {activeBreak.breakType === 'unpaid_meal' && (
+                <label className="flex items-center gap-2 text-xs text-neutral-800">
+                  <input
+                    type="checkbox"
+                    checked={activeBreakFullyRelieved}
+                    onChange={(e) => setActiveBreakFullyRelieved(e.target.checked)}
+                  />
+                  <span>Fully relieved of all duty for the entire meal period (uninterrupted)</span>
+                </label>
+              )}
+            </div>
+          )}
 
           {recoveryKind === 'outage_shift' && (
             <div className="space-y-2">
@@ -1287,6 +1523,16 @@ function ManualRecoveryCard({
                       onChange={(e) => setBreaks((curr) => curr.map((row) => row.id === item.id ? { ...row, endTime: e.target.value } : row))}
                     />
                   </div>
+                  {item.breakType === 'unpaid_meal' && (
+                    <label className="flex items-center gap-2 text-xs text-neutral-700">
+                      <input
+                        type="checkbox"
+                        checked={item.fullyRelieved}
+                        onChange={(e) => setBreaks((curr) => curr.map((row) => row.id === item.id ? { ...row, fullyRelieved: e.target.checked } : row))}
+                      />
+                      <span>Fully relieved of all duty (uninterrupted)</span>
+                    </label>
+                  )}
                 </div>
               ))}
             </div>

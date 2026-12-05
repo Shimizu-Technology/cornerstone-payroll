@@ -33,7 +33,9 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
     drop_table :timekeeping_shift_exceptions
     drop_table :timekeeping_breaks
 
+    execute "DROP TRIGGER IF EXISTS timekeeping_shifts_break_invariants ON timekeeping_shifts"
     execute "DROP TRIGGER IF EXISTS timekeeping_shifts_entry_source_immutable ON timekeeping_shifts"
+    execute "DROP FUNCTION IF EXISTS validate_timekeeping_shift_break_invariants()"
     execute "DROP FUNCTION IF EXISTS protect_timekeeping_shift_entry_source()"
     execute "DROP FUNCTION IF EXISTS protect_timekeeping_break_lifecycle()"
     execute "DROP FUNCTION IF EXISTS prevent_timekeeping_recovery_evidence_mutation()"
@@ -148,6 +150,7 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
       t.date :workweek_started_on, null: false
       t.string :timezone, null: false, default: "Pacific/Guam"
       t.integer :duration_seconds
+      t.boolean :fully_relieved
       t.boolean :paid, null: false, default: true
       t.boolean :qualifying_unpaid_meal, null: false, default: false
       t.text :notes
@@ -207,6 +210,7 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
           AND duration_seconds IS NULL
           AND end_action_key IS NULL
           AND qualifying_unpaid_meal = false
+          AND fully_relieved IS DISTINCT FROM true
         ) OR (
           status = 'completed'
           AND ended_at IS NOT NULL
@@ -215,14 +219,25 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
           AND end_work_date >= start_work_date
           AND duration_seconds IS NOT NULL
           AND duration_seconds >= 0
-          AND duration_seconds <= round(EXTRACT(EPOCH FROM (ended_at - started_at)))
+          AND duration_seconds = floor(EXTRACT(EPOCH FROM (ended_at - started_at)))
           AND end_action_key IS NOT NULL
         )
       SQL
       t.check_constraint <<~SQL.squish, name: :timekeeping_breaks_compensation_check
         (break_type NOT IN ('paid_rest', 'on_duty_meal') OR (paid = true AND qualifying_unpaid_meal = false))
-        AND (qualifying_unpaid_meal = false OR (break_type = 'unpaid_meal' AND status = 'completed' AND duration_seconds >= 1800 AND paid = false))
-        AND (break_type <> 'unpaid_meal' OR status <> 'completed' OR (qualifying_unpaid_meal = (duration_seconds >= 1800) AND paid = (duration_seconds < 1800)))
+        AND (break_type <> 'on_duty_meal' OR fully_relieved IS DISTINCT FROM true)
+        AND (qualifying_unpaid_meal = false OR (
+          break_type = 'unpaid_meal'
+          AND status = 'completed'
+          AND fully_relieved IS TRUE
+          AND (ended_at - started_at) >= INTERVAL '30 minutes'
+          AND duration_seconds >= 1800
+          AND paid = false
+        ))
+        AND (break_type <> 'unpaid_meal' OR status <> 'completed' OR (
+          qualifying_unpaid_meal = (fully_relieved IS TRUE AND (ended_at - started_at) >= INTERVAL '30 minutes')
+          AND paid = NOT (fully_relieved IS TRUE AND (ended_at - started_at) >= INTERVAL '30 minutes')
+        ))
       SQL
     end
 
@@ -250,10 +265,12 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
       t.bigint :clock_subject_id, null: false
       t.bigint :employee_id
       t.bigint :shift_id, null: false
+      t.bigint :related_shift_id
       t.bigint :module_switch_id, null: false
       t.references :actor_user, null: false, foreign_key: { to_table: :users, on_delete: :restrict }
       t.bigint :employee_account_link_id
       t.string :exception_type, null: false
+      t.string :authority_kind, null: false, default: "worker_report"
       t.string :capture_channel, null: false, default: "phone"
       t.datetime :recorded_at, null: false
       t.date :work_date, null: false
@@ -269,9 +286,14 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
       t.datetime :created_at, null: false
 
       t.index %i[id company_id], unique: true, name: :idx_timekeeping_shift_exceptions_tenant_key
-      t.index %i[company_id shift_id exception_type],
+      t.index %i[company_id shift_id exception_type authority_kind],
         unique: true,
-        name: :idx_timekeeping_shift_exceptions_shift_type
+        where: "related_shift_id IS NULL",
+        name: :idx_timekeeping_shift_exceptions_meal_waiver_unique
+      t.index %i[company_id shift_id exception_type related_shift_id authority_kind],
+        unique: true,
+        where: "related_shift_id IS NOT NULL",
+        name: :idx_timekeeping_shift_exceptions_split_unique
       t.index %i[company_id clock_subject_id client_action_key],
         unique: true,
         name: :idx_timekeeping_shift_exceptions_scoped_key
@@ -280,8 +302,14 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
 
       t.check_constraint "exception_type IN ('meal_waiver', 'split_shift_emergency')",
         name: :timekeeping_shift_exceptions_type_check
-      t.check_constraint "capture_channel IN ('phone', 'manual_recovery')",
+      t.check_constraint "authority_kind IN ('worker_report', 'employer_attestation')",
+        name: :timekeeping_shift_exceptions_authority_check
+      t.check_constraint "capture_channel IN ('phone', 'manual_recovery', 'employer_review')",
         name: :timekeeping_shift_exceptions_channel_check
+      t.check_constraint "authority_kind <> 'worker_report' OR (capture_channel IN ('phone', 'manual_recovery') AND employer_consented = false)",
+        name: :timekeeping_shift_exceptions_worker_report_check
+      t.check_constraint "authority_kind <> 'employer_attestation' OR (capture_channel = 'employer_review' AND employee_account_link_id IS NULL)",
+        name: :timekeeping_shift_exceptions_employer_attestation_check
       t.check_constraint "capture_channel <> 'phone' OR (employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL)",
         name: :timekeeping_shift_exceptions_phone_link_check
       t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL",
@@ -296,9 +324,16 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
         name: :timekeeping_shift_exceptions_evidence_check
       t.check_constraint "char_length(btrim(client_action_key)) BETWEEN 1 AND 128",
         name: :timekeeping_shift_exceptions_action_key_check
-      t.check_constraint "exception_type <> 'meal_waiver' OR (worker_consented = true AND employer_consented = true)",
-        name: :timekeeping_shift_exceptions_meal_waiver_consent_check
-      t.check_constraint "exception_type <> 'split_shift_emergency' OR extraordinary_emergency = true",
+      t.check_constraint <<~SQL.squish, name: :timekeeping_shift_exceptions_meal_waiver_consent_check
+        exception_type <> 'meal_waiver' OR (
+          related_shift_id IS NULL
+          AND (
+            (authority_kind = 'worker_report' AND worker_consented = true AND employer_consented = false)
+            OR (authority_kind = 'employer_attestation' AND employer_consented = true)
+          )
+        )
+      SQL
+      t.check_constraint "exception_type <> 'split_shift_emergency' OR (extraordinary_emergency = true AND related_shift_id IS NOT NULL AND related_shift_id <> shift_id)",
         name: :timekeeping_shift_exceptions_split_emergency_check
       t.check_constraint "jsonb_typeof(metadata) = 'object'",
         name: :timekeeping_shift_exceptions_metadata_check
@@ -317,6 +352,9 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
     add_foreign_key :timekeeping_shift_exceptions, :timekeeping_shifts,
       column: %i[shift_id company_id clock_subject_id], primary_key: %i[id company_id clock_subject_id],
       name: :fk_timekeeping_shift_exceptions_shift, on_delete: :restrict
+    add_foreign_key :timekeeping_shift_exceptions, :timekeeping_shifts,
+      column: %i[related_shift_id company_id clock_subject_id], primary_key: %i[id company_id clock_subject_id],
+      name: :fk_timekeeping_shift_exceptions_related_shift, on_delete: :restrict
     add_foreign_key :timekeeping_shift_exceptions, :company_module_switches,
       column: %i[module_switch_id company_id], primary_key: %i[id company_id],
       name: :fk_timekeeping_shift_exceptions_module_switch, on_delete: :restrict
