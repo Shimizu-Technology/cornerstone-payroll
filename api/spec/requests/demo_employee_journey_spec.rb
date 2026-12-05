@@ -323,7 +323,11 @@ RSpec.describe "Demo employee journey", :portal_notifications, type: :request do
     it "can't be turned into staff, a client or a live employee login on the Users screen" do
       worker
       sign_in_admin
-      %w[org_admin admin accountant manager client].each do |role|
+      # Only a super admin grants org_admin, so that refusal comes first.
+      patch "/api/v1/admin/users/#{worker.id}", params: { user: { role: "org_admin" } }
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body).to eq("error" => "Cannot assign that role")
+      %w[admin accountant manager client].each do |role|
         patch "/api/v1/admin/users/#{worker.id}", params: { user: { role: role } }
         expect(response).to have_http_status(:unprocessable_entity), "#{role}: #{response.body}"
         expect(response.body).to include("can't be changed for this login")

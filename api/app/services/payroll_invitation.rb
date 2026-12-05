@@ -12,6 +12,7 @@ class PayrollInvitation
   # (see the lock order in EmployeeLinks).
   LOGIN_LOCK = "FOR NO KEY UPDATE"
   BIND_ATTEMPTS = 3
+  PRIVILEGED_INVITATION_MESSAGE = "Only a super admin can invite, re-address or resend an Organization Admin or Super Admin."
   ACCEPTED_MESSAGE = "Clerk already accepted this invitation. Ask the recipient to sign in. If they still cannot sign in, an organization or platform admin can verify and bind their Clerk user ID."
 
   def initialize(clerk: ClerkInvitationService.new)
@@ -26,54 +27,66 @@ class PayrollInvitation
   # A failure says what became of the login's previous invitation when it
   # matters to the caller: previous_invitation: :kept (still open, nothing
   # closed it) or :accepted (someone already accepted it).
-  def send_invite(user, redirect_url:, ignore_existing: false, metadata: {}, attributes: {}, &commit)
+  # actor: who sends it. An invitation for a privileged role needs a super
+  # admin (StaffRolePolicy.privileged_role_write_allowed?), checked against
+  # the locked row. The lock is held across that check, closing the previous
+  # invitation and creating and saving the new one, so a concurrent role
+  # change waits for this instead of landing between the check and Clerk.
+  def send_invite(user, redirect_url:, actor: nil, ignore_existing: false, metadata: {}, attributes: {}, &commit)
     return { success: false, error: "Clerk API not configured", previous_invitation: :kept } unless @clerk.configured?
 
-    user.reload
-    return invitation_changed.merge(previous_invitation: :kept) unless user.awaiting_clerk_binding?
+    invitation_id = email = nil
+    saved = false
+    # Drops unsaved changes, which with_lock refuses, as the caller's copy may hold.
+    user.reload.with_lock(LOGIN_LOCK) do
+      return invitation_changed.merge(previous_invitation: :kept) unless user.awaiting_clerk_binding?
 
-    snapshot = user.attributes.slice(*INVITATION_FIELDS)
-    email = attributes.fetch(:email, snapshot.fetch("email"))
-    # A demo login is invited only at an allow-listed address, checked before
-    # any token or Clerk invitation exists and before an earlier one is closed.
-    demo_company = DemoOutbound.demo_company_for(user)
-    if demo_company && !DemoOutbound.permit?(company: demo_company, email: email, channel: "payroll_invitation", user: user)
-      return { success: false, error: Company::DEMO_RECIPIENT_REFUSED_MESSAGE, refused: :recipient_not_allowed }
-    end
-    if user.clerk_invitation_id.present?
-      failure = close_previous_invitation(user.clerk_invitation_id)
-      return failure if failure
-    end
+      snapshot = user.attributes.slice(*INVITATION_FIELDS)
+      unless StaffRolePolicy.privileged_role_write_allowed?(actor, snapshot.fetch("role"))
+        return { success: false, error: PRIVILEGED_INVITATION_MESSAGE, forbidden: :privileged_role, previous_invitation: :kept }
+      end
+      email = attributes.fetch(:email, snapshot.fetch("email"))
+      # A demo login is invited only at an allow-listed address, checked before
+      # any token or Clerk invitation exists and before an earlier one is closed.
+      demo_company = DemoOutbound.demo_company_for(user)
+      if demo_company && !DemoOutbound.permit?(company: demo_company, email: email, channel: "payroll_invitation", user: user)
+        return { success: false, error: Company::DEMO_RECIPIENT_REFUSED_MESSAGE, refused: :recipient_not_allowed }
+      end
+      if user.clerk_invitation_id.present?
+        failure = close_previous_invitation(user.clerk_invitation_id)
+        return failure if failure
+      end
 
-    nonce = SecureRandom.hex(32)
-    result = DemoOutbound.scoped(demo_company) do
-      @clerk.create_invitation(
-        email: email,
-        redirect_url: redirect_url,
-        public_metadata: metadata.merge(
-          role: snapshot.fetch("role"),
-          organization_id: snapshot.fetch("organization_id"),
-          payroll_user_id: user.id,
-          payroll_invite_nonce: nonce
-        ),
-        ignore_existing: ignore_existing
-      )
-    end
-    return result unless result[:success]
+      nonce = SecureRandom.hex(32)
+      result = DemoOutbound.scoped(demo_company) do
+        @clerk.create_invitation(
+          email: email,
+          redirect_url: redirect_url,
+          public_metadata: metadata.merge(
+            role: snapshot.fetch("role"),
+            organization_id: snapshot.fetch("organization_id"),
+            payroll_user_id: user.id,
+            payroll_invite_nonce: nonce
+          ),
+          ignore_existing: ignore_existing
+        )
+      end
+      return result unless result[:success]
 
-    invitation_id = result.fetch(:invitation_id)
-    saved = user.with_lock(LOGIN_LOCK) do
-      next false unless user.attributes.slice(*INVITATION_FIELDS) == snapshot
-      next false if commit && !commit.call(user)
+      invitation_id = result.fetch(:invitation_id)
+      # Other requests wait for the lock; this still catches a change made
+      # inside this transaction while Clerk created the invitation.
+      next invitation_changed unless user.reload.attributes.slice(*INVITATION_FIELDS) == snapshot
+      next invitation_changed if commit && !commit.call(user)
 
       user.update!(attributes.merge(
         clerk_invitation_id: invitation_id,
         invite_nonce_digest: Digest::SHA256.hexdigest(nonce),
         invite_nonce_expires_at: NONCE_LIFETIME.from_now
       ))
-      true
+      saved = true
+      result
     end
-    saved ? result : invitation_changed
   rescue ActiveRecord::RecordNotUnique
     { success: false, error: "That email address already has a login", conflict: :email_taken }
   rescue ActiveRecord::RecordInvalid

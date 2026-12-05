@@ -64,6 +64,8 @@ export interface User {
   invite_email_status?: 'queued' | 'sent' | 'captured' | 'refused' | 'skipped' | 'failed' | null;
   invite_email_status_at?: string | null;
   can_recover_clerk_invitation?: boolean;
+  /** The signed-in admin may reset this person's two-step sign-in. */
+  can_reset_two_step?: boolean;
   invited_at?: string | null;
   invited_by_id?: number | null;
   invited_by_name?: string | null;

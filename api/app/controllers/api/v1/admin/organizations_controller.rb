@@ -200,7 +200,7 @@ module Api
         end
 
         def invite_user(user)
-          PayrollInvitation.new.send_invite(user, redirect_url: invitation_redirect_url)
+          PayrollInvitation.new.send_invite(user, redirect_url: invitation_redirect_url, actor: current_user)
         end
 
         def safe_invite_user(user)

@@ -1185,9 +1185,13 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
   it "avoids deadlock when two admins concurrently update each other's uniquely indexed email via UsersController#update with AuditLog writes" do
     admin_b = nil
     original_actor_email = @actor.email
+    original_actor_role = @actor.role
+    # Only a super admin may re-address an Organization Admin or Super Admin
+    # (StaffRolePolicy.privileged_role_write_allowed?), so both editors are
+    # super admins here; the lock order under test is the same.
     TenantScope.as_system(reason: "Create second admin for reciprocal email update concurrency test") do
-      User.where(id: @actor.id).update_all(last_active_at: Time.current)
-      admin_b = create(:user, organization: @organization, company: @company, role: :org_admin, name: "Admin B Email", email: "an-recip-email-#{@token}@example.test", last_active_at: Time.current)
+      User.where(id: @actor.id).update_all(last_active_at: Time.current, role: User.roles.fetch("super_admin"))
+      admin_b = create(:user, organization: @organization, company: @company, role: :super_admin, name: "Admin B Email", email: "an-recip-email-#{@token}@example.test", last_active_at: Time.current)
     end
 
     allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:auth_disabled?).and_return(true)
@@ -1312,11 +1316,11 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
   ensure
     release_1 << true if defined?(release_1) && release_1
     release_2 << true if defined?(release_2) && release_2
-    if admin_b
-      TenantScope.as_system(reason: "Clean reciprocal admin email update fixtures") do
-        pool.with_connection do |connection|
-          connection.transaction do
-            User.where(id: @actor.id).update_all(email: original_actor_email)
+    TenantScope.as_system(reason: "Clean reciprocal admin email update fixtures") do
+      pool.with_connection do |connection|
+        connection.transaction do
+          User.where(id: @actor.id).update_all(email: original_actor_email, role: User.roles.fetch(original_actor_role))
+          if admin_b
             AuditLog.where(action: "users#updated", user_id: [ @actor.id, admin_b.id ]).delete_all
             User.where(id: admin_b.id).delete_all
           end
