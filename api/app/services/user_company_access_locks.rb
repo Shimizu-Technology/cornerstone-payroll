@@ -43,12 +43,16 @@ module UserCompanyAccessLocks
       ApplicationRecord.uncached do
         lock_user_ids.each do |uid|
           lock_mode = uid == user.id ? user_lock : "FOR KEY SHARE"
-          row = User.lock(lock_mode).find_by(id: uid)
+          row = if uid == user.id
+            User.lock(lock_mode).find(uid)
+          else
+            User.lock(lock_mode).find_by(id: uid)
+          end
           locked_users[uid] = row if row
         end
       end
 
-      locked_user = locked_users.fetch(user.id) { raise ActiveRecord::RecordNotFound, "Couldn't find User with 'id'=#{user.id}" }
+      locked_user = locked_users.fetch(user.id)
       locked_users.each_value do |locked_record|
         if locked_record.organization_id.present? && !expected_org_ids.include?(locked_record.organization_id)
           raise ModuleSwitch::OrganizationChanged,

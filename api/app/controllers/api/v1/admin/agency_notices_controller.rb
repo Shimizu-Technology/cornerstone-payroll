@@ -16,6 +16,10 @@ module Api
           }, status: :forbidden
         end
 
+        rescue_from AgencyNotices::QueueQuery::UnauthorizedError do |error|
+          render json: { error: error.message }, status: :forbidden
+        end
+
         rescue_from ModuleSwitch::Off do |error|
           render json: { error: error.message, code: "module_switch_off" }, status: :forbidden
         end
@@ -65,8 +69,13 @@ module Api
         def show
           return render json: { error: "Agency notice not found" }, status: :not_found unless verify_company_read_access!(@notice.company)
 
+          detail = AgencyNotices::QueueQuery.with_consistent_read_snapshot do
+            AgencyNotices::Serializer.detail(@notice)
+          end
+          return render json: { error: "Agency notice not found" }, status: :not_found unless verify_company_read_access!(@notice.company)
+
           render json: {
-            data: AgencyNotices::Serializer.detail(@notice),
+            data: detail,
             meta: {
               as_of_chst: PayrollBusinessClock.today.iso8601,
               timezone: PayrollBusinessClock::TIME_ZONE,
@@ -232,9 +241,10 @@ module Api
             scope = scope.where("client_documents.title ILIKE :term OR client_documents.file_name ILIKE :term", term: term)
           end
 
-          total_count, docs = ApplicationRecord.uncached do
+          total_count, docs = AgencyNotices::QueueQuery.with_consistent_read_snapshot do
             [ scope.count, scope.offset((page_num - 1) * per_page).limit(per_page).to_a ]
           end
+          return render json: { error: "Company not found" }, status: :not_found unless verify_company_read_access!(company)
 
           render json: {
             data: docs.map do |doc|
@@ -275,9 +285,10 @@ module Api
             )
           end
 
-          total_count, records = ApplicationRecord.uncached do
+          total_count, records = AgencyNotices::QueueQuery.with_consistent_read_snapshot do
             [ scope.count, scope.offset((page_num - 1) * per_page).limit(per_page).to_a ]
           end
+          return render json: { error: "Company not found" }, status: :not_found unless verify_company_read_access!(company)
 
           render json: {
             data: records.map { |record| AgencyNotices::Serializer.serialize_filing_record(record) },
@@ -366,8 +377,8 @@ module Api
           return false unless company
 
           ApplicationRecord.uncached do
-            fresh_user = User.find_by(id: current_user&.id)
-            return false unless fresh_user&.active? && fresh_user.payroll_access_allowed? &&
+            fresh_user = User.includes(:organization).find_by(id: current_user&.id)
+            return false unless fresh_user&.active? && fresh_user.payroll_access_allowed?(deactivate_closed_practice: false) &&
               fresh_user.organization_id == current_user.organization_id &&
               StaffRolePolicy.allowed?(fresh_user, :staff_workspace)
 
@@ -392,8 +403,8 @@ module Api
           fresh_document = nil
 
           ApplicationRecord.uncached do
-            fresh_user = User.find_by(id: current_user&.id)
-            unless fresh_user&.active? && fresh_user.payroll_access_allowed? &&
+            fresh_user = User.includes(:organization).find_by(id: current_user&.id)
+            unless fresh_user&.active? && fresh_user.payroll_access_allowed?(deactivate_closed_practice: false) &&
                 fresh_user.organization_id == current_user.organization_id &&
                 StaffRolePolicy.allowed?(fresh_user, :staff_workspace)
               render json: { error: "Staff access required" }, status: :forbidden

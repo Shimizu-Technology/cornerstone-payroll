@@ -133,18 +133,19 @@ module AgencyNotices
           last_role[link.client_document_id] = link.role
         end
 
-        events.each do |event|
+        events.sort_by { |event| [ event.occurred_at, event.id ] }.each do |event|
           next unless AgencyNoticeEvent::PROOF_EVENT_TYPES.include?(event.event_type) &&
             event.client_document_id && event.client_document
 
           doc_id = event.client_document_id
           docs_by_id[doc_id] ||= event.client_document
+          role = event.metadata&.dig("role")
           if event.event_type == "document_attached"
             first_attached[doc_id] = [ first_attached[doc_id], event.occurred_at ].compact.min
-            last_role[doc_id] ||= event.metadata["role"]
+            last_role[doc_id] = role if role.present?
           elsif event.event_type == "document_unlinked"
             last_unlinked[doc_id] = [ last_unlinked[doc_id], event.occurred_at ].compact.max
-            last_role[doc_id] ||= event.metadata["role"]
+            last_role[doc_id] = role if role.present?
           end
         end
 

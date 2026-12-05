@@ -2,6 +2,8 @@
 
 module AgencyNotices
   class QueueQuery
+    class UnauthorizedError < StandardError; end
+
     STATUS_FILTERS = (%w[all active closed overdue] + AgencyNotice::STATUSES).freeze
     DEFAULT_PER_PAGE = 50
     MAX_PER_PAGE = 100
@@ -113,14 +115,39 @@ module AgencyNotices
       today = PayrollBusinessClock.today
       per_page = parsed_per_page
       page_num = parsed_page
+      actor = @user
 
+      2.times do |attempt|
+        snapshot_company_ids, payload = build_snapshot_payload(
+          actor: actor,
+          today: today,
+          page_num: page_num,
+          per_page: per_page
+        )
+
+        fresh_actor = verify_live_actor!
+        fresh_company_ids = ApplicationRecord.uncached do
+          self.class.accessible_companies_relation(fresh_actor, organization_id: @organization_id).pluck(:id).to_set
+        end
+
+        return payload unless (snapshot_company_ids - fresh_company_ids.to_a).any?
+
+        actor = fresh_actor
+        return empty_payload(today: today, page_num: page_num, per_page: per_page) if attempt == 1
+      end
+    end
+
+    private
+
+    def build_snapshot_payload(actor:, today:, page_num:, per_page:)
       self.class.with_consistent_read_snapshot do
-        company_scope = accessible_companies
+        company_scope = self.class.accessible_companies_relation(actor, organization_id: @organization_id)
         company_ids_relation = company_scope.select(:id)
         companies_list = company_scope.order(:name, :id).to_a
+        snapshot_company_ids = companies_list.map(&:id).sort
         enabled_ids = ModuleSwitch.enabled_company_ids(companies_list, AgencyNotice::SWITCH_KEY).to_set
 
-        if companies_list.empty?
+        payload = if companies_list.empty?
           empty_payload(today: today, page_num: page_num, per_page: per_page)
         else
           summary_counts = compute_summary(company_ids_relation, today)
@@ -163,10 +190,32 @@ module AgencyNotices
             }
           }
         end
+
+        [ snapshot_company_ids, payload ]
       end
     end
 
-    private
+    def verify_live_actor!
+      raise UnauthorizedError, "Access denied" if @user&.id.blank? || @organization_id.blank?
+
+      ApplicationRecord.uncached do
+        fresh_actor = User.includes(:organization).where(
+          id: @user.id,
+          organization_id: @organization_id,
+          active: true
+        ).first
+
+        unless fresh_actor &&
+            fresh_actor.practice_company_id.nil? &&
+            StaffRolePolicy.allowed?(fresh_actor, :staff_workspace) &&
+            StaffRolePolicy.allowed?(fresh_actor, :payroll_operations) &&
+            fresh_actor.payroll_access_allowed?(deactivate_closed_practice: false)
+          raise UnauthorizedError, "Access denied"
+        end
+
+        fresh_actor
+      end
+    end
 
     def validate_filters!
       if @params[:agency].present? && !AgencyNotice::AGENCIES.include?(@params[:agency].to_s)

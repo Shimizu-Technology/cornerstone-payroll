@@ -98,12 +98,12 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
   def wait_for_blocked_pid(pid)
     Timeout.timeout(10) do
       loop do
-        blocked = pool.with_connection do |conn|
-          conn.select_value(
-            "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = #{pid.to_i}"
+        row = pool.with_connection do |conn|
+          conn.select_one(
+            "SELECT wait_event_type, query FROM pg_stat_activity WHERE pid = #{pid.to_i}"
           )
         end
-        break if blocked
+        return row["query"].to_s if row && row["wait_event_type"] == "Lock"
 
         sleep 0.02
       end
@@ -523,69 +523,369 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
     end
   end
 
-  it "runs QueueQuery#call inside a single repeatable-read snapshot so eligible_companies, filter_companies, and notices stay consistent across a mid-request revocation" do
+  it "re-verifies live company access after QueueQuery#call snapshot closes so mid-snapshot company revocation never leaks notices, counts, or metadata" do
     staff = nil
-    TenantScope.as_system(reason: "Create accountant for QueueQuery repeatable-read snapshot test") do
-      staff = create(:user, organization: @organization, company: @company, role: :accountant, email: "an-snap-#{@token}@example.test")
+    former_assignee = nil
+    other_company = nil
+    other_notice = nil
+    original_assigned_to_id = @notice.assigned_to_id
+
+    TenantScope.as_system(reason: "Create multi-company fixtures for QueueQuery post-snapshot revocation test") do
+      other_company = create(:company, organization: @organization, name: "Agency Concurrency Other Co #{@token}")
+      staff = create(:user, organization: @organization, company: @company, role: :accountant, explicit_company_assignments: true, email: "an-snap-#{@token}@example.test")
+      former_assignee = create(:user, organization: @organization, company: @company, role: :accountant, active: false, name: "Former Revoked Co Assignee", email: "an-former-#{@token}@example.test")
       create(:company_assignment, user: staff, company: @company)
+      create(:company_assignment, user: staff, company: other_company)
+      AgencyNotice.where(id: @notice.id).update_all(assigned_to_id: former_assignee.id)
     end
 
-    companies_loaded, revocation_committed = Array.new(2) { Queue.new }
-    paused_once = false
+    TenantScope.with_company(other_company.id) do
+      fresh_actor = User.find(@actor.id)
+      ModuleSwitch.turn_on!(other_company, AgencyNotice::SWITCH_KEY, actor: fresh_actor, expected_id: nil)
+      other_notice = AgencyNotices::NoticeService.new(actor: fresh_actor).create!(
+        company: other_company,
+        attributes: {
+          agency: "guam_drt",
+          notice_code: "DRT-101",
+          title: "Still accessible notice",
+          notice_date: PayrollBusinessClock.today - 2,
+          received_on: PayrollBusinessClock.today - 1
+        }
+      )
+    end
+
+    # Case 1: Mid-snapshot revocation of @company while other_company remains accessible ->
+    # retries once and returns ONLY other_company's rows, counts, and metadata.
+    companies_loaded_1, revocation_committed_1 = Array.new(2) { Queue.new }
+    paused_case_1 = false
     allow(ModuleSwitch).to receive(:enabled_company_ids).and_wrap_original do |orig, companies, key|
       result = orig.call(companies, key)
-      if !paused_once && key == AgencyNotice::SWITCH_KEY
-        paused_once = true
-        companies_loaded << true
-        pop(revocation_committed)
+      if !paused_case_1 && key == AgencyNotice::SWITCH_KEY
+        paused_case_1 = true
+        companies_loaded_1 << true
+        pop(revocation_committed_1)
       end
       result
     end
 
-    reader = Thread.new do
+    reader_1 = Thread.new do
       pool.with_connection do
-        TenantScope.as_system(reason: "QueueQuery repeatable-read snapshot reader") do
+        TenantScope.as_system(reason: "QueueQuery mid-snapshot partial revocation reader") do
           AgencyNotices::QueueQuery.new(user: User.find(staff.id)).call
         end
       end
     end
-    @workers << reader
-    pop(companies_loaded)
+    @workers << reader_1
+    pop(companies_loaded_1)
 
-    revoker = Thread.new do
+    revoker_1 = Thread.new do
       pool.with_connection do
-        TenantScope.as_system(reason: "Commit mid-request revocation on second connection") do
+        TenantScope.as_system(reason: "Commit mid-snapshot revocation of @company on second connection") do
           CompanyAssignment.where(user_id: staff.id, company_id: @company.id).update_all(expires_at: 1.minute.ago)
         end
         true
       end
     end
-    @workers << revoker
-    expect(outcome(revoker)).to be(true)
-    revocation_committed << true
+    @workers << revoker_1
+    expect(outcome(revoker_1)).to be(true)
+    revocation_committed_1 << true
 
-    snapshot_payload = outcome(reader)
-    expect(snapshot_payload.dig(:meta, :eligible_companies).map { |c| c[:id] }).to eq([ @company.id ])
-    expect(snapshot_payload.dig(:meta, :filter_companies).map { |c| c[:id] }).to eq([ @company.id ])
-    expect(snapshot_payload[:data].map { |n| n[:id] }).to include(@notice.id)
-    expect(snapshot_payload.dig(:summary, :open_count)).to eq(1)
+    partial_payload = outcome(reader_1)
+    expect(partial_payload[:data].map { |n| n[:id] }).to eq([ other_notice.id ])
+    expect(partial_payload.dig(:summary, :open_count)).to eq(1)
+    expect(partial_payload.dig(:meta, :eligible_companies).map { |c| c[:id] }).to eq([ other_company.id ])
+    expect(partial_payload.dig(:meta, :filter_companies).map { |c| c[:id] }).to eq([ other_company.id ])
+    expect(partial_payload.dig(:meta, :filter_assignees).map { |u| u[:id] }).not_to include(former_assignee.id)
 
-    # Next query after the revocation committed sees empty metadata and empty notices consistently
-    after_revocation = TenantScope.as_system(reason: "Post-revocation QueueQuery snapshot check") do
-      AgencyNotices::QueueQuery.new(user: User.find(staff.id)).call
+    # Case 2: Mid-snapshot revocation of the last remaining company (other_company) ->
+    # returns empty payload with zero rows, zero counts, and empty metadata.
+    companies_loaded_2, revocation_committed_2 = Array.new(2) { Queue.new }
+    paused_case_2 = false
+    allow(ModuleSwitch).to receive(:enabled_company_ids).and_wrap_original do |orig, companies, key|
+      result = orig.call(companies, key)
+      if !paused_case_2 && key == AgencyNotice::SWITCH_KEY
+        paused_case_2 = true
+        companies_loaded_2 << true
+        pop(revocation_committed_2)
+      end
+      result
     end
-    expect(after_revocation.dig(:meta, :eligible_companies)).to eq([])
-    expect(after_revocation.dig(:meta, :filter_companies)).to eq([])
-    expect(after_revocation[:data]).to eq([])
-    expect(after_revocation.dig(:summary, :open_count)).to eq(0)
+
+    reader_2 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "QueueQuery mid-snapshot full revocation reader") do
+          AgencyNotices::QueueQuery.new(user: User.find(staff.id)).call
+        end
+      end
+    end
+    @workers << reader_2
+    pop(companies_loaded_2)
+
+    revoker_2 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Commit mid-snapshot revocation of other_company on second connection") do
+          CompanyAssignment.where(user_id: staff.id, company_id: other_company.id).update_all(expires_at: 1.minute.ago)
+        end
+        true
+      end
+    end
+    @workers << revoker_2
+    expect(outcome(revoker_2)).to be(true)
+    revocation_committed_2 << true
+
+    empty_after_revoke = outcome(reader_2)
+    expect(empty_after_revoke[:data]).to eq([])
+    expect(empty_after_revoke[:summary]).to eq(overdue_count: 0, due_soon_count: 0, open_count: 0, demo_open_count: 0)
+    expect(empty_after_revoke.dig(:meta, :total_count)).to eq(0)
+    expect(empty_after_revoke.dig(:meta, :eligible_companies)).to eq([])
+    expect(empty_after_revoke.dig(:meta, :filter_companies)).to eq([])
+    expect(empty_after_revoke.dig(:meta, :filter_assignees)).to eq([])
+
+    # Case 3: Mid-snapshot revocation during BOTH attempt 1 and retry attempt 2 ->
+    # fails closed with empty payload (capped at 2 attempts).
+    TenantScope.as_system(reason: "Restore both company assignments for double-revocation fail-closed test") do
+      CompanyAssignment.where(user_id: staff.id, company_id: [ @company.id, other_company.id ]).update_all(expires_at: nil)
+    end
+
+    attempt_1_loaded, attempt_1_revoked, attempt_2_loaded, attempt_2_revoked = Array.new(4) { Queue.new }
+    attempt_calls = 0
+    allow(ModuleSwitch).to receive(:enabled_company_ids).and_wrap_original do |orig, companies, key|
+      result = orig.call(companies, key)
+      if key == AgencyNotice::SWITCH_KEY
+        attempt_calls += 1
+        if attempt_calls == 1
+          attempt_1_loaded << true
+          pop(attempt_1_revoked)
+        elsif attempt_calls == 2
+          attempt_2_loaded << true
+          pop(attempt_2_revoked)
+        end
+      end
+      result
+    end
+
+    reader_3 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "QueueQuery double mid-snapshot revocation reader") do
+          AgencyNotices::QueueQuery.new(user: User.find(staff.id)).call
+        end
+      end
+    end
+    @workers << reader_3
+
+    pop(attempt_1_loaded)
+    revoker_3a = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Commit first mid-snapshot revocation") do
+          CompanyAssignment.where(user_id: staff.id, company_id: @company.id).update_all(expires_at: 1.minute.ago)
+        end
+        true
+      end
+    end
+    @workers << revoker_3a
+    expect(outcome(revoker_3a)).to be(true)
+    attempt_1_revoked << true
+
+    pop(attempt_2_loaded)
+    revoker_3b = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Commit second mid-snapshot revocation") do
+          CompanyAssignment.where(user_id: staff.id, company_id: other_company.id).update_all(expires_at: 1.minute.ago)
+        end
+        true
+      end
+    end
+    @workers << revoker_3b
+    expect(outcome(revoker_3b)).to be(true)
+    attempt_2_revoked << true
+
+    fail_closed_payload = outcome(reader_3)
+    expect(attempt_calls).to eq(2)
+    expect(fail_closed_payload[:data]).to eq([])
+    expect(fail_closed_payload[:summary]).to eq(overdue_count: 0, due_soon_count: 0, open_count: 0, demo_open_count: 0)
+    expect(fail_closed_payload.dig(:meta, :eligible_companies)).to eq([])
+    expect(fail_closed_payload.dig(:meta, :filter_companies)).to eq([])
+    expect(fail_closed_payload.dig(:meta, :filter_assignees)).to eq([])
   ensure
-    revocation_committed << true if defined?(revocation_committed) && revocation_committed
-    if staff
-      TenantScope.as_system(reason: "Clean QueueQuery snapshot fixtures") do
+    revocation_committed_1 << true if defined?(revocation_committed_1) && revocation_committed_1
+    revocation_committed_2 << true if defined?(revocation_committed_2) && revocation_committed_2
+    attempt_1_revoked << true if defined?(attempt_1_revoked) && attempt_1_revoked
+    attempt_2_revoked << true if defined?(attempt_2_revoked) && attempt_2_revoked
+    TenantScope.as_system(reason: "Clean QueueQuery post-snapshot revocation fixtures") do
+      pool.with_connection do |connection|
+        connection.transaction do
+          AgencyNotice.where(id: @notice.id).update_all(assigned_to_id: original_assigned_to_id) if @notice
+          if other_company
+            AgencyNoticeDocument.where(company_id: other_company.id).delete_all
+            connection.execute("ALTER TABLE agency_notice_events DISABLE TRIGGER agency_notice_events_append_only")
+            AgencyNoticeEvent.where(company_id: other_company.id).delete_all
+            connection.execute("ALTER TABLE agency_notice_events ENABLE TRIGGER agency_notice_events_append_only")
+            AgencyNotice.where(company_id: other_company.id).delete_all
+            AuditLog.where(company_id: other_company.id).delete_all
+            connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+            CompanyModuleSwitch.where(company_id: other_company.id).delete_all
+            connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+          end
+          CompanyAssignment.where(user_id: [ staff&.id, former_assignee&.id ].compact).delete_all
+          User.where(id: [ staff&.id, former_assignee&.id ].compact).delete_all
+          Company.where(id: other_company.id).delete_all if other_company
+        end
+      end
+    end
+  end
+
+  it "raises UnauthorizedError from QueueQuery#call and returns 403 from GET /api/v1/admin/agency_notices on mid-snapshot admin deactivation or role downgrade" do
+    deactivated_admin = nil
+    downgraded_admin = nil
+    TenantScope.as_system(reason: "Create admins for QueueQuery mid-snapshot actor revocation test") do
+      deactivated_admin = create(:user, organization: @organization, company: @company, role: :org_admin, last_active_at: Time.current, email: "an-qdeact-#{@token}@example.test")
+      downgraded_admin = create(:user, organization: @organization, company: @company, role: :org_admin, last_active_at: Time.current, email: "an-qdown-#{@token}@example.test")
+    end
+
+    allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:current_user) do |controller|
+      actor_id = controller.request.headers["X-Test-Actor-Id"].to_i
+      User.find(actor_id)
+    end
+    allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:current_user_id) do |controller|
+      controller.request.headers["X-Test-Actor-Id"].to_i
+    end
+
+    # Case 1: Direct QueueQuery#call raises UnauthorizedError when org_admin is deactivated mid-snapshot
+    loaded_1, committed_1 = Array.new(2) { Queue.new }
+    paused_1 = false
+    allow(ModuleSwitch).to receive(:enabled_company_ids).and_wrap_original do |orig, companies, key|
+      result = orig.call(companies, key)
+      if !paused_1 && key == AgencyNotice::SWITCH_KEY
+        paused_1 = true
+        loaded_1 << true
+        pop(committed_1)
+      end
+      result
+    end
+
+    reader_1 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "QueueQuery mid-snapshot deactivation reader") do
+          AgencyNotices::QueueQuery.new(user: User.find(deactivated_admin.id)).call
+        rescue AgencyNotices::QueueQuery::UnauthorizedError => e
+          e
+        end
+      end
+    end
+    @workers << reader_1
+    pop(loaded_1)
+
+    revoker_1 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Commit admin deactivation mid-snapshot") do
+          User.where(id: deactivated_admin.id).update_all(active: false)
+        end
+        true
+      end
+    end
+    @workers << revoker_1
+    expect(outcome(revoker_1)).to be(true)
+    committed_1 << true
+
+    expect(outcome(reader_1)).to be_a(AgencyNotices::QueueQuery::UnauthorizedError)
+
+    # Case 2: GET /api/v1/admin/agency_notices returns 403 with zero notice rows/counts/company metadata on mid-snapshot deactivation
+    TenantScope.as_system(reason: "Reactivate admin for HTTP mid-snapshot deactivation test") do
+      User.where(id: deactivated_admin.id).update_all(active: true, last_active_at: Time.current)
+    end
+
+    loaded_2, committed_2 = Array.new(2) { Queue.new }
+    paused_2 = false
+    allow(ModuleSwitch).to receive(:enabled_company_ids).and_wrap_original do |orig, companies, key|
+      result = orig.call(companies, key)
+      if !paused_2 && key == AgencyNotice::SWITCH_KEY
+        paused_2 = true
+        loaded_2 << true
+        pop(committed_2)
+      end
+      result
+    end
+
+    http_reader_1 = Thread.new do
+      pool.with_connection do
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.get(
+          "/api/v1/admin/agency_notices",
+          headers: { "X-Company-Id" => @company.id.to_s, "X-Test-Actor-Id" => deactivated_admin.id.to_s }
+        )
+        [ session.response.status, session.response.parsed_body ]
+      end
+    end
+    @workers << http_reader_1
+    pop(loaded_2)
+
+    revoker_2 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Commit admin deactivation during GET /agency_notices") do
+          User.where(id: deactivated_admin.id).update_all(active: false)
+        end
+        true
+      end
+    end
+    @workers << revoker_2
+    expect(outcome(revoker_2)).to be(true)
+    committed_2 << true
+
+    status_1, body_1 = outcome(http_reader_1)
+    expect(status_1).to eq(403)
+    expect(body_1).to eq("error" => "Access denied")
+
+    # Case 3: GET /api/v1/admin/agency_notices returns 403 on mid-snapshot role downgrade to client
+    loaded_3, committed_3 = Array.new(2) { Queue.new }
+    paused_3 = false
+    allow(ModuleSwitch).to receive(:enabled_company_ids).and_wrap_original do |orig, companies, key|
+      result = orig.call(companies, key)
+      if !paused_3 && key == AgencyNotice::SWITCH_KEY
+        paused_3 = true
+        loaded_3 << true
+        pop(committed_3)
+      end
+      result
+    end
+
+    http_reader_2 = Thread.new do
+      pool.with_connection do
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.get(
+          "/api/v1/admin/agency_notices",
+          headers: { "X-Company-Id" => @company.id.to_s, "X-Test-Actor-Id" => downgraded_admin.id.to_s }
+        )
+        [ session.response.status, session.response.parsed_body ]
+      end
+    end
+    @workers << http_reader_2
+    pop(loaded_3)
+
+    revoker_3 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Commit admin role downgrade during GET /agency_notices") do
+          User.where(id: downgraded_admin.id).update_all(role: User.roles.fetch("client"))
+        end
+        true
+      end
+    end
+    @workers << revoker_3
+    expect(outcome(revoker_3)).to be(true)
+    committed_3 << true
+
+    status_2, body_2 = outcome(http_reader_2)
+    expect(status_2).to eq(403)
+    expect(body_2).to eq("error" => "Access denied")
+  ensure
+    committed_1 << true if defined?(committed_1) && committed_1
+    committed_2 << true if defined?(committed_2) && committed_2
+    committed_3 << true if defined?(committed_3) && committed_3
+    if deactivated_admin || downgraded_admin
+      TenantScope.as_system(reason: "Clean QueueQuery actor revocation fixtures") do
         pool.with_connection do |connection|
           connection.transaction do
-            CompanyAssignment.where(user_id: staff.id).delete_all
-            User.where(id: staff.id).delete_all
+            User.where(id: [ deactivated_admin&.id, downgraded_admin&.id ].compact).delete_all
           end
         end
       end
@@ -780,7 +1080,8 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
     admin_b = nil
     original_actor_email = @actor.email
     TenantScope.as_system(reason: "Create second admin for reciprocal email update concurrency test") do
-      admin_b = create(:user, organization: @organization, company: @company, role: :org_admin, name: "Admin B Email", email: "an-recip-email-#{@token}@example.test")
+      User.where(id: @actor.id).update_all(last_active_at: Time.current)
+      admin_b = create(:user, organization: @organization, company: @company, role: :org_admin, name: "Admin B Email", email: "an-recip-email-#{@token}@example.test", last_active_at: Time.current)
     end
 
     allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:auth_disabled?).and_return(true)
@@ -794,9 +1095,10 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
 
     # Ordering 1: Admin A locks [@actor (FOR KEY SHARE), admin_b (FOR UPDATE)] first;
     # Admin B requesting [@actor (FOR UPDATE), admin_b (FOR KEY SHARE)] blocks cleanly on @actor without deadlock.
-    first_locked_1, release_1, blocked_pid_1 = Array.new(3) { Queue.new }
+    first_locked_1, release_1, blocked_pid_1, entered_locks_1 = Array.new(4) { Queue.new }
     paused_1 = false
     allow(UserCompanyAccessLocks).to receive(:with_locks).and_wrap_original do |orig, **kwargs, &blk|
+      entered_locks_1 << true if kwargs[:user].id == @actor.id
       orig.call(**kwargs) do |locked_user, locked_companies|
         if !paused_1 && locked_user.id == admin_b.id
           paused_1 = true
@@ -834,7 +1136,10 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
       end
     end
     @workers << updater_b1
-    wait_for_blocked_pid(pop(blocked_pid_1))
+    pop(entered_locks_1)
+    blocked_query_1 = wait_for_blocked_pid(pop(blocked_pid_1))
+    expect(blocked_query_1).to match(/\ASELECT\b.*\bFROM\s+"users"\s+.*\bFOR UPDATE\b/im)
+    expect(blocked_query_1).not_to match(/last_active_at/i)
     release_1 << true
 
     expect(outcome(updater_a1)).to eq(200)
@@ -842,9 +1147,10 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
 
     # Ordering 2: Admin B locks [@actor (FOR UPDATE), admin_b (FOR KEY SHARE)] first;
     # Admin A requesting [@actor (FOR KEY SHARE), admin_b (FOR UPDATE)] blocks cleanly on @actor without deadlock.
-    first_locked_2, release_2, blocked_pid_2 = Array.new(3) { Queue.new }
+    first_locked_2, release_2, blocked_pid_2, entered_locks_2 = Array.new(4) { Queue.new }
     paused_2 = false
     allow(UserCompanyAccessLocks).to receive(:with_locks).and_wrap_original do |orig, **kwargs, &blk|
+      entered_locks_2 << true if kwargs[:user].id == admin_b.id
       orig.call(**kwargs) do |locked_user, locked_companies|
         if !paused_2 && locked_user.id == @actor.id
           paused_2 = true
@@ -882,7 +1188,10 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
       end
     end
     @workers << updater_a2
-    wait_for_blocked_pid(pop(blocked_pid_2))
+    pop(entered_locks_2)
+    blocked_query_2 = wait_for_blocked_pid(pop(blocked_pid_2))
+    expect(blocked_query_2).to match(/\ASELECT\b.*\bFROM\s+"users"\s+.*\bFOR KEY SHARE\b/im)
+    expect(blocked_query_2).not_to match(/last_active_at/i)
     release_2 << true
 
     expect(outcome(updater_b2)).to eq(200)

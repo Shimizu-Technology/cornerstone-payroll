@@ -455,6 +455,58 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       delete "/api/v1/admin/client_documents/#{uploaded_doc_id}"
       expect(response).to have_http_status(:unprocessable_content)
     end
+
+    it "pairs unlinked proof_history_documents with the latest attach/unlink role after reattachment" do
+      client_doc = create(
+        :client_document,
+        company: company_a,
+        uploaded_by: client_user,
+        title: "Reclassified Agency Letter",
+        category: "misc",
+        visible_to_client: true,
+        scan_status: "clean",
+        file_name: "reclassified.txt",
+        content_type: "text/plain"
+      )
+
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Role reclassification history check",
+        tax_year: 2026,
+        quarter: 1,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-03"
+      }
+      expect(response).to have_http_status(:created)
+      notice_id = response.parsed_body.dig("data", "id")
+
+      # Attach with role A (notice_copy), unlink, reattach with role B (response_packet), unlink again
+      post "/api/v1/admin/agency_notices/#{notice_id}/documents", params: {
+        client_document_id: client_doc.id,
+        role: "notice_copy"
+      }
+      expect(response).to have_http_status(:created)
+
+      delete "/api/v1/admin/agency_notices/#{notice_id}/documents/#{client_doc.id}", params: { note: "Wrong initial role" }
+      expect(response).to have_http_status(:ok)
+
+      post "/api/v1/admin/agency_notices/#{notice_id}/documents", params: {
+        client_document_id: client_doc.id,
+        role: "response_packet"
+      }
+      expect(response).to have_http_status(:created)
+
+      delete "/api/v1/admin/agency_notices/#{notice_id}/documents/#{client_doc.id}", params: { note: "Superseded response packet" }
+      expect(response).to have_http_status(:ok)
+
+      get "/api/v1/admin/agency_notices/#{notice_id}"
+      expect(response).to have_http_status(:ok)
+      proof_entry = response.parsed_body.dig("data", "proof_history_documents")
+        .find { |d| d["client_document_id"] == client_doc.id }
+      expect(proof_entry).to include("active" => false, "role" => "response_packet")
+    end
   end
 
   describe "security, optimistic locking, atomic upload, action authorization, and pagination" do
@@ -719,7 +771,7 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(response.body).not_to include("client portal upload")
     end
 
-    it "binds linkable_documents and filing_records pickers to the live authorized company relation so a mid-request firm transfer leaks no metadata" do
+    it "re-verifies live authorization on linkable_documents and filing_records pickers so a mid-request firm transfer returns 404 and leaks no metadata" do
       create(:client_document, company: company_a, uploaded_by: org_admin, title: "Secret Firm Doc", file_name: "secret.txt", scan_status: "clean")
       PayrollFilingRecord.create!(
         company: company_a, filing_type: "w1", tax_year: 2026, quarter: 1,
@@ -733,15 +785,13 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       end
 
       get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("data")).to be_empty
-      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("Secret Firm Doc")
 
       Company.where(id: company_a.id).update_all(organization_id: organization.id)
       get "/api/v1/admin/agency_notices/filing_records", params: { company_id: company_a.id }
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("data")).to be_empty
-      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("DRT-SECRET-99")
     end
 
     it "supports queue pagination, consistent closed due-date ordering, and searchable paginated document/filing pickers" do
@@ -801,7 +851,7 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(response.parsed_body.dig("meta", "total_pages")).to eq(1)
     end
 
-    it "returns zero rows from linkable_documents and filing_records if the actor is deactivated, demoted, or revoked right before picker SQL runs" do
+    it "returns 404 and leaks no rows from linkable_documents and filing_records if the actor is deactivated, demoted, or revoked mid-request" do
       create(:client_document, company: company_a, uploaded_by: org_admin, title: "Live Auth Doc", file_name: "live.txt", scan_status: "clean")
       PayrollFilingRecord.create!(
         company: company_a, filing_type: "w1", tax_year: 2026, quarter: 1,
@@ -816,15 +866,13 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       end
 
       get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("data")).to be_empty
-      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("Live Auth Doc")
 
       User.where(id: org_admin.id).update_all(active: true)
       get "/api/v1/admin/agency_notices/filing_records", params: { company_id: company_a.id }
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("data")).to be_empty
-      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("DRT-LIVE-AUTH")
       User.where(id: org_admin.id).update_all(active: true)
 
       # Case 2: Org admin demoted to client right before picker SQL executes
@@ -835,15 +883,13 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       end
 
       get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("data")).to be_empty
-      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("Live Auth Doc")
 
       User.where(id: org_admin.id).update_all(role: User.roles.fetch("org_admin"))
       get "/api/v1/admin/agency_notices/filing_records", params: { company_id: company_a.id }
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("data")).to be_empty
-      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("DRT-LIVE-AUTH")
       User.where(id: org_admin.id).update_all(role: User.roles.fetch("org_admin"))
 
       # Case 3: Non-admin accountant loses company assignment right before picker SQL executes
@@ -855,9 +901,8 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       end
 
       get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("data")).to be_empty
-      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("Live Auth Doc")
     end
 
     it "returns 404 and leaks no staff names or emails from assignees when the requester is deactivated, demoted, or revoked mid-request" do
