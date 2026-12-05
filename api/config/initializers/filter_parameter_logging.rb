@@ -27,6 +27,7 @@
 # `company.name`, `tax_config.rate`, `invoice.amount`, `company_name`,
 # `department_name`, `settings`) stay readable in request logs.
 SENSITIVE_EXACT_PARAM_NAMES = %w[
+  pin
   tin contractor_ein ein company_ein employer_ein fein tax_id employer_identification_number
   phone mobile_phone work_phone home_phone contact_phone main_phone
   address address_line1 address_line2 street street_address mailing_address

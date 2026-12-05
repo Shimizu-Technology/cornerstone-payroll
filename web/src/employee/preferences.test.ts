@@ -77,11 +77,20 @@ describe('Hide amounts preference', () => {
     expect(readHideAmountsExplained(() => storage)).toBe(true);
   });
 
-  it('is the only place the employee app touches localStorage', () => {
+  it('limits persistent employee storage to display preferences and the kiosk device credential', () => {
     const root = path.resolve(__dirname);
     const files = readdirSync(root).filter((name) => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name));
     const users = files.filter((name) => readFileSync(path.join(root, name), 'utf8').includes('localStorage'));
-    expect(users).toEqual(['preferences.ts']);
+    expect(users.sort()).toEqual(['kiosk.tsx', 'preferences.ts']);
     expect(readFileSync(path.resolve(root, '../EmployeeApp.tsx'), 'utf8')).not.toContain('localStorage');
+
+    const kiosk = readFileSync(path.join(root, 'kiosk.tsx'), 'utf8');
+    const storageCalls = [...kiosk.matchAll(/\blocalStorage\.(getItem|setItem|removeItem)\(\s*([\w]+)\s*[,)]/g)];
+    expect(storageCalls).toHaveLength((kiosk.match(/\blocalStorage\b/g) ?? []).length);
+    expect(storageCalls.map(([, method, key]) => [method, key])).toEqual([
+      ['getItem', 'KIOSK_DEVICE_TOKEN_STORAGE_KEY'],
+      ['setItem', 'KIOSK_DEVICE_TOKEN_STORAGE_KEY'],
+      ['removeItem', 'KIOSK_DEVICE_TOKEN_STORAGE_KEY'],
+    ]);
   });
 });

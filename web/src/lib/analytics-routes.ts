@@ -23,6 +23,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/app' },
   { path: '/app/client-inbox' },
   { path: '/app/remittance-queue' },
+  { path: '/app/agency-notices' },
   { path: '/app/sign-in-as' },
   { path: '/support-access' },
   { path: '/messages' },
@@ -59,6 +60,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'employee-app/status' },
       { path: 'employee-app/switch' },
       { path: 'timekeeping-assignments' },
+      { path: 'timekeeping-kiosks' },
       { path: 'timekeeping-review' },
       { path: 'messages' },
       { path: 'documents' },
@@ -152,6 +154,7 @@ export const EMPLOYEE_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/help' },
   { path: '/go-paperless' },
   { path: '/clock' },
+  { path: '/kiosk' },
   { path: '/schedule' },
 ];
 

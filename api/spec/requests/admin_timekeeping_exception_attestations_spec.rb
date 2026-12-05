@@ -52,8 +52,11 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
     ENV[DemoOutbound::ENV_KEY] = "ana.attest@demo-clock.example,carla.client@demo-clock.example"
+    # Make the portal profile effective before the examples' fixed Guam dates.
+    travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 4))
     example.run
   ensure
+    travel_back
     ENV[DemoOutbound::ENV_KEY] = saved
   end
 

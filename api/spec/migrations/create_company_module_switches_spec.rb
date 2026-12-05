@@ -21,6 +21,8 @@ require Rails.root.join("db/migrate/20261205140200_validate_timekeeping_phone_cl
 require Rails.root.join("db/migrate/20261205140400_limit_timekeeping_shift_worked_seconds")
 require Rails.root.join("db/migrate/20261205210000_create_timekeeping_breaks_and_recovery_tables")
 require Rails.root.join("db/migrate/20261205211000_create_timekeeping_assignments_tables")
+require Rails.root.join("db/migrate/20261205212000_create_timekeeping_kiosk_tables")
+require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_kiosk")
 require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
 
 RSpec.describe CreateCompanyModuleSwitches do
@@ -53,6 +55,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         shift_review_tables.suppress_messages { shift_review_tables.down }
+        kiosk_tables = CreateTimekeepingKioskTables.new
+        kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
+        kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.down }
+        kiosk_tables.suppress_messages { kiosk_tables.down }
         assignments_tables.suppress_messages { assignments_tables.down }
         breaks_recovery.suppress_messages { breaks_recovery.down }
         phone_clock_tables.suppress_messages { phone_clock_tables.down }
@@ -118,6 +124,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         limit_worked_seconds.suppress_messages { limit_worked_seconds.up }
         breaks_recovery.suppress_messages { breaks_recovery.up }
         assignments_tables.suppress_messages { assignments_tables.up }
+        kiosk_tables.suppress_messages { kiosk_tables.up }
+        kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
@@ -146,19 +154,22 @@ RSpec.describe CreateCompanyModuleSwitches do
       tables = CreateTimekeepingPhoneClockTables::TABLES
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
-      child_migration = CreateTimekeepingBreaksAndRecoveryTables.new
-      assignments_migration = CreateTimekeepingAssignmentsTables.new
-      shift_review_migration = CreateTimekeepingShiftReviewTables.new
-      all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES
+      dependent_migrations = [
+        CreateTimekeepingShiftReviewTables.new,
+        ExtendTimekeepingClockForKiosk.new,
+        CreateTimekeepingKioskTables.new,
+        CreateTimekeepingAssignmentsTables.new,
+        CreateTimekeepingBreaksAndRecoveryTables.new
+      ]
+      all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
+        CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")
       end
 
       ApplicationRecord.transaction(requires_new: true) do
-        shift_review_migration.suppress_messages { shift_review_migration.down }
-        assignments_migration.suppress_messages { assignments_migration.down }
-        child_migration.suppress_messages { child_migration.down }
+        dependent_migrations.each { |dependent| dependent.suppress_messages { dependent.down } }
         expect(child_tables.none? { |table| connection.table_exists?(table) }).to be(true)
         migration.suppress_messages { migration.down }
         expect(all_tables.none? { |table| connection.table_exists?(table) }).to be(true)
@@ -171,9 +182,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       end
       expect do
         ApplicationRecord.transaction(requires_new: true) do
-          shift_review_migration.suppress_messages { shift_review_migration.down }
-          assignments_migration.suppress_messages { assignments_migration.down }
-          child_migration.suppress_messages { child_migration.down }
+          dependent_migrations.each { |dependent| dependent.suppress_messages { dependent.down } }
           migration.suppress_messages { migration.down }
         end
       end.to raise_error(ActiveRecord::IrreversibleMigration, /Timekeeping clock evidence and history must be retained/)

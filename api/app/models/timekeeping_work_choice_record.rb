@@ -12,20 +12,35 @@ class TimekeepingWorkChoiceRecord < ApplicationRecord
   belongs_to :work_category, class_name: "TimekeepingWorkCategory"
   belongs_to :schedule, class_name: "TimekeepingSchedule", optional: true
   belongs_to :review_group, class_name: "TimekeepingReviewGroup", optional: true
-  belongs_to :actor_user, class_name: "User"
-  belongs_to :employee_account_link
+  belongs_to :actor_user, class_name: "User", optional: true
+  belongs_to :employee_account_link, optional: true
+  belongs_to :kiosk_device, class_name: "TimekeepingKioskDevice", optional: true
+  belongs_to :kiosk_session, class_name: "TimekeepingKioskSession", optional: true
 
   scope :recent_first, -> { order(recorded_at: :desc, id: :desc) }
 
   validates :punch_type, inclusion: { in: %w[clock_in] }
-  validates :capture_channel, inclusion: { in: %w[phone] }
+  validates :capture_channel, inclusion: { in: %w[phone kiosk] }
+  validates :actor_user, :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :kiosk_device, :kiosk_session, presence: true, if: -> { capture_channel == "kiosk" }
   validates :client_action_key, presence: true, length: { maximum: 128 }
   validates :assignment_version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :site_name_snapshot, :work_category_name_snapshot, :recorded_at, :work_date, :timezone, presence: true
   validates :note, length: { maximum: 240 }, allow_nil: true
+  validate :channel_actor_fields_consistent
   validate :tenant_relations_match
 
   private
+
+  def channel_actor_fields_consistent
+    if capture_channel == "phone"
+      errors.add(:kiosk_device, "must be blank for phone records") if kiosk_device_id.present?
+      errors.add(:kiosk_session, "must be blank for phone records") if kiosk_session_id.present?
+    elsif capture_channel == "kiosk"
+      errors.add(:actor_user, "must be blank for kiosk records") if actor_user_id.present?
+      errors.add(:employee_account_link, "must be blank for kiosk records") if employee_account_link_id.present?
+    end
+  end
 
   def tenant_relations_match
     if clock_subject && company_id && (clock_subject.company_id != company_id || clock_subject.employee_id != employee_id)
@@ -45,6 +60,16 @@ class TimekeepingWorkChoiceRecord < ApplicationRecord
     end
     if work_category && company_id && work_category.company_id != company_id
       errors.add(:work_category, "must belong to the same company")
+    end
+    if kiosk_device && company_id && kiosk_device.company_id != company_id
+      errors.add(:kiosk_device, "must belong to the same company")
+    end
+    if kiosk_session && company_id
+      if kiosk_session.company_id != company_id ||
+          (kiosk_device_id && kiosk_session.kiosk_device_id != kiosk_device_id) ||
+          (clock_subject_id && kiosk_session.clock_subject_id != clock_subject_id)
+        errors.add(:kiosk_session, "must match company, kiosk device, and clock subject")
+      end
     end
   end
 end

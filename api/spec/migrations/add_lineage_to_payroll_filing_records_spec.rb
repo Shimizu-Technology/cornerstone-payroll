@@ -4,6 +4,7 @@ require "rails_helper"
 require Rails.root.join("db/migrate/20261205130000_add_lineage_to_payroll_filing_records")
 require Rails.root.join("db/migrate/20261205130050_add_payroll_filing_record_lineage_indexes")
 require Rails.root.join("db/migrate/20261205130100_validate_and_swap_payroll_filing_record_lineage")
+require Rails.root.join("db/migrate/20261205170100_protect_agency_notice_retained_documents")
 
 RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
   self.use_transactional_tests = false
@@ -11,6 +12,7 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
   let(:add_migration) { AddLineageToPayrollFilingRecords.new }
   let(:index_migration) { AddPayrollFilingRecordLineageIndexes.new }
   let(:validate_migration) { ValidateAndSwapPayrollFilingRecordLineage.new }
+  let(:agency_notice_retention_migration) { ProtectAgencyNoticeRetainedDocuments.new }
 
   def run_transactional(migration, direction)
     ApplicationRecord.transaction do
@@ -42,6 +44,9 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
     end
     if connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_annual_identity")
       run_transactional(validate_migration, :up)
+    end
+    if connection.table_exists?(:agency_notices)
+      run_transactional(agency_notice_retention_migration, :up)
     end
   end
 
@@ -79,6 +84,7 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
     run_transactional(add_migration, :up)
     index_migration.suppress_messages { index_migration.up }
     run_transactional(validate_migration, :up)
+    run_transactional(agency_notice_retention_migration, :up)
     PayrollFilingRecord.reset_column_information
     PayrollFilingEvent.reset_column_information
 
