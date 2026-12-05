@@ -23,6 +23,7 @@ module ModuleSwitch
     payroll.remittance_client_view
     payroll.remittance_queue
     payroll.filing_corrections_and_notices
+    timekeeping.phone_clock
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -49,10 +50,12 @@ module ModuleSwitch
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
-    "Corrected filings, notices & commit receipts"
+    "Corrected filings, notices & commit receipts", "Phone clock"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
+  DEMO_ONLY_KEYS = %w[timekeeping.phone_clock].freeze
+  DEMO_ONLY_KEY_BLOCKER = "Phone clock is available for demo companies only during Phase 1."
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
   NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY ].freeze
@@ -110,8 +113,15 @@ module ModuleSwitch
   end
 
   class << self
-    def key_allowed_for_company?(company, _key)
-      company.present? && !company.practice_copy?
+    def demo_only_key?(key)
+      DEMO_ONLY_KEYS.include?(key)
+    end
+
+    def key_allowed_for_company?(company, key)
+      return false unless company.present? && !company.practice_copy?
+      return company.demo? if demo_only_key?(key)
+
+      true
     end
 
     def on?(company, key)
@@ -405,6 +415,8 @@ module ModuleSwitch
     end
 
     def validate_turn_on_prerequisites!(company, key)
+      raise Invalid, DEMO_ONLY_KEY_BLOCKER if demo_only_key?(key) && !company.demo?
+
       parent = PARENTS[key]
       if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
         raise Invalid, "Turn on #{LABELS.fetch(parent)} first"

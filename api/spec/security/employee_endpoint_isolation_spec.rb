@@ -93,6 +93,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :tax_forms, contractor_only: true },
     [ "POST",   "/api/v1/employee/w9/sign" ] =>
       { kind: :link, access: :write, feature: :tax_forms, contractor_only: true },
+    [ "GET",    "/api/v1/employee/clock" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/in" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/out" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
     [ "POST",   "/api/v1/employee/links/claim" ] =>
@@ -209,6 +215,50 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     EmployeeAccountLink.create!(user: contractor_user_a, company: bravo, employee: contractor_bravo, status: "active", activated_at: 2.days.ago)
   end
 
+  # Phase 1 phone clock is demo-only, so these enabled demo fixtures exercise the
+  # clock routes where the isolation matrix asserts real reads and writes work.
+  let(:clock_demo_alpha) do
+    create(:company, organization: organization, name: "Clock Demo Alpha", payroll_environment: "live", demo: true,
+      subdomain_slug: "clock-alpha-iso",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "clock-alpha-iso" })
+  end
+  let(:clock_demo_bravo) do
+    create(:company, organization: organization, name: "Clock Demo Bravo", payroll_environment: "live", demo: true,
+      subdomain_slug: "clock-bravo-iso",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "clock-bravo-iso" })
+  end
+  let(:clock_demo_alpha_origin) { "https://clock-alpha-iso.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" }
+  let(:clock_demo_bravo_origin) { "https://clock-bravo-iso.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" }
+  let(:clock_worker_a) do
+    create(:user, company: clock_demo_alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_clock_a",
+      name: "Jordan Clock", email: "demo.clock.a@demo-iso.example")
+  end
+  let(:clock_worker_b) do
+    create(:user, company: clock_demo_alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_clock_b",
+      name: "Casey Clock", email: "demo.clock.b@demo-iso.example")
+  end
+  let(:clock_emp_a) do
+    create(:employee, company: clock_demo_alpha, first_name: "Jordan", last_name: "Clock", email: "demo.clock.a@demo-iso.example",
+      date_of_birth: Date.new(1992, 6, 30), address_line1: "100 Demo St", city: "Tamuning", state: "GU", zip: "96913")
+  end
+  let(:clock_emp_b) do
+    create(:employee, company: clock_demo_alpha, first_name: "Casey", last_name: "Clock", email: "demo.clock.b@demo-iso.example",
+      date_of_birth: Date.new(1991, 3, 15), address_line1: "200 Demo Ave", city: "Hagatna", state: "GU", zip: "96910")
+  end
+  let(:clock_emp_bravo) do
+    create(:employee, company: clock_demo_bravo, first_name: "Jordan", last_name: "BravoClock", email: "demo.clock.bravo@demo-iso.example",
+      date_of_birth: Date.new(1992, 6, 30), address_line1: "300 Demo Dr", city: "Dededo", state: "GU", zip: "96929")
+  end
+  let(:clock_link_a) do
+    EmployeeAccountLink.create!(user: clock_worker_a, company: clock_demo_alpha, employee: clock_emp_a, status: "active", activated_at: 2.days.ago)
+  end
+  let(:clock_link_b) do
+    EmployeeAccountLink.create!(user: clock_worker_b, company: clock_demo_alpha, employee: clock_emp_b, status: "active", activated_at: 2.days.ago)
+  end
+  let(:clock_link_bravo) do
+    EmployeeAccountLink.create!(user: clock_worker_a, company: clock_demo_bravo, employee: clock_emp_bravo, status: "active", activated_at: 2.days.ago)
+  end
+
   let(:stub_pdf_bytes) { "%PDF-1.4 isolation-stub" }
   let(:w2_pdf_bytes) { "%PDF-1.4 isolation-w2gu" }
   let(:w4_pdf_bytes) { "%PDF-1.4 isolation-w4-upload" }
@@ -220,7 +270,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       "RLS_CONTEXT_GUARD_MODE" => "raise",
       "AUTH_ENABLED" => "true",
       "REQUIRE_MFA" => "true",
-      DemoOutbound::ENV_KEY => "demo.worker@demo-iso.example,demo.employee@demo-iso.example"
+      DemoOutbound::ENV_KEY => "demo.worker@demo-iso.example,demo.employee@demo-iso.example,demo.clock.a@demo-iso.example,demo.clock.b@demo-iso.example"
     )
     example.run
   ensure
@@ -244,6 +294,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     )
     @alpha_profile = enable_all_employee_features!(alpha)
     @bravo_profile = enable_all_employee_features!(bravo)
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    EmployeeAppSwitch::Enforcement.reset_cache!
+    @clock_alpha_profile = enable_all_employee_features!(clock_demo_alpha)
+    @clock_bravo_profile = enable_all_employee_features!(clock_demo_bravo)
+    [ clock_demo_alpha, clock_demo_bravo ].each do |demo_company|
+      TenantScope.with_company(demo_company.id) do
+        ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil)
+      end
+    end
     allow(R2StorageService).to receive(:new).and_return(storage)
     allow(storage).to receive(:download) do |key|
       key.include?("w2gu") ? w2_pdf_bytes : stub_pdf_bytes
@@ -384,6 +444,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         typed_name: "Jordan Reyes",
         ceremony_version_id: @w9_ceremony.id
       }
+    when "/api/v1/employee/clock/in"
+      { action_key: "ck-iso-in-#{SecureRandom.hex(6)}" }
+    when "/api/v1/employee/clock/out"
+      { action_key: "ck-iso-out-#{SecureRandom.hex(6)}" }
     else
       {}
     end
@@ -406,8 +470,25 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     }
   end
 
-  def route_link(route, default_link, contractor_link)
-    ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_link : default_link
+  def route_link(route, default_link, contractor_link, clock_link = nil)
+    meta = ENDPOINT_MANIFEST.fetch(route)
+    return clock_link if meta[:demo_only] && clock_link
+    return contractor_link if meta[:contractor_only]
+
+    default_link
+  end
+
+  def clock_link_headers(link, subject: link.user.clerk_id, azp: clock_demo_alpha_origin, origin: azp, **claims)
+    link_headers(link, subject: subject, azp: azp, **claims).merge("Origin" => origin)
+  end
+
+  def seed_clock_shift!(target_link, action_key:)
+    TenantScope.with_company(target_link.company_id) do
+      Timekeeping::PhoneClock.new(context: target_link, actor: target_link.user, link: target_link)
+        .clock_in!(action_key: action_key)
+      TimekeepingShift.joins(:clock_subject)
+        .find_by!(company_id: target_link.company_id, timekeeping_clock_subjects: { employee_id: target_link.employee_id })
+    end
   end
 
   def send_employee_request(template, path:, headers:, body: nil)
@@ -457,7 +538,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       w4_drafts: EmployeeW4Draft.for_link(link).order(:id).map(&:attributes),
       w4_signatures: EmployeeW4Signature.where(employee_id: employee.id).order(:id).map(&:attributes),
       changes_to_confirm: EmployeeContactChangeToConfirm.where(employee_id: employee.id).order(:id).map { |c| c.attributes.except("updated_at") },
-      w9_submissions: EmployeeW9Submission.where(employee_id: employee.id).order(:id).map { |s| s.attributes.except("updated_at") }
+      w9_submissions: EmployeeW9Submission.where(employee_id: employee.id).order(:id).map { |s| s.attributes.except("updated_at") },
+      timekeeping_shifts: TimekeepingShift.joins(:clock_subject)
+        .where(company_id: employee.company_id, timekeeping_clock_subjects: { employee_id: employee.id })
+        .order(:id).map { |s| s.attributes.except("updated_at") },
+      timekeeping_punches: TimekeepingPunch.joins(:clock_subject)
+        .where(company_id: employee.company_id, timekeeping_clock_subjects: { employee_id: employee.id })
+        .order(:id).map(&:attributes),
+      timekeeping_clock_actions: TimekeepingClockAction.joins(:clock_subject)
+        .where(company_id: employee.company_id, timekeeping_clock_subjects: { employee_id: employee.id })
+        .order(:id).map(&:attributes)
     }
   end
 
@@ -488,9 +578,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     resources = seed_employee_resources(emp_a, link_a)
     headers = link_headers(link_a, azp: alpha_origin)
     contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
+    clock_headers = clock_link_headers(clock_link_a)
     w9_preview_token = nil
 
     link_routes.each do |route|
+      meta = ENDPOINT_MANIFEST.fetch(route)
       # Keep an active pending address request for update/delete, and clear before create.
       if route == [ "POST", "/api/v1/employee/address_requests" ]
         EmployeeChangeRequest.where(employee_id: emp_a.id, status: :pending).delete_all
@@ -509,19 +601,30 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       end
 
       path = resolve_path(route, resources)
-      if ENDPOINT_MANIFEST.fetch(route)[:contractor_only]
+      if meta[:contractor_only]
         send_employee_request(route, path: path, headers: headers, body: payload_for(route))
         expect_empty_not_found("non-contractor #{route.join(' ')}")
+      elsif meta[:demo_only]
+        # Phase 1 keeps phone clock switched off for every real company.
+        send_employee_request(route, path: path, headers: headers, body: payload_for(route))
+        expect(response).to have_http_status(:not_found), "real-company demo-only #{route.join(' ')} returned #{response.status}"
+        expect(response.parsed_body).to eq("code" => "module_switched_off")
       end
 
-      active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+      active_headers = if meta[:demo_only]
+        clock_headers
+      elsif meta[:contractor_only]
+        contractor_headers
+      else
+        headers
+      end
       body = payload_for(route)
       body[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
       send_employee_request(route, path: path, headers: active_headers, body: body)
       if route.last == "/api/v1/employee/w9/preview"
         w9_preview_token = response.parsed_body.dig("data", "preview_token")
       end
-      if ENDPOINT_MANIFEST.fetch(route)[:signing_locked]
+      if meta[:signing_locked]
         expect(response).to have_http_status(:not_found)
         expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
       elsif route.last == "/api/v1/employee/profile/email/confirm"
@@ -541,28 +644,35 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     require_all_non_link_routes_exercised!(:cross_company) do
     resources_a = seed_employee_resources(emp_a, link_a)
     resources_bravo = seed_employee_resources(emp_bravo, link_bravo)
+    clock_bravo_shift = seed_clock_shift!(clock_link_bravo, action_key: "ck-iso-cross-co-bravo")
 
     # Link-scoped routes:
     # (a) bravo link presented on alpha's subdomain -> 404
     # (b) bravo resource IDs requested through alpha link -> 404
     # (c) spoofed X-Company-Id header never exposes bravo data
     link_routes.each do |route|
+      meta = ENDPOINT_MANIFEST.fetch(route)
       bravo_path = resolve_path(route, resources_bravo)
-      bravo_link = route_link(route, link_bravo, contractor_link_bravo)
-      alpha_link = route_link(route, link_a, contractor_link_a)
-      send_employee_request(route, path: bravo_path, headers: link_headers(bravo_link, azp: alpha_origin), body: payload_for(route))
+      bravo_link = route_link(route, link_bravo, contractor_link_bravo, clock_link_bravo)
+      alpha_link = route_link(route, link_a, contractor_link_a, clock_link_a)
+      cross_headers = meta[:demo_only] ? clock_link_headers(bravo_link, azp: clock_demo_alpha_origin) : link_headers(bravo_link, azp: alpha_origin)
+      send_employee_request(route, path: bravo_path, headers: cross_headers, body: payload_for(route))
       expect_empty_not_found("cross-company subdomain #{route.join(' ')}")
 
-      if ENDPOINT_MANIFEST.fetch(route)[:resource]
+      if meta[:resource]
         send_employee_request(route, path: bravo_path, headers: link_headers(alpha_link, azp: alpha_origin), body: payload_for(route))
         expect_empty_not_found("cross-company resource #{route.join(' ')}")
       end
 
-      if ENDPOINT_MANIFEST.fetch(route)[:access] == :read && !ENDPOINT_MANIFEST.fetch(route)[:resource]
+      if meta[:access] == :read && !meta[:resource]
         alpha_path = resolve_path(route, resources_a)
-        send_employee_request(route, path: alpha_path,
-          headers: link_headers(alpha_link, azp: alpha_origin).merge("X-Company-Id" => bravo.id.to_s))
-        if ENDPOINT_MANIFEST.fetch(route)[:signing_locked]
+        read_headers = if meta[:demo_only]
+          clock_link_headers(alpha_link, azp: clock_demo_alpha_origin).merge("X-Company-Id" => clock_demo_bravo.id.to_s)
+        else
+          link_headers(alpha_link, azp: alpha_origin).merge("X-Company-Id" => bravo.id.to_s)
+        end
+        send_employee_request(route, path: alpha_path, headers: read_headers)
+        if meta[:signing_locked]
           expect(response).to have_http_status(:not_found)
           expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
           next
@@ -573,6 +683,9 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           expect(response.parsed_body.fetch("statements").pluck("id")).not_to include(resources_bravo[:statement].id.to_s)
         elsif route.last == "/api/v1/employee/tax_forms"
           expect(response.parsed_body.fetch("tax_forms").pluck("id")).not_to include(resources_bravo[:tax_form].id.to_s)
+        elsif route.last == "/api/v1/employee/clock"
+          expect(response.parsed_body["active_shift"]).to be_nil
+          expect(response.parsed_body.fetch("recent_shifts").pluck("id")).not_to include(clock_bravo_shift.id.to_s)
         end
       end
     end
@@ -682,18 +795,26 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     require_all_non_link_routes_exercised!(:cross_employee) do
     resources_a = seed_employee_resources(emp_a, link_a)
     resources_b = seed_employee_resources(emp_b, link_b)
+    clock_b_shift = seed_clock_shift!(clock_link_b, action_key: "ck-iso-cross-emp-b")
     headers_a = link_headers(link_a, azp: alpha_origin)
 
     link_routes.each do |route|
-      if ENDPOINT_MANIFEST.fetch(route)[:resource]
+      meta = ENDPOINT_MANIFEST.fetch(route)
+      if meta[:resource]
         b_path = resolve_path(route, resources_b)
         send_employee_request(route, path: b_path, headers: headers_a, body: payload_for(route))
         expect_empty_not_found("cross-employee resource #{route.join(' ')}")
-      elsif ENDPOINT_MANIFEST.fetch(route)[:access] == :read
+      elsif meta[:access] == :read
         a_path = resolve_path(route, resources_a)
-        read_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? link_headers(contractor_link_a, azp: alpha_origin) : headers_a
+        read_headers = if meta[:demo_only]
+          clock_link_headers(clock_link_a)
+        elsif meta[:contractor_only]
+          link_headers(contractor_link_a, azp: alpha_origin)
+        else
+          headers_a
+        end
         send_employee_request(route, path: a_path, headers: read_headers)
-        if ENDPOINT_MANIFEST.fetch(route)[:signing_locked]
+        if meta[:signing_locked]
           expect(response).to have_http_status(:not_found)
           expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
           next
@@ -704,6 +825,9 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           expect(response.parsed_body.fetch("statements").pluck("id")).not_to include(resources_b[:statement].id.to_s)
         elsif route.last == "/api/v1/employee/tax_forms"
           expect(response.parsed_body.fetch("tax_forms").pluck("id")).not_to include(resources_b[:tax_form].id.to_s)
+        elsif route.last == "/api/v1/employee/clock"
+          expect(response.parsed_body["active_shift"]).to be_nil
+          expect(response.parsed_body.fetch("recent_shifts").pluck("id")).not_to include(clock_b_shift.id.to_s)
         end
       end
     end
@@ -746,9 +870,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     EmployeeChangeRequest.where(employee_id: emp_a.id, status: :pending).delete_all
     headers_a = link_headers(link_a, azp: alpha_origin)
     contractor_headers_a = link_headers(contractor_link_a, azp: alpha_origin)
+    clock_headers_a = clock_link_headers(clock_link_a)
     a_before = employee_write_snapshot(emp_a, link_a)
     b_before = employee_write_snapshot(emp_b, link_b)
     contractor_b_before = employee_write_snapshot(contractor_b, contractor_link_b)
+    clock_b_before = employee_write_snapshot(clock_emp_b, clock_link_b)
     consent_audits = ->(link, event) { AuditLog.where(action: "employee_delivery_consents##{event}", record_id: link.id) }
     delivered_emails = []
     allow(PortalNotifications::Transport).to receive(:deliver) do |payload, **|
@@ -807,6 +933,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       [ "POST", "/api/v1/employee/w9/sign" ] => lambda {
         expect(EmployeeW9Submission.where(employee_id: contractor_a.id).count).to eq(1)
         expect(EmployeeW9Submission.where(employee_id: contractor_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/clock/in" ] => lambda {
+        subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        expect(TimekeepingShift.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id, status: "working").count).to eq(1)
+        expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/clock/out" ] => lambda {
+        subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        expect(TimekeepingShift.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id, status: "completed").count).to eq(1)
+        expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
       }
     }
     locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }
@@ -822,18 +958,29 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
 
     effects.each do |route, expect_effect_on_a|
       # None of these routes takes a target selector; the body names B anyway.
-      contractor_route = ENDPOINT_MANIFEST.fetch(route)[:contractor_only]
+      meta = ENDPOINT_MANIFEST.fetch(route)
+      contractor_route = meta[:contractor_only]
+      demo_clock_route = meta[:demo_only]
       base_payload = route.last == "/api/v1/employee/profile/email/confirm" ? issued_email_verification : payload_for(route)
       base_payload[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
-      spoofed_emp = contractor_route ? contractor_b : emp_b
-      spoofed_link = contractor_route ? contractor_link_b : link_b
+      spoofed_emp = demo_clock_route ? clock_emp_b : (contractor_route ? contractor_b : emp_b)
+      spoofed_link = demo_clock_route ? clock_link_b : (contractor_route ? contractor_link_b : link_b)
       body = base_payload.merge(employee_id: spoofed_emp.id, employee_account_link_id: spoofed_link.id)
-      send_employee_request(route, path: route.last, headers: contractor_route ? contractor_headers_a : headers_a, body: body)
+      request_headers = if demo_clock_route
+        clock_headers_a
+      elsif contractor_route
+        contractor_headers_a
+      else
+        headers_a
+      end
+      send_employee_request(route, path: route.last, headers: request_headers, body: body)
       expect([ 200, 201, 202 ]).to include(response.status), "#{route.join(' ')} returned #{response.status} (#{response.body})"
       expect_effect_on_a.call
       expect(employee_write_snapshot(emp_b, link_b)).to eq(b_before), "#{route.join(' ')} with A's link changed Employee B"
       expect(employee_write_snapshot(contractor_b, contractor_link_b)).to eq(contractor_b_before),
         "#{route.join(' ')} with A's link changed Contractor B"
+      expect(employee_write_snapshot(clock_emp_b, clock_link_b)).to eq(clock_b_before),
+        "#{route.join(' ')} with A's link changed Clock Employee B"
     end
   end
 
@@ -844,11 +991,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     resources_bravo = seed_employee_resources(emp_bravo, link_bravo)
 
     link_routes.each do |route|
+      meta = ENDPOINT_MANIFEST.fetch(route)
       # Worker A presenting Worker B's link header -> 404.
       b_path = resolve_path(route, resources_b)
-      other_link = route_link(route, link_b, contractor_link_b)
-      send_employee_request(route, path: b_path,
-        headers: link_headers(other_link, subject: worker_a.clerk_id, azp: alpha_origin), body: payload_for(route))
+      other_link = route_link(route, link_b, contractor_link_b, clock_link_b)
+      cross_link_headers = if meta[:demo_only]
+        clock_link_headers(other_link, subject: clock_worker_a.clerk_id, azp: clock_demo_alpha_origin)
+      else
+        link_headers(other_link, subject: worker_a.clerk_id, azp: alpha_origin)
+      end
+      send_employee_request(route, path: b_path, headers: cross_link_headers, body: payload_for(route))
       expect_empty_not_found("cross-link other user #{route.join(' ')}")
 
       # Worker A presenting own alpha link header with own bravo link's resource ID -> 404.
@@ -908,18 +1060,27 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       prior_consent = seed_active_consent!(emp_a, link_a)
       link_a.update!(status: "former", former_at: Time.current, former_access_until: cutoff, former_profile_access_until: cutoff)
       contractor_link_a.update!(status: "former", former_at: Time.current, former_access_until: cutoff, former_profile_access_until: cutoff)
+      clock_link_a.update!(status: "former", former_at: Time.current, former_access_until: cutoff, former_profile_access_until: cutoff)
       headers = link_headers(link_a, azp: alpha_origin)
       contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
+      clock_headers = clock_link_headers(clock_link_a)
 
       # Phase A: Open former window -> reads allowed (within window), writes refused (404),
       # except one-tap delivery consent withdrawal (allowed per §8a).
       link_routes.each do |route|
         meta = ENDPOINT_MANIFEST.fetch(route)
         path = resolve_path(route, resources_before)
-        active_headers = meta[:contractor_only] ? contractor_headers : headers
+        active_headers = if meta[:demo_only]
+          clock_headers
+        elsif meta[:contractor_only]
+          contractor_headers
+        else
+          headers
+        end
         send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
         if (meta[:access] == :read && !meta[:signing_locked]) || meta[:former_writable]
           expect(response).to have_http_status(:ok), "Open former #{route.join(' ')} returned #{response.status}: #{response.body}"
+          expect(response.parsed_body["can_clock"]).to eq(false) if route.last == "/api/v1/employee/clock"
         else
           expect_empty_not_found("open former write #{route.join(' ')}")
         end
@@ -950,9 +1111,17 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       # and GET /links excludes it.
       link_a.update!(former_access_until: 1.minute.ago)
       contractor_link_a.update!(former_access_until: 1.minute.ago)
+      clock_link_a.update!(former_access_until: 1.minute.ago)
       link_routes.each do |route|
+        meta = ENDPOINT_MANIFEST.fetch(route)
         path = resolve_path(route, resources_before)
-        active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+        active_headers = if meta[:demo_only]
+          clock_headers
+        elsif meta[:contractor_only]
+          contractor_headers
+        else
+          headers
+        end
         send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
         expect_empty_not_found("expired former #{route.join(' ')}")
       end
@@ -986,12 +1155,21 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     resources_a = seed_employee_resources(emp_a, link_a)
     link_a.update!(status: "revoked", revoked_at: Time.current, revoked_reason: "Lost device")
     contractor_link_a.update!(status: "revoked", revoked_at: Time.current, revoked_reason: "Lost device")
+    clock_link_a.update!(status: "revoked", revoked_at: Time.current, revoked_reason: "Lost device")
     headers = link_headers(link_a, azp: alpha_origin)
     contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
+    clock_headers = clock_link_headers(clock_link_a)
 
     link_routes.each do |route|
+      meta = ENDPOINT_MANIFEST.fetch(route)
       path = resolve_path(route, resources_a)
-      active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+      active_headers = if meta[:demo_only]
+        clock_headers
+      elsif meta[:contractor_only]
+        contractor_headers
+      else
+        headers
+      end
       send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
       expect_empty_not_found("revoked #{route.join(' ')}")
     end
@@ -1024,12 +1202,21 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     resources_a = seed_employee_resources(emp_a, link_a)
     link_a.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
     contractor_link_a.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
+    clock_link_a.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
     headers = link_headers(link_a, azp: alpha_origin)
     contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
+    clock_headers = clock_link_headers(clock_link_a)
 
     link_routes.each do |route|
+      meta = ENDPOINT_MANIFEST.fetch(route)
       path = resolve_path(route, resources_a)
-      active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+      active_headers = if meta[:demo_only]
+        clock_headers
+      elsif meta[:contractor_only]
+        contractor_headers
+      else
+        headers
+      end
       send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
       expect_empty_not_found("locked #{route.join(' ')}")
     end
@@ -1114,14 +1301,19 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     resources_a = seed_employee_resources(emp_a, link_a)
     headers = link_headers(link_a, azp: alpha_origin)
     contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
+    clock_headers = clock_link_headers(clock_link_a)
 
-    # First: portal on, individual sub-features off -> every gated endpoint returns empty 404.
+    # First: portal on, individual sub-features and phone clock module switch off -> every gated endpoint returns 404.
     @alpha_profile.update!(options: {
       "subdomain_enabled" => true,
       "employee_portal" => {
         "features" => { "stubs" => false, "tax_forms" => false, "profile_requests" => false, "delivery_consent" => false }
       }
     })
+    TenantScope.with_company(clock_demo_alpha.id) do
+      latest = CompanyModuleSwitch.open.find_by!(company: clock_demo_alpha, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      ModuleSwitch.turn_off!(clock_demo_alpha, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: latest.id, reason: "Feature off matrix check")
+    end
     TenantSubdomainRegistry.invalidate!
 
     link_routes.each do |route|
@@ -1129,9 +1321,21 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       next if meta[:feature] == :portal
 
       path = resolve_path(route, resources_a)
-      active_headers = meta[:contractor_only] ? contractor_headers : headers
+      active_headers = if meta[:demo_only]
+        clock_headers
+      elsif meta[:contractor_only]
+        contractor_headers
+      else
+        headers
+      end
       send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
-      expect_empty_not_found("sub-feature off #{route.join(' ')}")
+      if meta[:feature] == :phone_clock
+        expect(response).to have_http_status(:not_found), "phone_clock switch off #{route.join(' ')} returned #{response.status}"
+        expect(response.parsed_body).to eq("code" => "module_switched_off")
+        expect(response.headers["Cache-Control"]).to eq("no-store")
+      else
+        expect_empty_not_found("sub-feature off #{route.join(' ')}")
+      end
     end
 
     # Second: master employee_portal_enabled off -> EVERY link-scoped endpoint returns 404,
@@ -1139,11 +1343,19 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     inv = invite!(create(:employee, company: alpha, first_name: "Jordan", last_name: "Reyes", date_of_birth: Date.new(1992, 6, 30)),
       actor: staff, delivery: "code")
     @alpha_profile.update!(employee_portal_enabled: false)
+    @clock_alpha_profile.update!(employee_portal_enabled: false)
     TenantSubdomainRegistry.invalidate!
 
     link_routes.each do |route|
+      meta = ENDPOINT_MANIFEST.fetch(route)
       path = resolve_path(route, resources_a)
-      active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+      active_headers = if meta[:demo_only]
+        clock_headers
+      elsif meta[:contractor_only]
+        contractor_headers
+      else
+        headers
+      end
       send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
       expect_empty_not_found("portal off #{route.join(' ')}")
     end
@@ -1280,17 +1492,38 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     contractor_grant_token = response.parsed_body.fetch("token")
     contractor_grant = ViewAsGrant.last
 
+    post "/api/v1/auth/view_as",
+      params: { target_type: "employee", target_id: clock_emp_a.id, reason: "Verify worker-only phone clock isolation matrix" }, as: :json,
+      headers: bearer(staff.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => clock_demo_alpha.id.to_s)
+    expect(response).to have_http_status(:created)
+    clock_grant_token = response.parsed_body.fetch("token")
+    clock_grant = ViewAsGrant.last
+
     view_headers = bearer(staff.clerk_id, azp: alpha_origin, fva: [ 0, 0 ], two_factor_enabled: true)
       .merge(ViewAsGrant::HEADER => grant_token)
     contractor_view_headers = bearer(staff.clerk_id, azp: alpha_origin, fva: [ 0, 0 ], two_factor_enabled: true)
       .merge(ViewAsGrant::HEADER => contractor_grant_token)
+    clock_view_headers = bearer(staff.clerk_id, azp: clock_demo_alpha_origin, fva: [ 0, 0 ], two_factor_enabled: true)
+      .merge(ViewAsGrant::HEADER => clock_grant_token)
     a_before = employee_write_snapshot(emp_a, link_a)
     b_before = employee_write_snapshot(emp_b, link_b)
+    clock_a_before = employee_write_snapshot(clock_emp_a, clock_link_a)
+
+    # Even on an enabled demo company, View As context omits phone_clock while keeping existing support reads working.
+    get "/api/v1/employee/context", headers: clock_view_headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("features")).not_to have_key("phone_clock")
 
     self.class.mounted_employee_routes.each do |route|
       meta = ENDPOINT_MANIFEST.fetch(route)
       path = resolve_path(route, resources_a)
-      active_view_headers = meta[:contractor_only] ? contractor_view_headers : view_headers
+      active_view_headers = if meta[:demo_only]
+        clock_view_headers
+      elsif meta[:contractor_only]
+        contractor_view_headers
+      else
+        view_headers
+      end
 
       if meta[:access] == :write
         expect do
@@ -1301,11 +1534,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         # A rejected write must not have changed anything before answering 403.
         expect(employee_write_snapshot(emp_a, link_a)).to eq(a_before), "view-only write #{route.join(' ')} changed Employee A"
         expect(employee_write_snapshot(emp_b, link_b)).to eq(b_before), "view-only write #{route.join(' ')} changed Employee B"
+        expect(employee_write_snapshot(clock_emp_a, clock_link_a)).to eq(clock_a_before), "view-only write #{route.join(' ')} changed Clock Employee A"
       elsif meta[:kind] == :account || meta[:view_as_denied]
-        # GET /api/v1/employee/links is not part of an employee support view surface.
-        send_employee_request(route, path: path, headers: view_headers)
+        # GET /api/v1/employee/links and worker-only routes are not part of an employee support view surface.
+        send_employee_request(route, path: path, headers: active_view_headers)
         expect(response).to have_http_status(:not_found),
-          "view-only account route #{route.join(' ')} returned #{response.status}"
+          "view-only denied route #{route.join(' ')} returned #{response.status}"
       else
         # Read endpoint allowed for target employee, and cannot read another employee's resource.
         spoofed_other_link = meta[:contractor_only] ? contractor_link_b : link_b
@@ -1335,7 +1569,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     expect(active_consent.reload.withdrawn_at).to be_nil
     expect(PortalNotificationEvent.count).to eq(0)
     expect(AuditLog.where(user_id: worker_a.id)).to be_empty
-    expect(AuditLog.where(view_as_grant_id: [ grant.id, contractor_grant.id ]).distinct.pluck(:user_id, :real_user_id)).to eq([ [ staff.id, staff.id ] ])
+    expect(AuditLog.where(user_id: clock_worker_a.id)).to be_empty
+    expect(AuditLog.where(view_as_grant_id: [ grant.id, contractor_grant.id, clock_grant.id ]).distinct.pluck(:user_id, :real_user_id)).to eq([ [ staff.id, staff.id ] ])
     end
   end
 end

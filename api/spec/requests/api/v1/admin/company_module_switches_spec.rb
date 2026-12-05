@@ -386,6 +386,47 @@ RSpec.describe "Staff module switches", type: :request do
     end
   end
 
+  describe "timekeeping.phone_clock Phase 1 demo-only gate" do
+    let(:key) { "timekeeping.phone_clock" }
+
+    it "blocks enabling Phone clock on a real company in both status and PATCH while allowing demo companies" do
+      demo = create(:company,
+        organization: company.organization,
+        name: "Phone Clock Demo Co",
+        payroll_environment: "live",
+        demo: true,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "phone-clock-demo" })
+      sign_in(actor)
+
+      get path, headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include(
+        "key" => "timekeeping.phone_clock",
+        "on" => false,
+        "activation_blocker" => ModuleSwitch::DEMO_ONLY_KEY_BLOCKER
+      )
+
+      expect do
+        toggle_module(on: true, expected_id: nil)
+      end.not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch::DEMO_ONLY_KEY_BLOCKER)
+
+      demo_path = "/api/v1/admin/companies/#{demo.id}/module_switches"
+      demo_headers = { "X-Company-Id" => demo.id.to_s }
+
+      get demo_path, headers: demo_headers
+      expect(response).to have_http_status(:ok), response.body
+      demo_item = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
+      expect(demo_item).to include("on" => false, "activation_blocker" => nil)
+
+      patch demo_path, params: { key: key, on: true, expected_id: nil }, headers: demo_headers, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      demo_item = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
+      expect(demo_item).to include("on" => true)
+    end
+  end
+
   describe "turning on payroll.filing_corrections_and_notices" do
     let(:key) { ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY }
 

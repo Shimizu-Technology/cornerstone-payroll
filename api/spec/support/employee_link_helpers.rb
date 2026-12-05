@@ -15,12 +15,14 @@ module EmployeeLinkHelpers
     base.let(:clerk) { instance_double(ClerkInvitationService, configured?: true) }
     base.let(:clerk_invitations) { [] }
 
-    base.before do
-      EmployeeTermsVersion.find_or_create_by!(version: TEST_TERMS_VERSION) do |record|
-        record.status = "draft"
-        record.terms_url = "/terms"
-        record.privacy_url = "/privacy"
-        record.published_at = Time.current
+    base.before do |example|
+      if example.metadata.fetch(:employee_terms_fixture, true)
+        EmployeeTermsVersion.find_or_create_by!(version: TEST_TERMS_VERSION) do |record|
+          record.status = "draft"
+          record.terms_url = "/terms"
+          record.privacy_url = "/privacy"
+          record.published_at = Time.current
+        end
       end
       verifier = ClerkTokenVerifier.new(
         env: { "CLERK_ISSUER" => ISSUER, "CLERK_AUTHORIZED_PARTIES" => PAYROLL_ORIGIN },
