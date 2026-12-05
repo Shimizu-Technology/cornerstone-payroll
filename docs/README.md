@@ -32,6 +32,7 @@ Tests, a merged PR, a deploy preview, or a Greptile 5/5 do not establish operati
 - [Gate 0 trust and release plan](GATE_0_TRUST_AND_RELEASE_PLAN_2026-08-23.md) — verified release blockers, PR sequence, acceptance criteria, and operational evidence.
 - [Deterministic payroll release lane](DETERMINISTIC_RELEASE_LANE.md) — disposable full-stack browser fixture, deidentified PDF corpus, commands, and evidence rules.
 - [Time Summary v1 contract](TIME_TRACKING_V1_CONTRACT.md) — normative Workforce/Tax-to-Payroll payload, authority boundary, reconciliation rules, and versioning policy.
+- [Timekeeping schedules and work choices](TIMEKEEPING_SCHEDULES_AND_WORK_CHOICES.md) — Phase 1 demo-gated schedules, sites, review groups, work categories, clock-in choice binding, lock order, and rollout record (PR #909, merge SHA pending).
 - [AIRE finalized payroll batch import](AIRE_FINALIZED_BATCH_IMPORT.md) — immutable batch boundary, validation, provenance, idempotency, correction handling, and operator workflow.
 - [Cornerstone–AIRE payroll calendar sync](AIRE_PAYROLL_CALENDAR_SYNC.md) — schedule ownership, Guam T-7 cutoff policy, autonomous AIRE finalization, durable event verification, and operator-visible states.
 - [Staff role and permission matrix](ROLE_PERMISSION_MATRIX_2026-05-14.md) — approved staff capabilities, high-impact endpoint ownership, and enforcement rules.

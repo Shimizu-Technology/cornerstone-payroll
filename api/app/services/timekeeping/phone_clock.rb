@@ -45,8 +45,8 @@ module Timekeeping
     end
 
     class ValidationError < Error
-      def initialize(code, message)
-        super(code, message, status: :unprocessable_entity)
+      def initialize(code, message, details: {})
+        super(code, message, status: :unprocessable_entity, details: details)
       end
     end
 
@@ -181,64 +181,76 @@ module Timekeeping
       )
       raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, SWITCH_KEY)
 
-      now = nil
-      calendar = nil
-      active_shift = nil
-      recent_shifts = []
-      related_context = []
-
       with_consistent_read_snapshot do
         now = Time.current
         calendar = resolve_calendar(company.id, now)
         subject = TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: employee.id)
+        snapshot = []
+        related_context = []
 
         if subject
           shifts = subject.shifts.where(company_id: company.id)
           recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
           snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
-            .includes(:punches, :breaks, { shift_exceptions: :actor_user }, { recovery_events: :actor_user })
+            .eager_load(:punches)
+            .preload(:breaks, shift_exceptions: :actor_user, recovery_events: :actor_user,
+              work_choice_record: %i[site work_category schedule review_group])
             .to_a
-          active_shift = snapshot.find(&:active?)
-          recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
           related_context = load_related_shifts_for_batch(company.id, subject, snapshot, now)
         end
-      end
 
-      {
-        "status" => active_shift ? active_shift.status : "clocked_out",
-        "can_clock" => self.class.can_clock?(
-          link: link,
-          user: actor,
-          impersonated: impersonated,
-          company: company,
-          employee: employee,
-          check_switch: false
-        ),
-        "timezone" => calendar[:timezone],
-        "server_now" => format_instant(now, calendar[:timezone]),
-        "local_date" => calendar[:work_date].iso8601,
-        "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
-        "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) }
-      }
+        active_shift = snapshot.find(&:active?)
+        recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
+        {
+          "status" => active_shift ? active_shift.status : "clocked_out",
+          "can_clock" => self.class.can_clock?(
+            link: link,
+            user: actor,
+            impersonated: impersonated,
+            company: company,
+            employee: employee,
+            check_switch: false,
+            retire_windows: false
+          ),
+          "timezone" => calendar[:timezone],
+          "server_now" => format_instant(now, calendar[:timezone]),
+          "local_date" => calendar[:work_date].iso8601,
+          "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
+          "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
+          "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject)
+        }
+      end
     end
 
-    def clock_in!(action_key:)
+    def clock_in!(action_key:, site_id: nil, work_category_id: nil, assignment_version: nil)
       key = normalize_action_key!(action_key)
+      requested_choice = normalize_optional_work_choice!(
+        site_id: site_id,
+        work_category_id: work_category_id,
+        assignment_version: assignment_version
+      )
 
       with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
         fingerprint = build_fingerprint(
           action_type: "clock_in",
           company_id: locked_company.id,
           clock_subject_id: subject.id,
-          shift_id: nil
+          shift_id: nil,
+          work_choice: requested_choice
         )
 
         if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_in", fingerprint))
           next replayed
         end
 
+        validated_choice = validate_clock_in_work_choice!(
+          company: locked_company,
+          subject: subject,
+          requested_choice: requested_choice
+        )
+
         active = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
-          .active.includes(:punches).first
+          .active.includes(:punches, work_choice_record: %i[site work_category schedule review_group]).first
         if active
           next record_rejected_outcome!(
             action_type: "clock_in",
@@ -259,7 +271,7 @@ module Timekeeping
         calendar = resolve_calendar(locked_company.id, occurred_at)
 
         overlapping = subject.shifts.where(company_id: locked_company.id)
-          .overlapping_interval(occurred_at, nil).includes(:punches).first
+          .overlapping_interval(occurred_at, nil).includes(:punches, work_choice_record: %i[site work_category schedule review_group]).first
         if overlapping
           next record_rejected_outcome!(
             action_type: "clock_in",
@@ -301,7 +313,8 @@ module Timekeeping
           calendar: calendar,
           action_key: key,
           fingerprint: fingerprint,
-          existing_punches: []
+          existing_punches: [],
+          validated_choice: validated_choice
         )
       end
     end
@@ -1319,7 +1332,8 @@ module Timekeeping
 
     def record_clock_evidence!(
       action_type:, response_status:, company:, activation:, subject:, employee:, shift:,
-      user:, link:, occurred_at:, calendar:, action_key:, fingerprint:, existing_punches:
+      user:, link:, occurred_at:, calendar:, action_key:, fingerprint:, existing_punches:,
+      validated_choice: nil
     )
       punch = TimekeepingPunch.create!(
         company: company,
@@ -1339,6 +1353,38 @@ module Timekeeping
         metadata: {}
       )
 
+      work_choice_record = if validated_choice
+        TimekeepingWorkChoiceRecord.create!(
+          company: company,
+          clock_subject: subject,
+          employee: employee,
+          shift: shift,
+          punch: punch,
+          punch_type: punch.punch_type,
+          capture_channel: punch.capture_channel,
+          client_action_key: punch.client_action_key,
+          worker_assignment: validated_choice.assignment,
+          assignment_version: validated_choice.assignment.version,
+          module_switch: activation,
+          site: validated_choice.site,
+          work_category: validated_choice.work_category,
+          schedule: validated_choice.schedule,
+          review_group: validated_choice.review_group,
+          actor_user: user,
+          employee_account_link: link,
+          site_name_snapshot: validated_choice.site.name,
+          work_category_name_snapshot: validated_choice.work_category.name,
+          schedule_name_snapshot: validated_choice.schedule&.name,
+          review_group_name_snapshot: validated_choice.review_group&.name,
+          recorded_at: occurred_at,
+          work_date: calendar[:work_date],
+          timezone: calendar[:timezone],
+          created_at: occurred_at
+        )
+      else
+        shift.work_choice_record
+      end
+
       punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a
       related = load_related_shifts(company, subject, shift, occurred_at)
       payload = build_outcome_payload(
@@ -1348,7 +1394,8 @@ module Timekeeping
         punch: punch,
         punches: punches,
         related_shifts: related,
-        now: occurred_at
+        now: occurred_at,
+        work_choice: work_choice_record
       )
 
       TimekeepingClockAction.create!(
@@ -1375,7 +1422,8 @@ module Timekeeping
         action: "timekeeping_phone_clock##{action_type}",
         shift: shift,
         punch: punch,
-        link: link
+        link: link,
+        work_choice: work_choice_record
       )
 
       Result.new(status_code: response_status, payload: payload, replayed: false)
@@ -3048,18 +3096,81 @@ module Timekeeping
       end
     end
 
-    def build_fingerprint(action_type:, company_id:, clock_subject_id:, shift_id:)
-      canonical = JSON.generate(
-        {
-          version: 1,
-          channel: "phone",
-          action_type: action_type,
-          company_id: company_id,
-          clock_subject_id: clock_subject_id,
-          shift_id: shift_id
-        }
+    def normalize_optional_work_choice!(site_id:, work_category_id:, assignment_version:)
+      parsed_site_id = normalize_optional_positive_id!(
+        site_id,
+        code: "invalid_site",
+        message: "Choose a valid assigned site."
       )
-      Digest::SHA256.hexdigest(canonical)
+      parsed_category_id = normalize_optional_positive_id!(
+        work_category_id,
+        code: "invalid_work_category",
+        message: "Choose a valid assigned work category."
+      )
+      parsed_version = normalize_optional_positive_id!(
+        assignment_version,
+        code: "invalid_assignment_version",
+        message: "Supply a valid assignment version."
+      )
+
+      return nil if parsed_site_id.nil? && parsed_category_id.nil? && parsed_version.nil?
+
+      {
+        site_id: parsed_site_id,
+        work_category_id: parsed_category_id,
+        assignment_version: parsed_version
+      }
+    end
+
+    def normalize_optional_positive_id!(raw, code:, message:)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+
+      text = raw.is_a?(Integer) ? raw.to_s : raw.to_s.strip
+      unless text.match?(POSITIVE_ID_PATTERN) && text.to_i <= 2**63 - 1
+        raise ValidationError.new(code, message)
+      end
+
+      text.to_i
+    end
+
+    def validate_clock_in_work_choice!(company:, subject:, requested_choice:)
+      return nil if requested_choice.nil?
+
+      if requested_choice[:site_id].nil? || requested_choice[:work_category_id].nil?
+        raise ValidationError.new(
+          "incomplete_work_choice",
+          "Choose both an assigned site and a work category, or leave both blank."
+        )
+      end
+
+      Timekeeping::Assignments.validate_selection!(
+        company: company,
+        clock_subject: subject,
+        site_id: requested_choice[:site_id],
+        work_category_id: requested_choice[:work_category_id],
+        expected_assignment_version: requested_choice[:assignment_version]
+      )
+    rescue Timekeeping::Assignments::ConflictError => error
+      raise ConflictError.new(error.code, error.message, details: error.details)
+    rescue Timekeeping::Assignments::ValidationError => error
+      raise ValidationError.new(error.code, error.message, details: error.details)
+    end
+
+    def build_fingerprint(action_type:, company_id:, clock_subject_id:, shift_id:, work_choice: nil)
+      payload = {
+        version: 1,
+        channel: "phone",
+        action_type: action_type,
+        company_id: company_id,
+        clock_subject_id: clock_subject_id,
+        shift_id: shift_id
+      }
+      if work_choice
+        payload[:site_id] = work_choice[:site_id]
+        payload[:work_category_id] = work_choice[:work_category_id]
+        payload[:assignment_version] = work_choice[:assignment_version]
+      end
+      Digest::SHA256.hexdigest(JSON.generate(payload))
     end
 
     def build_extended_fingerprint(channel:, action_type:, company_id:, clock_subject_id:, params:)
@@ -3096,7 +3207,7 @@ module Timekeeping
       }
     end
 
-    def build_outcome_payload(action:, action_key:, shift:, punch:, punches:, related_shifts: nil, now: Time.current)
+    def build_outcome_payload(action:, action_key:, shift:, punch:, punches:, related_shifts: nil, now: Time.current, work_choice: nil)
       {
         "action" => action,
         "action_key" => action_key,
@@ -3104,12 +3215,13 @@ module Timekeeping
         "status" => shift.status,
         "timezone" => shift.timezone,
         "punch" => serialize_punch(punch),
-        "shift" => serialize_shift(shift, punches: punches, related_shifts: related_shifts, now: now)
+        "shift" => serialize_shift(shift, punches: punches, related_shifts: related_shifts, now: now, work_choice: work_choice)
       }
     end
 
-    def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: Time.current)
+    def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: Time.current, work_choice: :load)
       punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
+      choice_row = work_choice == :load ? shift.work_choice_record : work_choice
       break_rows = breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }
       own_exception_rows = exceptions || shift.shift_exceptions.sort_by { |row| [ row.recorded_at, row.id ] }
       recovery_rows = recoveries || shift.recovery_events.sort_by { |row| [ row.occurred_at, row.id ] }
@@ -3149,6 +3261,7 @@ module Timekeeping
         "workweek_started_on" => shift.workweek_started_on.iso8601,
         "crosses_midnight" => shift.crosses_midnight?,
         "worked_seconds" => shift.worked_seconds,
+        "work_choice" => choice_row ? Timekeeping::Assignments.serialize_shift_work_choice(choice_row) : nil,
         "paid_break_seconds" => totals.fetch("paid_break_seconds"),
         "unpaid_break_seconds" => totals.fetch("unpaid_break_seconds"),
         "break_totals" => totals,
@@ -3279,7 +3392,27 @@ module Timekeeping
       instant.in_time_zone(timezone).iso8601
     end
 
-    def audit_clock_action!(user:, company:, employee:, action:, shift:, punch:, link:)
+    def audit_clock_action!(user:, company:, employee:, action:, shift:, punch:, link:, work_choice: nil)
+      metadata = {
+        shift_id: shift.id,
+        punch_id: punch.id,
+        punch_type: punch.punch_type,
+        clock_subject_id: shift.clock_subject_id,
+        employee_id: employee.id,
+        employee_account_link_id: link.id,
+        work_date: punch.work_date.iso8601,
+        timezone: punch.timezone
+      }
+      if work_choice
+        metadata.merge!(
+          work_choice_record_id: work_choice.id,
+          worker_assignment_id: work_choice.worker_assignment_id,
+          assignment_version: work_choice.assignment_version,
+          site_id: work_choice.site_id,
+          work_category_id: work_choice.work_category_id
+        )
+      end
+
       AuditLog.record!(
         user: user,
         organization_id: company.organization_id,
@@ -3288,16 +3421,7 @@ module Timekeeping
         record_type: "TimekeepingShift",
         record_id: shift.id,
         event_category: "employee_portal",
-        metadata: {
-          shift_id: shift.id,
-          punch_id: punch.id,
-          punch_type: punch.punch_type,
-          clock_subject_id: shift.clock_subject_id,
-          employee_id: employee.id,
-          employee_account_link_id: link.id,
-          work_date: punch.work_date.iso8601,
-          timezone: punch.timezone
-        }
+        metadata: metadata
       )
     end
 

@@ -426,6 +426,50 @@ describe('employee phone clock UI', () => {
     expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked in');
   });
 
+  it('still clocks in without classification after the only assigned category is removed', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/clock');
+    const attempts: Array<Record<string, unknown> | null> = [];
+
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 18, company_name: 'Test Company', status: 'active' }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', features: { phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-05T08:15:00+10:00',
+        local_date: '2026-12-05',
+        active_shift: null,
+        recent_shifts: [],
+        work_choices: {
+          assignment_version: 1,
+          allowed_sites: [{ id: 41, name: 'North Site' }],
+          allowed_work_categories: attempts.length === 0 ? [{ id: 42, name: 'Receiving' }] : [],
+        },
+      }),
+      'POST /employee/clock/in': ({ body }) => {
+        attempts.push(body);
+        return Response.json({ code: 'assignment_changed', error: 'Work choices changed.' }, { status: 409 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Site' }), '41');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Work category' }), '42');
+    await user.click(screen.getByRole('button', { name: 'Clock in' }));
+    expect(attempts[0]).toMatchObject({ site_id: '41', work_category_id: '42', assignment_version: 1 });
+
+    const clockIn = await screen.findByRole('button', { name: 'Clock in' });
+    expect(screen.queryByRole('combobox', { name: 'Site' })).toBeNull();
+    expect((clockIn as HTMLButtonElement).disabled).toBe(false);
+    await user.click(clockIn);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).not.toHaveProperty('site_id');
+    expect(attempts[1]).not.toHaveProperty('work_category_id');
+  });
+
   it('restores a lost-response attempt after refresh and offers Retry with the original action key', async () => {
     signedIn();
     const seenKeys: string[] = [];
