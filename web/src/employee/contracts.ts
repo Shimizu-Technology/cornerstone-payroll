@@ -884,6 +884,49 @@ export interface ClockPunch {
   timezone: string;
 }
 
+export interface ClockWorkChoice {
+  id: string;
+  shiftId: string;
+  punchId: string;
+  workerAssignmentId: string;
+  assignmentVersion: number;
+  siteId: string;
+  siteName: string;
+  siteStatus: string;
+  workCategoryId: string;
+  workCategoryName: string;
+  workCategoryStatus: string;
+  scheduleId: string | null;
+  scheduleName: string | null;
+  scheduleStatus: string | null;
+  reviewGroupId: string | null;
+  reviewGroupName: string | null;
+  reviewGroupStatus: string | null;
+  recordedAt: string;
+  workDate: string;
+  timezone: string;
+}
+
+export interface ClockSiteOption {
+  id: string;
+  name: string;
+  code: string | null;
+  timezone: string;
+  isPrimary: boolean;
+}
+
+export interface ClockWorkCategoryOption {
+  id: string;
+  name: string;
+  code: string | null;
+}
+
+export interface ClockAvailableWorkChoices {
+  assignmentVersion: number | null;
+  allowedSites: ClockSiteOption[];
+  allowedWorkCategories: ClockWorkCategoryOption[];
+}
+
 export interface ClockShift {
   id: string;
   status: ClockShiftStatus;
@@ -895,6 +938,7 @@ export interface ClockShift {
   workweekStartedOn: string;
   crossesMidnight: boolean;
   workedSeconds: number | null;
+  workChoice?: ClockWorkChoice | null;
   punches: ClockPunch[];
 }
 
@@ -906,6 +950,7 @@ export interface PhoneClockState {
   localDate: string;
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
+  workChoices?: ClockAvailableWorkChoices;
 }
 
 export interface PhoneClockActionResult {
@@ -949,6 +994,86 @@ export function parseClockPunch(value: unknown): ClockPunch | null {
   };
 }
 
+function parseClockWorkChoice(value: unknown): ClockWorkChoice | null {
+  const row = record(value);
+  if (!row) return null;
+  const choiceId = id(row.id);
+  const shiftId = id(row.shift_id);
+  const punchId = id(row.punch_id);
+  const workerAssignmentId = id(row.worker_assignment_id);
+  const assignmentVersion = typeof row.assignment_version === 'number' && Number.isInteger(row.assignment_version) && row.assignment_version >= 1
+    ? row.assignment_version
+    : null;
+  const siteId = id(row.site_id);
+  const siteName = text(row.site_name);
+  const workCategoryId = id(row.work_category_id);
+  const workCategoryName = text(row.work_category_name);
+  const recordedAt = isoInstant(row.recorded_at);
+  const workDate = isoDate(row.work_date);
+  if (!choiceId || !shiftId || !punchId || !workerAssignmentId || assignmentVersion === null || !siteId || !siteName || !workCategoryId || !workCategoryName || !recordedAt || !workDate) {
+    return null;
+  }
+  return {
+    id: choiceId,
+    shiftId,
+    punchId,
+    workerAssignmentId,
+    assignmentVersion,
+    siteId,
+    siteName,
+    siteStatus: text(row.site_status) ?? 'archived',
+    workCategoryId,
+    workCategoryName,
+    workCategoryStatus: text(row.work_category_status) ?? 'archived',
+    scheduleId: id(row.schedule_id),
+    scheduleName: text(row.schedule_name),
+    scheduleStatus: text(row.schedule_status),
+    reviewGroupId: id(row.review_group_id),
+    reviewGroupName: text(row.review_group_name),
+    reviewGroupStatus: text(row.review_group_status),
+    recordedAt,
+    workDate,
+    timezone: text(row.timezone) ?? 'Pacific/Guam',
+  };
+}
+
+function parseClockAvailableWorkChoices(value: unknown): ClockAvailableWorkChoices | undefined {
+  const row = record(value);
+  if (!row) return undefined;
+  const assignmentVersion = typeof row.assignment_version === 'number' && Number.isInteger(row.assignment_version) && row.assignment_version >= 1
+    ? row.assignment_version
+    : null;
+  const allowedSites = Array.isArray(row.allowed_sites)
+    ? row.allowed_sites.flatMap((item) => {
+      const entry = record(item);
+      const siteId = id(entry?.id);
+      const name = text(entry?.name);
+      if (!entry || !siteId || !name) return [];
+      return [{
+        id: siteId,
+        name,
+        code: text(entry.code),
+        timezone: text(entry.timezone) ?? 'Pacific/Guam',
+        isPrimary: entry.is_primary === true,
+      }];
+    })
+    : [];
+  const allowedWorkCategories = Array.isArray(row.allowed_work_categories)
+    ? row.allowed_work_categories.flatMap((item) => {
+      const entry = record(item);
+      const categoryId = id(entry?.id);
+      const name = text(entry?.name);
+      if (!entry || !categoryId || !name) return [];
+      return [{
+        id: categoryId,
+        name,
+        code: text(entry.code),
+      }];
+    })
+    : [];
+  return { assignmentVersion, allowedSites, allowedWorkCategories };
+}
+
 export function parseClockShift(value: unknown): ClockShift | null {
   const row = record(value);
   const shiftId = id(row?.id);
@@ -970,6 +1095,7 @@ export function parseClockShift(value: unknown): ClockShift | null {
     workweekStartedOn,
     crossesMidnight: bool(row.crosses_midnight),
     workedSeconds: nonNegativeInt(row.worked_seconds),
+    workChoice: parseClockWorkChoice(row.work_choice),
     punches,
   };
 }
@@ -989,6 +1115,7 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     localDate,
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),
+    workChoices: parseClockAvailableWorkChoices(body.work_choices),
   };
 }
 

@@ -1,0 +1,307 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/services/api';
+import { parseTimeToMinutes, timekeepingAssignmentsApi, type TimekeepingAssignmentsWorkspace, type TimekeepingWorkerDetail } from '@/services/timekeeping-assignments';
+import TimekeepingAssignments from './TimekeepingAssignments';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const workspaceFixture: TimekeepingAssignmentsWorkspace = {
+  company_id: 7,
+  timezone: 'Pacific/Guam',
+  workweek_starts_on_weekday: 0,
+  sites: [
+    { id: 1, name: 'North Yard', code: 'NY', timezone: 'Pacific/Guam', status: 'active', archived_at: null },
+    { id: 11, name: 'South Depot', code: 'SD', timezone: 'Pacific/Guam', status: 'active', archived_at: null },
+  ],
+  review_groups: [
+    { id: 2, name: 'Field Crew A', code: null, status: 'active', archived_at: null },
+  ],
+  work_categories: [
+    { id: 3, name: 'Installation', code: 'INST', status: 'active', archived_at: null },
+    { id: 13, name: 'Inspection', code: 'INSP', status: 'active', archived_at: null },
+  ],
+  schedules: [
+    {
+      id: 4,
+      name: 'Weekday Day',
+      timezone: 'Pacific/Guam',
+      workdays: [1, 2, 3, 4, 5],
+      start_time_minutes: 480,
+      end_time_minutes: 1020,
+      crosses_midnight: false,
+      early_clock_in_minutes: 5,
+      status: 'active',
+      archived_at: null,
+    },
+  ],
+  workers: [
+    {
+      employee_id: 55,
+      full_name: 'Alex Rivera',
+      status: 'active',
+      assignment: null,
+      evidence_count: 55,
+    },
+    {
+      employee_id: 66,
+      full_name: 'Morgan Santos',
+      status: 'active',
+      assignment: null,
+      evidence_count: 0,
+    },
+  ],
+};
+
+const workerADetail: TimekeepingWorkerDetail = {
+  employee: { id: 55, full_name: 'Alex Rivera', status: 'active' },
+  current_assignment: {
+    id: 10,
+    employee_id: 55,
+    version: 1,
+    status: 'active',
+    assigned_at: '2026-12-05T08:00:00Z',
+    assigned_by_name: 'Manager',
+    superseded_at: null,
+    schedule: workspaceFixture.schedules[0],
+    review_group: workspaceFixture.review_groups[0],
+    sites: [{ ...workspaceFixture.sites[0], is_primary: true }],
+    work_categories: [workspaceFixture.work_categories[0]],
+  },
+  assignment_history: [],
+  work_choice_evidence: [
+    {
+      id: 99,
+      worker_assignment_id: 12,
+      site_id: 1,
+      site_name: 'North Yard',
+      site_status: 'archived',
+      work_category_id: 3,
+      work_category_name: 'Installation',
+      work_category_status: 'active',
+      schedule_id: 4,
+      schedule_name: 'Weekday Day',
+      schedule_status: 'active',
+      review_group_id: 2,
+      review_group_name: 'Field Crew A',
+      review_group_status: 'active',
+      note: 'Historical shift',
+      recorded_at: '2026-12-05T08:00:00Z',
+      work_date: '2026-12-05',
+      timezone: 'Pacific/Guam',
+    },
+  ],
+  work_choice_evidence_pagination: {
+    page: 1,
+    per_page: 50,
+    total_count: 55,
+    total_pages: 2,
+    has_more: true,
+    next_page: 2,
+    prev_page: null,
+  },
+};
+
+const workerBDetail: TimekeepingWorkerDetail = {
+  employee: { id: 66, full_name: 'Morgan Santos', status: 'active' },
+  current_assignment: {
+    id: 20,
+    employee_id: 66,
+    version: 1,
+    status: 'active',
+    assigned_at: '2026-12-05T08:00:00Z',
+    assigned_by_name: 'Manager',
+    superseded_at: null,
+    schedule: null,
+    review_group: null,
+    sites: [{ ...workspaceFixture.sites[1], is_primary: true }],
+    work_categories: [workspaceFixture.work_categories[1]],
+  },
+  assignment_history: [],
+  work_choice_evidence: [],
+  work_choice_evidence_pagination: {
+    page: 1,
+    per_page: 50,
+    total_count: 0,
+    total_pages: 1,
+    has_more: false,
+    next_page: null,
+    prev_page: null,
+  },
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('parseTimeToMinutes', () => {
+  it('accepts valid HH:MM including midnight and rejects empty or invalid strings', () => {
+    expect(parseTimeToMinutes('00:00')).toBe(0);
+    expect(parseTimeToMinutes('08:30')).toBe(510);
+    expect(parseTimeToMinutes('23:59')).toBe(1439);
+    expect(parseTimeToMinutes('')).toBeNull();
+    expect(parseTimeToMinutes('24:00')).toBeNull();
+    expect(parseTimeToMinutes('bad')).toBeNull();
+  });
+});
+
+describe('TimekeepingAssignments', () => {
+  it('prevents out-of-order worker A response from overwriting worker B or saving A choices to B', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue(workspaceFixture);
+
+    const defA = deferred<TimekeepingWorkerDetail>();
+    const defB = deferred<TimekeepingWorkerDetail>();
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkerDetail').mockImplementation((employeeId: number) => (
+      employeeId === 55 ? defA.promise : defB.promise
+    ));
+
+    const assignSpy = vi.spyOn(timekeepingAssignmentsApi, 'assignWorker').mockResolvedValue({
+      assignment: workerBDetail.current_assignment!,
+    });
+
+    render(<TimekeepingAssignments />);
+    await screen.findByText('Alex Rivera');
+
+    const manageButtons = screen.getAllByRole('button', { name: 'Manage' });
+    await user.click(manageButtons[0]); // Worker A
+    expect(screen.getByText('Loading worker assignment…')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save worker assignment' })).toBeNull();
+
+    // Switch to Worker B before A resolves.
+    await user.click(manageButtons[1]); // Worker B
+    expect(screen.getByText('Loading worker assignment…')).toBeTruthy();
+
+    // Worker B resolves first.
+    defB.resolve(workerBDetail);
+    expect(await screen.findByText('Assign Morgan Santos')).toBeTruthy();
+
+    // Delayed Worker A response resolves late and MUST be ignored.
+    defA.resolve(workerADetail);
+    await waitFor(() => {
+      expect(screen.getByText('Assign Morgan Santos')).toBeTruthy();
+    });
+
+    // Saving submits Worker B's choices (site 11, category 13) to Worker B (66), never A's (1, 3).
+    await user.click(screen.getByRole('button', { name: 'Save worker assignment' }));
+    await waitFor(() => {
+      expect(assignSpy).toHaveBeenCalledWith(66, {
+        schedule_id: null,
+        review_group_id: null,
+        site_ids: [11],
+        primary_site_id: 11,
+        work_category_ids: [13],
+      });
+    });
+  });
+
+  it('paginates historical work choice evidence and preserves unsaved draft across unrelated catalog reloads', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue(workspaceFixture);
+    const detailPage2: TimekeepingWorkerDetail = {
+      ...workerADetail,
+      work_choice_evidence: [
+        {
+          ...workerADetail.work_choice_evidence[0],
+          id: 40,
+          site_name: 'Legacy Pier',
+          work_category_name: 'Old Repair',
+        },
+      ],
+      work_choice_evidence_pagination: {
+        page: 2,
+        per_page: 50,
+        total_count: 55,
+        total_pages: 2,
+        has_more: false,
+        next_page: null,
+        prev_page: 1,
+      },
+    };
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkerDetail').mockImplementation((_id, opts) => (
+      Promise.resolve(opts?.evidencePage === 2 ? detailPage2 : workerADetail)
+    ));
+    vi.spyOn(timekeepingAssignmentsApi, 'createReviewGroup').mockResolvedValue({
+      review_group: { id: 99, name: 'Night Crew', code: null, status: 'active', archived_at: null },
+    });
+
+    render(<TimekeepingAssignments />);
+    await screen.findByText('Alex Rivera');
+
+    await user.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
+    expect(await screen.findByText('Assign Alex Rivera')).toBeTruthy();
+
+    // Modify unsaved draft: check South Depot.
+    const southDepotCheckbox = screen.getByLabelText('South Depot') as HTMLInputElement;
+    expect(southDepotCheckbox.checked).toBe(false);
+    await user.click(southDepotCheckbox);
+    expect(southDepotCheckbox.checked).toBe(true);
+
+    // Unrelated catalog mutation (adding a review group) must NOT wipe the unsaved draft!
+    await user.type(screen.getByLabelText('Review group name'), 'Night Crew');
+    await user.click(screen.getByRole('button', { name: 'Add group' }));
+    expect(await screen.findByText('Review group added.')).toBeTruthy();
+    expect((screen.getByLabelText('South Depot') as HTMLInputElement).checked).toBe(true);
+
+    // Paginate historical evidence to page 2 while keeping draft intact.
+    expect(screen.getByText('Page 1 of 2 (55 total)')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText(/Legacy Pier \(archived\) · Old Repair/)).toBeTruthy();
+    expect((screen.getByLabelText('South Depot') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('refreshes the newly selected worker on their page after a prior catalog save', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue(workspaceFixture);
+    const detail = vi.spyOn(timekeepingAssignmentsApi, 'getWorkerDetail').mockImplementation((employeeId, options) => {
+      if (employeeId === 66) return Promise.resolve(workerBDetail);
+      if (options?.evidencePage !== 2) return Promise.resolve(workerADetail);
+      return Promise.resolve({
+        ...workerADetail,
+        work_choice_evidence_pagination: {
+          page: 2, per_page: 50, total_count: 55, total_pages: 2, has_more: false, next_page: null, prev_page: 1,
+        },
+      });
+    });
+    const save = deferred<Awaited<ReturnType<typeof timekeepingAssignmentsApi.createReviewGroup>>>();
+    vi.spyOn(timekeepingAssignmentsApi, 'createReviewGroup').mockReturnValue(save.promise);
+
+    render(<TimekeepingAssignments />);
+    await screen.findByText('Alex Rivera');
+    await user.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
+    await user.click(await screen.findByRole('button', { name: 'Next' }));
+    await screen.findByText('Page 2 of 2 (55 total)');
+    await user.type(screen.getByLabelText('Review group name'), 'Night Crew');
+    await user.click(screen.getByRole('button', { name: 'Add group' }));
+    await user.click(screen.getAllByRole('button', { name: 'Manage' })[1]);
+    await screen.findByText('Assign Morgan Santos');
+
+    save.resolve({
+      review_group: { id: 99, name: 'Night Crew', code: null, status: 'active', archived_at: null },
+    });
+    await waitFor(() => expect(detail.mock.calls.filter(([id]) => id === 66)).toEqual([
+      [66, { evidencePage: 1 }],
+      [66, { evidencePage: 1 }],
+    ]));
+  });
+
+  it('shows switched-off alert when Phone clock is off', async () => {
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockRejectedValue(
+      new ApiError('Phone clock is switched off', 404),
+    );
+
+    render(<TimekeepingAssignments />);
+    expect(await screen.findByText(/Phone clock is switched off for this company/i)).toBeTruthy();
+  });
+});

@@ -2,9 +2,9 @@
 
 module AgencyNotices
   module RoutingCue
-    WHITESPACE_PATTERN = /[\p{Space}\u200B]+/u
-    INCOME_TAX_OR_GRT_PATTERN = /(?<![\p{Alnum}_])(1040|1120(?:[- ]?s)?|1065|grt)(?![\p{Alnum}_])/i
-    PAYROLL_WITHHOLDING_PATTERN = /(?<![\p{Alnum}_])(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form\s*500|swica|fica)(?![\p{Alnum}_])/i
+    WHITESPACE_PATTERN = /[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/u
+    INCOME_TAX_OR_GRT_PATTERN = /(?<![\p{L}\p{Nd}_])(1040|1120(?:[- ]?s)?|1065|grt)(?![\p{L}\p{Nd}_])/iu
+    PAYROLL_WITHHOLDING_PATTERN = /(?<![\p{L}\p{Nd}_])(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form ?500|swica|fica)(?![\p{L}\p{Nd}_])/iu
 
     SCOPE_CUE = "Log employer payroll notices here: IRS 941/940/FTD, SSA W-2/CAWR, Guam DRT W-1/Form 500/W-2GU/SWICA, " \
       "Guam DOL. Individual, business income-tax, and GRT notices stay in Cornerstone Tax under Notice Response. " \

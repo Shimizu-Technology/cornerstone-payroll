@@ -35,9 +35,11 @@ RSpec.describe AgencyNotice, type: :model do
       [
         [ "CP2000", "Form 1040 notice" ],
         [ "CP2000", "1120-S CP2000" ],
+        [ "CP2000", "1120-S notice" ],
         [ "LTR-1120S", "1120S adjustment" ],
         [ "CP162", "1065 penalty" ],
-        [ "DRT-GRT", "Guam GRT deficiency" ]
+        [ "DRT-GRT", "Guam GRT deficiency" ],
+        [ "LTR", "²1040" ]
       ].each do |code, title|
         expect(AgencyNotices::RoutingCue.routing_warning?(notice_code: code, title: title)).to be(true),
           "Expected routing warning for #{code.inspect} / #{title.inspect}"
@@ -54,6 +56,8 @@ RSpec.describe AgencyNotice, type: :model do
         [ "CP161", "FICA penalty" ],
         [ "LTR-COMBINED", "Combined 1120-S and Form 941 withholding notice" ],
         [ "CP2000", "1040 Form\u00A0500" ],
+        [ "CP2000", "1040 Form\u0085500" ],
+        [ "CP2000", "1040 Form\uFEFF500" ],
         [ "LTR", "é1040" ]
       ].each do |code, title|
         expect(AgencyNotices::RoutingCue.routing_warning?(notice_code: code, title: title)).to be(false),
@@ -262,6 +266,118 @@ RSpec.describe AgencyNotice, type: :model do
           )
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /cannot be retargeted/)
+
+      # document_unlinked on a never-attached document with evidence_retained=true from another workflow is refused
+      other_workflow_retained = create(
+        :client_document,
+        company: company,
+        uploaded_by: org_admin,
+        category: "tax_notice",
+        visible_to_client: false,
+        scan_status: "clean",
+        evidence_retained: true
+      )
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO agency_notice_events
+                (company_id, agency_notice_id, actor_id, event_type, client_document_id, metadata, occurred_at, created_at, updated_at)
+              VALUES (?, ?, ?, 'document_unlinked', ?, '{}'::jsonb, NOW(), NOW(), NOW())
+            SQL
+            company.id, notice.id, org_admin.id, other_workflow_retained.id
+          ]))
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /prior document_attached event/)
+
+      # note_added with non-null client_document_id is refused at DB level
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO agency_notice_events
+                (company_id, agency_notice_id, actor_id, event_type, client_document_id, note, metadata, occurred_at, created_at, updated_at)
+              VALUES (?, ?, ?, 'note_added', ?, 'Sneaky doc ref', '{}'::jsonb, NOW(), NOW(), NOW())
+            SQL
+            company.id, notice.id, org_admin.id, other_workflow_retained.id
+          ]))
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /document_attached and document_unlinked|agency_notice_events_document_event_type_check/)
+
+      # document_attached with client_document_id NULL is refused at DB level
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO agency_notice_events
+                (company_id, agency_notice_id, actor_id, event_type, client_document_id, metadata, occurred_at, created_at, updated_at)
+              VALUES (?, ?, ?, 'document_attached', NULL, '{}'::jsonb, NOW(), NOW(), NOW())
+            SQL
+            company.id, notice.id, org_admin.id
+          ]))
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /require a client_document_id|agency_notice_events_document_event_type_check/)
+
+      # UPDATE on agency_notice_documents whose document later became infected is refused
+      ActiveRecord::Base.connection.execute(
+        "UPDATE client_documents SET scan_status = 'infected' WHERE id = #{clean_doc.id}"
+      )
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(
+            "UPDATE agency_notice_documents SET role = 'response_packet' WHERE id = #{link.id}"
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /blocked scan status/)
+    end
+
+    it "blocks silent direct-DB reattachment after unlink unless a new document_attached event is recorded" do
+      service = AgencyNotices::NoticeService.new(actor: org_admin)
+      notice = service.create!(company: company, attributes: valid_attributes.except(:company, :created_by))
+      doc = create(:client_document, company: company, uploaded_by: org_admin, category: "tax_notice", visible_to_client: false, scan_status: "clean")
+
+      service.link_existing_document!(notice: notice, client_document_id: doc.id, role: "notice_copy")
+      service.unlink_document!(notice: notice, client_document_id: doc.id, note: "Temporarily unlinked")
+
+      # Direct SQL reattach WITHOUT a new document_attached event fails at commit (attached_count == unlinked_count == 1)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO agency_notice_documents
+                (company_id, agency_notice_id, client_document_id, attached_by_id, role, created_at, updated_at)
+              VALUES (?, ?, ?, ?, 'notice_copy', NOW(), NOW())
+            SQL
+            company.id, notice.id, doc.id, org_admin.id
+          ]))
+          ActiveRecord::Base.connection.execute("SET CONSTRAINTS agency_notice_documents_require_history_event IMMEDIATE")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /requires a durable document_attached event/)
+
+      # Direct SQL reattach WITH a new document_attached event succeeds (attached_count == 2 > unlinked_count == 1)
+      ActiveRecord::Base.transaction(requires_new: true) do
+        ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+          <<~SQL.squish,
+            INSERT INTO agency_notice_documents
+              (company_id, agency_notice_id, client_document_id, attached_by_id, role, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'response_packet', NOW(), NOW())
+          SQL
+          company.id, notice.id, doc.id, org_admin.id
+        ]))
+        ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+          <<~SQL.squish,
+            INSERT INTO agency_notice_events
+              (company_id, agency_notice_id, actor_id, event_type, client_document_id, metadata, occurred_at, created_at, updated_at)
+            VALUES (?, ?, ?, 'document_attached', ?, '{}'::jsonb, NOW(), NOW(), NOW())
+          SQL
+          company.id, notice.id, org_admin.id, doc.id
+        ]))
+        ActiveRecord::Base.connection.execute("SET CONSTRAINTS agency_notice_documents_require_history_event IMMEDIATE")
+      end
+
+      expect(
+        AgencyNoticeDocument.exists?(company_id: company.id, agency_notice_id: notice.id, client_document_id: doc.id, role: "response_packet")
+      ).to be(true)
     end
 
     it "guarantees evidence_retained=true and durable document_attached history in the same DB transaction even on direct SQL inserts" do

@@ -29,9 +29,9 @@ class AgencyNoticeDocument < ApplicationRecord
     if client_document
       if client_document.company_id != company_id
         errors.add(:client_document, "must belong to the same company")
-      elsif new_record? && client_document.archived?
+      elsif client_document.archived?
         errors.add(:client_document, "must be active and unarchived")
-      elsif new_record? && ClientDocumentScanner::BLOCKED_STATUSES.include?(client_document.scan_status)
+      elsif ClientDocumentScanner::BLOCKED_STATUSES.include?(client_document.scan_status)
         errors.add(:client_document, "cannot use a file with blocked scan status")
       end
     end

@@ -6,6 +6,23 @@ module AgencyNotices
     class Conflict < Error; end
     class NotFound < Error; end
 
+    def self.write_access_allowed?(actor:, company:)
+      return false unless actor && company
+
+      ApplicationRecord.uncached do
+        actor.active? && actor.payroll_access_allowed? &&
+          !company.practice_copy? && !company.legacy_demo? &&
+          company.active? && company.organization&.active? &&
+          company.organization_id == actor.organization_id &&
+          StaffRolePolicy.allowed?(actor, :manage_filing_review, company: company) &&
+          CompanyStaffAccess.active_staff_for_company?(
+            user_id: actor.id,
+            company: company,
+            capability: :manage_filing_review
+          )
+      end
+    end
+
     def initialize(actor:, ip_address: nil, user_agent: nil, expected_organization_id: nil)
       @actor = actor
       @ip_address = ip_address
@@ -14,20 +31,17 @@ module AgencyNotices
     end
 
     def create!(company:, attributes:, &revalidate)
-      ModuleSwitch.with_open_locks(
-        company,
-        [ AgencyNotice::SWITCH_KEY ],
-        expected_organization_id: @expected_organization_id || company.organization_id
-      ) do |locked|
+      attrs = attributes.to_h.symbolize_keys
+      with_notice_write_locks(company: company, proposed_assignee_id: attrs[:assigned_to_id]) do |locked|
         locked_company = locked.fetch(:company)
-        revalidate&.call(locked_company)
+        locked_actor = locked.fetch(:actor)
+        revalidate&.call(locked_company, locked_actor)
         ensure_switch_on!(locked.fetch(:activations))
 
         now = Time.current
-        attrs = attributes.to_h.symbolize_keys
         notice = AgencyNotice.new(
           company: locked_company,
-          created_by: @actor,
+          created_by: locked_actor || @actor,
           agency: attrs[:agency],
           notice_code: attrs[:notice_code],
           title: attrs[:title],
@@ -45,7 +59,7 @@ module AgencyNotices
 
         notice.events.create!(
           company: locked_company,
-          actor: @actor,
+          actor: locked_actor || @actor,
           event_type: "created",
           to_status: notice.status,
           note: attrs[:note].to_s.strip.presence,
@@ -62,7 +76,7 @@ module AgencyNotices
         if notice.assigned_to_id.present?
           notice.events.create!(
             company: locked_company,
-            actor: @actor,
+            actor: locked_actor || @actor,
             event_type: "assigned",
             metadata: {
               from_assigned_to_id: nil,
@@ -88,17 +102,14 @@ module AgencyNotices
     end
 
     def update!(notice:, attributes:, &revalidate)
-      ModuleSwitch.with_open_locks(
-        notice.company,
-        [ AgencyNotice::SWITCH_KEY ],
-        expected_organization_id: @expected_organization_id || notice.company.organization_id
-      ) do |locked|
+      attrs = attributes.to_h.symbolize_keys
+      with_notice_write_locks(company: notice.company, proposed_assignee_id: attrs[:assigned_to_id]) do |locked|
         locked_company = locked.fetch(:company)
-        revalidate&.call(locked_company)
+        locked_actor = locked.fetch(:actor)
+        revalidate&.call(locked_company, locked_actor)
         ensure_switch_on!(locked.fetch(:activations))
 
         fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
-        attrs = attributes.to_h.symbolize_keys
         note_text = attrs.delete(:note).to_s.strip.presence
         expected_lock_version = parse_lock_version!(attrs[:lock_version])
         if fresh.lock_version != expected_lock_version
@@ -166,19 +177,16 @@ module AgencyNotices
       raise Error, "Enter a note before saving" if cleaned.blank?
       raise Error, "Note must be 5,000 characters or fewer" if cleaned.length > 5000
 
-      ModuleSwitch.with_open_locks(
-        notice.company,
-        [ AgencyNotice::SWITCH_KEY ],
-        expected_organization_id: @expected_organization_id || notice.company.organization_id
-      ) do |locked|
+      with_notice_write_locks(company: notice.company) do |locked|
         locked_company = locked.fetch(:company)
-        revalidate&.call(locked_company)
+        locked_actor = locked.fetch(:actor)
+        revalidate&.call(locked_company, locked_actor)
         ensure_switch_on!(locked.fetch(:activations))
 
         fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
         event = fresh.events.create!(
           company: locked_company,
-          actor: @actor,
+          actor: locked_actor || @actor,
           event_type: "note_added",
           note: cleaned,
           metadata: {},
@@ -213,19 +221,16 @@ module AgencyNotices
         storage.upload(file_key, file.tempfile || file, content_type: content_type)
         uploaded = true
 
-        link = ModuleSwitch.with_open_locks(
-          notice.company,
-          [ AgencyNotice::SWITCH_KEY ],
-          expected_organization_id: @expected_organization_id || notice.company.organization_id
-        ) do |locked|
+        link = with_notice_write_locks(company: notice.company) do |locked|
           locked_company = locked.fetch(:company)
-          revalidate&.call(locked_company)
+          locked_actor = locked.fetch(:actor)
+          revalidate&.call(locked_company, locked_actor)
           ensure_switch_on!(locked.fetch(:activations))
 
           fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
           document = ClientDocument.create!(
             company: locked_company,
-            uploaded_by: @actor,
+            uploaded_by: locked_actor || @actor,
             title: title.to_s.strip.presence || "#{fresh.notice_code} — #{file.original_filename}",
             category: "tax_notice",
             file_name: file.original_filename,
@@ -245,13 +250,13 @@ module AgencyNotices
             company: locked_company,
             agency_notice: fresh,
             client_document: document,
-            attached_by: @actor,
+            attached_by: locked_actor || @actor,
             role: normalized_role
           )
 
           fresh.events.create!(
             company: locked_company,
-            actor: @actor,
+            actor: locked_actor || @actor,
             event_type: "document_attached",
             client_document: document,
             metadata: {
@@ -298,13 +303,10 @@ module AgencyNotices
     end
 
     def unlink_document!(notice:, client_document_id:, note: nil, &revalidate)
-      ModuleSwitch.with_open_locks(
-        notice.company,
-        [ AgencyNotice::SWITCH_KEY ],
-        expected_organization_id: @expected_organization_id || notice.company.organization_id
-      ) do |locked|
+      with_notice_write_locks(company: notice.company) do |locked|
         locked_company = locked.fetch(:company)
-        revalidate&.call(locked_company)
+        locked_actor = locked.fetch(:actor)
+        revalidate&.call(locked_company, locked_actor)
         ensure_switch_on!(locked.fetch(:activations))
 
         document = ClientDocument.lock.find_by(id: client_document_id, company_id: locked_company.id)
@@ -323,7 +325,7 @@ module AgencyNotices
 
         fresh.events.create!(
           company: locked_company,
-          actor: @actor,
+          actor: locked_actor || @actor,
           event_type: "document_unlinked",
           client_document: document,
           note: note.to_s.strip.presence,
@@ -357,11 +359,12 @@ module AgencyNotices
         company_id: notice.company_id,
         agency_notice_id: notice.id,
         client_document_id: doc_id
-      ) || AgencyNoticeEvent.exists?(
+      ) || AgencyNoticeEvent.where(
         company_id: notice.company_id,
         agency_notice_id: notice.id,
+        event_type: AgencyNoticeEvent::PROOF_EVENT_TYPES,
         client_document_id: doc_id
-      )
+      ).where.not(client_document_id: nil).exists?
       return nil unless referenced
 
       ClientDocument.find_by(id: doc_id, company_id: notice.company_id)
@@ -369,18 +372,64 @@ module AgencyNotices
 
     private
 
+    # Canonical write lock chain:
+    #   Organization (FOR KEY SHARE)
+    #   -> User(s) [actor + proposed assignee] in ascending id order (FOR SHARE)
+    #   -> Company (FOR UPDATE) -> CompanyModuleSwitch (FOR SHARE)
+    #   -> ClientDocument (FOR UPDATE, when attaching/unlinking) -> AgencyNotice (FOR UPDATE)
+    #
+    # Locking User(s) FOR SHARE strictly BEFORE Company FOR UPDATE aligns with
+    # UsersController#update (User FOR UPDATE -> CompanyAssignment -> Company FOR KEY SHARE),
+    # prevents deadlocks with reciprocal cross-company assignments, and serializes
+    # concurrent assignee deactivation / actor revocation cleanly.
+    def with_notice_write_locks(company:, proposed_assignee_id: nil)
+      expected_org_id = @expected_organization_id || company.organization_id
+      assignee_id = parse_optional_user_id(proposed_assignee_id)
+      user_ids = [ @actor&.id, assignee_id ].compact.uniq.sort
+
+      ApplicationRecord.transaction do
+        locked_users = {}
+        ApplicationRecord.uncached do
+          if expected_org_id.present?
+            Organization.where(id: expected_org_id).lock("FOR KEY SHARE").load
+          end
+          if user_ids.any?
+            locked_users = User.where(id: user_ids).order(:id).lock("FOR SHARE").index_by(&:id)
+          end
+        end
+
+        ModuleSwitch.with_open_locks(
+          company,
+          [ AgencyNotice::SWITCH_KEY ],
+          lock_organization: false,
+          expected_organization_id: expected_org_id
+        ) do |locked|
+          yield(
+            company: locked.fetch(:company),
+            activations: locked.fetch(:activations),
+            actor: locked_users[@actor&.id],
+            locked_users: locked_users
+          )
+        end
+      end
+    end
+
+    def parse_optional_user_id(raw)
+      str = raw.to_s.strip
+      return nil unless str.match?(/\A[1-9]\d{0,18}\z/)
+
+      str.to_i
+    end
+
     # Acquires locks strictly in canonical order:
-    # Organization -> Company -> ModuleSwitch -> ClientDocument -> AgencyNotice
+    # Organization -> User -> Company -> ModuleSwitch -> ClientDocument -> AgencyNotice
     # matching ClientDocument#archive_or_destroy! so concurrent attach/archive
     # races serialize cleanly in both orderings without deadlock.
     def attach_locked_document!(notice:, document_id:, role:, source:, &revalidate)
-      ModuleSwitch.with_open_locks(
-        notice.company,
-        [ AgencyNotice::SWITCH_KEY ],
-        expected_organization_id: @expected_organization_id || notice.company.organization_id
-      ) do |locked|
+      with_notice_write_locks(company: notice.company) do |locked|
         locked_company = locked.fetch(:company)
-        revalidate&.call(locked_company)
+        locked_actor = locked.fetch(:actor)
+        revalidate&.call(locked_company, locked_actor)
         ensure_switch_on!(locked.fetch(:activations))
 
         document = ClientDocument.find_by(id: document_id, company_id: locked_company.id)
@@ -400,13 +449,13 @@ module AgencyNotices
             company: locked_company,
             agency_notice: fresh,
             client_document: document,
-            attached_by: @actor,
+            attached_by: locked_actor || @actor,
             role: role
           )
 
           fresh.events.create!(
             company: locked_company,
-            actor: @actor,
+            actor: locked_actor || @actor,
             event_type: "document_attached",
             client_document: document,
             metadata: {
@@ -560,13 +609,20 @@ module AgencyNotices
     end
 
     def parse_lock_version!(raw)
-      raise Error, "lock_version is required to update an agency notice" if raw.nil? || raw.to_s.strip.empty?
+      if raw.nil? || (raw.is_a?(String) && raw.empty?)
+        raise Error, "lock_version is required to update an agency notice"
+      end
 
-      value = Integer(raw.to_s.strip, 10)
-      raise Error, "lock_version must be a non-negative integer" if value.negative?
+      if raw.is_a?(Integer)
+        raise Error, "lock_version must be a non-negative integer" if raw.negative?
 
-      value
-    rescue ArgumentError, TypeError
+        return raw
+      end
+
+      if raw.is_a?(String) && raw.match?(/\A(?:0|[1-9]\d*)\z/)
+        return Integer(raw, 10)
+      end
+
       raise Error, "lock_version must be a non-negative integer"
     end
 

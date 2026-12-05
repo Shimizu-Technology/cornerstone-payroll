@@ -2626,21 +2626,29 @@ DECLARE
   doc_scan_status varchar;
   doc_evidence_retained boolean;
 BEGIN
-  IF NEW.client_document_id IS NULL THEN
+  IF NEW.event_type NOT IN ('document_attached', 'document_unlinked') THEN
+    IF NEW.client_document_id IS NOT NULL THEN
+      RAISE EXCEPTION 'Only document_attached and document_unlinked agency notice events may reference a client document'
+        USING ERRCODE = 'check_violation';
+    END IF;
     RETURN NEW;
+  END IF;
+
+  IF NEW.client_document_id IS NULL THEN
+    RAISE EXCEPTION 'Agency notice document proof events require a client_document_id'
+      USING ERRCODE = 'check_violation';
   END IF;
 
   PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
 
   IF NEW.event_type = 'document_unlinked' THEN
-    SELECT evidence_retained
-    INTO doc_evidence_retained
+    PERFORM 1
     FROM client_documents
     WHERE id = NEW.client_document_id
       AND company_id = NEW.company_id
     FOR SHARE;
 
-    IF FOUND AND doc_evidence_retained IS DISTINCT FROM true AND NOT EXISTS (
+    IF NOT EXISTS (
       SELECT 1
       FROM agency_notice_events e
       WHERE e.company_id = NEW.company_id
@@ -2648,7 +2656,7 @@ BEGIN
         AND e.client_document_id = NEW.client_document_id
         AND e.event_type = 'document_attached'
     ) THEN
-      RAISE EXCEPTION 'Agency notice unlink event requires a previously attached or retained document'
+      RAISE EXCEPTION 'Agency notice unlink event requires a prior document_attached event for the same notice and document'
         USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
@@ -2702,6 +2710,25 @@ BEGIN
       RAISE EXCEPTION 'Agency notice document links cannot be retargeted'
         USING ERRCODE = 'check_violation';
     END IF;
+
+    PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+    SELECT archived_at, scan_status
+    INTO doc_archived_at, doc_scan_status
+    FROM client_documents
+    WHERE id = NEW.client_document_id
+      AND company_id = NEW.company_id
+    FOR SHARE;
+
+    IF FOUND THEN
+      IF doc_archived_at IS NOT NULL THEN
+        RAISE EXCEPTION 'Agency notice document must be active and unarchived'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF doc_scan_status IN ('infected', 'error', 'pending') THEN
+        RAISE EXCEPTION 'Agency notice document cannot use a file with blocked scan status'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
     RETURN NEW;
   END IF;
 
@@ -2742,15 +2769,29 @@ CREATE TRIGGER agency_notice_documents_validate_active
 
 CREATE OR REPLACE FUNCTION enforce_agency_notice_document_history() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+  attached_count bigint;
+  unlinked_count bigint;
 BEGIN
   IF NOT EXISTS (
     SELECT 1
-    FROM agency_notice_events e
-    WHERE e.company_id = NEW.company_id
-      AND e.agency_notice_id = NEW.agency_notice_id
-      AND e.client_document_id = NEW.client_document_id
-      AND e.event_type = 'document_attached'
+    FROM agency_notice_documents d
+    WHERE d.id = NEW.id
   ) THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT
+    COUNT(*) FILTER (WHERE e.event_type = 'document_attached'),
+    COUNT(*) FILTER (WHERE e.event_type = 'document_unlinked')
+  INTO attached_count, unlinked_count
+  FROM agency_notice_events e
+  WHERE e.company_id = NEW.company_id
+    AND e.agency_notice_id = NEW.agency_notice_id
+    AND e.client_document_id = NEW.client_document_id
+    AND e.event_type IN ('document_attached', 'document_unlinked');
+
+  IF attached_count <= unlinked_count THEN
     RAISE EXCEPTION 'Agency notice document link requires a durable document_attached event in the same transaction'
       USING ERRCODE = 'check_violation';
   END IF;

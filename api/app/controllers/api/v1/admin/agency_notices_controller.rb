@@ -9,7 +9,7 @@ module Api
 
         class CompanyWriteAccessChanged < StandardError; end
 
-        rescue_from CompanyWriteAccessChanged do
+        rescue_from CompanyWriteAccessChanged, ModuleSwitch::OrganizationChanged do
           render json: {
             error: "This client workspace is unavailable or your access has changed. Your changes were not saved.",
             code: "company_context_unavailable"
@@ -82,7 +82,7 @@ module Api
           notice = notice_service(company).create!(
             company: company,
             attributes: create_params
-          ) { |locked_company| revalidate_company_write_access!(locked_company) }
+          ) { |locked_company, locked_actor| revalidate_company_write_access!(locked_company, locked_actor) }
 
           skip_default_audit_log!
           render json: {
@@ -94,7 +94,7 @@ module Api
           notice = notice_service(@notice.company).update!(
             notice: @notice,
             attributes: update_params
-          ) { |locked_company| revalidate_company_write_access!(locked_company) }
+          ) { |locked_company, locked_actor| revalidate_company_write_access!(locked_company, locked_actor) }
 
           skip_default_audit_log!
           render json: {
@@ -106,7 +106,7 @@ module Api
           notice_service(@notice.company).add_note!(
             notice: @notice,
             note: params[:note]
-          ) { |locked_company| revalidate_company_write_access!(locked_company) }
+          ) { |locked_company, locked_actor| revalidate_company_write_access!(locked_company, locked_actor) }
 
           skip_default_audit_log!
           render json: {
@@ -122,14 +122,14 @@ module Api
               title: params[:title],
               role: params[:role],
               notes: params[:notes]
-            ) { |locked_company| revalidate_company_write_access!(locked_company) }
+            ) { |locked_company, locked_actor| revalidate_company_write_access!(locked_company, locked_actor) }
             enqueue_preview_generation(link.client_document)
           elsif params[:client_document_id].present?
             notice_service(@notice.company).link_existing_document!(
               notice: @notice,
               client_document_id: params[:client_document_id],
               role: params[:role]
-            ) { |locked_company| revalidate_company_write_access!(locked_company) }
+            ) { |locked_company, locked_actor| revalidate_company_write_access!(locked_company, locked_actor) }
           else
             return render json: { error: "Choose a file to upload or select an existing client document to link" }, status: :unprocessable_entity
           end
@@ -145,7 +145,7 @@ module Api
             notice: @notice,
             client_document_id: params[:document_id],
             note: params[:note]
-          ) { |locked_company| revalidate_company_write_access!(locked_company) }
+          ) { |locked_company, locked_actor| revalidate_company_write_access!(locked_company, locked_actor) }
 
           skip_default_audit_log!
           render json: {
@@ -171,15 +171,22 @@ module Api
           data = R2StorageService.new.download(document.file_key)
           return render json: { error: "File not found" }, status: :not_found unless data
 
+          rechecked = reverify_download_after_fetch!(document: document)
+          return if performed?
+
+          fresh_user = rechecked.fetch(:user)
+          fresh_company = rechecked.fetch(:company)
+          fresh_document = rechecked.fetch(:document)
+
           AuditLog.record!(
-            user: current_user,
-            company_id: @notice.company_id,
-            organization_id: @notice.company.organization_id,
+            user: fresh_user,
+            company_id: fresh_company.id,
+            organization_id: fresh_company.organization_id,
             action: "agency_notices#download_document",
             record_type: "client_documents",
-            record_id: document.id,
-            subject_name: document.title,
-            metadata: PortalActivity.document_metadata(document).merge(
+            record_id: fresh_document.id,
+            subject_name: fresh_document.title,
+            metadata: PortalActivity.document_metadata(fresh_document).merge(
               agency_notice_id: @notice.id,
               notice_code: @notice.notice_code
             ),
@@ -189,8 +196,8 @@ module Api
           )
           skip_default_audit_log!
           send_data data,
-            filename: document.download_filename,
-            type: document.content_type,
+            filename: fresh_document.download_filename,
+            type: fresh_document.content_type,
             disposition: "attachment"
         end
 
@@ -209,7 +216,8 @@ module Api
 
           page_num = parsed_picker_page
           per_page = parsed_picker_per_page
-          scope = ClientDocument.where(company_id: company.id)
+          authorized_company_ids = accessible_companies_relation.where(id: company.id).select(:id)
+          scope = ClientDocument.where(company_id: authorized_company_ids)
             .active
             .where.not(scan_status: ClientDocumentScanner::BLOCKED_STATUSES)
             .recent_first
@@ -249,7 +257,8 @@ module Api
 
           page_num = parsed_picker_page
           per_page = parsed_picker_per_page
-          scope = PayrollFilingRecord.where(company_id: company.id)
+          authorized_company_ids = accessible_companies_relation.where(id: company.id).select(:id)
+          scope = PayrollFilingRecord.where(company_id: authorized_company_ids)
             .order(tax_year: :desc, quarter: :desc, submitted_at: :desc, id: :desc)
 
           if params[:search].present?
@@ -346,34 +355,79 @@ module Api
         def verify_company_read_access!(company)
           return false unless company
 
-          User.uncached do
-            fresh_company = accessible_companies_relation.find_by(id: company.id)
-            return false unless fresh_company && fresh_company.organization_id == current_user.organization_id
+          ApplicationRecord.uncached do
+            fresh_user = User.find_by(id: current_user&.id)
+            return false unless fresh_user&.active? && fresh_user.payroll_access_allowed? &&
+              fresh_user.organization_id == current_user.organization_id &&
+              StaffRolePolicy.allowed?(fresh_user, :staff_workspace)
 
-            CompanyStaffAccess.active_staff_for_company?(
-              user_id: current_user.id,
-              company: fresh_company,
-              capability: :payroll_operations
-            )
+            fresh_company = AgencyNotices::QueueQuery.new(user: fresh_user)
+              .accessible_companies
+              .find_by(id: company.id)
+            return false unless fresh_company && fresh_company.organization_id == current_user.organization_id &&
+              !fresh_company.practice_copy? && !fresh_company.legacy_demo?
+
+            StaffRolePolicy.allowed?(fresh_user, :payroll_operations, company: fresh_company) &&
+              CompanyStaffAccess.active_staff_for_company?(
+                user_id: fresh_user.id,
+                company: fresh_company,
+                capability: :payroll_operations
+              )
           end
         end
 
-        def revalidate_company_write_access!(locked_company)
-          actor = User.where(id: current_user&.id).lock("FOR SHARE").first
-          locked_company.company_assignments.where(user_id: actor&.id).lock("FOR SHARE").load
-          allowed = actor&.active? && actor.payroll_access_allowed? &&
-            !locked_company.practice_copy? && !locked_company.legacy_demo? &&
-            locked_company.active? && locked_company.organization&.active? &&
-            locked_company.organization_id == actor.organization_id &&
-            StaffRolePolicy.allowed?(actor, :manage_filing_review, company: locked_company) &&
-            CompanyStaffAccess.active_staff_for_company?(
-              user_id: actor.id,
-              company: locked_company,
-              capability: :manage_filing_review
-            )
-          raise CompanyWriteAccessChanged unless allowed
+        def reverify_download_after_fetch!(document:)
+          fresh_user = nil
+          fresh_company = nil
+          fresh_document = nil
 
-          actor
+          ApplicationRecord.uncached do
+            fresh_user = User.find_by(id: current_user&.id)
+            unless fresh_user&.active? && fresh_user.payroll_access_allowed? &&
+                fresh_user.organization_id == current_user.organization_id &&
+                StaffRolePolicy.allowed?(fresh_user, :staff_workspace)
+              render json: { error: "Staff access required" }, status: :forbidden
+              return nil
+            end
+
+            fresh_company = AgencyNotices::QueueQuery.new(user: fresh_user)
+              .accessible_companies
+              .find_by(id: @notice.company_id)
+            unless fresh_company && fresh_company.organization_id == current_user.organization_id &&
+                !fresh_company.practice_copy? && !fresh_company.legacy_demo? &&
+                StaffRolePolicy.allowed?(fresh_user, :payroll_operations, company: fresh_company) &&
+                CompanyStaffAccess.active_staff_for_company?(
+                  user_id: fresh_user.id,
+                  company: fresh_company,
+                  capability: :payroll_operations
+                )
+              render json: { error: "Agency notice not found" }, status: :not_found
+              return nil
+            end
+
+            fresh_notice = AgencyNotice.find_by(id: @notice.id, company_id: fresh_company.id)
+            fresh_document = if fresh_notice
+              AgencyNotices::NoticeService.downloadable_document_for(
+                notice: fresh_notice,
+                document_id: document.id
+              )
+            end
+            unless fresh_document && fresh_document.file_key == document.file_key
+              render json: { error: "Document not found" }, status: :not_found
+              return nil
+            end
+          end
+
+          fresh_document.ensure_usable_for!(:download, staff_read: true)
+          { user: fresh_user, company: fresh_company, document: fresh_document }
+        end
+
+        def revalidate_company_write_access!(locked_company, locked_actor)
+          unless AgencyNotices::NoticeService.write_access_allowed?(actor: locked_actor, company: locked_company)
+            raise CompanyWriteAccessChanged
+          end
+
+          locked_actor
         end
 
         def notice_service(_company)

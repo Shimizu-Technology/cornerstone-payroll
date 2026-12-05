@@ -19,7 +19,13 @@ module Api
         end
 
         def clock_in
-          result = phone_clock.clock_in!(action_key: extract_action_key!)
+          input = request.request_parameters
+          result = phone_clock.clock_in!(
+            action_key: extract_action_key!,
+            site_id: input["site_id"],
+            work_category_id: input["work_category_id"],
+            assignment_version: input["assignment_version"]
+          )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
           render json: result.payload, status: result.status_code

@@ -643,13 +643,11 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress" }
       expect(response).to have_http_status(:unprocessable_content)
 
-      # Non-numeric lock_version -> 422
-      patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress", lock_version: "abc" }
-      expect(response).to have_http_status(:unprocessable_content)
-
-      # Negative lock_version -> 422
-      patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress", lock_version: -1 }
-      expect(response).to have_http_status(:unprocessable_content)
+      # Malformed / non-strict decimal lock_version values -> 422
+      [ "abc", "0_0", "+0", " 0 ", "", -1, "-1" ].each do |invalid_version|
+        patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress", lock_version: invalid_version }
+        expect(response).to have_http_status(:unprocessable_content), "Expected 422 for lock_version=#{invalid_version.inspect}"
+      end
 
       # Valid current lock_version -> 200
       patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress", lock_version: notice.lock_version }
@@ -658,6 +656,92 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       # Stale valid integer -> 409 Conflict
       patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "response_sent", lock_version: 0 }
       expect(response).to have_http_status(:conflict)
+    end
+
+    it "rechecks company transfer, staff revocation, and document scan status AFTER R2 fetch before sending bytes or logging download" do
+      service = AgencyNotices::NoticeService.new(actor: org_admin)
+      notice = service.create!(
+        company: company_a,
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161-DL",
+          title: "Post-R2-fetch recheck notice",
+          notice_date: "2026-12-01",
+          received_on: "2026-12-03"
+        }
+      )
+      link = service.upload_document!(
+        notice: notice,
+        file: upload_file,
+        title: "Sensitive IRS Notice",
+        role: "notice_copy"
+      )
+      doc = link.client_document
+
+      # Case 1: Company transfers to another organization during R2 fetch -> 404, no bytes, no download audit log
+      allow_any_instance_of(R2StorageService).to receive(:download).and_wrap_original do |orig, key|
+        bytes = orig.call(key)
+        Company.where(id: company_a.id).update_all(organization_id: other_organization.id)
+        bytes
+      end
+      expect do
+        get "/api/v1/admin/agency_notices/#{notice.id}/documents/#{doc.id}/download"
+      end.not_to change { AuditLog.where(action: "agency_notices#download_document").count }
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("client portal upload")
+      Company.where(id: company_a.id).update_all(organization_id: organization.id)
+
+      # Case 2: Staff company assignment revoked during R2 fetch -> 404, no bytes, no download audit log
+      act_as(accountant, company_id: company_a.id)
+      allow_any_instance_of(R2StorageService).to receive(:download).and_wrap_original do |orig, key|
+        bytes = orig.call(key)
+        CompanyAssignment.where(user_id: accountant.id, company_id: company_a.id).update_all(expires_at: 1.minute.ago)
+        bytes
+      end
+      expect do
+        get "/api/v1/admin/agency_notices/#{notice.id}/documents/#{doc.id}/download"
+      end.not_to change { AuditLog.where(action: "agency_notices#download_document").count }
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("client portal upload")
+      CompanyAssignment.where(user_id: accountant.id, company_id: company_a.id).update_all(expires_at: nil)
+
+      # Case 3: Document scan_status flips to infected during R2 fetch -> 422, no bytes, no download audit log
+      act_as(org_admin, company_id: company_a.id)
+      allow_any_instance_of(R2StorageService).to receive(:download).and_wrap_original do |orig, key|
+        bytes = orig.call(key)
+        ClientDocument.where(id: doc.id).update_all(scan_status: "infected")
+        bytes
+      end
+      expect do
+        get "/api/v1/admin/agency_notices/#{notice.id}/documents/#{doc.id}/download"
+      end.not_to change { AuditLog.where(action: "agency_notices#download_document").count }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.body).not_to include("client portal upload")
+    end
+
+    it "binds linkable_documents and filing_records pickers to the live authorized company relation so a mid-request firm transfer leaks no metadata" do
+      create(:client_document, company: company_a, uploaded_by: org_admin, title: "Secret Firm Doc", file_name: "secret.txt", scan_status: "clean")
+      PayrollFilingRecord.create!(
+        company: company_a, filing_type: "w1", tax_year: 2026, quarter: 1,
+        submitted_at: Time.current, confirmation_number: "DRT-SECRET-99", source_fingerprint: "c" * 64
+      )
+
+      allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:resolve_accessible_company!).and_wrap_original do |orig, raw_id|
+        resolved = orig.call(raw_id)
+        Company.where(id: company_a.id).update_all(organization_id: other_organization.id) if resolved
+        resolved
+      end
+
+      get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data")).to be_empty
+      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+
+      Company.where(id: company_a.id).update_all(organization_id: organization.id)
+      get "/api/v1/admin/agency_notices/filing_records", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data")).to be_empty
+      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
     end
 
     it "supports queue pagination, consistent closed due-date ordering, and searchable paginated document/filing pickers" do

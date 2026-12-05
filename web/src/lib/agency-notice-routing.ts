@@ -1,6 +1,6 @@
-export const WHITESPACE_PATTERN = /[\s\u00A0\u2000-\u200B\u202F\u205F\u3000]+/g;
-export const INCOME_TAX_OR_GRT_PATTERN = /(?<![\p{L}\p{N}_])(1040|1120(?:[- ]?s)?|1065|grt)(?![\p{L}\p{N}_])/iu;
-export const PAYROLL_WITHHOLDING_PATTERN = /(?<![\p{L}\p{N}_])(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form\s*500|swica|fica)(?![\p{L}\p{N}_])/iu;
+export const WHITESPACE_PATTERN = /[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/g;
+export const INCOME_TAX_OR_GRT_PATTERN = /(?<![\p{L}\p{Nd}_])(1040|1120(?:[- ]?s)?|1065|grt)(?![\p{L}\p{Nd}_])/iu;
+export const PAYROLL_WITHHOLDING_PATTERN = /(?<![\p{L}\p{Nd}_])(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form ?500|swica|fica)(?![\p{L}\p{Nd}_])/iu;
 
 export const AGENCY_NOTICE_SCOPE_CUE =
   'Log employer payroll notices here: IRS 941/940/FTD, SSA W-2/CAWR, Guam DRT W-1/Form 500/W-2GU/SWICA, Guam DOL. '

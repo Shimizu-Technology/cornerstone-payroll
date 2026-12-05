@@ -153,6 +153,11 @@ function AgencyNoticesView() {
       .then(
         response => {
           if (controller.signal.aborted) return;
+          const responseTotalPages = response.meta.total_pages ?? 0;
+          if (response.data.length === 0 && page > 1 && responseTotalPages < page) {
+            setPage(Math.max(1, responseTotalPages));
+            return;
+          }
           setQueue(response);
           setLoading(false);
         },
@@ -378,6 +383,18 @@ function AgencyNoticesView() {
                 ? 'Log an employer payroll notice or adjust your filters to see closed history.'
                 : 'Enable "Corrected filings, notices & commit receipts" on a client to log new agency notices.'}
             </p>
+            {page > 1 && (
+              <div className="mt-4 flex justify-center">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPage(current => Math.max(1, current - 1))}
+                >
+                  Previous
+                </Button>
+              </div>
+            )}
           </div>
         )}
 
@@ -395,7 +412,7 @@ function AgencyNoticesView() {
                 />
               ))}
             </ul>
-            {totalPages > 1 && (
+            {(totalPages > 1 || page > 1) && (
               <nav
                 aria-label="Agency notices pagination"
                 className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-600"
@@ -518,7 +535,7 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
             variant="outline"
             size="sm"
             onClick={onOpen}
-            aria-label={`Open notice ${notice.notice_code} for ${notice.company_name}`}
+            aria-label={`Open notice #${notice.id} (${notice.notice_code} for ${notice.company_name})`}
           >
             Open notice
           </Button>
@@ -548,6 +565,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
   const [responseDueOn, setResponseDueOn] = useState('');
   const [assignedToId, setAssignedToId] = useState('');
   const [linkedFilingId, setLinkedFilingId] = useState('');
+  const [selectedFilingOption, setSelectedFilingOption] = useState<AgencyNoticeFilingRecordSummary | null>(null);
   const [note, setNote] = useState('');
 
   const [assignees, setAssignees] = useState<AgencyNoticeAssigneeOption[]>([]);
@@ -564,6 +582,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
     const parsed = Number(companyId);
     setAssignedToId('');
     setLinkedFilingId('');
+    setSelectedFilingOption(null);
     setFilingSearch('');
     setFilingPage(1);
     setAssigneesError(null);
@@ -612,6 +631,16 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
       );
     return () => controller.abort();
   }, [companyId, filingSearch, filingPage]);
+
+  const displayedFilingOptions = useMemo(() => {
+    if (!selectedFilingOption || !linkedFilingId || String(selectedFilingOption.id) !== linkedFilingId) {
+      return filingRecords;
+    }
+    if (filingRecords.some(record => record.id === selectedFilingOption.id)) {
+      return filingRecords;
+    }
+    return [selectedFilingOption, ...filingRecords];
+  }, [filingRecords, linkedFilingId, selectedFilingOption]);
 
   const showRoutingWarning = useMemo(
     () => hasPayrollTaxRoutingWarning(noticeCode, title),
@@ -843,10 +872,20 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
               <Select
                 id="create-filing-record"
                 value={linkedFilingId}
-                onChange={e => setLinkedFilingId(e.target.value)}
+                onChange={e => {
+                  const nextId = e.target.value;
+                  setLinkedFilingId(nextId);
+                  if (!nextId) {
+                    setSelectedFilingOption(null);
+                  } else {
+                    const matched =
+                      displayedFilingOptions.find(record => String(record.id) === nextId) ?? null;
+                    setSelectedFilingOption(matched);
+                  }
+                }}
               >
                 <option value="">None</option>
-                {filingRecords.map(record => (
+                {displayedFilingOptions.map(record => (
                   <option key={record.id} value={String(record.id)}>
                     {record.display_name} · {record.tax_year}
                     {record.quarter ? ` Q${record.quarter}` : ''} ({record.confirmation_number})
@@ -944,6 +983,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadRole, setUploadRole] = useState<AgencyNoticeDocumentRole>('notice_copy');
   const [linkDocId, setLinkDocId] = useState('');
+  const [selectedLinkDocOption, setSelectedLinkDocOption] = useState<LinkableClientDocumentOption | null>(null);
   const [linkRole, setLinkRole] = useState<AgencyNoticeDocumentRole>('supporting_evidence');
 
   const syncForm = useCallback((loaded: AgencyNoticeDetail) => {
@@ -977,6 +1017,8 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     const controller = new AbortController();
     setLoading(true);
     setError(null);
+    setLinkDocId('');
+    setSelectedLinkDocOption(null);
     setLinkDocSearch('');
     setLinkDocPage(1);
     void agencyNoticesApi.show(noticeId, controller.signal).then(
@@ -1116,6 +1158,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       const res = await agencyNoticesApi.linkDocument(notice.id, Number(linkDocId), linkRole);
       mergeProofAndTimeline(res.data);
       setLinkDocId('');
+      setSelectedLinkDocOption(null);
       onChanged();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not link document.');
@@ -1159,6 +1202,16 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       setBusyAction(null);
     }
   };
+
+  const displayedLinkableDocs = useMemo(() => {
+    if (!selectedLinkDocOption || !linkDocId || String(selectedLinkDocOption.id) !== linkDocId) {
+      return linkableDocs;
+    }
+    if (linkableDocs.some(doc => doc.id === selectedLinkDocOption.id)) {
+      return linkableDocs;
+    }
+    return [selectedLinkDocOption, ...linkableDocs];
+  }, [linkableDocs, linkDocId, selectedLinkDocOption]);
 
   const readOnly = notice ? !notice.module_enabled : true;
 
@@ -1408,11 +1461,21 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                     <Select
                       aria-label="Existing client document"
                       value={linkDocId}
-                      onChange={e => setLinkDocId(e.target.value)}
+                      onChange={e => {
+                        const nextId = e.target.value;
+                        setLinkDocId(nextId);
+                        if (!nextId) {
+                          setSelectedLinkDocOption(null);
+                        } else {
+                          const matched =
+                            displayedLinkableDocs.find(doc => String(doc.id) === nextId) ?? null;
+                          setSelectedLinkDocOption(matched);
+                        }
+                      }}
                       disabled={busyAction !== null}
                     >
                       <option value="">Choose an active document…</option>
-                      {linkableDocs.map(doc => (
+                      {displayedLinkableDocs.map(doc => (
                         <option key={doc.id} value={String(doc.id)}>
                           {doc.title} ({doc.file_name})
                         </option>

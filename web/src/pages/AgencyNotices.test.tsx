@@ -247,9 +247,11 @@ describe('hasPayrollTaxRoutingWarning', () => {
   it('warns on income-tax and GRT notices when payroll withholding terms are absent', () => {
     expect(hasPayrollTaxRoutingWarning('CP2000', 'Form 1040 notice')).toBe(true);
     expect(hasPayrollTaxRoutingWarning('CP2000', '1120-S CP2000')).toBe(true);
+    expect(hasPayrollTaxRoutingWarning('CP2000', '1120-S notice')).toBe(true);
     expect(hasPayrollTaxRoutingWarning('LTR', '1120S adjustment')).toBe(true);
     expect(hasPayrollTaxRoutingWarning('CP162', '1065 penalty')).toBe(true);
     expect(hasPayrollTaxRoutingWarning('DRT', 'Guam GRT deficiency')).toBe(true);
+    expect(hasPayrollTaxRoutingWarning('LTR', '²1040')).toBe(true);
   });
 
   it('does not false-positive on payroll withholding notices or Unicode whitespace / letter boundaries', () => {
@@ -260,6 +262,8 @@ describe('hasPayrollTaxRoutingWarning', () => {
     expect(hasPayrollTaxRoutingWarning('DRT', 'SWICA notice')).toBe(false);
     expect(hasPayrollTaxRoutingWarning('CP161', 'FICA penalty')).toBe(false);
     expect(hasPayrollTaxRoutingWarning('CP2000', '1040 Form\u00A0500')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('CP2000', '1040 Form\u0085500')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('CP2000', '1040 Form\uFEFF500')).toBe(false);
     expect(hasPayrollTaxRoutingWarning('LTR', 'é1040')).toBe(false);
   });
 });
@@ -382,8 +386,8 @@ describe('AgencyNotices page', () => {
     );
 
     expect(await screen.findByText('Page 1 of 2 (75 notices)')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open notice DRT-W1 for Pacific Crest Builders' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open notice CP161 for Coral Reef Demo Co' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open notice #102 (DRT-W1 for Pacific Crest Builders)' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open notice #101 (CP161 for Coral Reef Demo Co)' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await waitFor(() =>
@@ -446,7 +450,7 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    const openBtn = await screen.findByRole('button', { name: 'Open notice CP161 for Coral Reef Demo Co' });
+    const openBtn = await screen.findByRole('button', { name: 'Open notice #101 (CP161 for Coral Reef Demo Co)' });
     fireEvent.click(openBtn);
 
     // Picker error is shown visibly & upload title has a persistent label
@@ -508,5 +512,146 @@ describe('AgencyNotices page', () => {
         }),
       ),
     );
+  });
+
+  it('clamps out-of-range page back to page 1 when the last notice on page 2 is closed', async () => {
+    const page1Queue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      meta: { ...sampleQueue.meta, total_count: 51, page: 1, per_page: 50, total_pages: 2 },
+    };
+    const page2Queue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      data: [sampleQueue.data[0]],
+      meta: { ...sampleQueue.meta, total_count: 51, page: 2, per_page: 50, total_pages: 2 },
+    };
+    const page2EmptyAfterClose: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      data: [],
+      meta: { ...sampleQueue.meta, total_count: 50, page: 2, per_page: 50, total_pages: 1 },
+    };
+    const page1AfterClose: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      meta: { ...sampleQueue.meta, total_count: 50, page: 1, per_page: 50, total_pages: 1 },
+    };
+
+    apiMocks.list
+      .mockResolvedValueOnce(page1Queue)
+      .mockResolvedValueOnce(page2Queue)
+      .mockResolvedValueOnce(page2EmptyAfterClose)
+      .mockResolvedValueOnce(page1AfterClose);
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Page 1 of 2 (51 notices)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Page 2 of 2 (51 notices)')).toBeTruthy();
+
+    // Refreshing on page 2 after the last item was closed returns empty data with total_pages=1 -> auto-clamps to page 1
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(await screen.findByText('Guam W-1 income tax withheld inquiry')).toBeTruthy();
+  });
+
+  it('preserves visible selected options across picker searches/pages in both filing and existing-document pickers', async () => {
+    const filingA = {
+      id: 701,
+      filing_type: 'w1',
+      display_name: 'Guam DRT W-1',
+      agency: 'guam_drt',
+      agency_label: 'Guam DRT',
+      tax_year: 2026,
+      quarter: 1,
+      filing_kind: 'original',
+      sequence_number: 1,
+      status: 'submitted',
+      confirmation_number: 'CONF-701',
+      submitted_at: '2026-04-15T00:00:00Z',
+    };
+    const filingB = {
+      ...filingA,
+      id: 702,
+      quarter: 2,
+      confirmation_number: 'CONF-702',
+    };
+    apiMocks.filingRecords
+      .mockResolvedValueOnce({ data: [filingA], meta: { total_count: 2, page: 1, per_page: 25, total_pages: 2 } })
+      .mockResolvedValueOnce({ data: [filingB], meta: { total_count: 2, page: 2, per_page: 25, total_pages: 2 } });
+    apiMocks.create.mockResolvedValue({ data: switchOffDetail });
+    apiMocks.show.mockResolvedValue({ data: { ...switchOffDetail, module_enabled: true } });
+
+    const docA = {
+      id: 801,
+      title: 'Q1 Proof Packet',
+      file_name: 'q1-proof.pdf',
+      category: 'tax_notice',
+      visible_to_client: false,
+      evidence_retained: false,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+    const docB = {
+      id: 802,
+      title: 'Q2 Proof Packet',
+      file_name: 'q2-proof.pdf',
+      category: 'tax_notice',
+      visible_to_client: false,
+      evidence_retained: false,
+      created_at: '2026-12-02T00:00:00Z',
+    };
+    apiMocks.linkableDocuments
+      .mockResolvedValueOnce({ data: [docA], meta: { total_count: 2, page: 1, per_page: 25, total_pages: 2 } })
+      .mockResolvedValueOnce({ data: [docB], meta: { total_count: 2, page: 1, per_page: 25, total_pages: 1 } });
+    apiMocks.linkDocument.mockResolvedValue({ data: { ...switchOffDetail, module_enabled: true } });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    // 1. Filing picker in Log Agency Notice dialog
+    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    const filingSelect = (await screen.findByLabelText(/Linked payroll filing/i)) as HTMLSelectElement;
+    await waitFor(() => expect(filingSelect.querySelector('option[value="701"]')).toBeTruthy());
+    fireEvent.change(filingSelect, { target: { value: '701' } });
+    expect(filingSelect.value).toBe('701');
+
+    // Page to page 2 (which only returns filingB): filingA MUST stay visibly selected in the <select>
+    const createDialog = screen.getByRole('dialog');
+    fireEvent.click(within(createDialog).getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(filingSelect.querySelector('option[value="702"]')).toBeTruthy());
+    expect(filingSelect.value).toBe('701');
+    expect(filingSelect.selectedOptions[0]?.textContent).toContain('CONF-701');
+
+    // Submitting sends the visibly selected ID (701)
+    fireEvent.change(within(createDialog).getByLabelText(/Notice code/i), { target: { value: 'DRT-W1' } });
+    fireEvent.change(within(createDialog).getByLabelText(/Title \/ subject/i), { target: { value: 'W-1 inquiry' } });
+    fireEvent.click(within(createDialog).getByRole('button', { name: /Save Agency Notice/i }));
+    await waitFor(() =>
+      expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({ linked_filing_record_id: 701 })),
+    );
+
+    // 2. Existing document picker in Detail dialog (auto-opened after create)
+    const docSelect = (await screen.findByLabelText('Existing client document')) as HTMLSelectElement;
+    await waitFor(() => expect(docSelect.querySelector('option[value="801"]')).toBeTruthy());
+    fireEvent.change(docSelect, { target: { value: '801' } });
+    expect(docSelect.value).toBe('801');
+
+    // Search for Q2 (returns only docB): docA MUST stay visibly selected in the <select>
+    fireEvent.change(screen.getByLabelText('Search client documents'), { target: { value: 'Q2' } });
+    await waitFor(() => expect(docSelect.querySelector('option[value="802"]')).toBeTruthy());
+    expect(docSelect.value).toBe('801');
+    expect(docSelect.selectedOptions[0]?.textContent).toContain('Q1 Proof Packet');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    await waitFor(() => expect(apiMocks.linkDocument).toHaveBeenCalledWith(102, 801, 'supporting_evidence'));
   });
 });

@@ -95,7 +95,9 @@ module AgencyNotices
 
       def proof_document_ids_for(notice)
         active_ids = notice.notice_documents.map(&:client_document_id)
-        event_ids = notice.events.filter_map(&:client_document_id)
+        event_ids = notice.events.filter_map do |event|
+          event.client_document_id if AgencyNoticeEvent::PROOF_EVENT_TYPES.include?(event.event_type)
+        end
         (active_ids + event_ids).uniq
       end
 
@@ -132,7 +134,8 @@ module AgencyNotices
         end
 
         events.each do |event|
-          next unless event.client_document_id && event.client_document
+          next unless AgencyNoticeEvent::PROOF_EVENT_TYPES.include?(event.event_type) &&
+            event.client_document_id && event.client_document
 
           doc_id = event.client_document_id
           docs_by_id[doc_id] ||= event.client_document

@@ -12,6 +12,7 @@ class AgencyNoticeEvent < ApplicationRecord
     resolved
     reopened
   ].freeze
+  PROOF_EVENT_TYPES = %w[document_attached document_unlinked].freeze
 
   belongs_to :company
   belongs_to :agency_notice, inverse_of: :events
@@ -21,6 +22,7 @@ class AgencyNoticeEvent < ApplicationRecord
   validates :event_type, inclusion: { in: EVENT_TYPES }
   validates :occurred_at, presence: true
   validate :tenant_consistency
+  validate :proof_event_document_presence
 
   before_update do
     raise ActiveRecord::ReadOnlyRecord, "Agency notice events are append-only"
@@ -38,6 +40,14 @@ class AgencyNoticeEvent < ApplicationRecord
     end
     if client_document && client_document.company_id != company_id
       errors.add(:client_document, "must belong to the same company")
+    end
+  end
+
+  def proof_event_document_presence
+    if PROOF_EVENT_TYPES.include?(event_type)
+      errors.add(:client_document_id, "is required for document proof events") if client_document_id.blank?
+    elsif client_document_id.present?
+      errors.add(:client_document_id, "must be blank unless event_type is document_attached or document_unlinked")
     end
   end
 end
