@@ -43,7 +43,7 @@ module Api
         end
 
         def review
-          ModuleSwitch.with_open_locks(@document.company, []) do
+          ModuleSwitch.with_open_locks(@document.company, [], expected_organization_id: authorized_company_organization_id) do
             @document.with_lock do
               revalidate_current_company_write_access!
               unless @document.reviewed_at
@@ -123,7 +123,7 @@ module Api
         end
 
         def unarchive
-          ModuleSwitch.with_open_locks(@document.company, []) do
+          ModuleSwitch.with_open_locks(@document.company, [], expected_organization_id: authorized_company_organization_id) do
             @document.with_lock do
               if @document.archived?
                 PortalActivity.record!(user: current_user, record: @document, action: "admin_client_documents#unarchive",
@@ -139,7 +139,7 @@ module Api
         def destroy
           file_keys = nil
           disposition = nil
-          ModuleSwitch.with_open_locks(@document.company, []) do
+          ModuleSwitch.with_open_locks(@document.company, [], expected_organization_id: authorized_company_organization_id) do
             @document.with_lock do
               file_keys = [ @document.preview_file_key, @document.file_key ].compact
               disposition = @document.archive_or_destroy!(actor: current_user)

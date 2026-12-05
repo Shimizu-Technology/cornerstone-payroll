@@ -7,11 +7,12 @@ module PayrollSubmissions
   class Actions
     class Conflict < StandardError; end
 
-    def initialize(company:, actor:, catalog:, request_context: {})
+    def initialize(company:, actor:, catalog:, request_context: {}, expected_organization_id: nil)
       @company = company
       @actor = actor
       @catalog = catalog
       @request_context = request_context
+      @expected_organization_id = expected_organization_id
     end
 
     # Staff confirm they received this exact revision.
@@ -69,7 +70,7 @@ module PayrollSubmissions
 
       message = nil
       replayed = false
-      PayrollSubmissionPeriod.transaction do
+      ModuleSwitch.with_open_locks(@company, [], expected_organization_id: expected_organization_id) do
         period = @catalog.materialize!(entry)
         period.lock!
         thread = period.client_portal_thread
@@ -91,8 +92,12 @@ module PayrollSubmissions
 
     private
 
+    def expected_organization_id
+      @expected_organization_id || @company.organization_id
+    end
+
     def locked(period)
-      PayrollSubmissionPeriod.transaction do
+      ModuleSwitch.with_open_locks(@company, [], expected_organization_id: expected_organization_id) do
         period.lock!
         yield
       end

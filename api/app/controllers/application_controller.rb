@@ -43,6 +43,7 @@ class ApplicationController < ActionController::API
       Current.organization_id = current_organization_id
       Current.company_id = current_company_id
     end
+    @authorized_company_organization_id = resolve_authorized_company_organization_id(authenticated_user)
     Current.request_id = request.request_id
     Current.ip_address = request.remote_ip
     Current.user_agent = request.user_agent
@@ -143,6 +144,22 @@ class ApplicationController < ActionController::API
 
   def current_organization_id
     current_organization&.id
+  end
+
+  def authorized_company_organization_id
+    return @authorized_company_organization_id if defined?(@authorized_company_organization_id) && @authorized_company_organization_id.present?
+
+    resolve_authorized_company_organization_id(current_user)
+  end
+
+  def resolve_authorized_company_organization_id(user)
+    if Current.view_as_grant
+      Current.organization_id
+    elsif user.is_a?(User) && !user.super_admin?
+      user.organization_id
+    elsif current_company_id
+      current_company&.organization_id
+    end
   end
 
   def current_company

@@ -46,7 +46,7 @@ module ClientPortalThreadActions
     # Serialize per author across conversations, including simultaneous retries,
     # under the canonical company lock chain so attachments never invert locks
     # against document deletion.
-    ModuleSwitch.with_open_locks(current_company, []) do
+    ModuleSwitch.with_open_locks(current_company, [], expected_organization_id: authorized_company_organization_id) do
       current_user.with_lock do
         created_thread = ClientPortalThread.find_by(company_id: current_company_id, created_by_id: current_user.id, idempotency_key: key) if key
         if created_thread
@@ -92,14 +92,16 @@ module ClientPortalThreadActions
     end
     attrs[:subject] = params[:subject] if params[:subject].present?
 
-    @thread.with_lock do
-      @thread.update!(attrs)
-      action = case attrs[:status]
-      when "resolved" then "client_portal_threads#resolved"
-      when "open" then "client_portal_threads#reopened"
-      else "client_portal_threads#update"
+    ModuleSwitch.with_open_locks(@thread.company, [], expected_organization_id: authorized_company_organization_id) do
+      @thread.with_lock do
+        @thread.update!(attrs)
+        action = case attrs[:status]
+        when "resolved" then "client_portal_threads#resolved"
+        when "open" then "client_portal_threads#reopened"
+        else "client_portal_threads#update"
+        end
+        record_audit!(action, @thread, attrs.slice(:status, :subject).merge(subject: @thread.subject))
       end
-      record_audit!(action, @thread, attrs.slice(:status, :subject).merge(subject: @thread.subject))
     end
     ClientPortalThreadChannel.broadcast_thread(@thread, event: "thread_updated")
 
@@ -116,13 +118,15 @@ module ClientPortalThreadActions
       return render json: { error: "A foreground displayed message range is required" }, status: :unprocessable_entity
     end
 
-    @thread.with_lock do
-      metadata = { subject: @thread.subject, first_message_id: ids.min, last_message_id: ids.max, displayed_message_ids: ids.sort }
-      recent = PortalActivity.feed(@thread).where(user_id: current_user.id, action: "client_portal_threads#opened")
-        .where("created_at > ?", 30.seconds.ago).where("metadata->'displayed_message_ids' = ?::jsonb", ids.sort.to_json)
-      record_audit!("client_portal_threads#opened", @thread, metadata) unless recent.exists?
-      if @thread.mark_read_for!(current_user, displayed_message_ids: ids)
-        record_audit!("client_portal_threads#mark_read", @thread, metadata)
+    ModuleSwitch.with_open_locks(@thread.company, [], expected_organization_id: authorized_company_organization_id) do
+      @thread.with_lock do
+        metadata = { subject: @thread.subject, first_message_id: ids.min, last_message_id: ids.max, displayed_message_ids: ids.sort }
+        recent = PortalActivity.feed(@thread).where(user_id: current_user.id, action: "client_portal_threads#opened")
+          .where("created_at > ?", 30.seconds.ago).where("metadata->'displayed_message_ids' = ?::jsonb", ids.sort.to_json)
+        record_audit!("client_portal_threads#opened", @thread, metadata) unless recent.exists?
+        if @thread.mark_read_for!(current_user, displayed_message_ids: ids)
+          record_audit!("client_portal_threads#mark_read", @thread, metadata)
+        end
       end
     end
     render json: { data: portal_serializer.thread(@thread) }

@@ -17,7 +17,7 @@ module ClientPortalMessageActions
     replayed = false
     documents = PortalMessages::Attachments.resolve!(company_id: current_company_id, user: current_user,
       ids: PortalMessages::Attachments.requested_ids(params))
-    ModuleSwitch.with_open_locks(@thread.company, []) do
+    ModuleSwitch.with_open_locks(@thread.company, [], expected_organization_id: authorized_company_organization_id) do
       @thread.with_lock do
         message = @thread.messages.find_by(author_id: current_user.id, idempotency_key: key) if key
         if message

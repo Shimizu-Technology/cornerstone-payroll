@@ -36,9 +36,10 @@ module Api
 
           upload_result = upload_evidence(identity) if params[:file].present?
           document = upload_result&.documents&.fetch(0)
-          event = ModuleSwitch.with_open_locks(current_company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
+          event = ModuleSwitch.with_open_locks(current_company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+            expected_organization_id: authorized_company_organization_id) do |locked|
             recorded_event = PayrollFilingEvidenceRecorder.new(
-              company: current_company,
+              company: locked.fetch(:company),
               actor: current_user,
               attributes: identity.merge(event_params.to_h),
               evidence_document: document

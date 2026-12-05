@@ -89,7 +89,11 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
             QuarterlyComplianceTask.where(quarterly_compliance_packet_id: packet_ids).delete_all
             QuarterlyCompliancePacket.where(id: packet_ids).delete_all
 
+            PortalNotificationEvent.where(company_id: company_ids).delete_all
             PortalMessageAttachment.where(company_id: company_ids).delete_all
+            PayrollSubmissionPeriod.where(company_id: company_ids).update_all(client_portal_thread_id: nil)
+            PayrollSubmissionPeriod.where(company_id: company_ids).delete_all
+            PortalThreadReadReceipt.where(client_portal_thread_id: ClientPortalThread.where(company_id: company_ids).select(:id)).delete_all
             ClientPortalMessage.where(company_id: company_ids).delete_all
             ClientPortalThread.where(company_id: company_ids).delete_all
             EmployeeDocumentRequirement.where(company_id: company_ids).delete_all
@@ -132,6 +136,8 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
             CompanyAssignment.where(user_id: user_ids).delete_all
             CompanyAssignment.where(company_id: company_ids).delete_all
             User.where(id: user_ids).delete_all
+            Organization.where(id: org_ids).update_all(primary_company_id: nil)
+            FinanceBook.where(organization_id: org_ids).delete_all
             Company.where(id: company_ids).delete_all
             Organization.where(id: org_ids).delete_all
           end
@@ -692,12 +698,17 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
       expect(held_relation_locks.fetch("pay_periods", [])).not_to include("RowShareLock")
 
       TenantScope.as_system(reason: "Probe exact row lock modes held by ExactLineCorrectionService#confirm!") do
-        # Exact Organization row is locked FOR KEY SHARE (blocks FOR UPDATE, allows FOR KEY SHARE).
+        # Exact Organization row is locked FOR KEY SHARE (blocks FOR UPDATE, allows FOR NO KEY UPDATE and FOR KEY SHARE).
         expect do
           conn.transaction(requires_new: true) do
             conn.execute("SELECT id FROM organizations WHERE id = #{Integer(@organization.id)} FOR UPDATE NOWAIT")
           end
         end.to raise_error(ActiveRecord::LockWaitTimeout)
+        expect do
+          conn.transaction(requires_new: true) do
+            conn.execute("SELECT id FROM organizations WHERE id = #{Integer(@organization.id)} FOR NO KEY UPDATE NOWAIT")
+          end
+        end.not_to raise_error
         expect do
           conn.transaction(requires_new: true) do
             conn.execute("SELECT id FROM organizations WHERE id = #{Integer(@organization.id)} FOR KEY SHARE NOWAIT")
@@ -711,10 +722,15 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
           end
         end.to raise_error(ActiveRecord::LockWaitTimeout)
 
-        # Exact open CompanyModuleSwitch row is locked FOR SHARE (blocks FOR UPDATE, allows FOR SHARE).
+        # Exact open CompanyModuleSwitch row is locked FOR SHARE (blocks FOR UPDATE and FOR NO KEY UPDATE, allows FOR SHARE).
         expect do
           conn.transaction(requires_new: true) do
             conn.execute("SELECT id FROM company_module_switches WHERE id = #{Integer(live_switch.id)} FOR UPDATE NOWAIT")
+          end
+        end.to raise_error(ActiveRecord::LockWaitTimeout)
+        expect do
+          conn.transaction(requires_new: true) do
+            conn.execute("SELECT id FROM company_module_switches WHERE id = #{Integer(live_switch.id)} FOR NO KEY UPDATE NOWAIT")
           end
         end.to raise_error(ActiveRecord::LockWaitTimeout)
         expect do
@@ -923,14 +939,18 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
     # Ordering 2: bulk_update locks User first -> standalone create waits on User lock and returns 422 cleanly.
     holding2, release2, creating2 = Array.new(3) { Queue.new }
     paused2 = false
-    allow_any_instance_of(User).to receive(:lock!).and_wrap_original do |original, *args|
-      locked = original.call(*args)
-      if !paused2 && locked.id == target_b.id
-        paused2 = true
-        holding2 << pg_pid
-        pop(release2)
+    allow(User).to receive(:lock).and_wrap_original do |original|
+      relation = original.call
+      allow(relation).to receive(:find).and_wrap_original do |find_original, id|
+        locked = find_original.call(id)
+        if !paused2 && id.to_i == target_b.id
+          paused2 = true
+          holding2 << pg_pid
+          pop(release2)
+        end
+        locked
       end
-      locked
+      relation
     end
 
     bulker2 = request_worker.call(:put, "/api/v1/admin/company_assignments/bulk_update",
@@ -946,6 +966,329 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
     TenantScope.as_system(reason: "Verify Ordering 2 assignment result") do
       expect(CompanyAssignment.where(user_id: target_b.id).pluck(:company_id)).to eq([ @company.id ])
       expect(User.find(target_b.id).explicit_company_assignments?).to be(true)
+    end
+  ensure
+    release1 << true if defined?(release1) && release1
+    release2 << true if defined?(release2) && release2
+  end
+
+  it "serializes PayrollSubmissions::Actions#post_message! with attachment against ClientDocument#archive_or_destroy! in both orderings" do
+    period, doc_post_first, doc_archive_first = TenantScope.with_company(@live_company.id) do
+      submission_period = PayrollSubmissionPeriod.create!(
+        company: @live_company,
+        start_date: Date.new(2026, 7, 1),
+        end_date: Date.new(2026, 7, 15),
+        pay_date: Date.new(2026, 7, 20),
+        source: "schedule"
+      )
+      first = create(:client_document,
+        company: @live_company,
+        uploaded_by: @actor,
+        visible_to_client: true,
+        scan_status: "clean",
+        file_key: "client_documents/test/p1_#{@token}_sub_msg_1.txt")
+      second = create(:client_document,
+        company: @live_company,
+        uploaded_by: @actor,
+        visible_to_client: true,
+        scan_status: "clean",
+        file_key: "client_documents/test/p1_#{@token}_sub_msg_2.txt")
+      [ submission_period, first, second ]
+    end
+
+    allow(ClientPortalThreadChannel).to receive(:broadcast_thread)
+
+    # Ordering 1: post_message! holds canonical lock chain first -> archive_or_destroy! waits on Company lock and archives the attached file.
+    holding1, release1, archiving1 = Array.new(3) { Queue.new }
+    paused1 = false
+    allow_any_instance_of(PayrollSubmissionPeriod).to receive(:lock!).and_wrap_original do |original, *args|
+      locked = original.call(*args)
+      if !paused1 && locked.id == period.id
+        paused1 = true
+        holding1 << pg_pid
+        pop(release1)
+      end
+      locked
+    end
+
+    poster1 = worker(company_id: @live_company.id) do
+      company_record = Company.find(@live_company.id)
+      catalog = PayrollSubmissions::Catalog.new(company: company_record)
+      entry = catalog.resolve(period.id)
+      PayrollSubmissions::Actions.new(
+        company: company_record,
+        actor: User.find(@actor.id),
+        catalog: catalog
+      ).post_message!(entry, body: "Attached payroll notes", idempotency_key: "sub-msg-1-#{@token}", document_ids: [ doc_post_first.id ])
+    end
+
+    holder1 = pop(holding1)
+    archiver1 = worker(company_id: @live_company.id) do
+      archiving1 << pg_pid
+      ClientDocument.find(doc_post_first.id).archive_or_destroy!(actor: User.find(@actor.id))
+    end
+    wait_until_blocked(pop(archiving1), holder1)
+    release1 << true
+
+    message1, replayed1 = outcome(poster1)
+    expect(message1).to be_persisted
+    expect(replayed1).to be(false)
+    expect(outcome(archiver1)).to eq(:archived)
+    TenantScope.with_company(@live_company.id) do
+      expect(doc_post_first.reload.archived_at).to be_present
+      expect(PortalMessageAttachment.where(client_portal_message_id: message1.id, client_document_id: doc_post_first.id)).to exist
+    end
+
+    # Ordering 2: archive_or_destroy! holds canonical lock chain first and deletes the unreferenced file -> post_message! waits and fails cleanly.
+    holding2, release2, posting2 = Array.new(3) { Queue.new }
+    paused2 = false
+    allow_any_instance_of(ClientDocument).to receive(:hard_retained_evidence?).and_wrap_original do |original|
+      result = original.call
+      if !paused2 && original.receiver.id == doc_archive_first.id
+        paused2 = true
+        holding2 << pg_pid
+        pop(release2)
+      end
+      result
+    end
+
+    archiver2 = worker(company_id: @live_company.id) do
+      ClientDocument.find(doc_archive_first.id).archive_or_destroy!(actor: User.find(@actor.id))
+    end
+    holder2 = pop(holding2)
+
+    poster2 = worker(company_id: @live_company.id) do
+      posting2 << pg_pid
+      company_record = Company.find(@live_company.id)
+      catalog = PayrollSubmissions::Catalog.new(company: company_record)
+      entry = catalog.resolve(period.id)
+      PayrollSubmissions::Actions.new(
+        company: company_record,
+        actor: User.find(@actor.id),
+        catalog: catalog
+      ).post_message!(entry, body: "Late attachment", idempotency_key: "sub-msg-2-#{@token}", document_ids: [ doc_archive_first.id ])
+    rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound => e
+      e
+    end
+    wait_until_blocked(pop(posting2), holder2)
+    release2 << true
+
+    expect(outcome(archiver2)).to eq(:deleted)
+    expect(outcome(poster2)).to be_a(ActiveRecord::RecordInvalid)
+    TenantScope.with_company(@live_company.id) do
+      expect(ClientDocument.where(id: doc_archive_first.id)).to be_empty
+    end
+  ensure
+    release1 << true if defined?(release1) && release1
+    release2 << true if defined?(release2) && release2
+  end
+
+  it "serializes ClientPortalThreadActions#update and #mark_read against ClientPortalMessageActions#create without deadlocking" do
+    thread, initial_message = TenantScope.with_company(@live_company.id) do
+      t = create(:client_portal_thread, company: @live_company, created_by: @actor, status: "open", subject: "Concurrency thread")
+      msg = create(:client_portal_message, company: @live_company, client_portal_thread: t, author: @actor, body: "Opening message")
+      [ t, msg ]
+    end
+    display_token = PortalDisplayReceipt.issue(thread: thread, user: @actor, messages: [ initial_message ])
+
+    allow(ClientPortalThreadChannel).to receive(:broadcast_thread)
+    [ Api::V1::Admin::PortalThreadsController, Api::V1::Admin::PortalMessagesController ].each do |controller|
+      allow_any_instance_of(controller).to receive(:auth_disabled?).and_return(true)
+      allow_any_instance_of(controller).to receive(:current_user) { User.find(@actor.id) }
+      allow_any_instance_of(controller).to receive(:current_user_id).and_return(@actor.id)
+    end
+
+    headers = { "X-Company-Id" => @live_company.id.to_s }
+    request_worker = lambda do |method, path, params: {}, pid_queue: nil|
+      thread_worker = Thread.new do
+        pool.with_connection do |conn|
+          pid_queue << conn.select_value("SELECT pg_backend_pid()").to_i if pid_queue
+          session = ActionDispatch::Integration::Session.new(Rails.application)
+          session.public_send(method, path, params: params, headers: headers, as: :json)
+          session.response.status
+        end
+      end
+      @workers << thread_worker
+      thread_worker
+    end
+
+    # Race 1: #update holds Organization -> Company -> Thread lock while ClientPortalMessageActions#create waits.
+    holding1, release1, replying1 = Array.new(3) { Queue.new }
+    paused1 = false
+    allow(PortalActivity).to receive(:record!).and_wrap_original do |original, *args, **kwargs|
+      if !paused1 && kwargs[:action] == "client_portal_threads#resolved" && kwargs[:record]&.id == thread.id
+        paused1 = true
+        holding1 << pg_pid
+        pop(release1)
+      end
+      original.call(*args, **kwargs)
+    end
+
+    updater = request_worker.call(:patch, "/api/v1/admin/portal_threads/#{thread.id}", params: { status: "resolved" })
+    holder1 = pop(holding1)
+    replier1 = request_worker.call(:post, "/api/v1/admin/portal_threads/#{thread.id}/messages",
+      params: { body: "Reply right after resolve", idempotency_key: "reply-after-resolve-#{@token}" }, pid_queue: replying1)
+    wait_until_blocked(pop(replying1), holder1)
+    release1 << true
+
+    expect(outcome(updater)).to eq(200)
+    expect(outcome(replier1)).to eq(201)
+    TenantScope.with_company(@live_company.id) do
+      expect(thread.reload.status).to eq("open")
+    end
+
+    # Race 2: #mark_read holds Organization -> Company -> Thread lock while ClientPortalMessageActions#create waits.
+    holding2, release2, replying2 = Array.new(3) { Queue.new }
+    paused2 = false
+    allow(PortalActivity).to receive(:record!).and_wrap_original do |original, *args, **kwargs|
+      if !paused2 && kwargs[:action] == "client_portal_threads#opened" && kwargs[:record]&.id == thread.id
+        paused2 = true
+        holding2 << pg_pid
+        pop(release2)
+      end
+      original.call(*args, **kwargs)
+    end
+
+    marker = request_worker.call(:post, "/api/v1/admin/portal_threads/#{thread.id}/mark_read",
+      params: { foreground: true, displayed_message_ids: [ initial_message.id ], display_token: display_token })
+    holder2 = pop(holding2)
+    replier2 = request_worker.call(:post, "/api/v1/admin/portal_threads/#{thread.id}/messages",
+      params: { body: "Reply during mark_read", idempotency_key: "reply-during-read-#{@token}" }, pid_queue: replying2)
+    wait_until_blocked(pop(replying2), holder2)
+    release2 << true
+
+    expect(outcome(marker)).to eq(200)
+    expect(outcome(replier2)).to eq(201)
+  ensure
+    release1 << true if defined?(release1) && release1
+    release2 << true if defined?(release2) && release2
+  end
+
+  it "serializes CompanyAssignmentsController#create against OrganizationCompanyTransfer#transfer! in both orderings without deadlocking" do
+    transfer_co_a, transfer_co_b, staff_a, staff_b = TenantScope.as_system(reason: "Create transfer race fixtures") do
+      @organization.update!(primary_company: @live_company)
+      co_a = create(:company, organization: @organization, name: "Transfer Race A #{@token}", payroll_environment: "live", demo: false, auto_create_fit_check: false)
+      co_b = create(:company, organization: @organization, name: "Transfer Race B #{@token}", payroll_environment: "live", demo: false, auto_create_fit_check: false)
+      u_a = create(:user, company: @live_company, organization: @organization, role: "accountant",
+        email: "transfer-race-a-#{@token}@example.test", clerk_id: "transfer_race_a_#{@token}")
+      u_b = create(:user, company: @live_company, organization: @organization, role: "accountant",
+        email: "transfer-race-b-#{@token}@example.test", clerk_id: "transfer_race_b_#{@token}")
+      [ co_a, co_b, u_a, u_b ]
+    end
+    @extra_company_ids.concat([ transfer_co_a.id, transfer_co_b.id ])
+    @extra_user_ids.concat([ staff_a.id, staff_b.id ])
+
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:current_user) { User.find(@actor.id) }
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:current_user_id).and_return(@actor.id)
+
+    headers = { "X-Company-Id" => @live_company.id.to_s }
+    create_assignment_worker = lambda do |user_id:, company_id:, pid_queue: nil|
+      thread_worker = Thread.new do
+        pool.with_connection do |conn|
+          pid_queue << conn.select_value("SELECT pg_backend_pid()").to_i if pid_queue
+          session = ActionDispatch::Integration::Session.new(Rails.application)
+          session.post("/api/v1/admin/company_assignments",
+            params: { company_assignment: { user_id: user_id, company_id: company_id } },
+            headers: headers, as: :json)
+          [ session.response.status, session.response.parsed_body ]
+        end
+      end
+      @workers << thread_worker
+      thread_worker
+    end
+
+    # Ordering 1: CompanyAssignmentsController#create holds Organization -> Company -> User first;
+    # OrganizationCompanyTransfer#transfer! blocks on Organization FOR UPDATE and completes cleanly after commit.
+    holding1, release1, transferring1 = Array.new(3) { Queue.new }
+    paused1 = false
+    allow(User).to receive(:lock).and_wrap_original do |original|
+      relation = original.call
+      allow(relation).to receive(:find).and_wrap_original do |find_original, id|
+        locked = find_original.call(id)
+        if !paused1 && id.to_i == staff_a.id
+          paused1 = true
+          holding1 << pg_pid
+          pop(release1)
+        end
+        locked
+      end
+      relation
+    end
+
+    creator1 = create_assignment_worker.call(user_id: staff_a.id, company_id: transfer_co_a.id)
+    holder1 = pop(holding1)
+
+    transfer1 = Thread.new do
+      pool.with_connection do |conn|
+        transferring1 << conn.select_value("SELECT pg_backend_pid()").to_i
+        TenantScope.as_system(reason: "Concurrent transfer after assignment create") do
+          OrganizationCompanyTransfer.new(company: Company.find(transfer_co_a.id)).transfer!(
+            name: "Transferred Org A #{@token}",
+            slug: "transferred-org-a-#{@token}",
+            expected_source_organization_id: @organization.id,
+            actor: User.find(@actor.id)
+          )
+        end
+      end
+    end
+    @workers << transfer1
+
+    wait_until_blocked(pop(transferring1), holder1)
+    release1 << true
+
+    status1, _body1 = outcome(creator1)
+    dest_org_a = outcome(transfer1)
+    @extra_org_ids << dest_org_a.id
+    expect(status1).to eq(201)
+    expect(dest_org_a).to be_persisted
+    TenantScope.as_system(reason: "Verify Ordering 1 transfer result") do
+      expect(Company.find(transfer_co_a.id).organization_id).to eq(dest_org_a.id)
+      expect(CompanyAssignment.where(user_id: staff_a.id, company_id: transfer_co_a.id)).to be_empty
+    end
+
+    # Ordering 2: OrganizationCompanyTransfer#transfer! holds Organization -> Company FOR UPDATE first;
+    # CompanyAssignmentsController#create blocks on Organization FOR KEY SHARE and returns 409 organization_changed after transfer commits.
+    holding2, release2, creating2 = Array.new(3) { Queue.new }
+    paused2 = false
+    allow_any_instance_of(Company).to receive(:lock!).and_wrap_original do |original, *args|
+      locked = original.call(*args)
+      if !paused2 && locked.id == transfer_co_b.id
+        paused2 = true
+        holding2 << pg_pid
+        pop(release2)
+      end
+      locked
+    end
+
+    transfer2 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Concurrent transfer before assignment create") do
+          OrganizationCompanyTransfer.new(company: Company.find(transfer_co_b.id)).transfer!(
+            name: "Transferred Org B #{@token}",
+            slug: "transferred-org-b-#{@token}",
+            expected_source_organization_id: @organization.id,
+            actor: User.find(@actor.id)
+          )
+        end
+      end
+    end
+    @workers << transfer2
+
+    holder2 = pop(holding2)
+    creator2 = create_assignment_worker.call(user_id: staff_b.id, company_id: transfer_co_b.id, pid_queue: creating2)
+    wait_until_blocked(pop(creating2), holder2)
+    release2 << true
+
+    dest_org_b = outcome(transfer2)
+    @extra_org_ids << dest_org_b.id
+    status2, body2 = outcome(creator2)
+    expect(dest_org_b).to be_persisted
+    expect(status2).to eq(409)
+    expect(body2["code"]).to eq("organization_changed")
+    TenantScope.as_system(reason: "Verify Ordering 2 transfer result") do
+      expect(Company.find(transfer_co_b.id).organization_id).to eq(dest_org_b.id)
+      expect(CompanyAssignment.where(user_id: staff_b.id, company_id: transfer_co_b.id)).to be_empty
     end
   ensure
     release1 << true if defined?(release1) && release1

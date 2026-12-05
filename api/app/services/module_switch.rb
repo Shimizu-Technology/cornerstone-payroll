@@ -189,14 +189,14 @@ module ModuleSwitch
     end
 
     # Canonical outermost lock chain across payroll commit, corrective paycheck,
-    # rollback, filing evidence, document archival/deletion, and demo-seed
-    # transactions so leaf operations never invert locks against
+    # rollback, filing evidence, document archival/deletion, portal threads,
+    # and demo-seed transactions so leaf operations never invert locks against
     # ModuleSwitch.turn_off! or EmployeeAppSwitch::DemoStop:
     #   Organization (FOR KEY SHARE, when lock_organization: true)
     #   -> Company (FOR UPDATE)
     #   -> open CompanyModuleSwitch rows for sorted allowed keys in (key, id) order (FOR SHARE)
     # Yields { company: locked_company, activations: activations_by_key }.
-    def with_open_locks(company, keys, lock_organization: true, requires_new: false)
+    def with_open_locks(company, keys, lock_organization: true, expected_organization_id: nil, requires_new: false)
       raise Invalid, "Company is required" unless company
 
       sorted_keys = Array(keys).map(&:to_s).uniq.sort
@@ -204,7 +204,7 @@ module ModuleSwitch
         raise Invalid, "Unknown module key" unless KEYS.include?(key)
       end
 
-      expected_org_id = company.organization_id
+      expected_org_id = expected_organization_id || company.organization_id
       if lock_organization && expected_org_id.blank?
         raise ArgumentError, "Company organization_id is required when lock_organization is true"
       end
@@ -215,7 +215,7 @@ module ModuleSwitch
         end
         locked_company = Company.lock.find(company.id)
 
-        if lock_organization && locked_company.organization_id != expected_org_id
+        if expected_org_id.present? && locked_company.organization_id != expected_org_id
           raise OrganizationChanged,
             "Company ##{locked_company.id} organization changed from #{expected_org_id} to #{locked_company.organization_id} while acquiring locks"
         end

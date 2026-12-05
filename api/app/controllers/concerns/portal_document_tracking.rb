@@ -6,7 +6,7 @@ module PortalDocumentTracking
   include BoundedListPagination
 
   def opened
-    ModuleSwitch.with_open_locks(@document.company, []) do
+    ModuleSwitch.with_open_locks(@document.company, [], expected_organization_id: authorized_company_organization_id) do
       @document.with_lock do
         @document.read_receipts.find_or_initialize_by(user: current_user).update!(opened_at: Time.current)
         recent = PortalActivity.feed(@document).where(user_id: current_user.id, action: "portal_documents#opened").where("created_at > ?", 30.seconds.ago)

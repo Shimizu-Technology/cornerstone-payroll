@@ -21,6 +21,7 @@ class AddExplicitCompanyAssignmentsToUsers < ActiveRecord::Migration[8.1]
     execute "SET LOCAL lock_timeout = '5s'"
     execute "SET LOCAL row_security = off"
     execute "LOCK TABLE users IN ACCESS EXCLUSIVE MODE"
+    execute "LOCK TABLE company_assignments IN SHARE MODE"
     revoked_exists = select_value(<<~SQL)
       SELECT EXISTS (
         SELECT 1 FROM users u

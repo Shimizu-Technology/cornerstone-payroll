@@ -445,5 +445,27 @@ RSpec.describe ModuleSwitch do
         described_class.with_open_locks(stale_company, [ key ], lock_organization: true) { :never }
       end.to raise_error(described_class::OrganizationChanged, /organization changed/)
     end
+
+    it "raises ModuleSwitch::OrganizationChanged when expected_organization_id mismatches even when lock_organization is false" do
+      other_org = create(:organization)
+      fresh_company = Company.find(company.id)
+      block_ran = false
+
+      expect do
+        described_class.with_open_locks(fresh_company, [ key ], lock_organization: false, expected_organization_id: other_org.id) do
+          block_ran = true
+        end
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+      expect(block_ran).to be(false)
+
+      stale_company = Company.find(company.id)
+      stale_company.organization_id = other_org.id
+      expect do
+        described_class.with_open_locks(stale_company, [ key ], lock_organization: false) do
+          block_ran = true
+        end
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+      expect(block_ran).to be(false)
+    end
   end
 end
