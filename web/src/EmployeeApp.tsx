@@ -19,6 +19,7 @@ import {
 } from './employee/StateScreens';
 import { HelpTab } from './employee/help';
 import { ClockScreen } from './employee/clock';
+import { ScheduleScreen } from './employee/schedule';
 import { MyInfoTab } from './employee/myinfo';
 import { HomeTab, PayTab } from './employee/pay';
 import { PaperlessStep } from './employee/paperless';
@@ -119,6 +120,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
           <Route path="my-info" element={<MyInfoTab />} />
           <Route path="help" element={<HelpTab />} />
           <Route path="clock" element={<ClockScreen />} />
+          <Route path="schedule" element={<ScheduleScreen />} />
           <Route path={PAPERLESS_PATH.slice(1)} element={<PaperlessStep />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

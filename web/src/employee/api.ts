@@ -10,6 +10,10 @@ import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, typ
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
 import {
+  parseWorkerScheduleState,
+  type WorkerScheduleState,
+} from './schedule-contracts';
+import {
   accessDay, addressBody, identityBody, isoDate, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
   type ActivationOutcome, type Address, type DeliveryConsentKind, type DeliveryConsentsState, type EmployeeContextInfo,
@@ -30,7 +34,10 @@ export type EmployeeApiErrorKind =
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated'
   | 'email_mismatch' | 'code_retired'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
-  | 'clock_action_key_reused' | 'invalid_action_key';
+  | 'clock_action_key_reused' | 'invalid_action_key'
+  | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
+  | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
+  | 'incomplete_work_choice';
 
 export class EmployeeApiError extends Error {
   readonly kind: EmployeeApiErrorKind;
@@ -142,6 +149,12 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'no_active_consent'
     || code === 'consent_active'
     || code === 'invalid_action_key'
+    || code === 'site_not_assigned'
+    || code === 'site_archived'
+    || code === 'work_category_not_assigned'
+    || code === 'work_category_archived'
+    || code === 'no_active_assignment'
+    || code === 'incomplete_work_choice'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -155,6 +168,7 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'shift_mismatch'
     || code === 'overlapping_shift'
     || code === 'clock_action_key_reused'
+    || code === 'assignment_changed'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -455,10 +469,20 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },
-    async clockIn(linkId: string, actionKey: string): Promise<PhoneClockActionResult> {
+    async clockIn(
+      linkId: string,
+      actionKey: string,
+      workChoice?: { siteId?: string | null; workCategoryId?: string | null; assignmentVersion?: number | null },
+    ): Promise<PhoneClockActionResult> {
+      const body: Record<string, unknown> = { action_key: actionKey };
+      if (workChoice?.siteId) body.site_id = workChoice.siteId;
+      if (workChoice?.workCategoryId) body.work_category_id = workChoice.workCategoryId;
+      if (workChoice?.assignmentVersion !== undefined && workChoice?.assignmentVersion !== null) {
+        body.assignment_version = workChoice.assignmentVersion;
+      }
       const response = await send(
         employeeUrl(base, '/employee/clock/in'),
-        { linkId, method: 'POST', body: { action_key: actionKey } },
+        { linkId, method: 'POST', body },
         'application/json',
       );
       const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
@@ -476,6 +500,22 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       );
       const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
       const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async schedule(
+      linkId: string,
+      optionsOrSignal?: AbortSignal | { page?: number; perPage?: number },
+      maybeSignal?: AbortSignal,
+    ): Promise<WorkerScheduleState> {
+      const isSignal = optionsOrSignal instanceof AbortSignal;
+      const signal = isSignal ? optionsOrSignal : maybeSignal;
+      const options = isSignal ? undefined : optionsOrSignal;
+      const query = new URLSearchParams();
+      if (options?.page && options.page > 0) query.set('page', String(options.page));
+      if (options?.perPage && options.perPage > 0) query.set('per_page', String(options.perPage));
+      const suffix = query.toString() ? `?${query.toString()}` : '';
+      const parsed = parseWorkerScheduleState(await request<unknown>(`/employee/schedule${suffix}`, { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },

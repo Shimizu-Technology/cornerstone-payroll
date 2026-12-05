@@ -10,6 +10,7 @@ class TimekeepingShift < ApplicationRecord
 
   has_many :punches, class_name: "TimekeepingPunch", foreign_key: :shift_id, dependent: :restrict_with_error
   has_many :clock_actions, class_name: "TimekeepingClockAction", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_one :work_choice_record, class_name: "TimekeepingWorkChoiceRecord", foreign_key: :shift_id, dependent: :restrict_with_error
 
   scope :active, -> { where(status: ACTIVE_STATUSES) }
   scope :recent_first, -> { order(clocked_in_at: :desc, id: :desc) }

@@ -13,6 +13,9 @@ interface PendingClockAttempt {
   action: ClockPunchType;
   actionKey: string;
   shiftId?: string | null;
+  siteId?: string | null;
+  workCategoryId?: string | null;
+  assignmentVersion?: number | null;
 }
 
 function pendingStorageKey(linkId: string): string {
@@ -25,7 +28,14 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PendingClockAttempt>;
     if ((parsed.action === 'clock_in' || parsed.action === 'clock_out') && typeof parsed.actionKey === 'string' && parsed.actionKey.trim() !== '') {
-      return { action: parsed.action, actionKey: parsed.actionKey, shiftId: parsed.shiftId ?? null };
+      return {
+        action: parsed.action,
+        actionKey: parsed.actionKey,
+        shiftId: parsed.shiftId ?? null,
+        siteId: typeof parsed.siteId === 'string' && parsed.siteId.trim() !== '' ? parsed.siteId : null,
+        workCategoryId: typeof parsed.workCategoryId === 'string' && parsed.workCategoryId.trim() !== '' ? parsed.workCategoryId : null,
+        assignmentVersion: typeof parsed.assignmentVersion === 'number' && Number.isInteger(parsed.assignmentVersion) ? parsed.assignmentVersion : null,
+      };
     }
     return null;
   } catch {
@@ -131,6 +141,20 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'This punch overlaps a shift that is already recorded.';
     case 'clock_action_key_reused':
       return 'That punch request was already used for another action. Please try again.';
+    case 'assignment_changed':
+      return 'Your assigned schedule or work choices changed. We refreshed your current choices below.';
+    case 'site_not_assigned':
+      return 'That site is no longer assigned to you for new work. Select from your refreshed choices.';
+    case 'site_archived':
+      return 'That site has been archived and cannot be selected for new work.';
+    case 'work_category_not_assigned':
+      return 'That work category is no longer assigned to you for new work. Select from your refreshed choices.';
+    case 'work_category_archived':
+      return 'That work category has been archived and cannot be selected for new work.';
+    case 'no_active_assignment':
+      return 'You do not have an active work choice assignment. You can still clock in without selecting a site or category.';
+    case 'incomplete_work_choice':
+      return 'Select both a site and a work category, or leave both blank to clock in.';
     case 'resource_not_found':
       return 'Time clock is not turned on for this employer.';
     default:
@@ -222,7 +246,17 @@ function usePhoneClock(refreshOnEntry = false) {
 
     try {
       const result = attempt.action === 'clock_in'
-        ? await api.clockIn(linkId, attempt.actionKey)
+        ? await api.clockIn(
+          linkId,
+          attempt.actionKey,
+          attempt.siteId || attempt.workCategoryId || attempt.assignmentVersion !== null && attempt.assignmentVersion !== undefined
+            ? {
+              siteId: attempt.siteId ?? null,
+              workCategoryId: attempt.workCategoryId ?? null,
+              assignmentVersion: attempt.assignmentVersion ?? null,
+            }
+            : undefined,
+        )
         : await api.clockOut(linkId, attempt.actionKey, attempt.shiftId);
 
       if (!completionIsCurrent()) return;
@@ -269,10 +303,23 @@ function usePhoneClock(refreshOnEntry = false) {
     }
   }, [api, linkId, reload, reportError, state, update]);
 
-  const clockIn = useCallback(() => {
-    const attempt: PendingClockAttempt = pending?.action === 'clock_in'
+  const clockIn = useCallback((choice?: { siteId: string; workCategoryId: string; assignmentVersion: number | null }) => {
+    const nextSiteId = choice?.siteId ?? null;
+    const nextCategoryId = choice?.workCategoryId ?? null;
+    const nextVersion = choice ? (choice.assignmentVersion ?? null) : null;
+    const matchesPending = pending?.action === 'clock_in'
+      && (pending.siteId ?? null) === nextSiteId
+      && (pending.workCategoryId ?? null) === nextCategoryId
+      && (pending.assignmentVersion ?? null) === nextVersion;
+    const attempt: PendingClockAttempt = matchesPending
       ? pending
-      : { action: 'clock_in', actionKey: createActionKey() };
+      : {
+        action: 'clock_in',
+        actionKey: createActionKey(),
+        siteId: nextSiteId,
+        workCategoryId: nextCategoryId,
+        assignmentVersion: nextVersion,
+      };
     void submitAttempt(attempt);
   }, [pending, submitAttempt]);
 
@@ -311,6 +358,25 @@ function ClockActionControls({
   showHistoryLink: boolean;
 }): ReactElement {
   const { state, reload, isViewOnly, pending, submitting, savedNotice, errorNotice, clockIn, clockOut, retryPending } = clock;
+  const [selectedSiteId, setSelectedSiteId] = useState('');
+  const [selectedWorkCategoryId, setSelectedWorkCategoryId] = useState('');
+
+  const readyWorkChoices = state.status === 'ready' ? state.data.workChoices : undefined;
+  const hasChoices = Boolean(readyWorkChoices?.allowedSites.length && readyWorkChoices.allowedWorkCategories.length);
+  useEffect(() => {
+    if (state.status !== 'ready') return;
+    if (!hasChoices || !readyWorkChoices) {
+      setSelectedSiteId('');
+      setSelectedWorkCategoryId('');
+      return;
+    }
+    if (selectedSiteId && !readyWorkChoices.allowedSites.some((site) => site.id === selectedSiteId)) {
+      setSelectedSiteId('');
+    }
+    if (selectedWorkCategoryId && !readyWorkChoices.allowedWorkCategories.some((cat) => cat.id === selectedWorkCategoryId)) {
+      setSelectedWorkCategoryId('');
+    }
+  }, [state.status, hasChoices, readyWorkChoices, selectedSiteId, selectedWorkCategoryId]);
 
   if (state.status === 'loading') return <SkeletonRows rows={2} label="Loading your time clock" />;
   if (state.status === 'error') return <LoadProblem kind={state.kind} onRetry={reload} what="your time clock" />;
@@ -319,6 +385,9 @@ function ClockActionControls({
   const chip = statusChip(data.status);
   const active = data.activeShift;
   const canSubmit = data.canClock && !isViewOnly;
+  const allowedSites = data.workChoices?.allowedSites ?? [];
+  const allowedCategories = data.workChoices?.allowedWorkCategories ?? [];
+  const partialChoice = hasChoices && ((selectedSiteId !== '') !== (selectedWorkCategoryId !== ''));
 
   return (
     <div className="space-y-3">
@@ -336,6 +405,11 @@ function ClockActionControls({
             Shift date: {shortDate(active.clockInWorkDate)}
             {data.localDate > active.clockInWorkDate ? ' · Continues past midnight' : ''}
           </p>
+          {active.workChoice && (
+            <p className="text-sm text-neutral-700">
+              {active.workChoice.siteName} · {active.workChoice.workCategoryName}
+            </p>
+          )}
         </div>
       ) : (
         <p className="text-neutral-700">
@@ -372,10 +446,66 @@ function ClockActionControls({
         </FormMessage>
       )}
 
+      {canSubmit && data.status === 'clocked_out' && hasChoices && (
+        <div className="space-y-2">
+          <label className="block text-sm">
+            <span className="emp-label-quiet mb-1 block">Site (optional)</span>
+            <select
+              aria-label="Site"
+              className="emp-input w-full"
+              disabled={submitting}
+              value={selectedSiteId}
+              onChange={(event) => setSelectedSiteId(event.target.value)}
+            >
+              <option value="">No site selected</option>
+              {allowedSites.map((site) => (
+                <option key={site.id} value={site.id}>
+                  {site.name}{site.isPrimary ? ' (Primary)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-sm">
+            <span className="emp-label-quiet mb-1 block">Work category (optional)</span>
+            <select
+              aria-label="Work category"
+              className="emp-input w-full"
+              disabled={submitting}
+              value={selectedWorkCategoryId}
+              onChange={(event) => setSelectedWorkCategoryId(event.target.value)}
+            >
+              <option value="">No work category selected</option>
+              {allowedCategories.map((category) => (
+                <option key={category.id} value={category.id}>
+                  {category.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {partialChoice && (
+            <p className="emp-hint">Choose both a site and a work category, or leave both blank.</p>
+          )}
+        </div>
+      )}
+
       {canSubmit && (
         <div className="flex flex-wrap gap-2">
           {data.status === 'clocked_out' && (
-            <EmpButton block disabled={submitting} onClick={clockIn}>
+            <EmpButton
+              block
+              disabled={submitting || partialChoice}
+              onClick={() => {
+                if (hasChoices && selectedSiteId && selectedWorkCategoryId) {
+                  clockIn({
+                    siteId: selectedSiteId,
+                    workCategoryId: selectedWorkCategoryId,
+                    assignmentVersion: data.workChoices?.assignmentVersion ?? null,
+                  });
+                } else {
+                  clockIn();
+                }
+              }}
+            >
               <LogIn aria-hidden="true" className="size-5" />
               Clock in
             </EmpButton>
@@ -445,6 +575,11 @@ function ShiftHistoryRow({ shift }: { shift: ClockShift }): ReactElement {
         {shift.clockedOutAt ? formatClockTime(shift.clockedOutAt, shift.timezone) : 'In progress'}
         {duration ? ` · ${duration}` : ''}
       </p>
+      {shift.workChoice && (
+        <p className="mt-1 text-xs text-neutral-600">
+          {shift.workChoice.siteName} · {shift.workChoice.workCategoryName}
+        </p>
+      )}
       <PunchEvidenceList punches={shift.punches} />
     </li>
   );
