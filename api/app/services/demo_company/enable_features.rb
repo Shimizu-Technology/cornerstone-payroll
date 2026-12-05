@@ -498,6 +498,10 @@ module DemoCompany
     end
 
     def switch_conflict_blocker(key)
+      if ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && company.legacy_demo?
+        return "Requires new-shape demo company (payroll_environment=live, demo=true); run demo:convert_to_flag first."
+      end
+
       parent = ModuleSwitch::PARENTS[key]
       if parent && !ModuleSwitch.on?(company, parent)
         return "Parent switch #{parent} is not enabled."

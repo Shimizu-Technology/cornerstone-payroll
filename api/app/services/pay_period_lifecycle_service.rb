@@ -284,8 +284,8 @@ class PayPeriodLifecycleService
   end
 
   def with_financial_pay_period_lock
-    ApplicationRecord.transaction do
-      @locked_company = Company.lock.find(pay_period.company_id)
+    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+      @locked_company = locked.fetch(:company)
       pay_period.lock!
       yield
     end

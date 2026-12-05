@@ -7,7 +7,7 @@ module Api
         include PortalDocumentTracking
         include SheetPreviewResponse
         include ClientDocumentUploadRateLimit
-        rescue_from ClientDocumentScanner::Blocked do |error|
+        rescue_from ClientDocumentScanner::Blocked, ClientDocument::RetainedEvidenceError do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
         before_action :private_document_response!, only: [ :download, :preview ]
@@ -40,7 +40,8 @@ module Api
         def create
           result = AuditedClientDocumentUpload.call(
             company_id: current_company_id, current_user: current_user,
-            params: params.merge(visible_to_client: true)
+            params: params.merge(visible_to_client: true),
+            expected_organization_id: authorized_company_organization_id
           ) do |uploaded|
             next if uploaded.replayed
 
@@ -111,13 +112,15 @@ module Api
         def destroy
           file_keys = nil
           disposition = nil
-          @document.with_lock do
-            file_keys = [ @document.preview_file_key, @document.file_key ].compact
-            disposition = @document.archive_or_destroy!(actor: current_user)
-            PortalActivity.record!(user: current_user, record: @document,
-              action: "client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
-              metadata: PortalActivity.document_metadata(@document),
-              ip_address: request.remote_ip, user_agent: request.user_agent)
+          ModuleSwitch.with_open_locks(@document.company, [], expected_organization_id: authorized_company_organization_id) do
+            @document.with_lock do
+              file_keys = [ @document.preview_file_key, @document.file_key ].compact
+              disposition = @document.archive_or_destroy!(actor: current_user)
+              PortalActivity.record!(user: current_user, record: @document,
+                action: "client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
+                metadata: PortalActivity.document_metadata(@document),
+                ip_address: request.remote_ip, user_agent: request.user_agent)
+            end
           end
           if disposition == :archived
             render json: { data: serialize_document(@document), message: "File archived. It is kept with the messages or evidence that reference it." }

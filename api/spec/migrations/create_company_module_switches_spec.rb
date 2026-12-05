@@ -13,9 +13,12 @@ require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_empl
 require Rails.root.join("db/migrate/20261202180000_add_w9_digital_module_switch_key")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
 require Rails.root.join("db/migrate/20261203200000_add_w4_assisted_signing_module_switch_key")
+require Rails.root.join("db/migrate/20261205120000_add_filing_corrections_and_notices_module_switch_key")
+require Rails.root.join("db/migrate/20261205120100_validate_filing_corrections_and_notices_module_switch_key")
 require Rails.root.join("db/migrate/20261205140000_add_timekeeping_phone_clock_module_switch_key")
 require Rails.root.join("db/migrate/20261205140100_create_timekeeping_phone_clock_tables")
 require Rails.root.join("db/migrate/20261205140200_validate_timekeeping_phone_clock_constraints")
+require Rails.root.join("db/migrate/20261205140400_limit_timekeeping_shift_worked_seconds")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -41,8 +44,14 @@ RSpec.describe CreateCompanyModuleSwitches do
         w4_assisted_key = AddW4AssistedSigningModuleSwitchKey.new
         phone_clock_key = AddTimekeepingPhoneClockModuleSwitchKey.new
         phone_clock_tables = CreateTimekeepingPhoneClockTables.new
+        validate_phone_clock_key = ValidateTimekeepingPhoneClockConstraints.new
+        limit_worked_seconds = LimitTimekeepingShiftWorkedSeconds.new
         phone_clock_tables.suppress_messages { phone_clock_tables.down }
         phone_clock_key.suppress_messages { phone_clock_key.down }
+        filing_corrections_key = AddFilingCorrectionsAndNoticesModuleSwitchKey.new
+        validate_filing_corrections_key = ValidateFilingCorrectionsAndNoticesModuleSwitchKey.new
+        validate_filing_corrections_key.suppress_messages { validate_filing_corrections_key.down }
+        filing_corrections_key.suppress_messages { filing_corrections_key.down }
         w4_assisted_key.suppress_messages { w4_assisted_key.down }
         w9_tables.suppress_messages { w9_tables.down }
         w9_digital_key.suppress_messages { w9_digital_key.down }
@@ -69,12 +78,45 @@ RSpec.describe CreateCompanyModuleSwitches do
         w9_digital_key.suppress_messages { w9_digital_key.up }
         w9_tables.suppress_messages { w9_tables.up }
         w4_assisted_key.suppress_messages { w4_assisted_key.up }
+        connection.execute("ALTER TABLE company_module_switches VALIDATE CONSTRAINT company_module_switches_key_check")
+        filing_corrections_key.suppress_messages { filing_corrections_key.up }
+
+        # Staged NOT VALID constraint coexists with the existing validated canonical constraint until companion swap.
+        staged_constraints = connection.select_rows(<<~SQL).to_h
+          SELECT conname, convalidated
+          FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass
+            AND conname IN ('company_module_switches_key_check', 'company_module_switches_key_check_m45_p1')
+        SQL
+        expect(staged_constraints).to eq(
+          "company_module_switches_key_check" => true,
+          "company_module_switches_key_check_m45_p1" => false
+        )
+
+        validate_filing_corrections_key.suppress_messages { validate_filing_corrections_key.up }
+
+        final_constraints = connection.select_rows(<<~SQL).to_h
+          SELECT conname, convalidated
+          FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass
+            AND conname IN ('company_module_switches_key_check', 'company_module_switches_key_check_m45_p1')
+        SQL
+        expect(final_constraints).to eq("company_module_switches_key_check" => true)
+
         phone_clock_key.suppress_messages { phone_clock_key.up }
         phone_clock_tables.suppress_messages { phone_clock_tables.up }
+        validate_phone_clock_key.suppress_messages { validate_phone_clock_key.up }
+        limit_worked_seconds.suppress_messages { limit_worked_seconds.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
+      ensure
+        ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
+        ApplicationRecord.connection.clear_cache!
+        ClientDocument.reset_column_information
+        User.reset_column_information
+        CompanyModuleSwitch.reset_column_information
       end
     end
   end
@@ -119,30 +161,13 @@ RSpec.describe CreateCompanyModuleSwitches do
       ApplicationRecord.with_connection do |connection|
         phone_clock_key = AddTimekeepingPhoneClockModuleSwitchKey.new
         validate_phone_clock = ValidateTimekeepingPhoneClockConstraints.new
-        concurrent_key = "payroll.filing_corrections_and_notices"
-        predecessor_keys = AddW4AssistedSigningModuleSwitchKey::KEYS
-
-        # Roll back phone clock key first, then simulate concurrent #904 key and persisted sibling history.
+        filing_key = ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY
         phone_clock_key.suppress_messages { phone_clock_key.down }
-        existing_keys = predecessor_keys + [ concurrent_key ]
-        connection.remove_check_constraint(:company_module_switches, name: AddTimekeepingPhoneClockModuleSwitchKey::CONSTRAINT)
-        connection.add_check_constraint(
-          :company_module_switches,
-          "key IN (#{existing_keys.map { |k| connection.quote(k) }.join(', ')})",
-          name: AddTimekeepingPhoneClockModuleSwitchKey::CONSTRAINT
-        )
 
         demo = create(:company, demo: true, payroll_environment: "live")
         actor = create(:user, company: demo, organization: demo.organization, role: "org_admin")
         TenantScope.with_company(demo.id) do
-          connection.execute(ActiveRecord::Base.sanitize_sql_array([
-            <<~SQL.squish,
-              INSERT INTO company_module_switches
-                (company_id, key, turned_on_at, turned_on_by_id, checks)
-              VALUES (?, ?, NOW(), ?, '[]'::jsonb)
-            SQL
-            demo.id, concurrent_key, actor.id
-          ]))
+          ModuleSwitch.turn_on!(demo, filing_key, actor: actor, expected_id: nil)
         end
 
         # Upgrade + validate preserves the sibling key and validates cleanly with sibling history rows present.
@@ -153,7 +178,7 @@ RSpec.describe CreateCompanyModuleSwitches do
           WHERE conrelid = 'company_module_switches'::regclass
             AND conname = 'company_module_switches_key_check'
         SQL
-        expect(after_up).to include(concurrent_key, "timekeeping.phone_clock")
+        expect(after_up).to include(filing_key, "timekeeping.phone_clock")
         expect(after_up).not_to include("NOT VALID")
 
         # Rollback refuses if phone clock history exists.
@@ -177,9 +202,9 @@ RSpec.describe CreateCompanyModuleSwitches do
           WHERE conrelid = 'company_module_switches'::regclass
             AND conname = 'company_module_switches_key_check'
         SQL
-        expect(after_down).to include(concurrent_key)
+        expect(after_down).to include(filing_key)
         expect(after_down).not_to include("timekeeping.phone_clock")
-        expect(CompanyModuleSwitch.where(company_id: demo.id, key: concurrent_key).count).to eq(1)
+        expect(CompanyModuleSwitch.where(company_id: demo.id, key: filing_key).count).to eq(1)
       end
 
       raise ActiveRecord::Rollback
@@ -260,5 +285,18 @@ RSpec.describe CreateCompanyModuleSwitches do
 
       raise ActiveRecord::Rollback
     end
+  end
+
+  it "refuses rolling back ValidateFilingCorrectionsAndNoticesModuleSwitchKey while history exists" do
+    company = create(:company)
+    actor = create(:user, company: company, role: "org_admin")
+    ModuleSwitch.turn_on!(company, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: actor, expected_id: nil)
+
+    migration = ValidateFilingCorrectionsAndNoticesModuleSwitchKey.new
+    expect do
+      ApplicationRecord.transaction(requires_new: true) do
+        migration.suppress_messages { migration.down }
+      end
+    end.to raise_error(ActiveRecord::IrreversibleMigration, /must be retained/)
   end
 end

@@ -702,4 +702,81 @@ RSpec.describe "Pay-period submissions", type: :request do
       expect(default.reload).to be_active
     end
   end
+
+  describe "organization transfer between authorization and lock acquisition" do
+    it "returns 409 organization_changed with zero persisted submission or document rows and discards uploaded files" do
+      destination_org = create(:organization)
+      discard_called = false
+      allow_any_instance_of(PayrollSubmissions::FileSet).to receive(:upload!).and_wrap_original do |original, *args|
+        result = original.call(*args)
+        Company.where(id: company.id).update_all(organization_id: destination_org.id)
+        result
+      end
+      allow_any_instance_of(PayrollSubmissions::FileSet).to receive(:discard!).and_wrap_original do |original, *args|
+        discard_called = true
+        original.call(*args)
+      end
+
+      expect do
+        send_package(workbook_choice: "none")
+      end.not_to change {
+        [ PayrollSubmission.count, PayrollSubmissionPeriod.count, PayrollSubmissionDocument.count, ClientDocument.count ]
+      }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("organization_changed")
+      expect(discard_called).to be(true)
+    end
+
+    it "forwards the request-bound organization_id to CreateRevision when the company lookup sees the new organization" do
+      destination_org = create(:organization)
+      observed_company_org_id = nil
+      allow_any_instance_of(Api::V1::Client::PayrollSubmissionPeriodsController).to receive(:set_period_entry).and_wrap_original do |original, *args|
+        result = original.call(*args)
+        Company.where(id: company.id).update_all(organization_id: destination_org.id)
+        result
+      end
+      allow(PayrollSubmissions::CreateRevision).to receive(:new).and_wrap_original do |original, **kwargs|
+        observed_company_org_id = kwargs.fetch(:company).organization_id
+        original.call(**kwargs)
+      end
+
+      expect do
+        send_package(workbook_choice: "none")
+      end.not_to change {
+        [ PayrollSubmission.count, PayrollSubmissionPeriod.count, PayrollSubmissionDocument.count, ClientDocument.count ]
+      }
+
+      expect(observed_company_org_id).to eq(destination_org.id)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("organization_changed")
+    end
+
+    it "returns 409 organization_changed on admin seen with unchanged read receipts and audit logs" do
+      send_package(workbook_choice: "none")
+      expect(response).to have_http_status(:created)
+      period = PayrollSubmissionPeriod.last
+      destination_org = create(:organization)
+
+      as_staff
+      allow_any_instance_of(Api::V1::Admin::PayrollSubmissionPeriodsController).to receive(:set_period_entry).and_wrap_original do |original, *args|
+        result = original.call(*args)
+        Company.where(id: company.id).update_all(organization_id: destination_org.id)
+        result
+      end
+
+      expect do
+        post "#{staff_base}/#{period.id}/seen", params: { foreground: true, displayed_event_id: period.latest_client_event.id }
+      end.not_to change {
+        [
+          PayrollSubmissionPeriodReadReceipt.count,
+          period.read_receipts.where(user_id: staff.id).pluck(:last_seen_event_id, :seen_at),
+          AuditLog.count
+        ]
+      }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("organization_changed")
+    end
+  end
 end

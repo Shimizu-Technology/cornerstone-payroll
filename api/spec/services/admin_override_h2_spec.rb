@@ -115,5 +115,15 @@ RSpec.describe AdminOverrideService do
         expect(filing.reload.status).to eq(status)
       end
     end
+
+    it "fails closed with ModuleSwitch::OrganizationChanged if the company's organization changes before locking" do
+      other_org = create(:organization)
+      period.company.organization_id = other_org.id
+
+      expect { rollback }.to raise_error(ModuleSwitch::OrganizationChanged, /organization changed/)
+      expect(period.reload).not_to be_voided
+      expect(AdminOverride.where(subject: period)).to be_empty
+      expect(AuditLog.where(action: "void_pay_period", record_id: period.id)).to be_empty
+    end
   end
 end

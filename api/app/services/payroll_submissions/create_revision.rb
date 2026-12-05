@@ -19,13 +19,14 @@ module PayrollSubmissions
     class Conflict < StandardError; end
     class Closed < StandardError; end
 
-    def initialize(company:, actor:, entry:, catalog:, params:, request_context: {})
+    def initialize(company:, actor:, entry:, catalog:, params:, request_context: {}, expected_organization_id: nil)
       @company = company
       @actor = actor
       @entry = entry
       @catalog = catalog
       @params = params
       @request_context = request_context
+      @expected_organization_id = expected_organization_id
     end
 
     def call
@@ -64,8 +65,12 @@ module PayrollSubmissions
       files.upload!
       submission = nil
       outcome = :created
-      PayrollSubmissionPeriod.transaction do
-        @company.lock!
+      ModuleSwitch.with_open_locks(
+        @company,
+        [],
+        expected_organization_id: @expected_organization_id || @company.organization_id
+      ) do |locked|
+        @company = locked.fetch(:company)
         if @company.payroll_intake_primary_portal_source != descriptor.key
           raise Conflict, "The payroll file format changed. Reload to see the files you need to send."
         end

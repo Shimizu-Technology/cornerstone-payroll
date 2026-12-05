@@ -1,10 +1,15 @@
 # frozen_string_literal: true
 
 class AuditedClientDocumentUpload
-  def self.call(company_id:, current_user:, params:)
+  def self.call(company_id:, current_user:, params:, expected_organization_id: nil)
+    company = Company.find(company_id)
     result = nil
-    ClientDocument.transaction do
-      result = ClientDocumentUploadService.new(company_id: company_id, current_user: current_user, params: params).upload!
+    ModuleSwitch.with_open_locks(
+      company,
+      [],
+      expected_organization_id: expected_organization_id || company.organization_id
+    ) do
+      result = ClientDocumentUploadService.new(company_id: company.id, current_user: current_user, params: params).upload!
       yield result
     end
     result
