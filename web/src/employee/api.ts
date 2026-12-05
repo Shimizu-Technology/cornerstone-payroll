@@ -10,6 +10,10 @@ import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, typ
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
 import {
+  parseRecordWorkChoiceResult, parseWorkerScheduleState,
+  type RecordWorkChoiceResult, type WorkerScheduleState,
+} from './schedule-contracts';
+import {
   accessDay, addressBody, identityBody, isoDate, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
   type ActivationOutcome, type Address, type DeliveryConsentKind, type DeliveryConsentsState, type EmployeeContextInfo,
@@ -30,7 +34,9 @@ export type EmployeeApiErrorKind =
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated'
   | 'email_mismatch' | 'code_retired'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
-  | 'clock_action_key_reused' | 'invalid_action_key';
+  | 'clock_action_key_reused' | 'invalid_action_key'
+  | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
+  | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment';
 
 export class EmployeeApiError extends Error {
   readonly kind: EmployeeApiErrorKind;
@@ -142,6 +148,11 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'no_active_consent'
     || code === 'consent_active'
     || code === 'invalid_action_key'
+    || code === 'site_not_assigned'
+    || code === 'site_archived'
+    || code === 'work_category_not_assigned'
+    || code === 'work_category_archived'
+    || code === 'no_active_assignment'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -155,6 +166,7 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'shift_mismatch'
     || code === 'overlapping_shift'
     || code === 'clock_action_key_reused'
+    || code === 'assignment_changed'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -476,6 +488,34 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       );
       const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
       const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async schedule(linkId: string, signal?: AbortSignal): Promise<WorkerScheduleState> {
+      const parsed = parseWorkerScheduleState(await request<unknown>('/employee/schedule', { linkId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async recordWorkChoice(
+      linkId: string,
+      payload: {
+        siteId: string;
+        workCategoryId: string;
+        expectedAssignmentVersion?: number | null;
+        note?: string;
+      },
+    ): Promise<RecordWorkChoiceResult> {
+      const body: Record<string, unknown> = {
+        site_id: payload.siteId,
+        work_category_id: payload.workCategoryId,
+      };
+      if (payload.expectedAssignmentVersion !== undefined && payload.expectedAssignmentVersion !== null) {
+        body.expected_assignment_version = payload.expectedAssignmentVersion;
+      }
+      if (payload.note) body.note = payload.note;
+      const parsed = parseRecordWorkChoiceResult(
+        await request<unknown>('/employee/schedule/selections', { linkId, method: 'POST', body }),
+      );
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },
