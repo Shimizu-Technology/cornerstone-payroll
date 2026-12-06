@@ -225,6 +225,9 @@ RSpec.describe "Platform entitlements downgrade cascade concurrency", :postgres_
       end
     end
 
+    org_pid = pop(org_switcher_started)
+    wait_until_blocked(org_pid, holder_pid, waiter_thread: org_switcher)
+
     company_switcher = company_worker(@company.id) do
       company_switcher_started << backend_pid
       begin
@@ -240,8 +243,6 @@ RSpec.describe "Platform entitlements downgrade cascade concurrency", :postgres_
       end
     end
 
-    org_pid = pop(org_switcher_started)
-    wait_until_blocked(org_pid, holder_pid, waiter_thread: org_switcher)
     company_pid = pop(company_switcher_started)
     wait_until_blocked(company_pid, [ holder_pid, org_pid ], waiter_thread: company_switcher)
     release << true
