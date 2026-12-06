@@ -193,15 +193,13 @@ RSpec.describe "Clerk Authentication", type: :request do
       end
     end
 
-    it "does not provision a user from a legacy email invitation" do
-      invite = UserInvitation.create!(company: company, invited_by: user, email: "legacy@example.test",
-        role: "client", token: SecureRandom.hex(32), invited_at: Time.current, expires_at: 1.day.from_now)
-      provider_user["email_addresses"].first["email_address"] = invite.email
+    it "does not provision a user for an unrecognized email without invitation metadata" do
+      provider_user["email_addresses"].first["email_address"] = "legacy@example.test"
 
       expect { authenticate }.not_to change(User, :count)
 
       expect(response).to have_http_status(:unauthorized)
-      expect(invite.reload.accepted_at).to be_nil
+      expect(response.parsed_body["code"]).to eq("payroll_account_unbound")
     end
 
     it "leaves a bound user signed in without reading Clerk user metadata" do

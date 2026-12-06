@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -7062,24 +7062,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
     t.check_constraint "role_group::text = ANY (ARRAY['staff'::character varying::text, 'client'::character varying::text, 'employee'::character varying::text])", name: "user_daily_activities_role_group_check"
   end
 
-  create_table "user_invitations", force: :cascade do |t|
-    t.datetime "accepted_at"
-    t.bigint "company_id", null: false
-    t.datetime "created_at", null: false
-    t.string "email", null: false
-    t.datetime "expires_at", null: false
-    t.datetime "invited_at", null: false
-    t.bigint "invited_by_id"
-    t.string "name"
-    t.integer "role", default: 2, null: false
-    t.string "token", null: false
-    t.datetime "updated_at", null: false
-    t.index ["company_id", "email", "accepted_at"], name: "idx_user_invitations_company_email"
-    t.index ["company_id"], name: "index_user_invitations_on_company_id"
-    t.index ["invited_by_id"], name: "index_user_invitations_on_invited_by_id"
-    t.index ["token"], name: "index_user_invitations_on_token", unique: true
-  end
-
   create_table "user_printer_profile_selections", force: :cascade do |t|
     t.string "check_stock_type", null: false
     t.datetime "created_at", null: false
@@ -8498,8 +8480,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
   add_foreign_key "transmittals", "users", column: "updated_by_id"
   add_foreign_key "user_daily_activities", "organizations", on_delete: :cascade
   add_foreign_key "user_daily_activities", "users", on_delete: :cascade
-  add_foreign_key "user_invitations", "companies"
-  add_foreign_key "user_invitations", "users", column: "invited_by_id"
   add_foreign_key "user_printer_profile_selections", "organizations", on_delete: :cascade
   add_foreign_key "user_printer_profile_selections", "printer_profiles", column: ["printer_profile_id", "organization_id", "check_stock_type"], primary_key: ["id", "organization_id", "check_stock_type"], name: "fk_user_printer_selections_profile_scope", on_delete: :cascade
   add_foreign_key "user_printer_profile_selections", "printer_profiles", on_delete: :cascade
