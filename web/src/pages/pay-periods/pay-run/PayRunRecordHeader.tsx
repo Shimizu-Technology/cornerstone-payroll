@@ -24,7 +24,7 @@ export function PayRunRecordHeader({ payRun, client, returnTo, attention, inform
   const voided = payRun.correction_status === 'voided';
   const status = voided ? 'Voided' : payPeriodStatusConfig[payRun.status]?.label || payRun.status;
   return <><div className="pointer-events-none sticky top-0 z-30 h-0 sm:hidden" aria-hidden={!collapsed}><div className={`border-b border-neutral-200 bg-white px-4 py-3 text-sm font-semibold text-neutral-950 transition-opacity duration-150 ease-out ${collapsed ? 'opacity-100' : 'invisible opacity-0'}`}>{formatDateRange(payRun.start_date, payRun.end_date)} · {status}</div></div><header ref={header} className="border-b border-neutral-200 bg-white px-4 pt-4 sm:px-6 lg:px-8" aria-label="Pay run identity">
-    <Link to={returnTo} className="mb-2 inline-flex min-h-9 items-center gap-1 text-sm font-semibold text-neutral-600 hover:text-primary-800"><ArrowLeft className="h-4 w-4" aria-hidden="true" />Back</Link>
+    <Link to={returnTo} className="mb-2 inline-flex min-h-11 items-center gap-1 text-sm font-semibold text-neutral-600 hover:text-primary-800 sm:min-h-9"><ArrowLeft className="h-4 w-4" aria-hidden="true" />Back</Link>
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
       <div className="min-w-0">
         <h1 className="font-display text-2xl font-extrabold tracking-tight text-neutral-950">{formatDateRange(payRun.start_date, payRun.end_date)}</h1>

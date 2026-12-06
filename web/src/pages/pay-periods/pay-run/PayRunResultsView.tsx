@@ -68,7 +68,7 @@ export function PayRunResultsView(props: Props) {
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 px-3 py-2 sm:px-4">
       <div className="flex flex-wrap items-center gap-3"><h3 className="font-semibold text-neutral-950">Employee payroll</h3>{props.primaryAction}</div>
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="outline" size="sm" className="sm:hidden" onClick={() => setFiltersOpen(true)}>Filters</Button>
+        <Button variant="outline" size="sm" className="min-h-11 sm:hidden" onClick={() => setFiltersOpen(true)}>Filters</Button>
         <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-neutral-700"><input type="checkbox" className="h-4 w-4 accent-primary-700" checked={showTaxDetail} onChange={event => { const value = event.target.checked; setShowTaxDetail(value); try { localStorage.setItem(preferenceKey, String(value)); } catch { /* Preference storage is optional. */ } }} />Show tax detail</label>
       </div>
     </div>

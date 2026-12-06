@@ -8,6 +8,7 @@ const ROLE_LABELS: Record<string, string> = {
   accountant: 'Accountant',
   client: 'Client Portal User',
   employee: 'Employee',
+  tax_only: 'Tax-Only Staff',
 };
 
 export function roleLabel(role?: string | null): string {
