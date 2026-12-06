@@ -4,6 +4,8 @@ require "rails_helper"
 require "webmock/rspec"
 
 RSpec.describe UserInviteEmailService do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:user) { create(:user, role: "client", email: "owner+invite@client.example") }
   let(:logged) { [] }
 
@@ -92,10 +94,12 @@ RSpec.describe UserInviteEmailService do
     expect(user.reload.invite_email_status).to eq("failed")
   end
 
-  it "logs the Resend message id returned by Resend::Emails.send" do
+  it "logs the Resend message id returned by Resend::Emails.send and sends the Idempotency-Key header" do
     saved_key = Resend.api_key
     Resend.api_key = "re_test_synthetic"
+    expected_key = described_class.idempotency_key(user: user, invitation_url: invitation_url)
     stub_request(:post, "https://api.resend.com/emails")
+      .with(headers: { "Idempotency-Key" => expected_key })
       .to_return(status: 200, body: { id: "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" }.to_json,
         headers: { "Content-Type" => "application/json" })
 
@@ -103,6 +107,41 @@ RSpec.describe UserInviteEmailService do
     expect(logged.join).to include("id=49a3999c-0ce1-4ea6-ab68-afcd6dc2e794")
   ensure
     Resend.api_key = saved_key
+  end
+
+  it "derives the same idempotency key on retry and different keys when the invite is regenerated" do
+    user.update_columns(
+      clerk_invitation_id: "inv_1",
+      invite_nonce_digest: Digest::SHA256.hexdigest("nonce-1")
+    )
+    keys = []
+    allow(StagingMailTransport).to receive(:deliver) do |_payload, options: {}|
+      keys << options.fetch(:idempotency_key)
+      { "id" => "em_idem" }
+    end
+
+    travel_to(Time.utc(2026, 12, 6, 8, 0, 0)) do
+      expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: invitation_url, clerk_invitation_id: "inv_1")).to be(true)
+    end
+    travel_to(Time.utc(2026, 12, 6, 15, 0, 0)) do
+      expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: invitation_url, clerk_invitation_id: "inv_1")).to be(true)
+    end
+
+    expect(keys.first).to eq(keys.second)
+    expect(keys.first).to start_with(described_class::IDEMPOTENCY_KEY_PREFIX)
+
+    regenerated_url = "https://clerk.payroll.example.test/v1/tickets/accept?ticket=tk_synthetic_456"
+    user.update_columns(
+      clerk_invitation_id: "inv_2",
+      invite_nonce_digest: Digest::SHA256.hexdigest("nonce-2")
+    )
+    expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: regenerated_url, clerk_invitation_id: "inv_2")).to be(true)
+    expect(keys.third).not_to eq(keys.first)
+
+    # Even changing only the nonce digest produces a distinct key.
+    user.update_columns(invite_nonce_digest: Digest::SHA256.hexdigest("nonce-3"))
+    expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: regenerated_url, clerk_invitation_id: "inv_2")).to be(true)
+    expect(keys.fourth).not_to eq(keys.third)
   end
 
   it "uses Client manager/viewer and humanized staff role labels in the invite copy" do

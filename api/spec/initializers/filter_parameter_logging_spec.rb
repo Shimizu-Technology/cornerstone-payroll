@@ -180,3 +180,22 @@ RSpec.describe "W-2c request log filtering" do
     expect(other_request.filtered_parameters).to include("reference" => "keep-me")
   end
 end
+
+RSpec.describe "Internal Tax staff verification request log filtering" do
+  it "redacts token in JSON body while keeping origin readable" do
+    environment = Rails.application.env_config.merge(
+      Rack::MockRequest.env_for(
+        "/api/v1/internal/tax_staff_access/verify",
+        method: "POST",
+        "CONTENT_TYPE" => "application/json",
+        input: { token: "eyJhbGciOiJSUzI1NiJ9.synthetic-jwt-payload.signature", origin: "https://tax.example.test" }.to_json
+      )
+    )
+    request = ActionDispatch::Request.new(environment)
+
+    expect(request.filtered_parameters).to include(
+      "token" => "[FILTERED]",
+      "origin" => "https://tax.example.test"
+    )
+  end
+end

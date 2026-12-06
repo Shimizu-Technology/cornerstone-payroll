@@ -4,7 +4,7 @@ require "rails_helper"
 require Rails.root.join("db/migrate/20261206030000_create_w2c_correction_batches")
 require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
 require Rails.root.join("db/migrate/20261206120000_add_amendment_links_to_agency_notices")
-require Rails.root.join("db/migrate/20261206130000_add_form_941x_w2c_composite_fk")
+require Rails.root.join("db/migrate/20261206180000_add_form_941x_w2c_composite_fk")
 
 RSpec.describe "W-2c correction batch migrations", :ddl do
   self.use_transactional_tests = false
@@ -23,7 +23,7 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
       version = case migration
       when ProtectW2cRetainedDocuments then "20261206030100"
       when AddAmendmentLinksToAgencyNotices then "20261206120000"
-      when AddForm941xW2cCompositeFk then "20261206130000"
+      when AddForm941xW2cCompositeFk then "20261206180000"
       else "20261206030000"
       end
       if direction == :down

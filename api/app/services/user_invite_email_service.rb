@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "cgi"
+require "digest"
 
 class UserInviteEmailService
   BRAND_NAME = "Cornerstone Payroll"
+  IDEMPOTENCY_KEY_PREFIX = "user-invite-v1-"
   ROLE_LABELS = {
     "super_admin" => "Super Admin",
     "org_admin" => "Organization Admin",
@@ -48,6 +50,7 @@ class UserInviteEmailService
       button_link = invitation_url
       display_url = invitation_url
 
+      key = idempotency_key(user: user, clerk_invitation_id: clerk_invitation_id, invitation_url: invitation_url)
       response = DemoOutbound.scoped(demo_company) do
         StagingMailTransport.deliver(
           {
@@ -55,7 +58,8 @@ class UserInviteEmailService
             to: user.email,
             subject: "You're invited to #{BRAND_NAME}",
             html: invite_html(user: user, invited_by: invited_by, button_link: button_link, display_url: display_url)
-          }
+          },
+          options: { idempotency_key: key }
         )
       end
       return record.call(:refused) if response["suppressed"]
@@ -107,6 +111,21 @@ class UserInviteEmailService
     rescue ActiveRecord::ActiveRecordError => e
       Rails.logger.error("[InviteEmail] Could not record status=#{status} user_id=#{user.id}: #{e.class}")
       outcome
+    end
+
+    # Deterministic Resend idempotency key derived from stable invitation
+    # identifiers (never wall-clock time). Retries of the same invite share one
+    # key so Resend deduplicates them for 24 hours; regenerating the invite
+    # changes clerk_invitation_id, invite_nonce_digest, or invitation_url and
+    # produces a distinct key.
+    def idempotency_key(user:, clerk_invitation_id: nil, invitation_url: nil)
+      invitation_ref = clerk_invitation_id.presence || user.clerk_invitation_id.presence
+      nonce_digest = if clerk_invitation_id.blank? || user.clerk_invitation_id == clerk_invitation_id
+        user.invite_nonce_digest.presence
+      end
+      url_digest = invitation_url.present? ? Digest::SHA256.hexdigest(invitation_url.to_s) : nil
+      digest_input = [ user.id, invitation_ref, nonce_digest, url_digest ].map(&:to_s).join(":")
+      "#{IDEMPOTENCY_KEY_PREFIX}#{Digest::SHA256.hexdigest(digest_input)[0, 48]}"
     end
 
     def acceptance_url?(url)

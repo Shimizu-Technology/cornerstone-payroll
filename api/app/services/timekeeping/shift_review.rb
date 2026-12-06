@@ -992,9 +992,34 @@ module Timekeeping
         now: now
       )
       snapshot.merge(
+        latest_correction: latest_correction,
+        latest_decision: latest_decision,
+        breaks: break_rows,
+        exceptions: exceptions,
         subject_shifts: subject_shifts,
         dated_meal_waivers: dated_meal_waivers
       )
+    end
+
+    # Public seam for Phase 1 native-hours projection/preview to reuse the exact
+    # #914 effective material snapshot and decision-freshness verification.
+    def effective_review_snapshot_for_shift(company:, shift:, now:, breaks: nil)
+      snapshot = material_snapshot_for_shift(company: company, shift: shift, now: now, breaks: breaks)
+      decision_current = decision_covers_current_material?(
+        decision: snapshot[:latest_decision],
+        latest_correction: snapshot[:latest_correction],
+        current_material_fingerprint: snapshot[:material_evidence_fingerprint]
+      )
+      policy_summary = Timekeeping::PolicyEvaluator.shift_policy_summary(
+        shift: snapshot[:effective_proxy],
+        breaks: snapshot[:breaks],
+        exceptions: snapshot[:exceptions],
+        related_shifts: snapshot[:all_subject_proxies],
+        now: now,
+        extra_exceptions: snapshot[:dated_meal_waivers]
+      )
+
+      snapshot.merge(decision_current: decision_current, policy_summary: policy_summary)
     end
 
     private

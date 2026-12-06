@@ -41,7 +41,7 @@ module RlsTables
     portal_message_attachments portal_notification_deliveries portal_notification_events
     portal_notification_recipients portal_upload_cleanups prior_provider_history_drafts
     prior_provider_history_onboardings punch_entries quarterly_compliance_packets
-    remittance_settlement_applications remittance_settlements
+    remittance_settlement_applications remittance_settlements tax_staff_access_grants
     time_tracking_category_mappings time_tracking_classification_reconciliations
     time_tracking_correction_dispositions time_tracking_delegations time_tracking_earning_choices
     time_tracking_employee_mappings time_tracking_entry_allocations
@@ -83,7 +83,7 @@ module RlsTables
     invoice_chat_sessions invoice_credit_notes invoice_deliveries invoice_events invoice_line_items
     invoice_number_sequences invoice_payments invoice_recipients invoice_recurrences
     invoice_send_schedules invoices organizations portal_notification_preferences printer_profiles
-    user_daily_activities user_invitations user_printer_profile_selections user_sessions users work_hour_client_links
+    user_daily_activities user_printer_profile_selections user_sessions users work_hour_client_links
     work_hour_imports work_hour_rows work_hour_staff_links
   ].freeze
 
@@ -102,6 +102,7 @@ module RlsTables
   ].freeze
 
   RLS_SHARED_READ_TABLES = %w[pay_component_tax_rules].freeze
+  RLS_ORG_PROTECTED_TABLES = %w[tax_staff_access_grants].freeze
 
   PROTECTED_TABLES = (RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES.keys).to_set.freeze
 end
