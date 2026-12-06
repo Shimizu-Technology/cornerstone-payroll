@@ -23,6 +23,7 @@ const apiMocks = vi.hoisted(() => ({
   assignees: vi.fn(),
   linkableDocuments: vi.fn(),
   filingRecords: vi.fn(),
+  linkableAmendments: vi.fn(),
 }));
 
 vi.mock('@/services/agency-notices', () => ({
@@ -275,6 +276,7 @@ describe('AgencyNotices page', () => {
     apiMocks.assignees.mockResolvedValue({ data: [{ id: 2, name: 'Assigned Accountant', role: 'accountant' }] });
     apiMocks.filingRecords.mockResolvedValue({ data: [] });
     apiMocks.linkableDocuments.mockResolvedValue({ data: [] });
+    apiMocks.linkableAmendments.mockResolvedValue({ data: { w2c_batches: [], form_941x_corrections: [] } });
   });
 
   afterEach(() => {
@@ -1008,5 +1010,186 @@ describe('AgencyNotices page', () => {
       { search: undefined, page: 1 },
       expect.any(AbortSignal),
     );
+  });
+
+  it('selects and saves linked W-2c and Form 941-X amendments on create and clears them when company changes', async () => {
+    apiMocks.linkableAmendments.mockImplementation(async (companyId: number) => {
+      if (companyId === 20) {
+        return {
+          data: {
+            w2c_batches: [
+              { id: 301, tax_year: 2025, sequence_number: 1, target_agencies: ['ssa', 'drt'], status: 'draft', label: 'W-2c batch 2025-1' },
+            ],
+            form_941x_corrections: [
+              { id: 401, tax_year: 2026, quarter: 2, sequence_number: 1, process_type: 'underreported', amendment_track: 'adjustment', status: 'draft', irs_disposition: 'pending', label: 'Form 941-X Q2 2026 #1' },
+            ],
+          },
+        };
+      }
+      return {
+        data: {
+          w2c_batches: [
+            { id: 302, tax_year: 2025, sequence_number: 1, target_agencies: ['ssa'], status: 'reviewed', label: 'W-2c batch 2025-1' },
+          ],
+          form_941x_corrections: [],
+        },
+      };
+    });
+
+    const createdDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 250,
+      company_id: 20,
+      module_enabled: true,
+      linked_w2c_batch_id: 301,
+      linked_w2c_batch: { id: 301, tax_year: 2025, sequence_number: 1, target_agencies: ['ssa', 'drt'], status: 'draft', label: 'W-2c batch 2025-1' },
+      linked_form_941x_id: 401,
+      linked_form_941x: { id: 401, tax_year: 2026, quarter: 2, sequence_number: 1, process_type: 'underreported', amendment_track: 'adjustment', status: 'draft', irs_disposition: 'pending', label: 'Form 941-X Q2 2026 #1' },
+    };
+    apiMocks.create.mockResolvedValue({ data: createdDetail });
+    apiMocks.show.mockResolvedValue({ data: createdDetail });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    const dialog = await screen.findByRole('dialog');
+
+    await waitFor(() => expect(within(dialog).getByRole('option', { name: /W-2c batch 2025-1 \(draft\)/ })).toBeTruthy());
+    const w2cSelect = within(dialog).getByLabelText('Linked W-2c batch (optional)') as HTMLSelectElement;
+    const f941xSelect = within(dialog).getByLabelText('Linked Form 941-X correction (optional)') as HTMLSelectElement;
+
+    fireEvent.change(w2cSelect, { target: { value: '301' } });
+    fireEvent.change(f941xSelect, { target: { value: '401' } });
+    expect(w2cSelect.value).toBe('301');
+    expect(f941xSelect.value).toBe('401');
+
+    // Switching client company clears amendment selections so cross-company IDs cannot submit
+    fireEvent.change(within(dialog).getByLabelText('Client company *'), { target: { value: '10' } });
+    expect(w2cSelect.value).toBe('');
+    expect(f941xSelect.value).toBe('');
+
+    // Switch back to company 20 and submit with both linked amendments
+    fireEvent.change(within(dialog).getByLabelText('Client company *'), { target: { value: '20' } });
+    await waitFor(() => expect(within(dialog).getByRole('option', { name: /Form 941-X Q2 2026 #1/ })).toBeTruthy());
+    fireEvent.change(w2cSelect, { target: { value: '301' } });
+    fireEvent.change(f941xSelect, { target: { value: '401' } });
+    fireEvent.change(within(dialog).getByLabelText('Notice code *'), { target: { value: 'CP161' } });
+    fireEvent.change(within(dialog).getByLabelText('Title / subject *'), { target: { value: 'Form 941 Q2 discrepancy' } });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save Agency Notice/i }));
+
+    await waitFor(() =>
+      expect(apiMocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          company_id: 20,
+          linked_w2c_batch_id: 301,
+          linked_form_941x_id: 401,
+        }),
+      ),
+    );
+  });
+
+  it('opens a notice directly from ?notice_id, updates linked amendments, and keeps linked amendment links clickable in switch-off read-only mode', async () => {
+    const linkedW2c = { id: 301, tax_year: 2025, sequence_number: 1, target_agencies: ['ssa', 'drt'], status: 'draft', label: 'W-2c batch 2025-1' };
+    const linked941x = { id: 401, tax_year: 2026, quarter: 2, sequence_number: 1, process_type: 'underreported', amendment_track: 'adjustment', status: 'filed', irs_disposition: 'pending', label: 'Form 941-X Q2 2026 #1' };
+
+    const readOnlyLinkedDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 102,
+      company_id: 20,
+      module_enabled: false,
+      linked_w2c_batch_id: 301,
+      linked_w2c_batch: linkedW2c,
+      linked_form_941x_id: 401,
+      linked_form_941x: linked941x,
+    };
+
+    apiMocks.show.mockResolvedValue({ data: readOnlyLinkedDetail });
+    apiMocks.linkableAmendments.mockResolvedValue({
+      data: { w2c_batches: [linkedW2c], form_941x_corrections: [linked941x] },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/agency-notices?notice_id=102']}>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(apiMocks.show).toHaveBeenCalledWith(102, expect.any(AbortSignal)));
+
+    expect(within(dialog).getByTestId('read-only-history-banner')).toBeTruthy();
+
+    const w2cLink = within(dialog).getByTestId('detail-linked-w2c-link') as HTMLAnchorElement;
+    expect(w2cLink.getAttribute('href')).toBe('/app/w2c-corrections?batch_id=301&company_id=20');
+    expect(w2cLink.textContent).toContain('W-2c batch 2025-1');
+
+    const f941xLink = within(dialog).getByTestId('detail-linked-form-941x-link') as HTMLAnchorElement;
+    expect(f941xLink.getAttribute('href')).toBe('/app/form-941x?correction_id=401&company_id=20');
+    expect(f941xLink.textContent).toContain('Form 941-X Q2 2026 #1');
+
+    // Selectors are disabled when switch is OFF
+    expect((within(dialog).getByLabelText('Linked W-2c batch') as HTMLSelectElement).disabled).toBe(true);
+    expect((within(dialog).getByLabelText('Linked Form 941-X correction') as HTMLSelectElement).disabled).toBe(true);
+  });
+
+  it('saves edited linked amendments on an active notice detail dialog', async () => {
+    const linkedW2c = { id: 301, tax_year: 2025, sequence_number: 1, target_agencies: ['ssa', 'drt'], status: 'draft', label: 'W-2c batch 2025-1' };
+    const linked941x = { id: 401, tax_year: 2026, quarter: 2, sequence_number: 1, process_type: 'underreported', amendment_track: 'adjustment', status: 'draft', irs_disposition: 'pending', label: 'Form 941-X Q2 2026 #1' };
+
+    const activeDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 101,
+      company_id: 20,
+      module_enabled: true,
+      linked_w2c_batch_id: null,
+      linked_w2c_batch: null,
+      linked_form_941x_id: null,
+      linked_form_941x: null,
+    };
+    const updatedDetail: AgencyNoticeDetail = {
+      ...activeDetail,
+      lock_version: activeDetail.lock_version + 1,
+      linked_w2c_batch_id: 301,
+      linked_w2c_batch: linkedW2c,
+      linked_form_941x_id: 401,
+      linked_form_941x: linked941x,
+    };
+
+    apiMocks.show.mockResolvedValue({ data: activeDetail });
+    apiMocks.update.mockResolvedValue({ data: updatedDetail });
+    apiMocks.linkableAmendments.mockResolvedValue({
+      data: { w2c_batches: [linkedW2c], form_941x_corrections: [linked941x] },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/agency-notices?notice_id=101']}>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('option', { name: /W-2c batch 2025-1/ })).toBeTruthy());
+
+    fireEvent.change(within(dialog).getByLabelText('Linked W-2c batch'), { target: { value: '301' } });
+    fireEvent.change(within(dialog).getByLabelText('Linked Form 941-X correction'), { target: { value: '401' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save changes/i }));
+
+    await waitFor(() =>
+      expect(apiMocks.update).toHaveBeenCalledWith(
+        101,
+        expect.objectContaining({
+          linked_w2c_batch_id: 301,
+          linked_form_941x_id: 401,
+          lock_version: activeDetail.lock_version,
+        }),
+      ),
+    );
+    expect(await within(dialog).findByTestId('detail-linked-w2c-link')).toBeTruthy();
+    expect(within(dialog).getByTestId('detail-linked-form-941x-link')).toBeTruthy();
   });
 });

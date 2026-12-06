@@ -502,4 +502,46 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
     get "#{base}/#{batch['id']}"
     expect(response).to have_http_status(:not_found)
   end
+
+  it "serializes linked same-company agency notices on index and show, including after switch-off" do
+    batch = create_batch
+    notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+      company: company,
+      attributes: {
+        agency: "ssa",
+        notice_code: "CAWR-2025",
+        title: "W-2 wage mismatch inquiry",
+        tax_year: 2025,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        response_due_on: "2026-12-20",
+        linked_w2c_batch_id: batch["id"]
+      }
+    )
+
+    get base
+    expect(response).to have_http_status(:ok), response.body
+    index_batch = response.parsed_body.fetch("data").find { |b| b["id"] == batch["id"] }
+    expect(index_batch["linked_agency_notices"]).to contain_exactly(
+      include(
+        "id" => notice.id,
+        "agency" => "ssa",
+        "notice_code" => "CAWR-2025",
+        "title" => "W-2 wage mismatch inquiry",
+        "status" => "open",
+        "response_due_on" => "2026-12-20"
+      )
+    )
+
+    # Turn off Phase 1 switch -> linked notices remain readable on show
+    activation = CompanyModuleSwitch.open.find_by!(company: company, key: W2cCorrectionBatch::SWITCH_KEY)
+    ModuleSwitch.turn_off!(company, W2cCorrectionBatch::SWITCH_KEY, actor: org_admin, expected_id: activation.id, reason: "Testing switch-off readability")
+
+    get "#{base}/#{batch['id']}"
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("meta", "switch_on")).to be(false)
+    expect(response.parsed_body.dig("data", "linked_agency_notices")).to contain_exactly(
+      include("id" => notice.id, "notice_code" => "CAWR-2025")
+    )
+  end
 end

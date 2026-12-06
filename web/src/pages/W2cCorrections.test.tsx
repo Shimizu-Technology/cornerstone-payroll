@@ -32,8 +32,18 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock('@/services/w2c-corrections', () => ({ w2cCorrectionsApi: apiMocks }));
 
+const companyMock = vi.hoisted(() => ({
+  activeCompanyId: 7 as number | null,
+  activeCompany: { id: 7, name: 'Harbor Supply Co' },
+  companies: [
+    { id: 7, name: 'Harbor Supply Co' },
+    { id: 20, name: 'Pacific Crest Builders' },
+  ],
+  switchCompany: vi.fn(),
+}));
+
 vi.mock('@/contexts/CompanyContext', () => ({
-  useCompany: () => ({ activeCompanyId: 7, activeCompany: { id: 7, name: 'Harbor Supply Co' } }),
+  useCompany: () => companyMock,
 }));
 
 vi.mock('@/components/layout/Header', () => ({
@@ -133,9 +143,9 @@ const detail = (overrides: Partial<W2cBatchDetail> = {}): W2cBatchDetail => ({
   ...overrides,
 });
 
-function renderPage() {
+function renderPage(initialEntries?: string[]) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries}>
       <W2cCorrections />
     </MemoryRouter>,
   );
@@ -143,6 +153,9 @@ function renderPage() {
 
 beforeEach(() => {
   Object.values(apiMocks).forEach((mock) => mock.mockReset());
+  companyMock.activeCompanyId = 7;
+  companyMock.activeCompany = { id: 7, name: 'Harbor Supply Co' };
+  companyMock.switchCompany.mockReset();
   apiMocks.list.mockResolvedValue({ data: [summary], meta: meta() });
   apiMocks.show.mockResolvedValue({ data: detail(), meta: meta() });
   apiMocks.employeeOptions.mockResolvedValue({ data: [{ id: 9, name: 'Ana Reyes', ssn_masked: 'XXX-XX-3456', active: true }] });
@@ -519,5 +532,29 @@ describe('W2cCorrections', () => {
       lock_version: 3, ssa_baseline_verified: true, drt_baseline_verified: true, verified_on: '2026-12-09', reference_or_note: 'Checked both',
     }));
     expect(await screen.findByText(/Both originals confirmed/)).toBeTruthy();
+  });
+
+  it('auto-selects a batch from ?batch_id, switches company when ?company_id differs, and renders clickable linked agency notices even when switch is off', async () => {
+    apiMocks.list.mockResolvedValue({ data: [summary], meta: meta({ switch_on: false, writable: false }) });
+    apiMocks.show.mockResolvedValue({
+      data: detail({
+        permissions: { writable: false, switch_on: false, editable: false, can_mark_ready: false },
+        linked_agency_notices: [
+          { id: 105, agency: 'ssa', agency_label: 'SSA', notice_code: 'CAWR-2025', title: 'W-2 wage mismatch', status: 'open', response_due_on: '2026-12-20' },
+        ],
+      }),
+      meta: meta({ switch_on: false, writable: false }),
+    });
+
+    renderPage(['/app/w2c-corrections?batch_id=41&company_id=7']);
+
+    expect(await screen.findByTestId('w2c-read-only-banner')).toBeTruthy();
+    const linksBox = await screen.findByTestId('w2c-linked-agency-notices');
+    const noticeLink = within(linksBox).getByRole('link', { name: /SSA CAWR-2025 — W-2 wage mismatch/ }) as HTMLAnchorElement;
+    expect(noticeLink.getAttribute('href')).toBe('/app/agency-notices?notice_id=105');
+
+    cleanup();
+    renderPage(['/app/w2c-corrections?batch_id=41&company_id=20']);
+    await waitFor(() => expect(companyMock.switchCompany).toHaveBeenCalledWith(20));
   });
 });

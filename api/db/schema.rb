@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_030100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_040000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -96,8 +96,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_030100) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "linked_w2c_batch_id"
+    t.bigint "linked_form_941x_id"
     t.index [ "assigned_to_id", "status" ], name: "idx_agency_notices_assignee_status"
     t.index [ "company_id", "linked_filing_record_id" ], name: "idx_agency_notices_company_filing", where: "(linked_filing_record_id IS NOT NULL)"
+    t.index [ "company_id", "linked_form_941x_id" ], name: "idx_agency_notices_company_form_941x", where: "(linked_form_941x_id IS NOT NULL)"
+    t.index [ "company_id", "linked_w2c_batch_id" ], name: "idx_agency_notices_company_w2c_batch", where: "(linked_w2c_batch_id IS NOT NULL)"
     t.index [ "company_id", "status", "response_due_on" ], name: "idx_agency_notices_company_status_due"
     t.index [ "created_by_id" ], name: "index_agency_notices_on_created_by_id"
     t.index [ "id", "company_id" ], name: "idx_agency_notices_tenant_key", unique: true
@@ -7472,10 +7476,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_030100) do
   add_foreign_key "agency_notice_events", "companies", on_delete: :restrict
   add_foreign_key "agency_notice_events", "users", column: "actor_id", on_delete: :restrict
   add_foreign_key "agency_notices", "companies", on_delete: :restrict
+  add_foreign_key "agency_notices", "form_941x_corrections", column: [ "linked_form_941x_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notices_form_941x_tenant", on_delete: :restrict
   add_foreign_key "agency_notices", "payroll_filing_records", column: [ "linked_filing_record_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notices_linked_filing_record_tenant", on_delete: :restrict
   add_foreign_key "agency_notices", "users", column: "assigned_to_id", on_delete: :restrict
   add_foreign_key "agency_notices", "users", column: "created_by_id", on_delete: :restrict
   add_foreign_key "agency_notices", "users", column: "resolved_by_id", on_delete: :restrict
+  add_foreign_key "agency_notices", "w2c_correction_batches", column: [ "linked_w2c_batch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notices_w2c_batch_tenant", on_delete: :restrict
   add_foreign_key "aire_history_operations", "companies"
   add_foreign_key "aire_history_operations", "time_tracking_sources"
   add_foreign_key "aire_history_operations", "users", column: "actor_id"

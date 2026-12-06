@@ -22,6 +22,7 @@ module W2c
         ssa_original_complete_verified: batch.ssa_original_complete_verified,
         baseline_verified: batch.baseline_verified_at.present?,
         prepared_by_name: batch.prepared_by&.name,
+        linked_agency_notices: linked_agency_notices(batch),
         lock_version: batch.lock_version,
         created_at: batch.created_at.iso8601,
         updated_at: batch.updated_at.iso8601
@@ -211,6 +212,25 @@ module W2c
       ids += AuditLog.where(company_id: batch.company_id, record_type: "w2c_correction_batches", record_id: batch.id,
         action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).pluck(:user_id)
       User.where(id: ids.compact.map(&:to_i).uniq).index_by(&:id)
+    end
+
+    def linked_agency_notices(batch)
+      notices = if batch.association(:agency_notices).loaded?
+        batch.agency_notices.select { |notice| notice.company_id == batch.company_id }
+      else
+        batch.agency_notices.where(company_id: batch.company_id).to_a
+      end
+      notices.sort_by { |notice| [ notice.response_due_on || Date.new(9999, 12, 31), -notice.id ] }.map do |notice|
+        {
+          id: notice.id,
+          agency: notice.agency,
+          agency_label: notice.agency_label,
+          notice_code: notice.notice_code,
+          title: W2c::Fields.redact_ssn_text(notice.title),
+          status: notice.status,
+          response_due_on: notice.response_due_on&.iso8601
+        }
+      end
     end
   end
 end

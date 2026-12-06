@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Form941xDetail, Form941xMeta, Form941xSummary } from '@/services/form-941x';
 import { Form941xCorrections } from './Form941xCorrections';
@@ -19,13 +20,33 @@ const apiMocks = vi.hoisted(() => ({
   downloadDocument: vi.fn(),
 }));
 
-const companyState = vi.hoisted(() => ({ activeCompanyId: 7 as number | null }));
+const companyState = vi.hoisted(() => ({
+  activeCompanyId: 7 as number | null,
+  companies: [
+    { id: 7, name: 'Harbor Supply Co' },
+    { id: 20, name: 'Pacific Crest Builders' },
+  ],
+  switchCompany: vi.fn(),
+}));
 
 vi.mock('@/services/form-941x', () => ({ form941xApi: apiMocks }));
 
 vi.mock('@/contexts/CompanyContext', () => ({
-  useCompany: () => ({ activeCompanyId: companyState.activeCompanyId, activeCompany: { id: 7, name: 'Harbor Supply Co' } }),
+  useCompany: () => ({
+    activeCompanyId: companyState.activeCompanyId,
+    activeCompany: { id: 7, name: 'Harbor Supply Co' },
+    companies: companyState.companies,
+    switchCompany: companyState.switchCompany,
+  }),
 }));
+
+function renderPage(initialEntries?: string[]) {
+  return render(
+    <MemoryRouter initialEntries={initialEntries}>
+      <Form941xCorrections />
+    </MemoryRouter>,
+  );
+}
 
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, actions }: { title: string; actions?: React.ReactNode }) => (
@@ -147,6 +168,7 @@ function detail(overrides: Partial<Form941xDetail> = {}): Form941xDetail {
 describe('Form941xCorrections', () => {
   beforeEach(() => {
     companyState.activeCompanyId = 7;
+    companyState.switchCompany.mockReset();
     apiMocks.list.mockResolvedValue({ data: [summary], meta });
     apiMocks.show.mockResolvedValue({ data: detail(), meta });
     apiMocks.preview.mockResolvedValue({
@@ -174,13 +196,13 @@ describe('Form941xCorrections', () => {
 
   it('asks for a client before loading anything', () => {
     companyState.activeCompanyId = null;
-    render(<Form941xCorrections />);
+    renderPage();
     expect(screen.getByText(/Choose a client/)).toBeTruthy();
     expect(apiMocks.list).not.toHaveBeenCalled();
   });
 
   it('lists corrections with quarter hold and CPA review flags, and shows the Guam W-1 guidance', async () => {
-    render(<Form941xCorrections />);
+    renderPage();
 
     expect(await screen.findByText('Q3 2026 · #1')).toBeTruthy();
     expect(screen.getByText('Holds quarter')).toBeTruthy();
@@ -191,14 +213,14 @@ describe('Form941xCorrections', () => {
 
   it('shows a read-only banner and hides creation when the switch is off', async () => {
     apiMocks.list.mockResolvedValue({ data: [summary], meta: { ...meta, switch_on: false, can_write: false } });
-    render(<Form941xCorrections />);
+    renderPage();
 
     expect(await screen.findByTestId('read-only-banner')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /New Form 941-X/ })).toBeNull();
   });
 
   it('opens a filed correction with the CPA banner, no local void, IRS disposition controls, and replaced proof', async () => {
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByText('Q3 2026 · #1'));
 
     expect(await screen.findByTestId('cpa-review-banner')).toBeTruthy();
@@ -214,7 +236,7 @@ describe('Form941xCorrections', () => {
 
   it('records a verified IRS disposition', async () => {
     apiMocks.recordDisposition.mockResolvedValue({ data: detail({ irs_disposition: 'denied', holds_quarter: false }) });
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByText('Q3 2026 · #1'));
     const form = await screen.findByRole('form', { name: 'Record IRS disposition' });
 
@@ -231,7 +253,7 @@ describe('Form941xCorrections', () => {
   });
 
   it('keeps Record outcome disabled until the reference and a date or verification note are entered', async () => {
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByText('Q3 2026 · #1'));
     const form = await screen.findByRole('form', { name: 'Record IRS disposition' });
     const submit = within(form).getByRole('button', { name: 'Record outcome' }) as HTMLButtonElement;
@@ -253,7 +275,7 @@ describe('Form941xCorrections', () => {
 
   it('creates a correction with live Column 3/4 totals, hiding Lines 6-7 until opted in', async () => {
     apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
 
     expect(screen.queryByText(/Line 7:/)).toBeNull();
@@ -280,7 +302,7 @@ describe('Form941xCorrections', () => {
 
   it('blocks saving a line with Column 1 but a blank Column 2 until 0.00 is entered explicitly', async () => {
     apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
 
     const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
@@ -300,7 +322,7 @@ describe('Form941xCorrections', () => {
   it('ignores a slow payroll suggestion that resolves after the quarter changed', async () => {
     let resolveSuggestion: (value: unknown) => void = () => {};
     apiMocks.suggestCorrected.mockReturnValue(new Promise(resolve => { resolveSuggestion = resolve; }));
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
 
     fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '2' } });
@@ -319,7 +341,7 @@ describe('Form941xCorrections', () => {
 
   it('links an accepted in-app Form 941 original for the chosen quarter', async () => {
     apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
 
     fireEvent.click(screen.getByLabelText('Filed in this app'));
@@ -340,7 +362,7 @@ describe('Form941xCorrections', () => {
     const draft = detail({ status: 'draft', permissions: { ...detail().permissions, can_edit: true, can_attach_evidence: true } });
     apiMocks.show.mockResolvedValue({ data: draft, meta });
     apiMocks.update.mockResolvedValue({ data: detail({ status: 'draft', original_filing_record_id: 501 }) });
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByText('Q3 2026 · #1'));
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
 
@@ -359,7 +381,7 @@ describe('Form941xCorrections', () => {
     const draft = detail({ status: 'draft', permissions: { ...detail().permissions, can_attach_evidence: true } });
     apiMocks.show.mockResolvedValue({ data: draft, meta });
     apiMocks.attachEvidence.mockRejectedValue(Object.assign(new Error('Conflict'), { status: 409 }));
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByText('Q3 2026 · #1'));
 
     const proof = await screen.findByRole('region', { name: 'Proof documents' });
@@ -373,7 +395,7 @@ describe('Form941xCorrections', () => {
   });
 
   it('offers unpaid abatement only on the Claim process', async () => {
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
 
     fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_adjustment' } });
@@ -388,7 +410,7 @@ describe('Form941xCorrections', () => {
     apiMocks.suggestCorrected.mockResolvedValue({
       data: { column: 'corrected', corrected: { line_8_ss_wages: '2500.00' }, note: 'Suggested for Column 1 (Corrected) only.' },
     });
-    render(<Form941xCorrections />);
+    renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
     fireEvent.click(screen.getByRole('button', { name: /Suggest Column 1/ }));
 
@@ -422,7 +444,7 @@ describe('Form941xCorrections', () => {
     }
 
     async function openEditor() {
-      render(<Form941xCorrections />);
+      renderPage();
       fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
     }
 
@@ -473,7 +495,7 @@ describe('Form941xCorrections', () => {
     it('keeps an action rejection visible after the detail reloads', async () => {
       apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', permissions: draftPermissions }), meta });
       apiMocks.verifyBaseline.mockRejectedValue(new Error('Line 8: the IRS-allowed delta must move in the same direction as Column 3.'));
-      render(<Form941xCorrections />);
+      renderPage();
       fireEvent.click(await screen.findByText('Q3 2026 · #1'));
       fireEvent.click(await screen.findByRole('button', { name: 'Verify Column 2' }));
 
@@ -485,7 +507,7 @@ describe('Form941xCorrections', () => {
     it('verifies Column 2 against the loaded baseline fingerprint', async () => {
       apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', permissions: draftPermissions }), meta });
       apiMocks.verifyBaseline.mockResolvedValue({ data: detail({ status: 'draft' }) });
-      render(<Form941xCorrections />);
+      renderPage();
       fireEvent.click(await screen.findByText('Q3 2026 · #1'));
       fireEvent.click(await screen.findByRole('button', { name: 'Verify Column 2' }));
 
@@ -499,7 +521,7 @@ describe('Form941xCorrections', () => {
         external_original_reference: { original_filed_on: '2026-10-31', original_form_variant: '941', confirmation_number: 'IRS-2' } });
       apiMocks.show.mockResolvedValueOnce({ data: first, meta }).mockResolvedValue({ data: latest, meta });
       apiMocks.attachEvidence.mockRejectedValue(Object.assign(new Error('Conflict'), { status: 409 }));
-      render(<Form941xCorrections />);
+      renderPage();
       fireEvent.click(await screen.findByText('Q3 2026 · #1'));
 
       const proof = await screen.findByRole('region', { name: 'Proof documents' });
@@ -516,7 +538,7 @@ describe('Form941xCorrections', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date('2026-12-06T15:30:00Z')); // 2026-12-07 01:30 ChST
       try {
-        render(<Form941xCorrections />);
+        renderPage();
         fireEvent.click(await screen.findByText('Q3 2026 · #1'));
         const form = await screen.findByRole('form', { name: 'Record IRS disposition' });
         expect((within(form).getByLabelText('IRS notice or transcript date') as HTMLInputElement).max).toBe('2026-12-07');
@@ -559,7 +581,7 @@ describe('Form941xCorrections', () => {
       for (const ownReference of [{ original_filed_on: '2024-01-30', original_form_variant: '941_ss' }, null]) {
         apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', tax_year: 2023, quarter: 4, permissions: draftPermissions,
           external_original_reference: ownReference, effective_original_form_variant: '941_ss' }), meta });
-        render(<Form941xCorrections />);
+        renderPage();
         fireEvent.click(await screen.findByText('Q3 2026 · #1'));
         fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
 
@@ -574,7 +596,7 @@ describe('Form941xCorrections', () => {
       apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', tax_year: 2023, quarter: 4, permissions: draftPermissions,
         external_original_reference: null, effective_original_form_variant: '941_ss' }),
         meta: { ...meta, original_filing_records: [...meta.original_filing_records, q4Original] } });
-      render(<Form941xCorrections />);
+      renderPage();
       fireEvent.click(await screen.findByText('Q3 2026 · #1'));
       fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
 
@@ -590,7 +612,7 @@ describe('Form941xCorrections', () => {
     it('offers Form 941-SS as the original form only for 2023 and earlier quarters', async () => {
       for (const [taxYear, offered] of [[2026, false], [2023, true]] as const) {
         apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', tax_year: taxYear, permissions: draftPermissions }), meta });
-        render(<Form941xCorrections />);
+        renderPage();
         fireEvent.click(await screen.findByText('Q3 2026 · #1'));
         const originalForm = await screen.findByLabelText('Original form') as HTMLSelectElement;
         expect(!!originalForm.querySelector('option[value="941_ss"]')).toBe(offered);
@@ -626,7 +648,7 @@ describe('Form941xCorrections', () => {
           line_12_medicare_wages_tips: { line_number: 12, label: 'Taxable Medicare wages and tips', corrected: '11000.00', previously_reported: '12000.00', difference: '-1000.00', tax_correction: '-29.00' },
         } }), meta });
       previewWith({ baseline_previously_reported: { line_8_ss_wages: '10000.00' }, baseline_verified: true });
-      render(<Form941xCorrections />);
+      renderPage();
       fireEvent.click(await screen.findByText('Q3 2026 · #1'));
       fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
 
@@ -648,7 +670,7 @@ describe('Form941xCorrections', () => {
     it('shows the live Column 2 that Verify Column 2 will freeze when a sibling settled before the detail loaded', async () => {
       apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', permissions: draftPermissions, baseline: settledSiblingBaseline }), meta });
       apiMocks.verifyBaseline.mockResolvedValue({ data: detail({ status: 'draft' }) });
-      render(<Form941xCorrections />);
+      renderPage();
       fireEvent.click(await screen.findByText('Q3 2026 · #1'));
 
       const callout = await screen.findByTestId('column2-changed');
@@ -669,7 +691,7 @@ describe('Form941xCorrections', () => {
       apiMocks.verifyBaseline.mockRejectedValue(Object.assign(new Error(
         "The quarter's Column 2 baseline changed after you loaded this Form 941-X. Reload it, check Column 2, then verify again.",
       ), { status: 409 }));
-      render(<Form941xCorrections />);
+      renderPage();
       fireEvent.click(await screen.findByText('Q3 2026 · #1'));
 
       expect(await screen.findByTestId('column2-line_8_ss_wages')).toBeTruthy();
@@ -749,5 +771,29 @@ describe('Form941xCorrections', () => {
       fireEvent.change(screen.getByLabelText('Tax year'), { target: { value: '2019' } });
       expect(screen.queryByText(/Line 9:/)).toBeNull();
     });
+  });
+
+  it('auto-selects a correction from ?correction_id, switches company when ?company_id differs, and shows clickable linked agency notices even when switch is off', async () => {
+    const readOnlyMeta: Form941xMeta = { ...meta, switch_on: false, can_write: false, can_mark_ready: false };
+    apiMocks.list.mockResolvedValue({ data: [summary], meta: readOnlyMeta });
+    apiMocks.show.mockResolvedValue({
+      data: detail({
+        linked_agency_notices: [
+          { id: 108, agency: 'irs', agency_label: 'IRS', notice_code: 'CP161', title: 'Form 941 Q3 deposit mismatch', status: 'open', response_due_on: '2026-12-20' },
+        ],
+      }),
+      meta: readOnlyMeta,
+    });
+
+    renderPage(['/app/form-941x?correction_id=41&company_id=7']);
+
+    expect(await screen.findByTestId('read-only-banner')).toBeTruthy();
+    const linksBox = await screen.findByTestId('form-941x-linked-agency-notices');
+    const noticeLink = within(linksBox).getByRole('link', { name: /IRS CP161 — Form 941 Q3 deposit mismatch/ }) as HTMLAnchorElement;
+    expect(noticeLink.getAttribute('href')).toBe('/app/agency-notices?notice_id=108');
+
+    cleanup();
+    renderPage(['/app/form-941x?correction_id=41&company_id=20']);
+    await waitFor(() => expect(companyState.switchCompany).toHaveBeenCalledWith(20));
   });
 });

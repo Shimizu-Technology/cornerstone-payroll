@@ -32,6 +32,8 @@ class AgencyNotice < ApplicationRecord
   belongs_to :created_by, class_name: "User"
   belongs_to :resolved_by, class_name: "User", optional: true
   belongs_to :linked_filing_record, class_name: "PayrollFilingRecord", optional: true
+  belongs_to :linked_w2c_batch, class_name: "W2cCorrectionBatch", optional: true, inverse_of: :agency_notices
+  belongs_to :linked_form_941x, class_name: "Form941xCorrection", optional: true, inverse_of: :agency_notices
   has_many :events,
            -> { order(:occurred_at, :id) },
            class_name: "AgencyNoticeEvent",
@@ -62,6 +64,8 @@ class AgencyNotice < ApplicationRecord
   validate :resolution_fields_present_when_closed
   validate :assignee_must_be_eligible_staff
   validate :linked_filing_record_belongs_to_company
+  validate :linked_w2c_batch_belongs_to_company
+  validate :linked_form_941x_belongs_to_company
 
   scope :active_status, -> { where(status: ACTIVE_STATUSES) }
   scope :closed_status, -> { where(status: CLOSED_STATUSES) }
@@ -161,6 +165,22 @@ class AgencyNotice < ApplicationRecord
 
     if linked_filing_record.nil? || linked_filing_record.company_id != company_id
       errors.add(:linked_filing_record_id, "must belong to the same company")
+    end
+  end
+
+  def linked_w2c_batch_belongs_to_company
+    return if linked_w2c_batch_id.blank?
+
+    if linked_w2c_batch.nil? || linked_w2c_batch.company_id != company_id
+      errors.add(:linked_w2c_batch_id, "must belong to the same company")
+    end
+  end
+
+  def linked_form_941x_belongs_to_company
+    return if linked_form_941x_id.blank?
+
+    if linked_form_941x.nil? || linked_form_941x.company_id != company_id
+      errors.add(:linked_form_941x_id, "must belong to the same company")
     end
   end
 end

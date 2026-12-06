@@ -16,6 +16,16 @@ export interface W2cAccessMeta {
   guam_today: string;
 }
 
+export interface W2cLinkedAgencyNotice {
+  id: number;
+  agency: string;
+  agency_label?: string;
+  notice_code: string;
+  title: string;
+  status: string;
+  response_due_on: string | null;
+}
+
 export interface W2cBatchSummary {
   id: number;
   tax_year: number;
@@ -29,6 +39,7 @@ export interface W2cBatchSummary {
   ssa_original_complete_verified: boolean;
   baseline_verified: boolean;
   prepared_by_name: string | null;
+  linked_agency_notices?: W2cLinkedAgencyNotice[];
   lock_version: number;
   created_at: string;
   updated_at: string;

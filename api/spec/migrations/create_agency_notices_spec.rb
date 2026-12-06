@@ -5,6 +5,7 @@ require Rails.root.join("db/migrate/20261205170000_create_agency_notices")
 require Rails.root.join("db/migrate/20261205170100_protect_agency_notice_retained_documents")
 require Rails.root.join("db/migrate/20261206020100_protect_form_941x_retained_documents")
 require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
+require Rails.root.join("db/migrate/20261206040000_add_amendment_links_to_agency_notices")
 
 RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl do
   self.use_transactional_tests = false
@@ -13,6 +14,7 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
   let(:protect_migration) { ProtectAgencyNoticeRetainedDocuments.new }
   let(:form_941x_retention_migration) { ProtectForm941xRetainedDocuments.new }
   let(:w2c_protect_migration) { ProtectW2cRetainedDocuments.new }
+  let(:amendment_links_migration) { AddAmendmentLinksToAgencyNotices.new }
 
   def run_transactional(migration, direction)
     ApplicationRecord.transaction do
@@ -26,6 +28,8 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
     run_transactional(protect_migration, :up)
     restore_form_941x_retention!
     restore_w2c_retention!
+    restore_amendment_links!
+    AgencyNotice.reset_column_information
   end
 
   # 20261205170100#up rewrites the shared retention guards without the later
@@ -41,6 +45,14 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
     return unless ApplicationRecord.connection.table_exists?(:w2c_correction_batches)
 
     run_transactional(w2c_protect_migration, :up)
+  end
+
+  def restore_amendment_links!
+    connection = ApplicationRecord.connection
+    return unless connection.table_exists?(:agency_notices)
+    return if connection.column_exists?(:agency_notices, :linked_w2c_batch_id)
+
+    run_transactional(amendment_links_migration, :up)
   end
 
   it "defaults DemoShapeMigrationFunctions.schema_sql to omit agency_notices while DatabaseIntegrity includes it" do
@@ -83,7 +95,8 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
       expect(company.reload).to have_attributes(demo: true, payroll_environment: "live")
     end
 
-    # Roll down 20261206030100 and 20261206020100, then BOTH 20261205170100 and 20261205170000 so agency_notices is dropped
+    # Roll down 20261206040000, 20261206030100, and 20261206020100, then BOTH 20261205170100 and 20261205170000 so agency_notices is dropped
+    run_transactional(amendment_links_migration, :down) if ApplicationRecord.connection.column_exists?(:agency_notices, :linked_w2c_batch_id)
     run_transactional(w2c_protect_migration, :down) if ApplicationRecord.connection.table_exists?(:w2c_correction_batches)
     run_transactional(form_941x_retention_migration, :down) if ApplicationRecord.connection.table_exists?(:form_941x_corrections)
     run_transactional(protect_migration, :down)
@@ -104,11 +117,12 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
       test_workspace_purpose: "demo"
     )
 
-    # Roll both migrations back up and verify full DatabaseIntegrity
+    # Roll all migrations back up and verify full DatabaseIntegrity
     run_transactional(create_migration, :up)
     run_transactional(protect_migration, :up)
     restore_form_941x_retention!
     restore_w2c_retention!
+    restore_amendment_links!
     expect(DatabaseIntegrity.verify!).to be(true)
   ensure
     ensure_agency_notice_migrations_up!

@@ -68,7 +68,7 @@ module Api
 
         def index
           corrections = Form941xCorrection.where(company_id: current_company.id)
-            .includes(:prepared_by)
+            .includes(:prepared_by, :agency_notices)
             .ordered
             .to_a
           render json: {
@@ -282,7 +282,7 @@ module Api
 
         def set_correction
           raw = params[:id].to_s
-          @correction = Form941xCorrection.find_by(id: raw.to_i, company_id: current_company.id) if raw.match?(/\A[1-9]\d{0,18}\z/)
+          @correction = Form941xCorrection.includes(:agency_notices).find_by(id: raw.to_i, company_id: current_company.id) if raw.match?(/\A[1-9]\d{0,18}\z/)
           render json: { error: "Form 941-X correction not found" }, status: :not_found unless @correction
         end
 

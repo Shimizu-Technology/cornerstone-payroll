@@ -36,6 +36,8 @@ module AgencyNotices
     def create!(company:, attributes:, &revalidate)
       attrs = attributes.to_h.symbolize_keys
       parsed_assignee_id = parse_assigned_to_id!(attrs[:assigned_to_id])
+      parsed_w2c_batch_id = parse_optional_bigint_id!(attrs[:linked_w2c_batch_id], label: "W-2c batch ID")
+      parsed_form_941x_id = parse_optional_bigint_id!(attrs[:linked_form_941x_id], label: "Form 941-X correction ID")
       with_notice_write_locks(company: company, locked_assignee_id: parsed_assignee_id) do |locked|
         locked_company = locked.fetch(:company)
         locked_actor = locked.fetch(:actor)
@@ -56,6 +58,8 @@ module AgencyNotices
           response_due_on: attrs[:response_due_on].presence,
           assigned_to_id: parsed_assignee_id,
           linked_filing_record_id: attrs[:linked_filing_record_id].presence,
+          linked_w2c_batch_id: parsed_w2c_batch_id,
+          linked_form_941x_id: parsed_form_941x_id,
           receipt_reference: attrs[:receipt_reference].presence,
           status: "open"
         )
@@ -72,6 +76,8 @@ module AgencyNotices
             notice_code: notice.notice_code,
             response_due_on: notice.response_due_on&.iso8601,
             linked_filing_record_id: notice.linked_filing_record_id,
+            linked_w2c_batch_id: notice.linked_w2c_batch_id,
+            linked_form_941x_id: notice.linked_form_941x_id,
             routing_warning: notice.routing_warning?
           }.compact,
           occurred_at: now
@@ -98,8 +104,10 @@ module AgencyNotices
             agency: notice.agency,
             notice_code: notice.notice_code,
             assigned_to_id: notice.assigned_to_id,
+            linked_w2c_batch_id: notice.linked_w2c_batch_id,
+            linked_form_941x_id: notice.linked_form_941x_id,
             routing_warning: notice.routing_warning?
-          }
+          }.compact
         )
         notice
       end
@@ -109,6 +117,10 @@ module AgencyNotices
       attrs = attributes.to_h.symbolize_keys
       assignee_provided = attrs.key?(:assigned_to_id)
       parsed_assignee_id = assignee_provided ? parse_assigned_to_id!(attrs[:assigned_to_id]) : nil
+      w2c_provided = attrs.key?(:linked_w2c_batch_id)
+      parsed_w2c_batch_id = w2c_provided ? parse_optional_bigint_id!(attrs[:linked_w2c_batch_id], label: "W-2c batch ID") : nil
+      form_941x_provided = attrs.key?(:linked_form_941x_id)
+      parsed_form_941x_id = form_941x_provided ? parse_optional_bigint_id!(attrs[:linked_form_941x_id], label: "Form 941-X correction ID") : nil
       with_notice_write_locks(company: notice.company, locked_assignee_id: parsed_assignee_id) do |locked|
         locked_company = locked.fetch(:company)
         locked_actor = locked.fetch(:actor)
@@ -126,6 +138,8 @@ module AgencyNotices
         old_status = fresh.status
         old_assignee_id = fresh.assigned_to_id
         old_receipt = fresh.receipt_reference
+        old_linked_w2c_batch_id = fresh.linked_w2c_batch_id
+        old_linked_form_941x_id = fresh.linked_form_941x_id
         now = Time.current
 
         updatable = attrs.slice(
@@ -151,10 +165,18 @@ module AgencyNotices
           updatable[:assigned_to_id] = parsed_assignee_id
           fresh.revalidate_assignee = parsed_assignee_id.present?
         end
+        updatable[:linked_w2c_batch_id] = parsed_w2c_batch_id if w2c_provided
+        updatable[:linked_form_941x_id] = parsed_form_941x_id if form_941x_provided
 
         fresh.assign_attributes(updatable)
         apply_status_transition_fields!(fresh, old_status: old_status, now: now, actor: locked_actor || @actor)
         fresh.save!
+
+        amendment_link_metadata = build_amendment_link_metadata(
+          notice: fresh,
+          old_linked_w2c_batch_id: old_linked_w2c_batch_id,
+          old_linked_form_941x_id: old_linked_form_941x_id
+        )
 
         record_update_events!(
           notice: fresh,
@@ -163,6 +185,7 @@ module AgencyNotices
           old_status: old_status,
           old_assignee_id: old_assignee_id,
           old_receipt: old_receipt,
+          amendment_link_metadata: amendment_link_metadata,
           note_text: note_text,
           now: now
         )
@@ -177,7 +200,7 @@ module AgencyNotices
             to_assigned_to_id: fresh.assigned_to_id,
             disposition: fresh.disposition,
             receipt_reference: fresh.receipt_reference
-          }.compact
+          }.compact.merge(amendment_link_metadata)
         )
         fresh
       end
@@ -424,22 +447,26 @@ module AgencyNotices
     end
 
     def parse_assigned_to_id!(raw)
+      parse_optional_bigint_id!(raw, label: "assignee ID")
+    end
+
+    def parse_optional_bigint_id!(raw, label:)
       return nil if raw.nil? || raw == ""
 
       if raw.is_a?(Integer)
-        raise ValidationError, "Invalid assignee ID" unless raw.positive? && raw <= MAX_BIGINT
+        raise ValidationError, "Invalid #{label}" unless raw.positive? && raw <= MAX_BIGINT
 
         return raw
       end
 
       if raw.is_a?(String) && raw.match?(/\A[1-9]\d{0,18}\z/)
         parsed = Integer(raw, 10)
-        raise ValidationError, "Invalid assignee ID" unless parsed <= MAX_BIGINT
+        raise ValidationError, "Invalid #{label}" unless parsed <= MAX_BIGINT
 
         return parsed
       end
 
-      raise ValidationError, "Invalid assignee ID"
+      raise ValidationError, "Invalid #{label}"
     end
 
     # Acquires locks strictly in canonical order:
@@ -539,10 +566,37 @@ module AgencyNotices
       end
     end
 
-    def record_update_events!(notice:, company:, old_status:, old_assignee_id:, old_receipt:, note_text:, now:, actor: @actor)
+    def build_amendment_link_metadata(notice:, old_linked_w2c_batch_id:, old_linked_form_941x_id:)
+      metadata = {}
+      if old_linked_w2c_batch_id != notice.linked_w2c_batch_id
+        metadata[:from_linked_w2c_batch_id] = old_linked_w2c_batch_id
+        metadata[:to_linked_w2c_batch_id] = notice.linked_w2c_batch_id
+        metadata[:to_linked_w2c_batch_label] = notice.linked_w2c_batch&.display_name
+      end
+      if old_linked_form_941x_id != notice.linked_form_941x_id
+        metadata[:from_linked_form_941x_id] = old_linked_form_941x_id
+        metadata[:to_linked_form_941x_id] = notice.linked_form_941x_id
+        metadata[:to_linked_form_941x_label] = notice.linked_form_941x&.label
+      end
+      metadata
+    end
+
+    def amendment_link_change_summary(metadata)
+      parts = []
+      if metadata.key?(:to_linked_w2c_batch_id)
+        parts << (metadata[:to_linked_w2c_batch_id] ? "Linked #{metadata[:to_linked_w2c_batch_label] || "W-2c batch ##{metadata[:to_linked_w2c_batch_id]}"}" : "Unlinked W-2c batch")
+      end
+      if metadata.key?(:to_linked_form_941x_id)
+        parts << (metadata[:to_linked_form_941x_id] ? "Linked #{metadata[:to_linked_form_941x_label] || "Form 941-X ##{metadata[:to_linked_form_941x_id]}"}" : "Unlinked Form 941-X correction")
+      end
+      parts.join("; ").presence
+    end
+
+    def record_update_events!(notice:, company:, old_status:, old_assignee_id:, old_receipt:, amendment_link_metadata:, note_text:, now:, actor: @actor)
       status_changed = old_status != notice.status
       was_closed = AgencyNotice::CLOSED_STATUSES.include?(old_status)
       now_closed = notice.closed?
+      link_summary = amendment_link_change_summary(amendment_link_metadata)
 
       if status_changed
         if now_closed && !was_closed
@@ -556,7 +610,7 @@ module AgencyNotices
             metadata: {
               disposition: notice.disposition,
               receipt_reference: notice.receipt_reference
-            }.compact,
+            }.compact.merge(amendment_link_metadata),
             occurred_at: now
           )
         elsif !now_closed && was_closed
@@ -567,7 +621,7 @@ module AgencyNotices
             from_status: old_status,
             to_status: notice.status,
             note: note_text,
-            metadata: {},
+            metadata: amendment_link_metadata,
             occurred_at: now
           )
         elsif notice.status == "response_sent"
@@ -578,7 +632,7 @@ module AgencyNotices
             from_status: old_status,
             to_status: notice.status,
             note: note_text,
-            metadata: { receipt_reference: notice.receipt_reference }.compact,
+            metadata: { receipt_reference: notice.receipt_reference }.compact.merge(amendment_link_metadata),
             occurred_at: now
           )
         else
@@ -589,7 +643,7 @@ module AgencyNotices
             from_status: old_status,
             to_status: notice.status,
             note: note_text,
-            metadata: {},
+            metadata: amendment_link_metadata,
             occurred_at: now
           )
         end
@@ -601,16 +655,17 @@ module AgencyNotices
           from_status: old_status,
           to_status: notice.status,
           note: note_text,
-          metadata: { receipt_reference: notice.receipt_reference },
+          metadata: { receipt_reference: notice.receipt_reference }.merge(amendment_link_metadata),
           occurred_at: now
         )
-      elsif note_text.present?
+      elsif note_text.present? || amendment_link_metadata.any?
+        combined_note = [ link_summary, note_text ].compact.join(" — ").presence
         notice.events.create!(
           company: company,
           actor: actor,
           event_type: "note_added",
-          note: note_text,
-          metadata: {},
+          note: combined_note,
+          metadata: amendment_link_metadata,
           occurred_at: now
         )
       end

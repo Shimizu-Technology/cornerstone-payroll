@@ -47,7 +47,7 @@ module Api
         before_action :set_batch, except: %i[index create original_filing_records employee_options linkable_documents]
 
         def index
-          scope = W2cCorrectionBatch.where(company_id: current_company.id).includes(:items, :prepared_by)
+          scope = W2cCorrectionBatch.where(company_id: current_company.id).includes(:items, :prepared_by, :agency_notices)
             .order(tax_year: :desc, sequence_number: :desc)
           scope = scope.where(tax_year: params[:tax_year].to_i) if params[:tax_year].to_s.match?(/\A\d{4}\z/)
           render json: { data: scope.map { |batch| W2c::Serializer.summary(batch) }, meta: access_meta }
@@ -241,7 +241,7 @@ module Api
 
         def set_batch
           raw = params[:id].to_s
-          @batch = W2cCorrectionBatch.includes(:company).find_by(id: raw.to_i, company_id: current_company.id) if raw.match?(/\A[1-9]\d{0,18}\z/)
+          @batch = W2cCorrectionBatch.includes(:company, :agency_notices).find_by(id: raw.to_i, company_id: current_company.id) if raw.match?(/\A[1-9]\d{0,18}\z/)
           render json: { error: "W-2c batch not found" }, status: :not_found unless @batch
         end
 
