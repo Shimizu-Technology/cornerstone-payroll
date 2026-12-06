@@ -220,7 +220,7 @@ module Timekeeping
           raise ConflictError.new("work_choice_merged", "#{row.name} was merged into another client. Choose the current client; your time was not started.", details: details)
         end
 
-        raise ConflictError.new("work_choice_retired", "#{row.name} is no longer available (archived in Cornerstone Tax). Choose again; your time was not started.", details: details)
+        raise ConflictError.new("work_choice_retired", "#{row.name} is no longer available. Choose again; your time was not started.", details: details)
       end
 
       def require_task_in_category!(task, category)

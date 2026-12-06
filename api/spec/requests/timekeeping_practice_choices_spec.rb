@@ -59,7 +59,7 @@ RSpec.describe "Timekeeping practice client and task choices", type: :request do
     saved = env_keys.index_with { |k| ENV[k] }
     ENV["AUTH_ENABLED"] = "true"
     ENV["REQUIRE_MFA"] = "false"
-    ENV[DemoOutbound::ENV_KEY] = "ana@demo-practice.example"
+    ENV[DemoOutbound::ENV_KEY] = "ana@demo-practice.example,client@demo-practice.example"
     example.run
   ensure
     saved.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
@@ -457,7 +457,23 @@ RSpec.describe "Timekeeping practice client and task choices", type: :request do
   end
 
   describe "a view-only support session" do
-    let(:grant_headers) { staff_headers(manager).merge(ViewAsGrant::HEADER => "not-a-live-grant") }
+    let!(:support_staff) do
+      create(:user, role: :super_admin, organization: organization, company: company,
+        clerk_id: "user_pc_support", email: "support@demo-practice.example", view_as_allowed: true)
+    end
+    let!(:client_user) do
+      create(:user, :with_client_assignment, role: :client, organization: organization, company: company,
+        email: "client@demo-practice.example")
+    end
+    let(:grant_headers) do
+      base = staff_headers(support_staff)
+      post "/api/v1/auth/view_as", headers: base, params: {
+        target_type: "client", target_id: client_user.id, reason: "Verify view-only support session blocks practice choices."
+      }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(ViewAsGrant.find_by!(staff_user: support_staff)).to be_open
+      base.merge(ViewAsGrant::HEADER => response.parsed_body.fetch("token"))
+    end
 
     it "can't read the list" do
       get "/api/v1/admin/timekeeping_practice_choices", headers: grant_headers
@@ -467,9 +483,10 @@ RSpec.describe "Timekeeping practice client and task choices", type: :request do
     end
 
     it "can't refresh, and Tax is never asked" do
+      headers = grant_headers
       expect_any_instance_of(TaxWorkHours::ChoicesClient).not_to receive(:fetch)
 
-      post "/api/v1/admin/timekeeping_practice_choices/refresh", headers: grant_headers
+      post "/api/v1/admin/timekeeping_practice_choices/refresh", headers: headers
 
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("view_as_read_only")
