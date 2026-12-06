@@ -14,7 +14,7 @@
 class TaxWorkHoursImportJob < ApplicationJob
   self.rls_mode = :system
 
-  NOT_ENTITLED_MESSAGE = "Firm Operations is not in this organization's plan, so hours were not refreshed. Nothing was changed."
+  NOT_ENTITLED_MESSAGE = TaxWorkHours::Error::MESSAGES.fetch(PlatformEntitlements::FirmOperations::ERROR_CODE)
 
   class LeaseHeld < StandardError; end
 
@@ -35,8 +35,10 @@ class TaxWorkHoursImportJob < ApplicationJob
 
   private
 
-  # A worker still holding the import can't commit once it is no longer
-  # running under its claim token (see TaxWorkHours::Importer).
+  # Fails the import before any fetch. A worker still holding it can't commit
+  # once it is no longer running under its claim token, and Importer#replace!
+  # re-checks the entitlement under the organization lock, so a revocation
+  # during a fetch already in flight also fails it without saving hours.
   def skip_not_entitled!(import)
     now = Time.current
     WorkHourImport.where(id: import.id, status: WorkHourImport::ACTIVE_STATUSES)

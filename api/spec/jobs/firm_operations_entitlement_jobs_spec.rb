@@ -186,5 +186,28 @@ RSpec.describe "Firm Operations background job entitlement checks", type: :job d
       expect(import.reload).to have_attributes(status: "failed", error_code: "module_not_entitled",
                                                claim_token: nil, lease_expires_at: nil)
     end
+
+    it "fails without saving hours when Firm Operations is revoked while Tax is being fetched" do
+      allow(TaxWorkHours::Importer).to receive(:call).and_call_original
+      entitle!("enforced", [ "org.firm_ops" ])
+      earlier = WorkHourImport.create!(organization: organization, range_start: Date.new(2026, 11, 1),
+                                       range_end: Date.new(2026, 11, 1), status: "succeeded")
+      existing = WorkHourRow.create!(organization: organization, work_hour_import: earlier, tax_user_id: 12, work_date: Date.new(2026, 11, 3),
+                                     client_name: "Existing", hours: 2, minutes: 120, approval_state: "approved")
+      revoking_feed = Class.new do
+        def initialize(&block) = @block = block
+        def fetch(start_date:, end_date:) = @block.call
+      end.new do
+        OrganizationEntitlement.find_by!(organization: organization).update_columns(enabled_module_keys: [])
+        { "schema_version" => "1.0", "rows" => [ { "tax_user_id" => 12, "work_date" => "2026-11-03", "client_name" => "New", "hours" => 9,
+                                                   "minutes" => 540, "approval_state" => "approved" } ], "counts" => {} }
+      end
+      allow(TaxWorkHours::Client).to receive(:new).and_return(revoking_feed)
+
+      expect { described_class.perform_now(import.id) }.not_to have_enqueued_job(described_class)
+      expect(import.reload).to have_attributes(status: "failed", error_code: "module_not_entitled",
+                                               claim_token: nil, lease_expires_at: nil)
+      expect(WorkHourRow.where(organization: organization).pluck(:id, :client_name, :hours)).to eq([ [ existing.id, "Existing", 2.to_d ] ])
+    end
   end
 end

@@ -171,9 +171,7 @@ module Api
           @profitability_organization
         end
 
-        def firm_ops_organization
-          @profitability_organization
-        end
+        alias firm_ops_organization current_organization
 
         def settings
           @settings ||= ClientProfitabilitySetting.for(current_organization)
