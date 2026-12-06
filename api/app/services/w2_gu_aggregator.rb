@@ -14,7 +14,8 @@ class W2GuAggregator
     2023 => 160_200.00,
     2024 => 168_600.00,
     2025 => 176_100.00,
-    2026 => 184_500.00
+    2026 => 184_500.00,
+    2027 => 192_300.00
   }.freeze
   # Box 14b holds two Treasury tipped occupation codes; "000" marks tips
   # from a nonqualifying occupation.
@@ -546,7 +547,7 @@ class W2GuAggregator
   end
 
   def ss_wage_base
-    @ss_wage_base ||= AnnualTaxConfig.for_year(year)&.ss_wage_base&.to_d || SS_WAGE_BASE_BY_YEAR.fetch(year).to_d
+    @ss_wage_base ||= AnnualTaxConfig.historical_ss_wage_base(year)&.to_d || SS_WAGE_BASE_BY_YEAR.fetch(year).to_d
   rescue KeyError
     raise MissingWageBase, "SS wage base not configured for #{year}"
   end
