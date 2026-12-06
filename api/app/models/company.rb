@@ -3,6 +3,10 @@
 require "set"
 
 class Company < ApplicationRecord
+  include ScannedUpload
+
+  scans_uploads(status_column: "brand_logo_scan_status", key_column: "brand_logo_storage_key") { brand_logo_storage_key }
+
   validates :kind_of_employer, inclusion: { in: %w[N F S T Y] }
   validates :employment_code, inclusion: { in: %w[R F A M] }
   validates :establishment_number, length: { maximum: 4 }, format: { with: /\A[ -~]*\z/ }, allow_blank: true

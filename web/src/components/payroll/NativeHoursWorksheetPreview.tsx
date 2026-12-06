@@ -131,7 +131,7 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
           type="button"
           onClick={() => void handleRefreshPreview()}
           disabled={busy}
-          className="shrink-0 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-medium text-indigo-800 transition-colors hover:bg-indigo-50 disabled:opacity-50"
+          className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border border-indigo-300 bg-white px-3.5 py-2 text-xs font-medium text-indigo-800 transition-colors hover:bg-indigo-50 disabled:opacity-50"
         >
           {busy ? 'Refreshing...' : 'Refresh preview'}
         </button>
@@ -270,7 +270,7 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                       type="button"
                       onClick={() => toggleEmployee(emp.employee_id)}
                       aria-expanded={expanded}
-                      className="shrink-0 rounded-lg border border-neutral-300 bg-neutral-50 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
+                      className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
                     >
                       {expanded ? 'Hide day & revision trace' : `Trace ${emp.days.length} ${emp.days.length === 1 ? 'day' : 'days'} & revisions`}
                     </button>

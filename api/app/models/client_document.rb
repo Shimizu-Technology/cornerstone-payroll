@@ -2,6 +2,7 @@
 
 class ClientDocument < ApplicationRecord
   include PortalInboxUpdates
+  include ScannedUpload
   MAX_FILE_SIZE = 25.megabytes
   CATEGORIES = %w[
     payroll_source
@@ -77,7 +78,7 @@ class ClientDocument < ApplicationRecord
   scope :client_visible, -> { where(visible_to_client: true) }
   # Files a person may attach to a message: shared with the client, not
   # archived and not held back by the safety check.
-  scope :attachable, -> { active.client_visible.where.not(scan_status: ClientDocumentScanner::BLOCKED_STATUSES) }
+  scope :attachable, -> { ClientDocumentScanner.usable(active.client_visible) }
 
   def self.detected_content_type(file)
     ClientDocumentFileValidator.new(file).validate!
@@ -127,6 +128,10 @@ class ClientDocument < ApplicationRecord
   # them while the period still shows it, so posted draft files stay usable.
   def posted_payroll_draft?
     payroll_drafts_using_file.posted.exists?
+  end
+
+  def scan_storage_keys
+    [ file_key ]
   end
 
   def ensure_usable_for!(purpose, staff_read: false)

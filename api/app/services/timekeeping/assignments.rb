@@ -640,7 +640,7 @@ module Timekeeping
       result = nil
       ActiveRecord::Base.transaction(requires_new: true) do
         ActiveRecord::Base.uncached do
-          locked_organization = Organization.lock("FOR SHARE").find_by(id: company.organization_id)
+          locked_organization = OrganizationLock.acquire(company.organization_id, mode: "FOR SHARE")
           raise AuthorizationError.new unless locked_organization&.active?
 
           locked_company = Company.lock("FOR UPDATE").find_by(id: company.id)

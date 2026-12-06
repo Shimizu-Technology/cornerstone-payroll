@@ -328,8 +328,14 @@ describe('NativeHoursWorksheetPreview', () => {
       screen.getByText(/Pay preview suppressed: Unverified mixed-rate profile is not supported in Phase 1 native hours preview\./)
     ).toBeTruthy();
 
+    // Touch target classes (>= 44px via min-h-11) on refresh and trace toggles
+    const refreshBtn = screen.getByRole('button', { name: /Refresh preview/i });
+    const traceAnaBtn = screen.getByRole('button', { name: /Trace 2 days & revisions/i });
+    expect(refreshBtn.className).toContain('min-h-11');
+    expect(traceAnaBtn.className).toContain('min-h-11');
+
     // Expand Ana Cruz's day & revision trace
-    fireEvent.click(screen.getByRole('button', { name: /Trace 2 days & revisions/i }));
+    fireEvent.click(traceAnaBtn);
 
     expect(screen.getByText('DTR #501 · rev 2')).toBeTruthy();
     expect(screen.getByText('Paid rest: 10m')).toBeTruthy();
