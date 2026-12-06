@@ -8,6 +8,8 @@ module ClientOperatingProfiles
 
     AUDIT_ACTION = "client_operating_profile.update"
     PROFILE_SWITCH_IDS = (OperatingProfileCatalog::M4_TO_M6_TOGGLE_IDS | EmployeeAppSwitch::KEYS).freeze
+    # Profile flags that turn on a plan-gated module (Portals & HR).
+    ENTITLEMENT_GATED_IDS = ([ EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL ] | EmployeeAppSwitch::KEYS).freeze
 
     def initialize(company:, actor:, effective_on:, changes:, reason:, lock_version:)
       @company = company
@@ -20,7 +22,11 @@ module ClientOperatingProfiles
 
     def call
       validate_request!
-      @company.with_lock(requires_new: true) do
+      Company.transaction(requires_new: true) do
+        # Organization FOR SHARE before the company, matching the entitlement
+        # writers, so the re-read in save_profile! sees a committed plan.
+        OrganizationLock.acquire!(@company.organization_id, mode: "FOR SHARE")
+        @company.lock!
         reload_actor!
         authorize!
         previous = @company.client_operating_profiles.history_order.first
@@ -115,6 +121,7 @@ module ClientOperatingProfiles
       before = OperatingProfileCatalog.values_for(previous, on: @effective_on)
       base = amend ? before : BaselineSplit.values(company: @company, baseline: previous, values: before, on: @effective_on)
       after = base.merge(@changes)
+      require_entitled!(before, after)
       apply_workbook_overtime_defaults(previous, after)
       # A switch the Employee app switch turned on (M4-9d) may stay on through
       # an ordinary profile edit; every other forthcoming switch stays at its locked default.
@@ -162,6 +169,16 @@ module ClientOperatingProfiles
         metadata: metadata
       )
       profile
+    end
+
+    # Turning the client portal (or an employee app part) on, today or in a
+    # scheduled version, needs Portals & HR while the plan is enforced.
+    # Turning it off, or editing other settings around a flag that's
+    # already on, never does.
+    def require_entitled!(before, after)
+      ENTITLEMENT_GATED_IDS.each do |key|
+        PlatformEntitlements.require_switch!(@company, key) if after[key] == true && before[key] != true
+      end
     end
 
     def intake_rules_format(values)

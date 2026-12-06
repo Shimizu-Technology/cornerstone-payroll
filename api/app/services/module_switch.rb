@@ -270,6 +270,7 @@ module ModuleSwitch
     # SECOND_FACTOR_KEYS read it; every other key ignores it.
     def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, session_claims: nil)
       transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
+        PlatformEntitlements.require_switch!(locked_company, key)
         if NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && locked_company.legacy_demo?
           raise Forbidden, NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
         end
@@ -307,6 +308,9 @@ module ModuleSwitch
 
       transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
         raise Forbidden, DEMO_ONLY_ACTIVATION_ERROR unless locked_company.demo? && !locked_company.practice_copy?
+        # Demo setup never bypasses the plan: an enforced demo company needs
+        # a matching entitlement row (DemoCompany::Entitlements) first.
+        PlatformEntitlements.require_switch!(locked_company, key)
         if NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && !new_shape_demo?(locked_company)
           raise Forbidden, NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
         end
@@ -398,6 +402,10 @@ module ModuleSwitch
 
     # One lock for the key's family keeps a parent close and a child open
     # mutually exclusive. Business writers only need the activation row lock.
+    # Turning on re-reads PlatformEntitlements inside the block, after these
+    # locks; a company entitlement write (Organization FOR SHARE -> Company
+    # FOR UPDATE) waits for Company FOR KEY SHARE, and an organization one
+    # (FOR NO KEY UPDATE) for Organization FOR SHARE.
     def transition(company, key, actor, expected_id, currently_on:)
       Current.prevent_view_as_side_effects!
       raise Forbidden, "Staff administrator access required" unless allowed?(actor, company)

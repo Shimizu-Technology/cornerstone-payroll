@@ -438,6 +438,10 @@ module DemoCompany
           detail = format_w4_gate_failures(error.failures)
           @switches_left_off[key] = detail
           @notes << "Skipped enabling #{key} on #{company.name} (company ##{company.id}): #{detail}"
+        rescue PlatformEntitlements::ModuleNotEntitled => error
+          detail = not_entitled_detail(error)
+          @switches_left_off[key] = detail
+          @notes << "Skipped enabling #{key} on #{company.name} (company ##{company.id}): #{detail}"
         end
       end
     end
@@ -491,6 +495,16 @@ module DemoCompany
     rescue EmployeeAppSwitch::Forbidden, EmployeeAppSwitch::Invalid => error
       @employee_w4_requests_status = { status: "left_off", reason: error.message }
       @notes << "Left #{EmployeeAppSwitch::W4_REQUESTS} off on #{company.name} (company ##{company.id}): #{error.message}"
+    rescue PlatformEntitlements::ModuleNotEntitled => error
+      detail = not_entitled_detail(error)
+      @employee_w4_requests_status = { status: "left_off", reason: detail }
+      @notes << "Left #{EmployeeAppSwitch::W4_REQUESTS} off on #{company.name} (company ##{company.id}): #{detail}"
+    end
+
+    # The demo company's assigned plan is respected, never replaced here: a
+    # refused switch is reported and the run carries on.
+    def not_entitled_detail(error)
+      "#{PlatformEntitlements::ModuleNotEntitled::CODE} (#{error.module_key}): #{error.message}"
     end
 
     def format_w4_gate_failures(failures)

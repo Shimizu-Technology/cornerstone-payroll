@@ -10,6 +10,9 @@ class ApplicationController < ActionController::API
       code: "organization_changed"
     }, status: :conflict
   end
+  rescue_from PlatformEntitlements::ModuleNotEntitled do |error|
+    render json: error.as_json, status: :forbidden
+  end
   E2E_USER_EMAIL_HEADER = "X-E2E-User-Email"
 
   include ClerkAuthenticatable
