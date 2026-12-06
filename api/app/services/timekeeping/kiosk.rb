@@ -980,7 +980,7 @@ module Timekeeping
       TimekeepingKioskDevice.transaction do
         ActiveRecord::Base.uncached do
           CompanyFeatures.without_cache do
-            locked_org = Organization.lock("FOR SHARE").find(company.organization_id)
+            locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company.id)
             unless locked_company.organization_id == locked_org.id && locked_org.active? &&
                 locked_company.active? && locked_company.operating? && locked_company.demo? && !locked_company.practice_copy?
@@ -1013,7 +1013,7 @@ module Timekeeping
             company_row = Company.find_by(id: company_id)
             raise ModuleSwitch::Off, "This module is off" unless company_row
 
-            locked_org = Organization.lock("FOR SHARE").find(company_row.organization_id)
+            locked_org = OrganizationLock.acquire!(company_row.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company_row.id)
             unless locked_company.organization_id == locked_org.id && locked_org.active? &&
                 locked_company.active? && locked_company.operating? && locked_company.demo? && !locked_company.practice_copy?

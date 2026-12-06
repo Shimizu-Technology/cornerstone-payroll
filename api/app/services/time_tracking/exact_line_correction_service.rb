@@ -44,7 +44,11 @@ module TimeTracking
       remote_proof = fetch_remote_proof unless existing_disposition
       disposition = nil
       created_receipt = nil
-      ModuleSwitch.with_open_locks(@source.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
+      ModuleSwitch.with_open_locks(
+        @source.company,
+        ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+        organization_lock: "FOR SHARE"
+      ) do
         @import.pay_period.lock!
         @source.lock!
         @actor.lock!

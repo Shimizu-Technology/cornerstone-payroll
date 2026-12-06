@@ -51,7 +51,7 @@ class Organization < ApplicationRecord
   end
 
   def save_company_within_client_limit!(company)
-    with_lock do
+    OrganizationLock.with_lock(self, mode: "FOR UPDATE") do
       if client_limit.present? && companies.live_payroll.count >= client_limit
         company.errors.add(:base, "Client limit reached for this organization")
         raise ActiveRecord::RecordInvalid, company

@@ -206,7 +206,11 @@ class IssueCorrectivePaycheckService
   def issue!
     validate_for_issue!
     @created_receipt = nil
-    result = ModuleSwitch.with_open_locks(@original_pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+    result = ModuleSwitch.with_open_locks(
+      @original_pay_period.company,
+      ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+      organization_lock: "FOR SHARE"
+    ) do |locked|
       filing_corrections_enabled = locked.fetch(:activations).key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
       # Lock the original to prevent a concurrent void/correction on top
       # of us. We also re-read the latest state under lock.
