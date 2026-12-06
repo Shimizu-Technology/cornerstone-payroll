@@ -167,7 +167,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       paid_break_sec = 0
       unpaid_break_sec = 0
       breaks.each do |b|
-        dur = (b[:ended_at].to_r - b[:started_at].to_r).round
+        dur = (b[:ended_at].to_r - b[:started_at].to_r).floor
         if b[:paid]
           paid_break_sec += dur
         else
@@ -194,7 +194,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       )
 
       breaks.each_with_index do |b, idx|
-        dur = (b[:ended_at].to_r - b[:started_at].to_r).round
+        dur = (b[:ended_at].to_r - b[:started_at].to_r).floor
         b_start_date = PayrollBusinessClock.date_for(b[:started_at])
         b_end_date = PayrollBusinessClock.date_for(b[:ended_at])
         b_ww_start = b_start_date - ((b_start_date.wday - 0) % 7).days
@@ -283,6 +283,57 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
   end
 
   describe "J3 representative traces, revision/replay, stale review guard, and pay-profile suppression" do
+    it "keeps zero corrected overnight breaks and whole-second paid rests in the combined day totals" do
+      first_date = "2026-12-07"
+      next_date = "2026-12-08"
+      overnight = create_completed_shift!(
+        subject: @subject_a, in_at: guam_ts(first_date, "20:00:00"), out_at: guam_ts(next_date, "03:00:00"),
+        breaks: [
+          { break_type: "paid_rest", paid: true, started_at: guam_ts(first_date, "21:00:00"), ended_at: guam_ts(first_date, "21:10:00") },
+          { break_type: "unpaid_meal", paid: false, qualifying_unpaid_meal: true, fully_relieved: true,
+            started_at: guam_ts(next_date, "01:00:00"), ended_at: guam_ts(next_date, "01:30:00") }
+        ]
+      )
+      morning = create_completed_shift!(
+        subject: @subject_a, in_at: guam_ts(next_date, "08:00:00"), out_at: guam_ts(next_date, "16:00:00"),
+        breaks: [
+          { break_type: "paid_rest", paid: true, started_at: guam_ts(next_date, "10:00:00"), ended_at: guam_ts(next_date, "10:10:00.8") },
+          { break_type: "unpaid_meal", paid: false, qualifying_unpaid_meal: true, fully_relieved: true,
+            started_at: guam_ts(next_date, "12:00:00"), ended_at: guam_ts(next_date, "12:30:00") }
+        ]
+      )
+
+      [
+        [ overnight, "#{next_date}T03:00:00+10:00", 0, 0 ],
+        [ morning, "#{next_date}T15:30:00+10:00", 600, 1_800 ]
+      ].each do |shift, clock_out, paid_break_seconds, unpaid_break_seconds|
+        shift_path = "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}"
+        get shift_path, headers: staff_headers(manager_north)
+        revision = response.parsed_body.fetch("shift").fetch("source_revision")
+        post "#{shift_path}/corrections", headers: staff_headers(manager_north), params: {
+          corrected_clocked_in_at: shift.clocked_in_at.iso8601(6),
+          corrected_clocked_out_at: clock_out,
+          corrected_paid_break_seconds: paid_break_seconds,
+          corrected_unpaid_break_seconds: unpaid_break_seconds,
+          expected_correction_revision: revision.fetch("correction_revision"),
+          expected_decision_number: revision.fetch("decision_number"),
+          expected_revision_token: revision.fetch("revision_token"),
+          action_key: "corrected-break-totals-#{shift.id}", reason: "Verified effective break compensation"
+        }.to_json
+        expect(response).to have_http_status(:created)
+      end
+      [ overnight, morning ].each { |shift| approve_shift!(shift) }
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      days = response.parsed_body.fetch("employees").first.fetch("days").index_by { |day| day.fetch("work_date") }
+      expect(days.fetch(first_date).fetch("break_summary")).to include("paid_break_seconds" => 0, "unpaid_break_seconds" => 0)
+      expect(days.fetch(next_date).fetch("break_summary")).to include(
+        "paid_rest_seconds" => 600, "paid_break_seconds" => 600,
+        "unpaid_meal_seconds" => 1_800, "unpaid_break_seconds" => 1_800
+      )
+    end
+
     it "reports paid short meals and keeps excluded original breaks only in the raw trace after correction" do
       date = "2026-12-07"
       shift = create_completed_shift!(

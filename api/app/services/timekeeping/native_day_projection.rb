@@ -538,21 +538,26 @@ module Timekeeping
       full_shift = starts_at == shift_start && ends_at == shift_end
       breaks = snapshot[:breaks].select { |brk| brk.completed? && brk.started_at && brk.ended_at }
       paid, unpaid = breaks.partition(&:paid?)
+      corrected = shift.corrected?
 
       # A correction can replace an aggregate without attributing it to named
       # break intervals. Keep the original intervals in the contributing trace.
-      if shift.corrected?
-        paid_seconds = paid.sum { |brk| break_overlap_seconds(brk, shift_start, shift_end) }.round
-        if paid_seconds != shift.paid_break_seconds.to_i
+      if corrected
+        paid_seconds = paid.sum do |brk|
+          break_overlap_seconds(brk, shift_start, shift_end, recorded_duration: true)
+        end.round
+        paid_total = shift.paid_break_seconds.to_i
+        if paid_seconds != paid_total
           paid = []
-          corrected_paid = full_shift ? shift.paid_break_seconds.to_i : nil
+          corrected_paid = paid_total if full_shift || paid_total.zero?
           paid_total_replaced = true
         end
 
         unpaid = Timekeeping::PolicyEvaluator.matching_corrected_unpaid_breaks(shift, shift_end: shift_end, breaks: unpaid)
-        if unpaid.sum { |brk| brk.duration_seconds.to_i } != shift.unpaid_break_seconds.to_i
+        unpaid_total = shift.unpaid_break_seconds.to_i
+        if unpaid.sum { |brk| brk.duration_seconds.to_i } != unpaid_total
           unpaid = []
-          corrected_unpaid = shift.unpaid_break_seconds.to_i if full_shift
+          corrected_unpaid = unpaid_total if full_shift || unpaid_total.zero?
           unpaid_total_replaced = true
         end
       end
@@ -566,12 +571,11 @@ module Timekeeping
         else
           "paid_meal_seconds"
         end
-        summary[key] += break_overlap_seconds(brk, starts_at, ends_at)
+        summary[key] += break_overlap_seconds(brk, starts_at, ends_at, recorded_duration: corrected)
       end
 
       unpaid.each do |brk|
-        deduction_end = shift.corrected? ? brk.started_at + brk.duration_seconds.to_i : brk.ended_at
-        seconds = break_overlap_seconds(brk, starts_at, ends_at, deduction_end: deduction_end)
+        seconds = break_overlap_seconds(brk, starts_at, ends_at, recorded_duration: corrected)
         summary["unpaid_meal_seconds"] += seconds
         if seconds.positive? && brk.qualifying_unpaid_meal?
           summary["qualifying_unpaid_meal_seconds"] += seconds
@@ -589,9 +593,10 @@ module Timekeeping
       summary
     end
 
-    def break_overlap_seconds(brk, starts_at, ends_at, deduction_end: brk.ended_at)
+    def break_overlap_seconds(brk, starts_at, ends_at, recorded_duration:)
+      break_end = recorded_duration ? brk.started_at + brk.duration_seconds.to_i : brk.ended_at
       left = [ brk.started_at, starts_at ].max
-      right = [ deduction_end, ends_at ].min
+      right = [ break_end, ends_at ].min
       [ right.to_r - left.to_r, 0r ].max
     end
 
