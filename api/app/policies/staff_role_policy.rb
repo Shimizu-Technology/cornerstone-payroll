@@ -57,6 +57,8 @@ class StaffRolePolicy
     # Lift the Milestone 4 lock for one company's employee app (M4-9d), set
     # demo early access, and use the demo kill switch.
     manage_employee_app_switch: %w[super_admin org_admin],
+    # Organization-level operational module switches (#955) and delegated Tax shared login toggle.
+    manage_organization_modules: %w[super_admin org_admin],
     # Organization-level Tax staff shared login feature gate (#866).
     manage_tax_staff_shared_login: %w[super_admin org_admin],
     manage_platform: %w[super_admin]
@@ -95,6 +97,7 @@ class StaffRolePolicy
     reveal_hidden_employee_notes: "Only super admins and organization admins can view hidden staff notes",
     start_view_as: "Support view permission required",
     manage_employee_app_switch: "Only organization admins can change the employee app switch",
+    manage_organization_modules: "Only organization admins can manage organization module switches",
     manage_tax_staff_shared_login: "Only organization admins can change Tax staff shared login settings",
     manage_platform: "Super admin access required"
   }.freeze
@@ -116,6 +119,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_readiness_overrides" => :override_employee_readiness,
     "api/v1/admin/organizations" => :manage_platform,
     "api/v1/admin/organizations/entitlements" => :manage_organization,
+    "api/v1/admin/organizations/module_switches" => :manage_organization_modules,
     "api/v1/admin/companies/entitlements" => :manage_client_administration,
     "api/v1/admin/platform/catalog" => :staff_workspace,
     "api/v1/admin/employee_app_switches" => :manage_employee_app_switch,
@@ -426,7 +430,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_contact_hygiene#mark_placeholder_email" => :manage_organization,
     "api/v1/admin/employee_contact_hygiene#unmark_placeholder_email" => :manage_organization,
     "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization,
-    "api/v1/admin/tax_staff_access_grants#update_settings" => :manage_tax_staff_shared_login,
+    "api/v1/admin/tax_staff_access_grants#update_settings" => :manage_organization_modules,
     "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness
   }.freeze
 

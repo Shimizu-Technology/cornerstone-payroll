@@ -292,35 +292,32 @@ module TaxStaffAccess
       end
     end
 
-    def update_shared_login_setting!(organization_id:, enabled:, reason: nil)
-      ActiveRecord::Base.transaction do
-        organization = OrganizationLock.acquire!(organization_id, mode: "FOR NO KEY UPDATE")
-        unless @actor.super_admin? || @actor.organization_id == organization.id
-          raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
-        end
-
-        before_values = { "tax_staff_shared_login_enabled" => organization.tax_staff_shared_login_enabled? }
-        organization.update!(tax_staff_shared_login_enabled: enabled)
-        after_values = { "tax_staff_shared_login_enabled" => organization.tax_staff_shared_login_enabled? }
-
-        AuditLog.record!(
-          user: @actor,
-          organization_id: organization.id,
-          company_id: nil,
-          action: "tax_staff_shared_login#updated",
-          record_type: "organizations",
-          record_id: organization.id,
-          subject_name: organization.name,
-          metadata: {
-            "before_values" => before_values,
-            "after_values" => after_values,
-            "reason" => reason.to_s.strip.presence
-          }.compact,
-          event_category: "security"
-        )
-
-        organization
+    def update_shared_login_setting!(organization_id:, enabled:, reason: nil, expected_id: :unset, session_claims: nil)
+      organization = Organization.find(organization_id)
+      unless @actor.super_admin? || @actor.organization_id == organization.id
+        raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
       end
+
+      if enabled
+        OrganizationModuleSwitchService.turn_on!(
+          organization,
+          OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY,
+          actor: @actor,
+          expected_id: expected_id,
+          reason: reason,
+          session_claims: session_claims
+        )
+      else
+        OrganizationModuleSwitchService.turn_off!(
+          organization,
+          OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY,
+          actor: @actor,
+          expected_id: expected_id,
+          reason: reason
+        )
+      end
+
+      organization.reload
     end
 
     private
