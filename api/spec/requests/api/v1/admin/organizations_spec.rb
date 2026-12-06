@@ -445,6 +445,63 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       expect(response).to have_http_status(:ok)
       expect(platform_org.reload.client_limit).to eq(6)
     end
+
+    it "allows renaming an entitlement-managed org with unchanged client_limit and refuses changes to client_limit or unlimited_clients" do
+      PlatformEntitlements::InitialAssigner.new(actor: super_admin, reason: "Assign org entitlements")
+        .assign_organization!(organization: platform_org, enforcement_mode: "enforced", limits: { client_limit: 10 })
+
+      # Unchanged client_limit + unlimited_clients: false (as Organizations page sends on every save) -> 200
+      patch "/api/v1/admin/organizations/#{platform_org.id}",
+        params: { organization: { name: "Renamed Platform Org", client_limit: 10, unlimited_clients: false } },
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(platform_org.reload).to have_attributes(name: "Renamed Platform Org", client_limit: 10)
+
+      # Attempting to change finite client_limit, send malformed limit, or flip to unlimited -> 422
+      [
+        { name: "Blocked", client_limit: 15, unlimited_clients: false },
+        { name: "Blocked", client_limit: "not-a-number", unlimited_clients: false },
+        { name: "Blocked", client_limit: nil, unlimited_clients: true },
+        { name: "Blocked", unlimited_clients: true }
+      ].each do |payload|
+        patch "/api/v1/admin/organizations/#{platform_org.id}",
+          params: { organization: payload },
+          as: :json
+        expect(response).to have_http_status(:unprocessable_entity), payload.inspect
+        expect(response.parsed_body).to include("code" => "client_limit_managed_by_entitlements")
+        expect(platform_org.reload).to have_attributes(name: "Renamed Platform Org", client_limit: 10)
+      end
+    end
+
+    it "allows renaming an entitlement-managed unlimited org with unchanged unlimited_clients and refuses changing to a finite limit" do
+      PlatformEntitlements::InitialAssigner.new(actor: super_admin, reason: "Assign unlimited org entitlements")
+        .assign_organization!(organization: platform_org, enforcement_mode: "enforced", limits: { client_limit: nil })
+
+      patch "/api/v1/admin/organizations/#{platform_org.id}",
+        params: { organization: { name: "Unlimited Org Renamed", client_limit: nil, unlimited_clients: true } },
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(platform_org.reload).to have_attributes(name: "Unlimited Org Renamed", client_limit: nil)
+
+      patch "/api/v1/admin/organizations/#{platform_org.id}",
+        params: { organization: { name: "Unlimited Org Renamed Again", unlimited_clients: true } },
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(platform_org.reload).to have_attributes(name: "Unlimited Org Renamed Again", client_limit: nil)
+
+      [
+        { name: "Blocked", client_limit: 5, unlimited_clients: false },
+        { name: "Blocked", client_limit: 5 },
+        { name: "Blocked", unlimited_clients: false }
+      ].each do |payload|
+        patch "/api/v1/admin/organizations/#{platform_org.id}",
+          params: { organization: payload },
+          as: :json
+        expect(response).to have_http_status(:unprocessable_entity), payload.inspect
+        expect(response.parsed_body).to include("code" => "client_limit_managed_by_entitlements")
+        expect(platform_org.reload).to have_attributes(name: "Unlimited Org Renamed Again", client_limit: nil)
+      end
+    end
   end
 
   describe "POST /api/v1/admin/organizations/:id/admin_users" do

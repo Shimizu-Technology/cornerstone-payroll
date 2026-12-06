@@ -117,7 +117,7 @@ class AdminOverrideService
 
   def self.perform!(company:, subject:, actor:, action:, reason:, capability:, impersonated:, snapshot:,
     preflight: {}, fresh_required: false, verified: false, organization_wide: false, client_managers: false, skip_record: nil,
-    after_record: nil)
+    after_record: nil, organization_lock: nil)
     verify_session!(verified: !fresh_required || verified, impersonated: impersonated)
     reason = reason!(reason)
 
@@ -128,6 +128,9 @@ class AdminOverrideService
         companies.where(id: company.id).or(companies.demo).order(:id).lock.load
         company.reload
       else
+        # A block that re-reads entitlements locks the organization first
+        # (canonical order: Organization -> Company), never after the company.
+        OrganizationLock.acquire!(company.organization_id, mode: organization_lock) if organization_lock
         company.lock!
       end
       actor = authorize!(actor: actor, company: company, capability: capability)

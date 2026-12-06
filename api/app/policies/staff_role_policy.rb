@@ -434,6 +434,8 @@ class StaffRolePolicy
     "api/v1/admin/employee_contact_hygiene#unmark_placeholder_email" => :manage_organization,
     "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization,
     "api/v1/admin/tax_staff_access_grants#update_settings" => :manage_organization_modules,
+    "api/v1/admin/organizations/entitlements#update" => :manage_platform,
+    "api/v1/admin/companies/entitlements#update" => :manage_platform,
     "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness
   }.freeze
 

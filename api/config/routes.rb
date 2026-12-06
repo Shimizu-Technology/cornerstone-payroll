@@ -432,7 +432,7 @@ Rails.application.routes.draw do
         resources :companies, only: [ :index, :show, :create, :update ] do
           resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
-          resource :entitlements, only: [ :show ], controller: "companies/entitlements"
+          resource :entitlements, only: [ :show, :update ], controller: "companies/entitlements"
           resource :checklist_items, only: [ :show, :update ], controller: "companies/checklist_items"
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
@@ -464,7 +464,7 @@ Rails.application.routes.draw do
           member do
             post "admin_users", to: "organizations#create_admin_user"
           end
-          resource :entitlements, only: [ :show ], controller: "organizations/entitlements"
+          resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"

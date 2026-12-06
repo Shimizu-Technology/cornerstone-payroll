@@ -5,21 +5,53 @@ module Api
     module Admin
       module Companies
         # A company's current plan, add-ons, payer, enforcement mode and
-        # effective modules. Read-only. Access is decided against the company
-        # in the URL, never a stale X-Company-Id workspace header.
+        # effective modules. Access is decided against the company in the URL,
+        # never a stale X-Company-Id workspace header. Writes require
+        # :manage_platform and unconditional fresh second-factor verification.
         class EntitlementsController < BaseController
+          include PlatformEntitlementStepUp
+
+          COMPANY_UPDATE_KEYS = %w[
+            plan_key addon_module_keys payer_type enforcement_mode limits effective_on reason
+          ].freeze
+
           prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
           skip_before_action :enforce_test_workspace_access!, :enforce_contained_company_safety!,
             :enforce_high_impact_role_policy!
+          before_action :require_platform_entitlement_writer!, only: :update
+          before_action :forbid_entitlement_impersonation!, only: :update
           before_action :load_entitlement_company!
-          before_action :enforce_high_impact_role_policy!
+          before_action :enforce_high_impact_role_policy!, only: :show
 
           def show
             view = PlatformEntitlements.for_company(@entitlement_company)
             render json: PlatformEntitlements::Presenter.company(view)
           end
 
+          def update
+            perform_entitlement_update(
+              present_view: ->(view) { PlatformEntitlements::Presenter.company(view) },
+              present_applied: ->(result) { PlatformEntitlements::Presenter.company(result.proposed_view) }
+            ) do |updater, dry_run|
+              updater.update_company!(
+                company: @entitlement_company,
+                params: entitlement_update_params,
+                dry_run: dry_run
+              )
+            end
+          end
+
           private
+
+          def require_platform_entitlement_writer!
+            require_capability!(:manage_platform)
+          end
+
+          def entitlement_update_params
+            COMPANY_UPDATE_KEYS.each_with_object({}) do |key, extracted|
+              extracted[key] = params[key] if params.key?(key)
+            end
+          end
 
           # Treat a header outside the user's tenant as a missing resource.
           def require_explicit_company_access

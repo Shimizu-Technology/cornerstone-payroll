@@ -1153,6 +1153,41 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
     end
   end
 
+  describe "the company's plan (p1.06)" do
+    let(:assigner) { PlatformEntitlements::InitialAssigner.new(actor: owner, reason: "Assign the spec plan") }
+
+    def assign!(plan_key, mode: "enforced")
+      assigner.assign_company!(company: company, plan_key: plan_key, enforcement_mode: mode)
+    end
+
+    it "answers 403 module_not_entitled while enforced without Portals & HR, before any step-up, and still turns off" do
+      switch!({ "employee_portal_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+
+      assign!("base")
+      switch!({ "subdomain_enabled" => true }, recent: false)
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body).to include("code" => "module_not_entitled", "module_key" => "company.portals_and_hr",
+        "switch_key" => "subdomain_enabled")
+      expect(stored).to include("subdomain_enabled" => false)
+
+      switch!({ "employee_portal_enabled" => false }, recent: false)
+      expect(response).to have_http_status(:ok), response.body
+      expect(stored).to include("employee_portal_enabled" => false)
+    end
+
+    it "turns on as before for an advisory or entitled company" do
+      assign!("base", mode: "advisory")
+      switch!({ "employee_portal_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+
+      assign!("portals_hr")
+      switch!({ "subdomain_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(stored).to include("employee_portal_enabled" => true, "subdomain_enabled" => true)
+    end
+  end
+
   describe "invitation issuance during a stop" do
     it "issues a demo invitation only under the company lock with the app still on" do
       employee = create(:employee, company: demo)
