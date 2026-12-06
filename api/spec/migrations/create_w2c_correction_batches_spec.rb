@@ -3,12 +3,14 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261206030000_create_w2c_correction_batches")
 require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
+require Rails.root.join("db/migrate/20261206120000_add_amendment_links_to_agency_notices")
 
 RSpec.describe "W-2c correction batch migrations", :ddl do
   self.use_transactional_tests = false
 
   let(:create_migration) { CreateW2cCorrectionBatches.new }
   let(:protect_migration) { ProtectW2cRetainedDocuments.new }
+  let(:amendment_links_migration) { AddAmendmentLinksToAgencyNotices.new }
   let(:connection) { ApplicationRecord.connection }
 
   # Records each migration's version like the migrator does, so the
@@ -16,7 +18,11 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
   def run_transactional(migration, direction)
     ApplicationRecord.transaction do
       migration.suppress_messages { migration.public_send(direction) }
-      version = migration.is_a?(ProtectW2cRetainedDocuments) ? "20261206030100" : "20261206030000"
+      version = case migration
+      when ProtectW2cRetainedDocuments then "20261206030100"
+      when AddAmendmentLinksToAgencyNotices then "20261206120000"
+      else "20261206030000"
+      end
       if direction == :down
         connection.execute("DELETE FROM schema_migrations WHERE version = '#{version}'")
       else
@@ -32,8 +38,12 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
   after do
     run_transactional(create_migration, :up) unless connection.table_exists?(:w2c_correction_batches)
     run_transactional(protect_migration, :up)
+    if connection.table_exists?(:agency_notices) && !connection.column_exists?(:agency_notices, :linked_w2c_batch_id)
+      run_transactional(amendment_links_migration, :up)
+    end
     W2cCorrectionBatch.reset_column_information
     W2cCorrectionItem.reset_column_information
+    AgencyNotice.reset_column_information
   end
 
   it "omits W-2c from DemoShapeMigrationFunctions by default while DatabaseIntegrity includes it" do
@@ -63,12 +73,14 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
       expect(source).not_to include("w2c_correction_batches")
     end
 
+    run_transactional(amendment_links_migration, :down) if connection.column_exists?(:agency_notices, :linked_w2c_batch_id)
     run_transactional(create_migration, :down)
     expect(connection.table_exists?(:w2c_correction_batches)).to be(false)
     expect(connection.table_exists?(:w2c_correction_items)).to be(false)
 
     run_transactional(create_migration, :up)
     run_transactional(protect_migration, :up)
+    run_transactional(amendment_links_migration, :up) unless connection.column_exists?(:agency_notices, :linked_w2c_batch_id)
     expect(function_source("protect_retained_client_documents")).to include("w2c_correction_batches", "form_941x_corrections", "agency_notice_events", "payroll_filing_records")
     expect(function_source("revert_demo_company_to_legacy_shape")).to include("w2c_correction_batches", "form_941x_corrections", "agency_notices")
     expect(connection.select_value("SELECT relrowsecurity FROM pg_class WHERE oid = 'w2c_correction_items'::regclass")).to eq(

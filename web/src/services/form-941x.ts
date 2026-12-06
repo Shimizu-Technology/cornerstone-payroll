@@ -130,6 +130,16 @@ export interface Form941xLineDefinition {
   kind: 'fit_wages' | 'fit_withheld' | 'fica' | 'leave' | 'additional_medicare';
 }
 
+export interface Form941xLinkedAgencyNotice {
+  id: number;
+  agency: string;
+  agency_label?: string;
+  notice_code: string;
+  title: string;
+  status: string;
+  response_due_on: string | null;
+}
+
 export interface Form941xSummary {
   id: number;
   label: string;
@@ -143,6 +153,7 @@ export interface Form941xSummary {
   total_tax_correction: string;
   manual_cpa_review_required: boolean;
   holds_quarter: boolean;
+  linked_agency_notices?: Form941xLinkedAgencyNotice[];
   lock_version: number;
   updated_at: string | null;
 }

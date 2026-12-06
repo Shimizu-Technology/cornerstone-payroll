@@ -319,6 +319,7 @@ Rails.application.routes.draw do
             get :assignees
             get :linkable_documents
             get :filing_records
+            get :linkable_amendments
           end
           member do
             post :notes, action: :create_note

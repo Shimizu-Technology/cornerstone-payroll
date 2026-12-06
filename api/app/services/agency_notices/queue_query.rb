@@ -157,7 +157,7 @@ module AgencyNotices
           total_count = filtered.count
           total_pages = (total_count.to_f / per_page).ceil
           ordered = order_by_urgency(filtered, today)
-            .includes(:company, :assigned_to, :created_by, :resolved_by, :notice_documents, :events)
+            .includes(:company, :assigned_to, :created_by, :resolved_by, :linked_w2c_batch, :linked_form_941x, :notice_documents, :events)
             .offset((page_num - 1) * per_page)
             .limit(per_page)
             .to_a

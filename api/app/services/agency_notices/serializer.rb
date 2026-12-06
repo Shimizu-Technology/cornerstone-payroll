@@ -42,8 +42,10 @@ module AgencyNotices
           resolved_by_name: notice.resolved_by&.name,
           resolved_at: notice.resolved_at&.iso8601,
           linked_filing_record_id: notice.linked_filing_record_id,
-          linked_w2c_batch_id: nil,
-          linked_form_941x_id: nil,
+          linked_w2c_batch_id: notice.linked_w2c_batch_id,
+          linked_w2c_batch: serialize_w2c_batch(notice.linked_w2c_batch),
+          linked_form_941x_id: notice.linked_form_941x_id,
+          linked_form_941x: serialize_form_941x(notice.linked_form_941x),
           active_document_count: active_count,
           proof_document_count: proof_count,
           lock_version: notice.lock_version,
@@ -88,6 +90,35 @@ module AgencyNotices
           status: record.status,
           confirmation_number: record.confirmation_number,
           submitted_at: record.submitted_at&.iso8601
+        }
+      end
+
+      def serialize_w2c_batch(batch)
+        return nil unless batch
+
+        {
+          id: batch.id,
+          tax_year: batch.tax_year,
+          sequence_number: batch.sequence_number,
+          target_agencies: batch.target_agencies,
+          status: batch.status,
+          label: batch.display_name
+        }
+      end
+
+      def serialize_form_941x(correction)
+        return nil unless correction
+
+        {
+          id: correction.id,
+          tax_year: correction.tax_year,
+          quarter: correction.quarter,
+          sequence_number: correction.sequence_number,
+          process_type: correction.process_type,
+          amendment_track: correction.amendment_track,
+          status: correction.status,
+          irs_disposition: correction.irs_disposition,
+          label: correction.label
         }
       end
 

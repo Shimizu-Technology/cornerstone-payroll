@@ -261,6 +261,7 @@ class StaffRolePolicy
     "api/v1/admin/agency_notices#assignees" => :payroll_operations,
     "api/v1/admin/agency_notices#linkable_documents" => :payroll_operations,
     "api/v1/admin/agency_notices#filing_records" => :payroll_operations,
+    "api/v1/admin/agency_notices#linkable_amendments" => :payroll_operations,
     "api/v1/admin/agency_notices#download_document" => :payroll_operations,
     "api/v1/admin/agency_notices#create" => :manage_filing_review,
     "api/v1/admin/agency_notices#update" => :manage_filing_review,

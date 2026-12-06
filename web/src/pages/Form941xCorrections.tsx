@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { CheckCircle2, Clock, Download, FilePlus2, Lock, RefreshCw, ShieldAlert, Upload, XCircle } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router';
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  Clock,
+  Download,
+  FilePlus2,
+  Link2,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+  Upload,
+  XCircle,
+} from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -286,8 +299,79 @@ function saveBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url);
 }
 
+function parsePositiveIntParam(raw: string | null): number | null {
+  if (!raw || !/^[1-9]\d{0,18}$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 export function Form941xCorrections() {
-  const { activeCompanyId, activeCompany } = useCompany();
+  const { activeCompanyId, activeCompany, companies, loading: companiesLoading, switchCompany } = useCompany();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const hasCompanyParam = searchParams.has('company_id');
+  const hasCorrectionParam = searchParams.has('correction_id');
+  const requestedCompanyId = parsePositiveIntParam(searchParams.get('company_id'));
+  const requestedCorrectionId = parsePositiveIntParam(searchParams.get('correction_id'));
+  const [pendingDeepLink, setPendingDeepLink] = useState<{ companyId: number; correctionId: number } | null>(null);
+  const handledDeepLinkRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!hasCompanyParam && !hasCorrectionParam) {
+      handledDeepLinkRef.current = null;
+      return;
+    }
+
+    const deepLinkKey = `${searchParams.get('company_id') ?? ''}:${searchParams.get('correction_id') ?? ''}`;
+    if (handledDeepLinkRef.current === deepLinkKey) return;
+
+    const clearDeepLinkParams = () => {
+      const next = new URLSearchParams(searchParams);
+      next.delete('company_id');
+      next.delete('correction_id');
+      setSearchParams(next, { replace: true });
+    };
+
+    if (requestedCompanyId) {
+      if (requestedCompanyId === activeCompanyId) {
+        handledDeepLinkRef.current = deepLinkKey;
+        clearDeepLinkParams();
+        return;
+      }
+      if (companiesLoading) return;
+      handledDeepLinkRef.current = deepLinkKey;
+      if (companies?.some(company => company.id === requestedCompanyId)) {
+        const switched = switchCompany?.(requestedCompanyId);
+        if (switched !== false && requestedCorrectionId !== null) {
+          setPendingDeepLink({ companyId: requestedCompanyId, correctionId: requestedCorrectionId });
+        }
+      }
+      clearDeepLinkParams();
+      return;
+    }
+
+    if (hasCompanyParam || activeCompanyId !== null) {
+      handledDeepLinkRef.current = deepLinkKey;
+      clearDeepLinkParams();
+    }
+  }, [
+    activeCompanyId,
+    companies,
+    companiesLoading,
+    hasCompanyParam,
+    hasCorrectionParam,
+    requestedCompanyId,
+    requestedCorrectionId,
+    searchParams,
+    setSearchParams,
+    switchCompany,
+  ]);
+
+  useEffect(() => {
+    if (pendingDeepLink && pendingDeepLink.companyId === activeCompanyId) {
+      setPendingDeepLink(null);
+    }
+  }, [activeCompanyId, pendingDeepLink]);
+
   if (!activeCompanyId) {
     return (
       <>
@@ -298,17 +382,36 @@ export function Form941xCorrections() {
       </>
     );
   }
-  return <Form941xWorkspace key={activeCompanyId} companyName={activeCompany?.name ?? 'Selected client'} />;
+  const initialCorrectionId =
+    (!requestedCompanyId || requestedCompanyId === activeCompanyId ? requestedCorrectionId : null) ??
+    (pendingDeepLink && pendingDeepLink.companyId === activeCompanyId ? pendingDeepLink.correctionId : null);
+  return (
+    <Form941xWorkspace
+      key={activeCompanyId}
+      companyName={activeCompany?.name ?? 'Selected client'}
+      initialCorrectionId={initialCorrectionId}
+    />
+  );
 }
 
-function Form941xWorkspace({ companyName }: { companyName: string }) {
+function Form941xWorkspace({ companyName, initialCorrectionId }: {
+  companyName: string;
+  initialCorrectionId: number | null;
+}) {
   const [rows, setRows] = useState<Form941xSummary[]>([]);
   const [meta, setMeta] = useState<Form941xMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(initialCorrectionId);
   const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    if (initialCorrectionId !== null) {
+      setSelectedId(initialCorrectionId);
+      setCreating(false);
+    }
+  }, [initialCorrectionId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1513,6 +1616,22 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
             <Badge variant={statusVariant(detail.status)}>{STATUS_LABELS[detail.status]}</Badge>
             <Badge variant={detail.irs_disposition === 'pending' ? 'warning' : 'outline'}>{DISPOSITION_LABELS[detail.irs_disposition]}</Badge>
           </div>
+          {detail.linked_agency_notices && detail.linked_agency_notices.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="form-941x-linked-agency-notices">
+              <span className="text-xs font-medium text-neutral-600">Linked agency notices:</span>
+              {detail.linked_agency_notices.map(notice => (
+                <Link
+                  key={notice.id}
+                  to={`/app/agency-notices?notice_id=${notice.id}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                >
+                  <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {notice.agency_label ?? notice.agency.toUpperCase()} {notice.notice_code} — {notice.title}
+                  <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </Link>
+              ))}
+            </div>
+          )}
         </div>
         <div className="text-right">
           <p className="text-xs font-medium text-neutral-600">Line 27 total</p>
