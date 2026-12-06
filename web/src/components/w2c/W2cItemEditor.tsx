@@ -414,6 +414,10 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
             </div>
           </div>
 
+          <p className="text-xs text-neutral-600">
+            Names pre-fill from the employee&apos;s current profile. If correcting a name, update Previously Reported to match the original W-2.
+          </p>
+
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px]">
               <thead>

@@ -234,8 +234,8 @@ class Efw2cW2GuGenerator
     if first_raw.blank? || last_raw.blank?
       list << "#{label}: first and last name are required for EFW2C"
     else
-      list << "#{label}: first name must contain letters (A-Z) for SSA EFW2C; numbers are not allowed" if first.blank?
-      list << "#{label}: last name must contain letters (A-Z) for SSA EFW2C; numbers are not allowed" if last.blank?
+      list << "#{label}: first name must contain letters (A-Z) for SSA EFW2C; numbers and symbols are not allowed" if first.blank?
+      list << "#{label}: last name must contain letters (A-Z) for SSA EFW2C; numbers and symbols are not allowed" if last.blank?
     end
     list << "#{label}: first name exceeds 15 characters" if first.length > 15
     list << "#{label}: middle name exceeds 15 characters" if middle.length > 15

@@ -644,7 +644,7 @@ RSpec.describe Efw2cW2GuGenerator do
     )
 
     problems = described_class.new(batch: batch.reload, submitter: submitter).item_problems
-    expect(problems).to include(a_string_matching(/last name must contain letters \(A-Z\) for SSA EFW2C; numbers are not allowed/))
+    expect(problems).to include(a_string_matching(/last name must contain letters \(A-Z\) for SSA EFW2C; numbers and symbols are not allowed/))
     expect(problems).not_to include(a_string_matching(/first and last name are required/))
   end
 end

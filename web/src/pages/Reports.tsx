@@ -2869,7 +2869,7 @@ export function QuarterlyCompliancePacketPanel() {
                         </div>
                         {task.task_type === 'federal_941' && (
                           <Federal941WorksheetFields key={task.id} task={task} q4={quarter === 4}
-                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)}
+                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || liveFilingStatus === 'accepted'}
                             onSave={(updates) => updateTask(task, updates)} />
                         )}
                       </div>

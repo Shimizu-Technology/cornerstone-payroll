@@ -6,32 +6,33 @@ module W2c
   module Readiness
     module_function
 
-    def review_blockers(batch)
+    def review_blockers(batch, eligibility: nil, efw2c_items: nil)
       blockers = []
       blockers << "Add at least one employee correction." if batch.items.empty?
       blockers << "Describe the reason for these corrections." if batch.reason_summary.blank?
       blockers << "Verify the Previously Reported values." if batch.baseline_verified_at.nil?
       batch.target_agencies.each { |agency| blockers.concat(original_blockers(batch, agency)) }
       if batch.targets?("ssa") && batch.items.any?
-        eligibility = W2c::ChannelEligibility.evaluate(batch)
+        resolved = eligibility || W2c::ChannelEligibility.evaluate(batch)
         # During review, surface channel/Guam-only blockers but allow batches
         # requiring manual SSA review to reach "reviewed" so a client admin can
         # record manual review sign-off before mark_ready.
-        channel_blockers = eligibility.blockers.reject { |msg| msg.start_with?("Manual SSA/CPA review sign-off") }
+        channel_blockers = resolved.blockers.reject { |msg| msg.start_with?("Manual SSA/CPA review sign-off") }
         blockers.concat(channel_blockers)
-        blockers.concat(efw2c_item_problems(batch, eligibility: eligibility))
+        blockers.concat(efw2c_items.nil? ? efw2c_item_problems(batch, eligibility: resolved) : efw2c_items)
       end
       blockers.uniq
     end
 
-    def ready_blockers(batch)
-      blockers = review_blockers(batch)
+    def ready_blockers(batch, eligibility: nil, efw2c_all: nil)
+      resolved = batch.targets?("ssa") ? (eligibility || W2c::ChannelEligibility.evaluate(batch)) : nil
+      all_efw2c = efw2c_all.nil? ? efw2c_problems(batch, eligibility: resolved) : efw2c_all
+      blockers = review_blockers(batch, eligibility: resolved, efw2c_items: [])
       blockers.concat(drt_original_blockers(batch)) if batch.targets?("drt")
       if batch.targets?("ssa")
-        eligibility = W2c::ChannelEligibility.evaluate(batch)
         blockers.concat(ssa_complete_blockers(batch))
-        blockers.concat(eligibility.blockers)
-        blockers.concat(efw2c_problems(batch, eligibility: eligibility))
+        blockers.concat(resolved.blockers)
+        blockers.concat(all_efw2c)
       end
       blockers.uniq
     end

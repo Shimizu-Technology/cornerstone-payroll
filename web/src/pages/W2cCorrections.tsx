@@ -982,7 +982,9 @@ function SsaChannelPanel({
 
   const canEditWaiver = writable && ['draft', 'reviewed'].includes(batch.status);
   const canAttestManual = Boolean(batch.permissions.can_attest_manual_ssa_review) && ['draft', 'reviewed'].includes(batch.status);
+  const activeBlockers = batch.status === 'draft' ? batch.readiness.review_blockers : batch.readiness.ready_blockers;
   const efw2cProblems = batch.readiness.efw2c_problems ?? [];
+  const visibleEfw2cProblems = efw2cProblems.filter((problem) => !activeBlockers.includes(problem));
   const efw2cReady =
     ['ready_to_file', 'filed'].includes(batch.status) &&
     eligibility.effective_channel === 'efw2c_upload' &&
@@ -1203,11 +1205,11 @@ function SsaChannelPanel({
             </span>
           )}
         </div>
-        {eligibility.effective_channel === 'efw2c_upload' && !batch.permissions.demo_efw2c_blocked && efw2cProblems.length > 0 && (
+        {eligibility.effective_channel === 'efw2c_upload' && !batch.permissions.demo_efw2c_blocked && visibleEfw2cProblems.length > 0 && (
           <Alert tone="warning" data-testid="efw2c-preflight-problems">
             <p className="font-semibold text-neutral-950">Fix before exporting SSA EFW2C</p>
             <ul className="mt-1 list-disc pl-5 text-xs">
-              {efw2cProblems.map((problem) => <li key={problem}>{problem}</li>)}
+              {visibleEfw2cProblems.map((problem) => <li key={problem}>{problem}</li>)}
             </ul>
           </Alert>
         )}

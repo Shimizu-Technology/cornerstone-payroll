@@ -1497,7 +1497,7 @@ describe('AgencyNotices page', () => {
             sequence_number: 1,
             target_agencies: ['ssa', 'drt'],
             status: 'filed',
-            status_label: 'Guam DRT filed · SSA pending',
+            status_label: 'SSA pending · Guam DRT filed',
             label: 'W-2c batch 2025-1',
           },
         ],
@@ -1514,6 +1514,6 @@ describe('AgencyNotices page', () => {
 
     const dialog = await screen.findByRole('dialog');
     const select = await within(dialog).findByLabelText('Linked W-2c batch');
-    await waitFor(() => expect(select.textContent).toContain('W-2c batch 2025-1 (Guam DRT filed · SSA pending)'));
+    await waitFor(() => expect(select.textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)'));
   });
 });

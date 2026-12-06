@@ -20,6 +20,7 @@ module Api
         end
 
         def update
+          return render json: { error: "Switch to a live client company to edit the submitter profile" }, status: :forbidden if current_company&.contained?
           return render json: { error: "Organization admin access required" }, status: :forbidden unless StaffRolePolicy.allowed?(current_user, :manage_organization)
 
           profile = find_or_create_profile
