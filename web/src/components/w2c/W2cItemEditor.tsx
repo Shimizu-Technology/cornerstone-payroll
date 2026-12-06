@@ -95,7 +95,7 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
     ? {
         id: item.employee_id,
         name: item.employee_name ?? `Employee #${item.employee_id}`,
-        ssn_masked: item.before_ssn_masked ?? null,
+        ssn_masked: null,
         active: true,
         employment_type: null,
       }

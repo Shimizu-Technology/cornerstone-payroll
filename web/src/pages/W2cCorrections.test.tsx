@@ -789,6 +789,7 @@ describe('W2cCorrections', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
     const editDialog = await screen.findByRole('dialog');
     await waitFor(() => expect(apiMocks.employeeBaseline).toHaveBeenCalledWith(7, 41, 11));
+    expect((within(editDialog).getByRole('option', { name: 'Use SSN on file' }) as HTMLOptionElement).disabled).toBe(true);
     fireEvent.click(within(editDialog).getByRole('button', { name: 'Save correction' }));
     await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalledWith(7, 41, expect.objectContaining({ employee_id: 11 })));
     expect(within(editDialog).queryByText('Choose the employee this correction is for.')).toBeNull();
