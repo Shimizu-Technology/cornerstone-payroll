@@ -15,6 +15,11 @@ module Form941x
   class Calculator
     SHARE_SPLITS = %w[both_shares employer_only mixed].freeze
     WITHHOLDING_ERROR_KINDS = %w[actually_withheld administrative_error].freeze
+    # IRS Form 941-X instructions: Lines 9-10 cover qualified sick and family
+    # leave taken after March 31, 2020, so Q2 2020 is the first eligible
+    # quarter; the credits ended after 2023.
+    LEAVE_LINES_FIRST_TAX_YEAR = 2020
+    LEAVE_LINES_FIRST_QUARTER = 2
     LEAVE_LINES_LAST_TAX_YEAR = 2023
     # decimal(14,2) columns hold at most 999,999,999,999.99.
     MAX_MONEY = BigDecimal("999999999999.99")
@@ -40,6 +45,9 @@ module Form941x
       "(paired corrections are not available yet)."
     FORM_941SS_FIT_MESSAGE = "Form 941-X Lines 6-7 do not apply to a Form 941-SS original. Turn off U.S. income tax " \
       "withholding for this correction."
+    MIXED_SHARE_GUIDANCE = "IRS Form 941-X instructions: for an overreported decrease, the employer share covers the " \
+      "entire decrease, and the employee share covers only the part repaid to employees or that they consented to " \
+      "have refunded or credited."
 
     Result = Struct.new(:lines, :totals, :errors, :readiness_blockers, :warnings, :cpa_review_reasons, :claim_bar_errors,
       keyword_init: true) do
@@ -117,8 +125,10 @@ module Form941x
     end
 
     def initialize(tax_year:, process_type:, line_values:, includes_us_fit_withholding: false, irc_3509_applicable: false,
-      overreporting_recovery_kind: nil, unpaid_assessment_reference: nil, original_form_variant: nil, today: PayrollBusinessClock.today)
+      overreporting_recovery_kind: nil, unpaid_assessment_reference: nil, original_form_variant: nil, quarter: nil,
+      today: PayrollBusinessClock.today)
       @tax_year = tax_year.to_i
+      @quarter = quarter&.to_i
       @process_type = process_type.to_s
       @includes_us_fit_withholding = ActiveModel::Type::Boolean.new.cast(includes_us_fit_withholding) == true
       @raw_lines = self.class.without_fit_placeholders((line_values || {}).to_h.stringify_keys.slice(*LINE_KEYS),
@@ -170,6 +180,13 @@ module Form941x
       if input["previously_reported"].nil? || input["previously_reported"].to_s.strip.empty?
         @errors << "Line #{definition[:number]}: enter Column 2 (Previously reported) from the filed return. " \
           "Enter 0.00 if the filed return left this line blank."
+        return nil
+      end
+
+      # Column 1 is never defaulted either: a cleared suggestion must not
+      # save as a full reduction to $0.00.
+      if input["corrected"].nil? || input["corrected"].to_s.strip.empty?
+        @errors << "Line #{definition[:number]}: enter Column 1 (Corrected). Enter 0.00 if the corrected amount is zero."
         return nil
       end
 
@@ -263,15 +280,17 @@ module Form941x
       end
 
       difference = line[:difference]
-      [ [ "employee", employee ], [ "employer", employer ] ].each do |name, share|
-        if difference.zero? ? !share.zero? : (share.nonzero? && share.positive? != difference.positive?)
-          @errors << "Line #{number}: the #{name}-share amount must move in the same direction as Column 3"
-        elsif share.abs > difference.abs
-          @errors << "Line #{number}: the #{name}-share amount cannot exceed the Column 3 difference"
+      if difference.zero?
+        @errors << "Line #{number}: the share amounts must be 0.00 when Column 3 is 0.00" unless employee.zero? && employer.zero?
+      else
+        column3 = self.class.format_money(difference)
+        if employer != difference
+          @errors << "Line #{number}: the employer-share amount must equal the full Column 3 difference (#{column3}). " \
+            "#{MIXED_SHARE_GUIDANCE}"
         end
-      end
-      if difference.nonzero? && [ employee.abs, employer.abs ].max != difference.abs
-        @errors << "Line #{number}: at least one share must carry the full Column 3 difference"
+        if employee.nonzero? && (employee.positive? != difference.positive? || employee.abs > difference.abs)
+          @errors << "Line #{number}: the employee-share amount must be between #{column3} and 0.00. #{MIXED_SHARE_GUIDANCE}"
+        end
       end
 
       line[:employee_share_wage_delta] = employee
@@ -287,7 +306,20 @@ module Form941x
           "Line #{number} cannot carry amounts for #{@tax_year}"
         return
       end
+      if changed && !leave_quarter_eligible?
+        period = @quarter ? "Q#{@quarter} #{@tax_year}" : @tax_year.to_s
+        @errors << "Line #{number}: qualified sick and family leave wages apply only to leave taken after March 31, 2020 " \
+          "(Q2 2020 onward); Line #{number} cannot carry amounts for #{period}"
+        return
+      end
       line[:tax_correction] = round_money(line[:difference] * BigDecimal(line[:definition][:rate]))
+    end
+
+    def leave_quarter_eligible?
+      return false if @tax_year < LEAVE_LINES_FIRST_TAX_YEAR
+      return true if @tax_year > LEAVE_LINES_FIRST_TAX_YEAR
+
+      @quarter.nil? || @quarter >= LEAVE_LINES_FIRST_QUARTER
     end
 
     def compute_additional_medicare(line, input)

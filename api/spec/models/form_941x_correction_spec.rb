@@ -81,6 +81,47 @@ RSpec.describe Form941xCorrection, type: :model do
       expect(filed.reload.irs_disposition).to eq("denied")
     end
 
+    it "treats tab, newline, and other whitespace-only proof as blank" do
+      filed = build_correction(status: "filed").tap(&:save!)
+
+      [
+        { "reference" => "\t", "note" => "\n" },
+        { "reference" => "\r\n", "notice_date" => "\t" },
+        { "reference" => "Letter 105C", "note" => "\f\v", "notice_date" => " \n" },
+        { "reference" => " \t\n\r\f\v", "note" => "Checked the transcript" }
+      ].each do |metadata|
+        quoted = ApplicationRecord.connection.quote(metadata.to_json)
+        expect { raw_update(filed, "irs_disposition = 'denied', verified_applied_deltas = '{}', irs_disposition_metadata = #{quoted}") }
+          .to raise_error(ActiveRecord::CheckViolation, /need verified IRS disposition proof/), metadata.inspect
+      end
+      expect(filed.reload.irs_disposition).to eq("pending")
+    end
+
+    it "refuses a single-statement delete of a filed or amendment-linked correction" do
+      filed = build_correction(status: "filed").tap(&:save!)
+      draft = build_correction(quarter: 2).tap(&:save!)
+      raw_delete = lambda do |correction|
+        ApplicationRecord.transaction(requires_new: true) do
+          ApplicationRecord.connection.execute("DELETE FROM form_941x_corrections WHERE id = #{correction.id}")
+        end
+      end
+
+      expect { raw_delete.call(filed) }.to raise_error(ActiveRecord::CheckViolation, /Filed Form 941-X corrections cannot be deleted/)
+      expect(described_class.exists?(filed.id)).to be(true)
+
+      original = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2026, quarter: 1,
+        status: "accepted", submitted_at: Time.current, confirmation_number: "MEF-Q1", source_fingerprint: "a" * 64)
+      amendment = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2026, quarter: 1,
+        filing_kind: "amendment", amendment_track: "adjustment", supersedes_filing_record: original,
+        effective_baseline_filing_record: original, lineage_preserved: true,
+        status: "submitted", submitted_at: Time.current, confirmation_number: "MEF-X1", source_fingerprint: "b" * 64)
+      linked = build_correction(quarter: 1, amendment_filing_record_id: amendment.id).tap(&:save!)
+      expect { raw_delete.call(linked) }.to raise_error(ActiveRecord::CheckViolation, /cannot be deleted/)
+
+      raw_delete.call(draft)
+      expect(described_class.exists?(draft.id)).to be(false)
+    end
+
     it "keeps tenant foreign keys on filing records, evidence documents, and paired corrections" do
       correction = build_correction.tap(&:save!)
       foreign_document = create(:client_document, company: other_company, uploaded_by: admin, scan_status: "clean")

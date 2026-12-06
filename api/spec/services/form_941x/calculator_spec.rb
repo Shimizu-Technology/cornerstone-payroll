@@ -121,18 +121,33 @@ RSpec.describe Form941x::Calculator do
       expect(section_3509.cpa_review_reasons.join).to include("3509")
     end
 
-    it "bounds each mixed share by Column 3 and requires one share to carry the full difference" do
-      too_large = calculate(**decrease, lines: { "line_8_ss_wages" => line("900", "1000", share_split: "mixed",
-        employee_share_wage_delta: "-150", employer_share_wage_delta: "-100") })
-      expect(too_large.errors.join).to include("employee-share amount cannot exceed")
+    it "requires the employer share to cover the entire overreported decrease on a mixed split" do
+      mixed = ->(employee, employer) do
+        calculate(**decrease, lines: { "line_8_ss_wages" => line("900", "1000", share_split: "mixed",
+          employee_share_wage_delta: employee, employer_share_wage_delta: employer) })
+      end
 
-      wrong_way = calculate(**decrease, lines: { "line_8_ss_wages" => line("900", "1000", share_split: "mixed",
-        employee_share_wage_delta: "50", employer_share_wage_delta: "-100") })
-      expect(wrong_way.errors.join).to include("same direction")
+      employee_only = mixed.call("-100", "0")
+      expect(employee_only).not_to be_valid
+      expect(employee_only.errors.join).to include("employer-share amount must equal the full Column 3 difference (-100.00)",
+        "employer share covers the entire decrease")
 
-      partial = calculate(**decrease, lines: { "line_8_ss_wages" => line("900", "1000", share_split: "mixed",
-        employee_share_wage_delta: "-40", employer_share_wage_delta: "-60") })
-      expect(partial.errors.join).to include("full Column 3 difference")
+      partial_employer = mixed.call("-100", "-60")
+      expect(partial_employer.errors.join).to include("employer-share amount must equal the full Column 3 difference")
+
+      too_large = mixed.call("-150", "-100")
+      expect(too_large.errors.join).to include("employee-share amount must be between -100.00 and 0.00")
+
+      wrong_way = mixed.call("50", "-100")
+      expect(wrong_way.errors.join).to include("employee-share amount must be between -100.00 and 0.00")
+
+      partial_employee = mixed.call("-40", "-100")
+      expect(partial_employee).to be_valid
+      # (-40 x 6.2%) + (-100 x 6.2%) = -2.48 + -6.20
+      expect(partial_employee.lines["line_8_ss_wages"]).to include("tax_correction" => "-8.68",
+        "employee_share_wage_delta" => "-40.00", "employer_share_wage_delta" => "-100.00")
+      expect(mixed.call("0", "-100")).to be_valid
+      expect(mixed.call("-100", "-100").lines["line_8_ss_wages"]["tax_correction"]).to eq("-12.40")
 
       missing = calculate(**decrease, lines: { "line_8_ss_wages" => line("900", "1000", share_split: "mixed") })
       expect(missing.errors.join).to include("needs both")
@@ -155,6 +170,36 @@ RSpec.describe Form941x::Calculator do
 
       post = calculate(tax_year: 2024, lines: { "line_10_qualified_family_leave" => line("1000", "0") })
       expect(post.errors.join).to include("Line 10", "ended after 2023")
+    end
+
+    it "refuses Lines 9-10 before Q2 2020, since they cover leave taken after March 31, 2020" do
+      q1_2020 = calculate(tax_year: 2020, quarter: 1, lines: { "line_9_qualified_sick_leave" => line("1000", "0") })
+      expect(q1_2020).not_to be_valid
+      expect(q1_2020.errors.join).to include("Line 9", "after March 31, 2020", "Q1 2020")
+
+      pre_2020 = calculate(tax_year: 2019, quarter: 4, lines: { "line_10_qualified_family_leave" => line("1000", "0") })
+      expect(pre_2020.errors.join).to include("Line 10", "Q4 2019")
+
+      q2_2020 = calculate(tax_year: 2020, quarter: 2, lines: { "line_9_qualified_sick_leave" => line("1000", "0") })
+      expect(q2_2020).to be_valid
+      expect(q2_2020.lines["line_9_qualified_sick_leave"]["tax_correction"]).to eq("62.00")
+    end
+  end
+
+  describe "blank Column 1" do
+    let(:decrease) { { process_type: "overreported_adjustment", overreporting_recovery_kind: "paid_refund_or_credit" } }
+
+    it "refuses a blank or omitted Column 1 instead of saving a full reduction to $0.00" do
+      [ line("", "1000"), line("   ", "1000"), { "previously_reported" => "1000" } ].each do |input|
+        result = calculate(**decrease, lines: { "line_8_ss_wages" => input })
+        expect(result).not_to be_valid, input.inspect
+        expect(result.errors.join).to include("Line 8: enter Column 1 (Corrected). Enter 0.00 if the corrected amount is zero.")
+        expect(result.lines).to be_empty
+      end
+
+      explicit_zero = calculate(**decrease, lines: { "line_8_ss_wages" => line("0.00", "1000") })
+      expect(explicit_zero).to be_valid
+      expect(explicit_zero.total_tax_correction).to eq(BigDecimal("-124.00"))
     end
   end
 

@@ -335,6 +335,14 @@ class CreateForm941xCorrections < ActiveRecord::Migration[8.1]
       CREATE OR REPLACE FUNCTION guard_form_941x_filed_corrections() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
+        IF TG_OP = 'DELETE' THEN
+          IF OLD.status = 'filed' OR OLD.amendment_filing_record_id IS NOT NULL THEN
+            RAISE EXCEPTION 'Filed Form 941-X corrections cannot be deleted'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          RETURN OLD;
+        END IF;
+
         IF OLD.status = 'filed' OR OLD.amendment_filing_record_id IS NOT NULL THEN
           IF NEW.status = 'voided' THEN
             RAISE EXCEPTION 'Filed Form 941-X corrections cannot be voided locally'
@@ -342,17 +350,18 @@ class CreateForm941xCorrections < ActiveRecord::Migration[8.1]
           END IF;
           -- Release needs a nonblank string reference plus a nonblank string
           -- notice date or verification note; unrelated metadata is not proof.
+          -- Blank means only whitespace of any kind (tabs and newlines included).
           IF OLD.irs_disposition = 'pending'
             AND NEW.irs_disposition IS DISTINCT FROM 'pending'
             AND NOT COALESCE((
               NEW.irs_disposition_metadata IS NOT NULL
               AND jsonb_typeof(NEW.irs_disposition_metadata -> 'reference') = 'string'
-              AND btrim(NEW.irs_disposition_metadata ->> 'reference') <> ''
+              AND regexp_replace(NEW.irs_disposition_metadata ->> 'reference', '[[:space:]]', '', 'g') <> ''
               AND (
                 (jsonb_typeof(NEW.irs_disposition_metadata -> 'notice_date') = 'string'
-                  AND btrim(NEW.irs_disposition_metadata ->> 'notice_date') <> '')
+                  AND regexp_replace(NEW.irs_disposition_metadata ->> 'notice_date', '[[:space:]]', '', 'g') <> '')
                 OR (jsonb_typeof(NEW.irs_disposition_metadata -> 'note') = 'string'
-                  AND btrim(NEW.irs_disposition_metadata ->> 'note') <> '')
+                  AND regexp_replace(NEW.irs_disposition_metadata ->> 'note', '[[:space:]]', '', 'g') <> '')
               )
             ), false) THEN
             RAISE EXCEPTION 'Filed Form 941-X corrections need verified IRS disposition proof before release'
@@ -366,7 +375,7 @@ class CreateForm941xCorrections < ActiveRecord::Migration[8.1]
 
       DROP TRIGGER IF EXISTS form_941x_corrections_filed_guard ON form_941x_corrections;
       CREATE TRIGGER form_941x_corrections_filed_guard
-        BEFORE UPDATE ON form_941x_corrections
+        BEFORE UPDATE OR DELETE ON form_941x_corrections
         FOR EACH ROW EXECUTE FUNCTION guard_form_941x_filed_corrections();
     SQL
   end

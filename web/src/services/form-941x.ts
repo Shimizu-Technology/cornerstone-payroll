@@ -99,6 +99,10 @@ export interface Form941xDetail extends Form941xSummary {
     stale: boolean;
     previously_reported: Partial<Record<Form941xLineKey, string>>;
     applied_correction_ids: string[];
+    /** The Column 2 amounts the fingerprint covers: what Verify Column 2 would freeze now. */
+    pending_verification_lines: Partial<Record<Form941xLineKey, string>>;
+    /** True when a settled sibling changed Column 2 after this draft saved it. */
+    stored_column2_differs_from_live_baseline: boolean;
     /** Sent back as expected_baseline_fingerprint when verifying Column 2. */
     fingerprint: string;
   };
@@ -115,6 +119,8 @@ export interface Form941xDetail extends Form941xSummary {
   original_filing_record_id: number | null;
   amendment_filing_record_id: number | null;
   external_original_reference: Record<string, string> | null;
+  /** The original's form variant, own or inherited from an earlier quarter correction. */
+  effective_original_form_variant: string | null;
   statute_extension_authority: string | null;
   manual_cpa_review_reasons: string[];
   verified_applied_deltas: Partial<Record<Form941xLineKey, string>> | null;

@@ -52,6 +52,7 @@ module Form941x
         original_filing_record_id: correction.original_filing_record_id,
         amendment_filing_record_id: correction.amendment_filing_record_id,
         external_original_reference: correction.external_original_reference,
+        effective_original_form_variant: CorrectionService.original_form_variant(correction),
         statute_extension_authority: correction.statute_extension_authority,
         manual_cpa_review_reasons: correction.manual_cpa_review_reasons,
         verified_applied_deltas: correction.verified_applied_deltas,
@@ -86,8 +87,14 @@ module Form941x
       )
     end
 
+    # pending_verification_lines are the Column 2 amounts the fingerprint
+    # covers, so staff see exactly what Verify Column 2 would freeze, even
+    # when a sibling settled after this correction's Column 2 was saved.
     def baseline_payload(correction)
       frozen = BaselineResolver.frozen(correction)
+      live = BaselineResolver.new(correction).call(include_own_entries: true)
+      own_lines = correction.line_values.to_h.slice(*Calculator::LINE_KEYS)
+      pending = correction.editable? ? live.previously_reported.slice(*own_lines.keys) : {}
       {
         verified: correction.baseline_verified_at.present?,
         verified_at: correction.baseline_verified_at&.iso8601,
@@ -95,8 +102,12 @@ module Form941x
         stale: BaselineResolver.new(correction).stale?,
         previously_reported: frozen&.previously_reported || {},
         applied_correction_ids: frozen&.applied&.keys || [],
+        pending_verification_lines: pending,
+        stored_column2_differs_from_live_baseline: pending.any? do |key, amount|
+          Calculator.money(amount) != Calculator.money(own_lines.dig(key, "previously_reported"))
+        end,
         # Sent back as expected_baseline_fingerprint on Verify Column 2.
-        fingerprint: CorrectionService.baseline_fingerprint(correction)
+        fingerprint: live.fingerprint
       }
     end
 

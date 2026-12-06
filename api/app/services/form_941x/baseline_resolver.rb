@@ -12,11 +12,14 @@ module Form941x
   # order in which corrections settled. Only submitted, non-voided
   # corrections seed the verified filed values.
   #
-  # The earliest submitted seed for a line governs while it shares this
-  # correction's original source, while this correction has no source of its
-  # own, or once any settled correction changed the IRS account. A different
-  # original return with no IRS change since (for example, corrected proof
-  # after a denied correction) is verified on its own.
+  # Seeds that share this correction's original source, or whose settlement
+  # applied nonzero IRS deltas (the IRS confirmed them against the quarter),
+  # govern first, earliest by sequence. Other seeds fill remaining lines only
+  # while this correction has no source of its own, or once the IRS account
+  # changed; a seed settled with $0 deltas against a different original
+  # return (for example, proof replaced after a denied correction) never
+  # governs a correction with its own source. A different original return
+  # with no IRS change since is verified on its own.
   class BaselineResolver
     Baseline = Struct.new(:original, :applied, keyword_init: true) do
       # Only lines with a verified filed value are governed by the baseline;
@@ -97,6 +100,17 @@ module Form941x
       end
     end
 
+    # The earlier quarter correction whose verified original return a
+    # correction without a source of its own relies on: the first governing
+    # seed that carries a source.
+    def inherited_source
+      return nil if @correction.original_source_fingerprint
+
+      governing_seeds(applied_deltas).find do |other|
+        other.original_filing_record_id.present? || other.external_original_document_id.present?
+      end
+    end
+
     private
 
     def quarter_scope
@@ -115,14 +129,25 @@ module Form941x
     end
 
     def governing_original(applied)
-      own_source = @correction.original_source_fingerprint
-      verified_others.each_with_object({}) do |other, original|
-        snapshot = self.class.snapshot_of(other)
-        next unless snapshot
-        next unless own_source.nil? || applied.any? || snapshot["source"] == own_source
-
-        snapshot.fetch("original", {}).to_h.each { |key, value| original[key] ||= value }
+      governing_seeds(applied).each_with_object({}) do |other, original|
+        self.class.snapshot_of(other).fetch("original", {}).to_h.each { |key, value| original[key] ||= value }
       end
+    end
+
+    def governing_seeds(applied)
+      own_source = @correction.original_source_fingerprint
+      seeds = verified_others.select { |other| self.class.snapshot_of(other) }
+      preferred, rest = seeds.partition do |other|
+        applied.key?(other.id.to_s) || (own_source && self.class.snapshot_of(other)["source"] == own_source)
+      end
+      fallback = if own_source.nil?
+        rest
+      elsif applied.any?
+        rest.reject(&:terminal_irs_disposition?)
+      else
+        []
+      end
+      preferred + fallback
     end
 
     def own_lines

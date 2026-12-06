@@ -38,6 +38,8 @@ class Form941xCorrection < ApplicationRecord
     manual_cpa_schedule_b
   ].freeze
   ORIGINAL_FORM_VARIANTS = %w[941 941_ss].freeze
+  # Form 941-SS was discontinued after Q4 2023; later quarters file Form 941.
+  FORM_941SS_LAST_TAX_YEAR = 2023
   EVIDENCE_FIELDS = {
     "external_original" => :external_original_document_id,
     "statute_extension" => :statute_extension_document_id
@@ -72,6 +74,7 @@ class Form941xCorrection < ApplicationRecord
   validate :voided_requires_terminal_disposition
   validate :ready_requires_no_cpa_review
   validate :original_filing_record_matches_quarter
+  validate :original_form_variant_available
 
   scope :pending_irs_disposition, -> { where(irs_disposition: "pending") }
   scope :for_quarter, ->(tax_year, quarter) { where(tax_year: tax_year, quarter: quarter) }
@@ -197,6 +200,14 @@ class Form941xCorrection < ApplicationRecord
     valid = record && record.company_id == company_id && record.filing_type == "federal_941" &&
       record.filing_kind == "original" && record.tax_year == tax_year && record.quarter == quarter && linked_original_current?
     errors.add(:original_filing_record_id, "must be this quarter's accepted Form 941 original") unless valid
+  end
+
+  def original_form_variant_available
+    return unless new_record? || will_save_change_to_external_original_reference?
+    return unless external_original_reference.to_h["original_form_variant"] == "941_ss"
+    return unless tax_year.to_i > FORM_941SS_LAST_TAX_YEAR
+
+    errors.add(:external_original_reference, "cannot be Form 941-SS: Form 941-SS was discontinued after 2023")
   end
 
   def advancing_on_original?

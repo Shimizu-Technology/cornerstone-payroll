@@ -600,25 +600,171 @@ RSpec.describe Form941x::CorrectionService do
   end
 
   describe "Form 941-SS originals" do
-    it "refuses U.S. income tax withholding lines for a Form 941-SS original" do
-      opted_in = create_correction(includes_us_fit_withholding: true, lines: {
+    let(:ss_reference) { { original_filed_on: "2024-01-30", original_form_variant: "941_ss" } }
+
+    it "refuses U.S. income tax withholding lines for a Q4 2023 Form 941-SS original" do
+      opted_in = create_correction(tax_year: 2023, quarter: 4, includes_us_fit_withholding: true, lines: {
         "line_7_fit_withheld" => ss_line("100", "0"), "line_8_ss_wages" => ss_line("11000", "10000")
       })
       expect {
         service.attach_evidence!(correction: opted_in, field: "external_original", lock_version: opted_in.lock_version,
-          client_document_id: proof_document.id, external_original_reference: { original_filed_on: "2026-10-30", original_form_variant: "941_ss" })
+          client_document_id: proof_document.id, external_original_reference: ss_reference)
       }.to raise_error(described_class::ValidationError, /do not apply to a Form 941-SS original/)
 
       service.void!(correction: opted_in, lock_version: opted_in.reload.lock_version, reason: "Wrong form")
-      correction = create_correction
+      correction = create_correction(tax_year: 2023, quarter: 4)
       correction = service.attach_evidence!(correction: correction, field: "external_original", lock_version: correction.lock_version,
-        client_document_id: proof_document.id, external_original_reference: { original_filed_on: "2026-10-30", original_form_variant: "941_ss" })
+        client_document_id: proof_document.id, external_original_reference: ss_reference)
       expect {
         service.update!(correction: correction, attributes: { lock_version: correction.lock_version, includes_us_fit_withholding: true,
           line_values: { "line_7_fit_withheld" => ss_line("100", "0"), "line_8_ss_wages" => ss_line("11000", "10000") } })
       }.to raise_error(described_class::ValidationError, /do not apply to a Form 941-SS original/)
       preview = service.preview(company: company, attributes: { includes_us_fit_withholding: true }, correction_id: correction.id)
       expect(preview[:result].errors).to include(Form941x::Calculator::FORM_941SS_FIT_MESSAGE)
+    end
+
+    it "refuses a Form 941-SS original for 2024 and later quarters, which file Form 941" do
+      correction = create_correction
+      expect {
+        service.attach_evidence!(correction: correction, field: "external_original", lock_version: correction.lock_version,
+          client_document_id: proof_document.id, external_original_reference: { original_filed_on: "2026-10-30", original_form_variant: "941_ss" })
+      }.to raise_error(described_class::ValidationError, /Form 941-SS was discontinued after 2023/)
+      expect(correction.reload.external_original_reference).to be_nil
+
+      correction.external_original_reference = { "original_filed_on" => "2026-10-30", "original_form_variant" => "941_ss" }
+      expect(correction).not_to be_valid
+      expect(correction.errors[:external_original_reference].join).to include("discontinued after 2023")
+    end
+
+    it "keeps the Form 941-SS Lines 6-7 bar on a follow-up that inherits a settled Q4 2023 Form 941-SS source" do
+      first = create_correction(tax_year: 2023, quarter: 4)
+      first = service.attach_evidence!(correction: first, field: "external_original", lock_version: first.lock_version,
+        client_document_id: proof_document.id, external_original_reference: ss_reference)
+      first = file!(verify!(first))
+      settle!(first, "applied_as_filed")
+
+      follow_up_attrs = { tax_year: 2023, quarter: 4, includes_us_fit_withholding: true, lines: {
+        "line_7_fit_withheld" => ss_line("100", "0"), "line_8_ss_wages" => ss_line("12000", "")
+      } }
+      expect { create_correction(**follow_up_attrs) }
+        .to raise_error(described_class::ValidationError, /do not apply to a Form 941-SS original/)
+
+      preview = service.preview(company: company, attributes: { tax_year: 2023, quarter: 4, process_type: "underreported",
+        includes_us_fit_withholding: true, line_values: follow_up_attrs[:lines] })
+      expect(preview[:result].errors).to include(Form941x::Calculator::FORM_941SS_FIT_MESSAGE)
+
+      follow_up = create_correction(tax_year: 2023, quarter: 4, lines: { "line_8_ss_wages" => ss_line("12000", "") })
+      expect(described_class.original_form_variant(follow_up)).to eq("941_ss")
+      expect {
+        service.update!(correction: follow_up, attributes: { lock_version: follow_up.lock_version, includes_us_fit_withholding: true,
+          line_values: follow_up_attrs[:lines] })
+      }.to raise_error(described_class::ValidationError, /do not apply to a Form 941-SS original/)
+    end
+  end
+
+  describe "inherited in-app originals" do
+    it "refuses verify, review, and ready to file once an inherited in-app original is superseded" do
+      original = accepted_original(status: "accepted_with_errors")
+      first = create_correction
+      first = service.update!(correction: first, attributes: { lock_version: first.lock_version, original_filing_record_id: original.id })
+      first = file!(verify!(first))
+      settle!(first, "applied_as_filed")
+
+      follow_up = create_correction(lines: { "line_8_ss_wages" => ss_line("12000", "") })
+      expect(follow_up.original_filing_record_id).to be_nil
+      follow_up = verify!(follow_up)
+      follow_up = service.review!(correction: follow_up, lock_version: follow_up.lock_version)
+      expect(follow_up.status).to eq("reviewed")
+
+      replace_original!(original)
+      expect(described_class.source_original_current?(follow_up.reload)).to be(false)
+      expect(described_class.readiness(follow_up)[:blockers]).to include(described_class::LINKED_ORIGINAL_MESSAGE)
+      expect { service.mark_ready!(correction: follow_up, lock_version: follow_up.lock_version) }
+        .to raise_error(described_class::ValidationError, /Link the replacement original/)
+
+      draft = service.update!(correction: follow_up, attributes: { lock_version: follow_up.reload.lock_version, part4_explanation: "Edited" })
+      expect { service.review!(correction: draft, lock_version: draft.lock_version) }
+        .to raise_error(described_class::ValidationError, /Link the replacement original/)
+      expect { verify!(draft) }.to raise_error(described_class::ValidationError, /Link the replacement original/)
+    end
+  end
+
+  describe "governing seeds after a $0 settlement on a different original" do
+    it "never resurrects a denied seed's Column 2 once a later correction on replacement proof settles with a delta" do
+      replacement_proof = proof_document
+      denied = file!(prepare_for_review(create_correction(lines: { "line_8_ss_wages" => ss_line("11000", "10000") })))
+      settle!(denied, "denied")
+
+      # Staff switch to the replacement proof, then enter its Column 2.
+      applied = attach_original(create_correction(lines: { "line_8_ss_wages" => ss_line("13000", "") }), replacement_proof)
+      applied = service.update!(correction: applied, attributes: { lock_version: applied.lock_version,
+        line_values: { "line_8_ss_wages" => ss_line("13000", "12000") } })
+      applied = file!(verify!(applied))
+      expect(applied.line_values.dig("line_8_ss_wages", "previously_reported")).to eq("12000.00")
+      settle!(applied, "applied_as_filed")
+      expect(applied.reload.verified_applied_deltas).to eq("line_8_ss_wages" => "1000.00")
+
+      inheriting = create_correction(lines: { "line_8_ss_wages" => ss_line("14000", "") })
+      expect(inheriting.line_values.dig("line_8_ss_wages", "previously_reported")).to eq("13000.00")
+      expect(Form941x::BaselineResolver.new(inheriting).inherited_source).to eq(applied)
+
+      same_source = verify!(attach_original(inheriting, replacement_proof))
+      expect(same_source.line_values.dig("line_8_ss_wages", "previously_reported")).to eq("13000.00")
+      expect(same_source.line_values.dig("baseline", "original")).to eq("line_8_ss_wages" => "12000.00")
+      expect(Form941x::BaselineResolver.new(same_source).stale?).to be(false)
+    end
+  end
+
+  describe "staff-supplied Column 2 on a seeded line" do
+    it "rejects malformed precision before the seeded Column 2 replaces it" do
+      seed = file!(prepare_for_review(create_correction))
+      settle!(seed, "applied_as_filed")
+      follow_up = create_correction(lines: { "line_8_ss_wages" => ss_line("12000", "11000.00") })
+      expect(follow_up.line_values.dig("line_8_ss_wages", "previously_reported")).to eq("11000.00")
+
+      [ "11000.001", "abc", "1,00,0" ].each do |bad|
+        expect {
+          service.update!(correction: follow_up, attributes: { lock_version: follow_up.lock_version,
+            line_values: { "line_8_ss_wages" => ss_line("12000", bad) } })
+        }.to raise_error(described_class::ValidationError, /Line 8: Column 2 must be a dollar amount/)
+      end
+      preview = service.preview(company: company, attributes: { line_values: { "line_8_ss_wages" => ss_line("12000", "11000.001") } },
+        correction_id: follow_up.id)
+      expect(preview[:result].errors.join).to include("Line 8: Column 2 must be a dollar amount")
+    end
+  end
+
+  describe "live Column 2 on detail" do
+    def detail_baseline(correction)
+      Form941x::Serializer.baseline_payload(correction.reload)
+    end
+
+    it "shows the live Column 2 Verify Column 2 would freeze once a sibling settles after the draft saved Column 2" do
+      seed = file!(prepare_for_review(create_correction))
+      claim = staged_claim(seed, lines: { "line_8_ss_wages" => ss_line("9000", "") })
+      expect(claim.line_values.dig("line_8_ss_wages", "previously_reported")).to eq("10000.00")
+      before = detail_baseline(claim)
+      expect(before).to include(pending_verification_lines: { "line_8_ss_wages" => "10000.00" },
+        stored_column2_differs_from_live_baseline: false)
+
+      settle!(seed, "applied_as_filed")
+      after = detail_baseline(claim)
+      expect(after).to include(pending_verification_lines: { "line_8_ss_wages" => "11000.00" },
+        stored_column2_differs_from_live_baseline: true)
+      expect(after[:fingerprint]).not_to eq(before[:fingerprint])
+      expect(after[:fingerprint]).to eq(described_class.baseline_fingerprint(claim))
+
+      expect {
+        service.verify_baseline!(correction: claim, lock_version: claim.lock_version, expected_baseline_fingerprint: before[:fingerprint])
+      }.to raise_error(described_class::StaleBaseline)
+      reloaded = detail_baseline(claim)
+      expect(reloaded[:pending_verification_lines]).to eq("line_8_ss_wages" => "11000.00")
+
+      claim = attach_original(claim.reload)
+      verified = service.verify_baseline!(correction: claim, lock_version: claim.lock_version,
+        expected_baseline_fingerprint: detail_baseline(claim)[:fingerprint])
+      expect(verified.line_values.dig("line_8_ss_wages", "previously_reported")).to eq("11000.00")
+      expect(detail_baseline(verified)).to include(stored_column2_differs_from_live_baseline: false)
     end
   end
 

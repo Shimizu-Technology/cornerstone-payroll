@@ -13,10 +13,15 @@ module Api
           "api/v1/admin/form_941x_corrections"
         end
 
-        # IRS outcome proof IDs: the nested irs_disposition_metadata is
-        # filtered globally; the top-level reference is filtered here only, so
-        # unrelated `reference` params elsewhere stay readable.
-        DISPOSITION_LOG_FILTERS = [ /\Areference\z/i, /\Adisposition_date\z/i ].freeze
+        # Raw JSON keys whose numeric amounts are checked before Ruby rounds
+        # them to Float.
+        RAW_MONEY_KEYS = %w[line_values verified_applied_deltas].freeze
+        RAW_COLUMN_LABELS = {
+          "corrected" => "Column 1",
+          "previously_reported" => "Column 2",
+          "employee_share_wage_delta" => "employee share",
+          "employer_share_wage_delta" => "employer share"
+        }.freeze
 
         rescue_from ModuleSwitch::Off do |error|
           render json: { error: error.message, code: "module_switch_off" }, status: :forbidden
@@ -55,6 +60,7 @@ module Api
         end
 
         before_action :require_eligible_company!
+        before_action :reject_imprecise_json_amounts!, only: %i[preview create update record_disposition]
         before_action :set_correction, only: %i[
           show update verify_baseline review mark_ready void record_disposition
           external_original_evidence statute_extension_evidence download_document
@@ -210,14 +216,50 @@ module Api
 
         private
 
-        # The request-start log reads filtered parameters before any
-        # before_action runs, so the record_disposition filter goes in here.
-        def process_action(*)
-          if action_name == "record_disposition"
-            filters = Array(request.get_header("action_dispatch.parameter_filter")) + DISPOSITION_LOG_FILTERS
-            request.set_header("action_dispatch.parameter_filter", filters)
+        # JSON numbers reach params as Float, which silently rounds
+        # 999999999999.99001 to 999999999999.99. Re-read the raw body with
+        # BigDecimal so amounts with more than two decimals or beyond
+        # decimal(14,2) are refused instead of rounded. The top-level
+        # reference stays masked in logs by Form941xDispositionLogPrivacy.
+        def reject_imprecise_json_amounts!
+          return unless request.content_type.to_s.include?("json") && request.raw_post.present?
+
+          parsed = begin
+            JSON.parse(request.raw_post, decimal_class: BigDecimal)
+          rescue JSON::ParserError
+            return
           end
-          super
+          bad = imprecise_amount_paths(parsed)
+          return if bad.empty?
+
+          raise Form941x::CorrectionService::ValidationError,
+            bad.uniq.first(5).map { |label| "#{label} #{Form941x::Calculator::MONEY_FORMAT_MESSAGE}." }.join(" ")
+        end
+
+        def imprecise_amount_paths(node, path = [], money_key = nil)
+          case node
+          when Hash
+            node.flat_map do |key, value|
+              imprecise_amount_paths(value, path + [ key ], money_key || (RAW_MONEY_KEYS.include?(key) ? key : nil))
+            end
+          when Array
+            node.each_with_index.flat_map { |value, index| imprecise_amount_paths(value, path + [ index ], money_key) }
+          when Integer, BigDecimal, Float
+            precise = node.finite? && node == node.round(2) && node.abs <= Form941x::Calculator::MAX_MONEY
+            money_key && !precise ? [ raw_amount_label(path, money_key) ] : []
+          else
+            []
+          end
+        end
+
+        def raw_amount_label(path, money_key)
+          line_key, column = path.drop(path.index(money_key) + 1).map(&:to_s)
+          number = Form941x::Calculator::LINE_DEFINITIONS.dig(line_key, :number)
+          return "Verified deltas" if money_key == "verified_applied_deltas" && number.nil?
+          return "Verified delta for Line #{number}" if money_key == "verified_applied_deltas"
+          return "Line values" unless number
+
+          "Line #{number}: #{RAW_COLUMN_LABELS.fetch(column, column.to_s.humanize(capitalize: false))}"
         end
 
         def disposition_proof_params

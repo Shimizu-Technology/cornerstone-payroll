@@ -54,12 +54,15 @@ module Form941x
       "abandoned_unfiled" => "Add the MeF rejection ID or other reference showing the form was never filed."
     }.freeze
     DEFAULT_DISPOSITION_REFERENCE_MESSAGE = "Add the IRS notice, transcript, or letter reference that verifies this outcome."
+    FORM_941SS_DISCONTINUED_MESSAGE = "Form 941-SS was discontinued after 2023. Quarters in 2024 and later use Form 941; " \
+      "choose Form 941 for the original return."
 
     # The calculator reads PayrollBusinessClock.today on every call, so a
     # correction saved in December is judged as prior-year in January.
     def self.calculator_for(correction, line_inputs: nil)
       Calculator.new(
         tax_year: correction.tax_year,
+        quarter: correction.quarter,
         process_type: correction.process_type,
         line_values: line_inputs || correction.line_values,
         includes_us_fit_withholding: correction.includes_us_fit_withholding,
@@ -70,8 +73,23 @@ module Form941x
       )
     end
 
+    # A correction without a source of its own files against the original
+    # return an earlier quarter correction verified, so that return's form
+    # variant (Form 941 or 941-SS) still governs Lines 6-7.
     def self.original_form_variant(correction)
-      correction.external_original_reference.to_h["original_form_variant"]
+      own = correction.external_original_reference.to_h["original_form_variant"]
+      return own if own || correction.original_source_fingerprint
+
+      BaselineResolver.new(correction).inherited_source&.external_original_reference.to_h["original_form_variant"]
+    end
+
+    # The linked in-app original, own or inherited, must still be the
+    # quarter's current accepted Form 941 original.
+    def self.source_original_current?(correction)
+      return false unless correction.linked_original_current?
+      return true if correction.original_source_fingerprint
+
+      BaselineResolver.new(correction).inherited_source&.linked_original_current? != false
     end
 
     # The Column 2 baseline Verify Column 2 would freeze right now.
@@ -146,7 +164,7 @@ module Form941x
         distinct_overpayment_blockers(correction)
       blockers << "Verify Column 2 against the filed return before review." if correction.baseline_verified_at.blank?
       blockers << SOURCE_CHANGED_MESSAGE if baseline_source_changed?(correction)
-      blockers << LINKED_ORIGINAL_MESSAGE unless correction.linked_original_current?
+      blockers << LINKED_ORIGINAL_MESSAGE unless source_original_current?(correction)
       blockers << "Link the accepted Form 941 original or attach the external original return." unless original_source_present?(correction)
       blockers << "Explain each correction in Part 4." if correction.part4_explanation.blank?
       { result: result, blockers: blockers.uniq }
@@ -162,10 +180,7 @@ module Form941x
     def self.original_source_present?(correction)
       return true if correction.original_filing_record_id.present? || correction.external_original_document_id.present?
 
-      Form941xCorrection.where(company_id: correction.company_id, tax_year: correction.tax_year, quarter: correction.quarter)
-        .baseline_seeding
-        .where("original_filing_record_id IS NOT NULL OR external_original_document_id IS NOT NULL")
-        .exists?
+      BaselineResolver.new(correction).inherited_source.present?
     end
 
     # Accepted in-app Form 941 originals a correction may link as its source.
@@ -313,7 +328,7 @@ module Form941x
         unless self.class.original_source_present?(fresh)
           raise ValidationError, "Link the accepted Form 941 original or attach the external original return before verifying Column 2."
         end
-        raise ValidationError, LINKED_ORIGINAL_MESSAGE unless fresh.linked_original_current?
+        raise ValidationError, LINKED_ORIGINAL_MESSAGE unless self.class.source_original_current?(fresh)
 
         baseline = BaselineResolver.new(fresh).call(include_own_entries: true)
         raise StaleBaseline, BASELINE_CHANGED_MESSAGE unless baseline.fingerprint == expected
@@ -436,7 +451,7 @@ module Form941x
 
       parse_lock_version!(lock_version)
 
-      reference = field == "external_original" ? normalize_external_reference!(external_original_reference) : nil
+      reference = field == "external_original" ? normalize_external_reference!(external_original_reference, correction.tax_year) : nil
       if file.present? == client_document_id.present?
         raise ValidationError, "Choose a file to upload or one existing client document to link."
       end
@@ -615,13 +630,23 @@ module Form941x
 
     # Column 2 comes from the shared quarter baseline for every line it
     # knows; staff enter (and then verify) only lines no earlier correction
-    # verified against the filed return.
+    # verified against the filed return. A malformed staff-supplied Column 2
+    # is kept so the calculator rejects it instead of the baseline hiding it.
     def apply_baseline(line_inputs, baseline)
       previously_reported = baseline.previously_reported
       line_inputs.to_h do |key, line|
         known = previously_reported[key]
-        [ key, known ? line.merge("previously_reported" => known) : line ]
+        [ key, known && column2_replaceable?(line["previously_reported"]) ? line.merge("previously_reported" => known) : line ]
       end
+    end
+
+    def column2_replaceable?(value)
+      return true if value.nil? || (value.is_a?(String) && value.strip.empty?)
+
+      Calculator.money(value, strict: true)
+      true
+    rescue ArgumentError, TypeError
+      false
     end
 
     def normalize_line_inputs(raw, correction)
@@ -704,7 +729,7 @@ module Form941x
       return nil if value.nil?
       raise ValidationError, "The IRS outcome #{label} must be text." unless value.is_a?(String)
 
-      value.strip.first(limit).presence
+      value.gsub(/\A[[:space:]]+|[[:space:]]+\z/, "").first(limit).presence
     end
 
     def verify_disposition_proof!(disposition, reference, note, raw_date)
@@ -773,7 +798,7 @@ module Form941x
       deltas
     end
 
-    def normalize_external_reference!(raw)
+    def normalize_external_reference!(raw, tax_year)
       hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h
       reference = hash.stringify_keys.slice(*EXTERNAL_REFERENCE_KEYS).transform_values { |value| value.to_s.strip.presence }.compact
       filed_on = begin
@@ -786,6 +811,7 @@ module Form941x
       unless Form941xCorrection::ORIGINAL_FORM_VARIANTS.include?(reference["original_form_variant"])
         raise ValidationError, "Choose Form 941 or Form 941-SS for the original return."
       end
+      raise ValidationError, FORM_941SS_DISCONTINUED_MESSAGE if reference["original_form_variant"] == "941_ss" && tax_year.to_i > Form941xCorrection::FORM_941SS_LAST_TAX_YEAR
       %w[confirmation_number provider_label].each do |key|
         raise ValidationError, "#{key.humanize} is too long." if reference[key].to_s.length > 100
       end

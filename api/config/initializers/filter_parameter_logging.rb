@@ -143,3 +143,30 @@ Rails.application.config.filter_parameters += [
   /\A(?:cc|bcc|recipients|reply_to)\z/i,
   /(?:\A|\.)data\.(?:to|from|cc|bcc|recipients|reply_to)\z/i
 ]
+
+# Form 941-X record_disposition takes IRS outcome proof as a top-level
+# `reference` and `disposition_date`, names other endpoints use for values
+# that stay readable. Rails::Rack::Logger writes the request-start line before
+# any controller hook runs, so these filters are added by path ahead of it.
+# Query-string keys are matched after URL-decoding.
+class Form941xDispositionLogPrivacy
+  PATH = %r{/form_941x_corrections/[^/]+/record_disposition\b}
+  KEY = /\A(?:reference|disposition_date)\z/i
+  FILTERS = [
+    KEY,
+    ->(key, value) { value.replace("[FILTERED]") if value.is_a?(String) && Rack::Utils.unescape(key.to_s).match?(KEY) }
+  ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    if PATH.match?(Rack::Utils.unescape_path(env["PATH_INFO"].to_s))
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS
+    end
+    @app.call(env)
+  end
+end
+
+Rails.application.config.middleware.insert_before Rails::Rack::Logger, Form941xDispositionLogPrivacy

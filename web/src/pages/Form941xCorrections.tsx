@@ -54,7 +54,40 @@ const DISPOSITION_LABELS: Record<Form941xDisposition, string> = {
 
 const FIT_LINES: Form941xLineKey[] = ['line_6_fit_wages', 'line_7_fit_withheld'];
 const LEAVE_LINES: Form941xLineKey[] = ['line_9_qualified_sick_leave', 'line_10_qualified_family_leave'];
+// IRS Form 941-X instructions: Lines 9-10 cover leave taken after March 31, 2020 (Q2 2020) through 2023.
 const LEAVE_LAST_TAX_YEAR = 2023;
+// Form 941-SS was discontinued after Q4 2023.
+const FORM_941SS_LAST_TAX_YEAR = 2023;
+
+function leaveLinesApply(taxYear: number, quarter: number) {
+  if (taxYear === 2020) return quarter >= 2;
+  return taxYear > 2020 && taxYear <= LEAVE_LAST_TAX_YEAR;
+}
+
+function parseAmount(value: string | undefined) {
+  const text = value?.trim().replace(/,/g, '') ?? '';
+  return text && Number.isFinite(Number(text)) ? Number(text) : null;
+}
+
+/**
+ * IRS Form 941-X instructions: on a mixed split, the employer share covers the
+ * entire Column 3 change and the employee share only the part repaid to (or
+ * consented to by) employees, between Column 3 and 0.00.
+ */
+function mixedShareProblems(line: Form941xLineInput, difference: string | undefined) {
+  const column3 = parseAmount(difference);
+  if (line.share_split !== 'mixed' || column3 === null || column3 === 0) return {};
+  const employer = parseAmount(line.employer_share_wage_delta);
+  const employee = parseAmount(line.employee_share_wage_delta);
+  return {
+    employer: employer !== null && employer !== column3
+      ? `Must equal Column 3 (${formatForm941xMoney(difference)}): the employer share covers the entire change.`
+      : undefined,
+    employee: employee !== null && (Math.sign(employee) === -Math.sign(column3) || Math.abs(employee) > Math.abs(column3))
+      ? `Must be between ${formatForm941xMoney(difference)} and $0.00.`
+      : undefined,
+  };
+}
 
 function statusVariant(status: Form941xStatus) {
   if (status === 'ready_to_file') return 'success' as const;
@@ -137,6 +170,13 @@ function payloadFor(input: Form941xInput): Form941xInput {
     lineValues[key] = line;
   });
   return { ...input, line_values: lineValues };
+}
+
+/** Lines with Column 2 but a blank Column 1. A blank Column 1 is never treated as $0.00. */
+function linesMissingColumn1(input: Form941xInput) {
+  return (Object.entries(payloadFor(input).line_values) as Array<[Form941xLineKey, Form941xLineInput]>)
+    .filter(([, line]) => !line.corrected?.trim())
+    .map(([key]) => key);
 }
 
 /**
@@ -338,7 +378,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
   const taxYear = existing?.tax_year ?? input.tax_year ?? today.getFullYear();
   const quarter = existing?.quarter ?? input.quarter ?? 1;
   const overreported = input.process_type !== 'underreported';
-  const form941ss = existing?.external_original_reference?.original_form_variant === '941_ss';
+  const form941ss = (existing?.effective_original_form_variant ?? existing?.external_original_reference?.original_form_variant) === '941_ss';
   const payload = useMemo(() => payloadFor({ ...input, tax_year: taxYear, quarter }), [input, taxYear, quarter]);
   const existingId = existing?.id;
 
@@ -355,7 +395,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
 
   const visibleLines = meta.line_definitions.filter(definition => {
     if (FIT_LINES.includes(definition.key)) return input.includes_us_fit_withholding;
-    if (LEAVE_LINES.includes(definition.key)) return taxYear <= LEAVE_LAST_TAX_YEAR;
+    if (LEAVE_LINES.includes(definition.key)) return leaveLinesApply(taxYear, quarter);
     return true;
   });
 
@@ -436,6 +476,12 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
   const baselineKnown = preview?.baseline_previously_reported ?? {};
   const total = preview?.total_tax_correction ?? '0.00';
   const missingColumn2 = linesMissingColumn2(input, baselineKnown);
+  const missingColumn1 = linesMissingColumn1(input);
+  const mixedShareBlocked = visibleLines.some(definition => {
+    const line = input.line_values[definition.key];
+    const problems = line ? mixedShareProblems(line, preview?.line_values[definition.key]?.difference) : {};
+    return !!(problems.employer || problems.employee);
+  });
   const processBars = preview?.process_bars ?? {};
   const currentBars = processBars[input.process_type] ?? [];
   const changedLines = Object.entries(preview?.line_values ?? {})
@@ -585,6 +631,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
               baselineValue={baselineKnown[definition.key]}
               irc3509={input.irc_3509_applicable}
               missingColumn2={missingColumn2.includes(definition.key)}
+              missingColumn1={missingColumn1.includes(definition.key)}
               onChange={patch => setLine(definition.key, patch)}
             />
           ))}
@@ -704,7 +751,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
       {error && <Alert tone="error">{error}</Alert>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>Cancel</Button>
-        <Button type="submit" loading={saving} disabled={missingColumn2.length > 0 || currentBars.length > 0}>{existing ? 'Save changes' : 'Create Form 941-X'}</Button>
+        <Button type="submit" loading={saving} disabled={missingColumn2.length > 0 || missingColumn1.length > 0 || mixedShareBlocked || currentBars.length > 0}>{existing ? 'Save changes' : 'Create Form 941-X'}</Button>
       </div>
     </form>
   );
@@ -717,12 +764,14 @@ interface LineEditorProps {
   baselineValue?: string;
   irc3509: boolean;
   missingColumn2: boolean;
+  missingColumn1: boolean;
   onChange: (patch: Partial<Form941xLineInput>) => void;
 }
 
-function LineEditor({ definition, line, computed, baselineValue, irc3509, missingColumn2, onChange }: LineEditorProps) {
+function LineEditor({ definition, line, computed, baselineValue, irc3509, missingColumn2, missingColumn1, onChange }: LineEditorProps) {
   const id = `line-${definition.key}`;
   const baselineLocked = baselineValue !== undefined;
+  const shareProblems = mixedShareProblems(line, computed?.difference);
   // IRS Form 941-X instructions: an underreported increase corrects both shares.
   const oneShareAllowed = irc3509 || !(Number(computed?.difference ?? 0) > 0);
   return (
@@ -734,6 +783,7 @@ function LineEditor({ definition, line, computed, baselineValue, irc3509, missin
           label="Column 1 · Corrected"
           inputMode="decimal"
           value={line.corrected ?? ''}
+          error={missingColumn1 ? 'Enter the corrected amount, or 0.00 if it is zero.' : undefined}
           onChange={event => onChange({ corrected: event.target.value })}
         />
         <Input
@@ -774,8 +824,22 @@ function LineEditor({ definition, line, computed, baselineValue, irc3509, missin
           )}
           {line.share_split === 'mixed' && (
             <>
-              <Input label="Employee-share wage change" inputMode="decimal" value={line.employee_share_wage_delta ?? ''} onChange={event => onChange({ employee_share_wage_delta: event.target.value })} />
-              <Input label="Employer-share wage change" inputMode="decimal" value={line.employer_share_wage_delta ?? ''} onChange={event => onChange({ employer_share_wage_delta: event.target.value })} />
+              <Input
+                label="Employee-share wage change"
+                inputMode="decimal"
+                value={line.employee_share_wage_delta ?? ''}
+                error={shareProblems.employee}
+                helperText="Between Column 3 and 0.00: only the part repaid to employees or that they consented to have refunded or credited."
+                onChange={event => onChange({ employee_share_wage_delta: event.target.value })}
+              />
+              <Input
+                label="Employer-share wage change"
+                inputMode="decimal"
+                value={line.employer_share_wage_delta ?? ''}
+                error={shareProblems.employer}
+                helperText="Equal to Column 3: the employer share covers the entire decrease."
+                onChange={event => onChange({ employer_share_wage_delta: event.target.value })}
+              />
             </>
           )}
         </div>
@@ -893,6 +957,10 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
     .map(key => [key, detail.line_values[key]!] as const)
     .sort((a, b) => a[1].line_number - b[1].line_number);
   const { permissions } = detail;
+  // What Verify Column 2 would freeze right now, which can differ from the
+  // saved amount once another correction for the quarter settled.
+  const liveColumn2 = permissions.can_verify_baseline ? detail.baseline.pending_verification_lines ?? {} : {};
+  const changedColumn2 = lines.filter(([key, line]) => liveColumn2[key] !== undefined && liveColumn2[key] !== line.previously_reported);
 
   return (
     <article className="space-y-5 rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs sm:p-5" aria-label={detail.label}>
@@ -920,6 +988,20 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
       {detail.baseline.stale && (
         <Alert tone="warning">Another Form 941-X for this quarter settled with the IRS after Column 2 was verified. Verify Column 2 again.</Alert>
       )}
+      {changedColumn2.length > 0 && (
+        <Alert tone="warning" data-testid="column2-changed">
+          <p className="font-semibold">Column 2 changed since this draft was saved.</p>
+          <p>
+            Another Form 941-X for this quarter settled with the IRS. Verify Column 2 freezes the amounts shown below
+            and recalculates Columns 3 and 4:
+          </p>
+          <ul className="mt-1 list-disc pl-5">
+            {changedColumn2.map(([key, line]) => (
+              <li key={key}>Line {line.line_number}: {money(liveColumn2[key])} (was {money(line.previously_reported)})</li>
+            ))}
+          </ul>
+        </Alert>
+      )}
       {loadError && <Alert tone="error">{loadError}</Alert>}
       {actionError && <Alert tone="error" data-testid="action-error">{actionError}</Alert>}
 
@@ -945,7 +1027,14 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
                   )}
                 </th>
                 <td className="py-2 pr-3 text-right tabular-nums">{money(line.corrected)}</td>
-                <td className="py-2 pr-3 text-right tabular-nums">{money(line.previously_reported)}</td>
+                <td className="py-2 pr-3 text-right tabular-nums" data-testid={`column2-${key}`}>
+                  {liveColumn2[key] !== undefined && liveColumn2[key] !== line.previously_reported ? (
+                    <>
+                      {money(liveColumn2[key])}
+                      <span className="block text-xs text-neutral-500">saved {money(line.previously_reported)}</span>
+                    </>
+                  ) : money(line.previously_reported)}
+                </td>
                 <td className="py-2 pr-3 text-right tabular-nums">{money(line.difference)}</td>
                 <td className="py-2 text-right font-medium tabular-nums">{money(line.tax_correction)}</td>
               </tr>
@@ -1201,7 +1290,9 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
   const [file, setFile] = useState<File | null>(null);
   const [filedOn, setFiledOn] = useState(reference?.original_filed_on ?? '');
   const [variant, setVariant] = useState<ExternalOriginalReferenceInput['original_form_variant']>(
-    (reference?.original_form_variant as ExternalOriginalReferenceInput['original_form_variant']) ?? '941',
+    detail.tax_year <= FORM_941SS_LAST_TAX_YEAR
+      ? (reference?.original_form_variant as ExternalOriginalReferenceInput['original_form_variant']) ?? '941'
+      : '941',
   );
   const [confirmation, setConfirmation] = useState(reference?.confirmation_number ?? '');
   const [provider, setProvider] = useState(reference?.provider_label ?? '');
@@ -1259,7 +1350,10 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
                 label="Original form"
                 value={variant}
                 onChange={event => setVariant(event.target.value as ExternalOriginalReferenceInput['original_form_variant'])}
-                options={[{ value: '941', label: 'Form 941' }, { value: '941_ss', label: 'Form 941-SS' }]}
+                options={[
+                  { value: '941', label: 'Form 941' },
+                  ...(detail.tax_year <= FORM_941SS_LAST_TAX_YEAR ? [{ value: '941_ss', label: 'Form 941-SS' }] : []),
+                ]}
               />
               {fitBlocks941ss && (
                 <p className="text-xs text-danger-700 sm:col-span-2" data-testid="941ss-fit-conflict">
