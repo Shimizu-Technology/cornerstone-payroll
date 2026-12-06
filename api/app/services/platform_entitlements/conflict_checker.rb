@@ -203,9 +203,9 @@ module PlatformEntitlements
 
         live_count = Capacity.active_live_payroll_client_count(organization)
         proposed_client_limit = proposed_view.limits["client_limit"]
-        previous_client_limit = previous_record ? previous_record.limits["client_limit"] : organization.client_limit
+        previous_client_limit = previous_record&.limits&.dig("client_limit")
         if !proposed_client_limit.nil? && live_count > proposed_client_limit
-          requires_confirmation = previous_record.nil? || previous_client_limit.nil? || proposed_client_limit < previous_client_limit
+          requires_confirmation = previous_client_limit.nil? || proposed_client_limit < previous_client_limit
           conflicts << {
             limit_key: "client_limit",
             current_count: live_count,

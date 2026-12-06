@@ -18,7 +18,7 @@ module Api
           prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
           skip_before_action :enforce_test_workspace_access!, :enforce_contained_company_safety!,
             :enforce_high_impact_role_policy!
-          before_action :enforce_high_impact_role_policy!, only: :update
+          before_action :require_platform_entitlement_writer!, only: :update
           before_action :forbid_entitlement_impersonation!, only: :update
           before_action :load_entitlement_company!
           before_action :enforce_high_impact_role_policy!, only: :show
@@ -42,6 +42,10 @@ module Api
           end
 
           private
+
+          def require_platform_entitlement_writer!
+            require_capability!(:manage_platform)
+          end
 
           def entitlement_update_params
             COMPANY_UPDATE_KEYS.each_with_object({}) do |key, extracted|

@@ -73,6 +73,29 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       end
     end
 
+    it "returns 403 Super admin access required before step-up MFA for non-super-admins on company PATCH" do
+      org_admin = create(:user, company: company, role: :org_admin, clerk_id: "user_org_admin_stale_2fa")
+      unenrolled_staff = create(:user, company: company, role: :admin, clerk_id: "user_admin_no_2fa")
+
+      patch company_path,
+        params: { plan_key: "base", enforcement_mode: "advisory", reason: "Stale 2FA org_admin" },
+        headers: bearer(org_admin.clerk_id, two_factor_enabled: true, fva: [ 0, 10 ]), as: :json
+      expect(response).to have_http_status(:forbidden), response.body
+      expect_no_store
+      expect(response.parsed_body).to eq("error" => "Super admin access required")
+      expect(response.parsed_body).not_to have_key("clerk_error")
+      expect(response.parsed_body["code"]).not_to eq("mfa_enrollment_required")
+
+      patch company_path,
+        params: { plan_key: "base", enforcement_mode: "advisory", reason: "Unenrolled staff" },
+        headers: bearer(unenrolled_staff.clerk_id, two_factor_enabled: false, fva: [ 0, -1 ]), as: :json
+      expect(response).to have_http_status(:forbidden), response.body
+      expect_no_store
+      expect(response.parsed_body).to eq("error" => "Super admin access required")
+      expect(response.parsed_body).not_to have_key("clerk_error")
+      expect(response.parsed_body["code"]).not_to eq("mfa_enrollment_required")
+    end
+
     it "requires fresh second-factor verification on both endpoints even while REQUIRE_MFA is off" do
       expect(MfaPolicy.enabled?).to be(false)
       expected_reverification = {
@@ -256,6 +279,14 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
             headers: step_up_headers, as: :json
           expect(response).to have_http_status(:unprocessable_entity)
           expect(response.parsed_body["code"]).to eq("invalid_reason")
+        end
+
+        [ true, false ].each do |dry_run|
+          patch org_path,
+            params: { limits: { client_limit: 2_147_483_648 }, reason: "Over int4 max", dry_run: dry_run },
+            headers: step_up_headers, as: :json
+          expect(response).to have_http_status(:unprocessable_entity), "dry_run=#{dry_run}: #{response.body}"
+          expect(response.parsed_body["code"]).to eq("invalid_entitlement")
         end
       end
     end
