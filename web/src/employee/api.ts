@@ -49,7 +49,9 @@ export type EmployeeApiErrorKind =
   | 'clock_action_key_reused' | 'invalid_action_key'
   | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
   | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
-  | 'incomplete_work_choice';
+  | 'incomplete_work_choice'
+  | 'work_choice_retired' | 'work_choice_merged' | 'work_choices_unavailable'
+  | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client';
 
 export class EmployeeApiError extends Error {
   readonly kind: EmployeeApiErrorKind;
@@ -175,6 +177,10 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'work_category_archived'
     || code === 'no_active_assignment'
     || code === 'incomplete_work_choice'
+    || code === 'invalid_work_choice'
+    || code === 'client_required'
+    || code === 'category_required_for_task'
+    || code === 'category_not_for_client'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -206,6 +212,9 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'work_date_not_covered_by_shift'
     || code === 'clock_action_key_reused'
     || code === 'assignment_changed'
+    || code === 'work_choice_retired'
+    || code === 'work_choice_merged'
+    || code === 'work_choices_unavailable'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -510,8 +519,16 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       linkId: string,
       actionKey: string,
       workChoice?: { siteId?: string | null; workCategoryId?: string | null; assignmentVersion?: number | null },
+      practiceChoice?: { clientId: string; categoryId?: string | null; taskId?: string | null },
     ): Promise<PhoneClockActionResult> {
       const body: Record<string, unknown> = { action_key: actionKey };
+      if (practiceChoice?.clientId) {
+        body.practice_choice = {
+          client_id: practiceChoice.clientId,
+          ...(practiceChoice.categoryId ? { category_id: practiceChoice.categoryId } : {}),
+          ...(practiceChoice.taskId ? { task_id: practiceChoice.taskId } : {}),
+        };
+      }
       if (workChoice?.siteId) body.site_id = workChoice.siteId;
       if (workChoice?.workCategoryId) body.work_category_id = workChoice.workCategoryId;
       if (workChoice?.assignmentVersion !== undefined && workChoice?.assignmentVersion !== null) {

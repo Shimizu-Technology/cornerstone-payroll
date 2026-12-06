@@ -548,6 +548,219 @@ describe('employee phone clock UI', () => {
     expect(attempts[1]).not.toHaveProperty('work_category_id');
   });
 
+  describe('client and task choices from Cornerstone Tax', () => {
+    const practiceChoices = {
+      catalog: { revision: 'rev-1', synced_at: '2026-12-05T01:00:00Z', stale: false },
+      clients: [
+        { id: '91', name: 'Internal – Cornerstone', internal: true },
+        { id: '92', name: 'Alpha Co', internal: false },
+      ],
+      categories: [
+        { id: '93', name: 'Bookkeeping', internal: false },
+        { id: '94', name: 'Meetings with Dafne', internal: true },
+      ],
+      tasks: [{ id: '95', category_id: '93', name: 'Bank reconciliation' }],
+    };
+
+    function clockedOut(choices: unknown = practiceChoices) {
+      return {
+        status: 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-05T08:15:00+10:00',
+        local_date: '2026-12-05',
+        active_shift: null,
+        recent_shifts: [],
+        practice_choices: choices,
+      };
+    }
+
+    const shiftWithPractice = (practice: Record<string, unknown>) => ({
+      id: '720',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:16:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      practice_choice: practice,
+      punches: [{ id: '920', punch_type: 'clock_in', capture_channel: 'phone', occurred_at: '2026-12-05T08:16:00+10:00', work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam' }],
+    });
+
+    const baseRoutes = {
+      '/employee/links': () => Response.json({ links: [{ id: 30, company_name: 'Cornerstone', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+    };
+
+    it('starts time under the chosen client, category and task and shows what it was recorded under', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'active', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'active',
+        task_id: '95', task_name: 'Bank reconciliation', task_status: 'active', work_date: '2026-12-05',
+      };
+      let saved = false;
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(saved
+          ? { ...clockedOut(), status: 'working', active_shift: shiftWithPractice(practice), recent_shifts: [shiftWithPractice(practice)] }
+          : clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          saved = true;
+          return Response.json({
+            action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam',
+            punch: shiftWithPractice(practice).punches[0], shift: shiftWithPractice(practice),
+          }, { status: 201 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      expect(screen.queryByRole('combobox', { name: 'Client category' })).toBeNull();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      const category = screen.getByRole('combobox', { name: 'Client category' });
+      // Alpha Co is a client, so only client-work categories are offered.
+      expect(within(category).queryByRole('option', { name: 'Meetings with Dafne' })).toBeNull();
+      await user.selectOptions(category, '93');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+      expect(attempts[0]).toMatchObject({ practice_choice: { client_id: '92', category_id: '93', task_id: '95' } });
+      expect((await screen.findByTestId('practice-choice-line')).textContent).toBe('Alpha Co · Bookkeeping · Bank reconciliation');
+    });
+
+    it('offers Internal – Cornerstone with the internal categories only', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          return Response.json({ code: 'work_choice_retired' }, { status: 409 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '91');
+      const category = screen.getByRole('combobox', { name: 'Client category' });
+      expect(within(category).queryByRole('option', { name: 'Bookkeeping' })).toBeNull();
+      await user.selectOptions(category, '94');
+      expect(screen.queryByRole('combobox', { name: 'Task' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+      expect(attempts[0]).toMatchObject({ practice_choice: { client_id: '91', category_id: '94' } });
+      expect(attempts[0]?.practice_choice).not.toHaveProperty('task_id');
+    });
+
+    it('clocks in with no client when none is chosen and sends no practice choice', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          return Response.json({ code: 'overlapping_shift' }, { status: 409 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
+      expect(attempts[0]).not.toHaveProperty('practice_choice');
+    });
+
+    it('tells the worker an archived or merged pick did not start their time and refreshes the list', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      let clockReads = 0;
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => {
+          clockReads += 1;
+          // After the conflict the refreshed list no longer has Alpha Co.
+          return Response.json(clockedOut(clockReads > 1
+            ? { ...practiceChoices, clients: practiceChoices.clients.filter((client) => client.id !== '92') }
+            : practiceChoices));
+        },
+        'POST /employee/clock/in': () => Response.json({ code: 'work_choice_merged', name: 'Alpha Co' }, { status: 409 }),
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+      expect(await screen.findByText(/merged into another client\. Your time was not started/)).toBeTruthy();
+      await waitFor(() => {
+        const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
+        expect(within(client).queryByRole('option', { name: 'Alpha Co' })).toBeNull();
+        expect(client.value).toBe('');
+      });
+      // Nothing is left to retry: the pick was refused, not lost in transit.
+      expect(sessionStorage.getItem('emp-clock-pending:30')).toBeNull();
+    });
+
+    it('keeps the recorded names on an active shift and notes a client Tax has since merged or archived', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'merged', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'archived',
+        task_id: null, task_name: null, task_status: null, work_date: '2026-12-05',
+      };
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json({ ...clockedOut(), status: 'working', active_shift: shiftWithPractice(practice), recent_shifts: [] }),
+      }));
+
+      render(<EmployeeApp />);
+      const line = await screen.findByTestId('practice-choice-line');
+      expect(line.textContent).toContain('Alpha Co · Bookkeeping');
+      expect(line.textContent).toContain('Since archived or merged in Cornerstone Tax');
+    });
+
+    it('warns when the choices have not refreshed lately and can refresh on request', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      let reads = 0;
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => {
+          reads += 1;
+          return Response.json(clockedOut({ ...practiceChoices, catalog: { ...practiceChoices.catalog, stale: reads === 1 } }));
+        },
+      }));
+
+      render(<EmployeeApp />);
+      expect(await screen.findByText(/haven't refreshed from Cornerstone Tax lately/)).toBeTruthy();
+      await userEvent.click(screen.getByRole('button', { name: 'Refresh clients' }));
+      await waitFor(() => expect(screen.queryByText(/haven't refreshed from Cornerstone Tax lately/)).toBeNull());
+      expect(reads).toBeGreaterThan(1);
+    });
+
+    it('shows no client picker when the company has no choices yet', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut(null)),
+      }));
+
+      render(<EmployeeApp />);
+      await screen.findByRole('button', { name: 'Clock in' });
+      expect(screen.queryByTestId('practice-choices')).toBeNull();
+    });
+  });
+
   it('restores a lost-response attempt after refresh and offers Retry with the original action key', async () => {
     signedIn();
     const seenKeys: string[] = [];

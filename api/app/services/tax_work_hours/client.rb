@@ -22,11 +22,19 @@ module TaxWorkHours
     end
 
     def fetch(start_date:, end_date:)
+      get_signed(path: Signer::PATH, query: { start: start_date.iso8601, end: end_date.iso8601 })
+    end
+
+    private
+
+    # One signed GET with the shared retry and error handling. Subclasses for
+    # other Tax feeds pass their own path and query.
+    def get_signed(path:, query:)
       raise Error.new("not_connected", @configuration.url_problem) unless @configuration.connected?
 
       (1..ATTEMPTS).each do |attempt|
         response = begin
-          perform(start_date, end_date)
+          perform(path, query)
         rescue *NETWORK_ERRORS => e
           raise Error.new("network", e.class.name.demodulize) if attempt == ATTEMPTS
 
@@ -42,13 +50,10 @@ module TaxWorkHours
       end
     end
 
-    private
-
-    def perform(start_date, end_date)
+    def perform(feed_path, query)
       base = @configuration.uri
-      path = "#{base.path.to_s.chomp('/')}#{Signer::PATH}"
-      request_uri, headers = Signer.signed(secret: @configuration.secret, path: path,
-                                           query: { start: start_date.iso8601, end: end_date.iso8601 }, now: @clock.call)
+      path = "#{base.path.to_s.chomp('/')}#{feed_path}"
+      request_uri, headers = Signer.signed(secret: @configuration.secret, path: path, query: query, now: @clock.call)
       http = Net::HTTP.new(base.host, base.port)
       http.use_ssl = base.scheme == "https"
       http.open_timeout = OPEN_TIMEOUT

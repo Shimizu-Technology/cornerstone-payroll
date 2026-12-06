@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_200000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6578,6 +6578,54 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200000) do
     t.check_constraint "worker_code::text ~ '^[A-Z0-9][A-Z0-9-]{1,23}$'::text", name: "tk_kiosk_creds_worker_code_check"
   end
 
+  create_table "timekeeping_practice_choice_syncs", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_instance", default: "cornerstone_tax", null: false
+    t.string "status", null: false
+    t.string "catalog_revision"
+    t.datetime "last_attempted_at", null: false
+    t.datetime "last_succeeded_at"
+    t.string "last_error_code"
+    t.string "last_error_message", limit: 500
+    t.jsonb "counts", default: {}, null: false
+    t.bigint "requested_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "source_instance"], name: "idx_tk_practice_choice_syncs_company", unique: true
+    t.index ["requested_by_user_id"], name: "idx_on_requested_by_user_id_314f843cf8"
+    t.check_constraint "status::text <> 'succeeded'::text OR catalog_revision IS NOT NULL AND last_succeeded_at IS NOT NULL", name: "tk_practice_choice_syncs_success_check"
+    t.check_constraint "status::text = ANY (ARRAY['succeeded'::character varying, 'failed'::character varying]::text[])", name: "tk_practice_choice_syncs_status_check"
+  end
+
+  create_table "timekeeping_practice_choices", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_instance", default: "cornerstone_tax", null: false
+    t.string "kind", null: false
+    t.bigint "source_id", null: false
+    t.bigint "parent_source_id"
+    t.string "name", null: false
+    t.string "status", default: "active", null: false
+    t.boolean "internal", default: false, null: false
+    t.string "system_kind"
+    t.bigint "merged_into_source_id"
+    t.bigint "current_source_id"
+    t.datetime "status_effective_at"
+    t.string "first_seen_revision", null: false
+    t.string "last_seen_revision", null: false
+    t.datetime "last_synced_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "kind", "status"], name: "idx_tk_practice_choices_company_kind_status"
+    t.index ["company_id", "source_instance", "kind", "source_id"], name: "idx_tk_practice_choices_source", unique: true
+    t.index ["id", "company_id"], name: "idx_tk_practice_choices_tenant_key", unique: true
+    t.check_constraint "(kind::text = 'task'::text) = (parent_source_id IS NOT NULL)", name: "tk_practice_choices_parent_check"
+    t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 240", name: "tk_practice_choices_name_check"
+    t.check_constraint "kind::text = ANY (ARRAY['client'::character varying, 'category'::character varying, 'task'::character varying]::text[])", name: "tk_practice_choices_kind_check"
+    t.check_constraint "status::text <> 'merged'::text OR kind::text = 'client'::text", name: "tk_practice_choices_merged_client_check"
+    t.check_constraint "status::text = 'merged'::text OR merged_into_source_id IS NULL", name: "tk_practice_choices_merge_target_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying, 'merged'::character varying]::text[])", name: "tk_practice_choices_status_check"
+  end
+
   create_table "timekeeping_punches", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -6920,6 +6968,36 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200000) do
     t.check_constraint "code IS NULL OR char_length(btrim(code::text)) >= 1 AND char_length(btrim(code::text)) <= 40", name: "timekeeping_sites_code_check"
     t.check_constraint "status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL OR status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL", name: "timekeeping_sites_archival_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "timekeeping_sites_status_check"
+  end
+
+  create_table "timekeeping_work_attributions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "shift_id", null: false
+    t.bigint "punch_id", null: false
+    t.bigint "client_choice_id", null: false
+    t.bigint "category_choice_id"
+    t.bigint "task_choice_id"
+    t.string "client_name_snapshot", null: false
+    t.string "category_name_snapshot"
+    t.string "task_name_snapshot"
+    t.boolean "internal_client", default: false, null: false
+    t.bigint "client_source_id", null: false
+    t.bigint "category_source_id"
+    t.bigint "task_source_id"
+    t.string "catalog_revision", null: false
+    t.datetime "recorded_at", null: false
+    t.date "work_date", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "client_choice_id"], name: "idx_tk_work_attributions_client"
+    t.index ["company_id", "shift_id"], name: "idx_tk_work_attributions_shift"
+    t.index ["company_id", "work_date"], name: "idx_tk_work_attributions_company_date"
+    t.index ["punch_id"], name: "idx_tk_work_attributions_unique_punch", unique: true
+    t.check_constraint "(category_choice_id IS NULL) = (category_name_snapshot IS NULL) AND (category_choice_id IS NULL) = (category_source_id IS NULL)", name: "tk_work_attributions_category_check"
+    t.check_constraint "(task_choice_id IS NULL) = (task_name_snapshot IS NULL) AND (task_choice_id IS NULL) = (task_source_id IS NULL)", name: "tk_work_attributions_task_check"
+    t.check_constraint "char_length(btrim(client_name_snapshot::text)) >= 1 AND char_length(btrim(client_name_snapshot::text)) <= 240", name: "tk_work_attributions_client_name_check"
+    t.check_constraint "task_choice_id IS NULL OR category_choice_id IS NOT NULL", name: "tk_work_attributions_task_category_check"
   end
 
   create_table "timekeeping_work_categories", force: :cascade do |t|
@@ -8423,6 +8501,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200000) do
   add_foreign_key "timekeeping_kiosk_worker_credentials", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_creds_subject", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "configured_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "disabled_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_practice_choice_syncs", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_practice_choice_syncs", "users", column: "requested_by_user_id", on_delete: :nullify
+  add_foreign_key "timekeeping_practice_choices", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_punches_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_timekeeping_punches_employee_account_link", on_delete: :restrict
@@ -8481,6 +8562,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200000) do
   add_foreign_key "timekeeping_sites", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_sites", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_sites", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_work_attributions", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_work_attributions", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_work_attributions_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_work_attributions", "timekeeping_practice_choices", column: ["category_choice_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_attributions_category_choice", on_delete: :restrict
+  add_foreign_key "timekeeping_work_attributions", "timekeeping_practice_choices", column: ["client_choice_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_attributions_client_choice", on_delete: :restrict
+  add_foreign_key "timekeeping_work_attributions", "timekeeping_practice_choices", column: ["task_choice_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_attributions_task_choice", on_delete: :restrict
+  add_foreign_key "timekeeping_work_attributions", "timekeeping_punches", column: ["punch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_attributions_punch", on_delete: :restrict
+  add_foreign_key "timekeeping_work_attributions", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_work_attributions_shift", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "users", column: "created_by_user_id", on_delete: :restrict
