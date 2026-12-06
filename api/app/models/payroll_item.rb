@@ -90,6 +90,7 @@ class PayrollItem < ApplicationRecord
   validate :custom_deductions_are_valid
   validate :payroll_adjustments_are_valid
   validate :imported_source_inputs_reconcile
+  validate :native_clock_preview_is_non_payable
 
   # Validate that each employee only appears once per pay period
   validates :employee_id, uniqueness: { scope: :pay_period_id }
@@ -1047,6 +1048,15 @@ class PayrollItem < ApplicationRecord
     payroll_adjustments.each do |adjustment|
       unless adjustment.is_a?(Hash) && adjustment["label"].present? && (signed_correction_components? ? adjustment["amount"].to_d.nonzero? : adjustment["amount"].to_d.positive?) && PayrollAdjustable::ADJUSTMENT_TREATMENTS.include?(adjustment["treatment"].to_s)
         errors.add(:payroll_adjustments, "must include a label, positive amount, and valid tax treatment")
+      end
+    end
+  end
+
+  def native_clock_preview_is_non_payable
+    %i[hours_source_key timekeeping_source import_source].each do |attr|
+      value = public_send(attr).to_s
+      if HoursSources::Write::NON_PAYABLE_PREVIEW_SOURCES.include?(value)
+        errors.add(attr, "cannot use preview-only native clock hours for payable payroll items")
       end
     end
   end
