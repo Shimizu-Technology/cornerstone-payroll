@@ -2,6 +2,7 @@
 
 class Organization < ApplicationRecord
   STATUSES = %w[active inactive].freeze
+  CLIENT_LIMIT_REACHED_MESSAGE = "Client limit reached for this organization"
 
   has_many :companies, dependent: :restrict_with_error
   has_many :employee_placeholder_emails, dependent: :destroy
@@ -53,13 +54,16 @@ class Organization < ApplicationRecord
   end
 
   def save_company_within_client_limit!(company)
-    OrganizationLock.with_lock(self, mode: "FOR UPDATE") do
-      if client_limit.present? && companies.live_payroll.count >= client_limit
-        company.errors.add(:base, "Client limit reached for this organization")
+    OrganizationLock.with_lock(self, mode: "FOR NO KEY UPDATE") do
+      if company.live_payroll? && company.active? &&
+          client_limit.present? && PlatformEntitlements::Capacity.active_live_payroll_client_count(self) >= client_limit
+        company.errors.add(:base, CLIENT_LIMIT_REACHED_MESSAGE)
         raise ActiveRecord::RecordInvalid, company
       end
 
       company.save!
+      yield self, company if block_given?
+      company
     end
   end
 

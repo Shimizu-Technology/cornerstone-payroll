@@ -32,13 +32,17 @@ module TaxStaffInviteWorkflow
     end
 
     normalized_metadata = metadata.respond_to?(:to_h) ? metadata.to_h : {}
+    override_seat_limit = respond_to?(:seat_limit_override_requested?, true) && seat_limit_override_requested?
+    override_reason = respond_to?(:seat_limit_override_reason, true) ? seat_limit_override_reason : nil
     result = TaxStaffAccess::GrantService.new(actor: current_user).invite_tax_only!(
       organization_id: organization_id,
       email: email,
       name: name,
       tax_role: tax_role,
       tax_user_id: tax_user_id,
-      metadata: normalized_metadata
+      metadata: normalized_metadata,
+      override_seat_limit: override_seat_limit,
+      override_reason: override_reason
     )
     skip_default_audit_log!
 
@@ -51,5 +55,8 @@ module TaxStaffInviteWorkflow
     invitation_delivery = invitation_delivery_response(result.user, clerk_result)
 
     [ result, invitation_delivery ]
+  rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
+    render_staff_seat_limit_reached(e)
+    nil
   end
 end
