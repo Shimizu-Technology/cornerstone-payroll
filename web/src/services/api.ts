@@ -3725,6 +3725,7 @@ export interface QuarterlyComplianceTask {
   task_type: string;
   title: string;
   status: string;
+  filing_status?: PayrollFilingRecord['status'] | null;
   due_date: string | null;
   internal_target_date: string | null;
   assigned_to: string | null;

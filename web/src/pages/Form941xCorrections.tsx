@@ -2025,6 +2025,8 @@ function CorrectionDetail({
 
       <FilingSubmissionPanel
         detail={detail}
+        busyKey={busy}
+        onDownloadProof={(id, name) => void download(id, name)}
         onRecorded={() => {
           setRevision(current => current + 1);
           onChanged();
@@ -2042,6 +2044,8 @@ function CorrectionDetail({
       <DispositionPanel
         detail={detail}
         busy={busy === 'disposition'}
+        busyKey={busy}
+        onDownloadProof={(id, name) => void download(id, name)}
         onSubmit={input => void run('disposition', () => form941xApi.recordDisposition(detail.id, { ...input, lock_version: detail.lock_version }))}
       />
 
@@ -2141,6 +2145,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
   const current = detail.evidence[field];
   const reference = detail.external_original_reference;
   const [file, setFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [attachMode, setAttachMode] = useState<'upload' | 'link'>('upload');
   const [clientDocumentId, setClientDocumentId] = useState('');
   const [filedOn, setFiledOn] = useState(reference?.original_filed_on ?? '');
@@ -2180,6 +2185,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
           },
       );
       setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       setClientDocumentId('');
       onAttached(response.data);
     } catch (failure) {
@@ -2200,7 +2206,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
       {current ? (
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <span className="min-w-0 truncate">{current.title}</span>
-          <Button variant="ghost" size="sm" loading={busy === `download:${current.id}`} onClick={() => onDownload(current.id, current.file_name)}>
+          <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" loading={busy === `download:${current.id}`} onClick={() => onDownload(current.id, current.file_name)}>
             <Download className="mr-1 h-4 w-4" aria-hidden="true" />
             Download
           </Button>
@@ -2262,6 +2268,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
             <div className="space-y-1.5">
               <Label htmlFor={`${field}-file`}>{current ? 'Replace file' : 'Upload file'}</Label>
               <input
+                ref={fileInputRef}
                 id={`${field}-file`}
                 type="file"
                 className="block w-full text-sm text-neutral-700"
@@ -2279,7 +2286,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
             />
           )}
           {error && <p className="text-sm text-danger-700">{error}</p>}
-          <Button type="submit" variant="outline" size="sm" loading={uploading} disabled={!readyToAttach || fitBlocks941ss}>
+          <Button type="submit" variant="outline" size="sm" className="min-h-11 sm:min-h-9" loading={uploading} disabled={!readyToAttach || fitBlocks941ss}>
             <Upload className="mr-1 h-4 w-4" aria-hidden="true" />
             {attachMode === 'link' ? 'Link proof' : current ? 'Replace proof' : 'Attach proof'}
           </Button>

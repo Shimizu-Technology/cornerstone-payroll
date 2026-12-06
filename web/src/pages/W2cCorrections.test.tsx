@@ -735,6 +735,148 @@ describe('W2cCorrections', () => {
     expect(companyMock.activeCompanyId).toBe(7);
   });
 
+  it('shows Confirm both originals immediately for dual-agency batches, excludes 1099 contractors, and renders plain receipt label + proof download', async () => {
+    apiMocks.employeeOptions.mockResolvedValue({
+      data: [
+        { id: 9, name: 'Ana Reyes', ssn_masked: 'XXX-XX-6789', active: true, employment_type: 'hourly' },
+        { id: 11, name: 'Casey Contractor', ssn_masked: 'XXX-XX-1111', active: true, employment_type: 'contractor' },
+      ],
+    });
+    apiMocks.show.mockResolvedValue({
+      data: detail({
+        status: 'draft',
+        target_agencies: ['ssa', 'drt'],
+        items: [],
+        shared_baseline: { required: false, attested: false, verified_on: null, reference_or_note: null, verified_by_name: null },
+      }),
+      meta: meta(),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+
+    // Preparatory SSA and Guam DRT originals notice is visible on empty editable dual-agency drafts,
+    // without letting staff prematurely confirm before adding an employee (which clears baseline checks)
+    expect(await screen.findByText('SSA and Guam DRT originals')).toBeTruthy();
+    expect(screen.getByText(/Add at least one employee correction below first/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Confirm both originals' })).toBeNull();
+
+    // Opening Add employee excludes contractor options
+    fireEvent.click(screen.getByRole('button', { name: 'Add employee' }));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('option', { name: /Ana Reyes/ })).toBeTruthy());
+    expect(within(dialog).queryByRole('option', { name: /Casey Contractor/ })).toBeNull();
+    cleanup();
+
+    // Editing an existing correction whose employee is excluded from employee_options (e.g. reclassified contractor) still saves cleanly
+    const contractorBatch = detail({
+      status: 'draft',
+      target_agencies: ['ssa', 'drt'],
+      items: [{
+        ...detail().items[0],
+        id: 88,
+        employee_id: 11,
+        employee_name: 'Casey Contractor',
+      }],
+    });
+    apiMocks.show.mockResolvedValueOnce({ data: contractorBatch, meta: meta() });
+    apiMocks.employeeOptions.mockResolvedValueOnce({
+      data: [{ id: 9, name: 'Ana Reyes', ssn_masked: 'XXX-XX-6789', active: true, employment_type: 'hourly' }],
+    });
+    apiMocks.employeeBaseline.mockResolvedValueOnce({ data: { employee_id: 11, tax_year: 2025, baselines: {} } });
+    apiMocks.upsertItem.mockResolvedValueOnce({ data: contractorBatch, meta: meta() });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const editDialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(apiMocks.employeeBaseline).toHaveBeenCalledWith(7, 41, 11));
+    expect((within(editDialog).getByRole('option', { name: 'Use SSN on file' }) as HTMLOptionElement).disabled).toBe(true);
+    fireEvent.click(within(editDialog).getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalledWith(7, 41, expect.objectContaining({ employee_id: 11 })));
+    expect(within(editDialog).queryByText('Choose the employee this correction is for.')).toBeNull();
+    cleanup();
+
+    // When a dual-agency batch already has items and accepted W-2c history satisfies shared_baseline (required=false, attested=false), the panel is hidden
+    apiMocks.show.mockResolvedValueOnce({
+      data: detail({
+        status: 'draft',
+        target_agencies: ['ssa', 'drt'],
+        shared_baseline: { required: false, attested: false, verified_on: null, reference_or_note: null, verified_by_name: null },
+      }),
+      meta: meta(),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    await screen.findByText('W-2c batch 2025-1', { selector: 'h2' });
+    expect(screen.queryByText('SSA and Guam DRT originals')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm both originals' })).toBeNull();
+    cleanup();
+
+    // Filed batch shows plain English receipt label (not "Record #") and Download proof button
+    const filedBatch = detail({
+      status: 'filed',
+      target_agencies: ['ssa', 'drt'],
+      drt_sibling_tracking: { channel: 'guamtax_upload', status: 'not_started', reference: null, submitted_on: null, notes: null, updated_at: null, updated_by_name: null },
+      filing_records: {
+        ssa: {
+          id: 501,
+          filing_type: 'w2_gu_w3_ss',
+          tax_year: 2025,
+          agency: 'ssa',
+          status: 'submitted',
+          confirmation_number: 'BSO-2025-1',
+          submitted_at: '2026-12-07T00:05:00+10:00',
+          sequence_number: 1,
+          proof_document_id: 808,
+          proof_filename: 'ssa-w2c-receipt.pdf',
+        },
+        drt: null,
+      },
+    });
+    apiMocks.show.mockResolvedValueOnce({ data: filedBatch, meta: meta() });
+    apiMocks.updateFurnishing.mockResolvedValueOnce({
+      data: {
+        ...filedBatch,
+        lock_version: 5,
+        drt_sibling_tracking: { channel: 'guamtax_upload', status: 'submitted', reference: 'DRT-1', submitted_on: '2026-12-07', notes: null, updated_at: '2026-12-07T00:10:00+10:00', updated_by_name: 'Admin Operator' },
+      },
+      meta: meta(),
+    });
+    apiMocks.downloadEvidence.mockResolvedValue({ blob: new Blob(['pdf']), filename: 'ssa-w2c-receipt.pdf' });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+
+    const ssaCard = await screen.findByTestId('w2c-filing-ssa');
+    expect(ssaCard.textContent).toContain('SSA receipt');
+    expect(ssaCard.textContent).not.toContain('Record #501');
+
+    const proofBtn = within(ssaCard).getByRole('button', { name: /Download proof/i });
+    expect(proofBtn.className).toContain('min-h-11');
+    fireEvent.click(proofBtn);
+    await waitFor(() => expect(apiMocks.downloadEvidence).toHaveBeenCalledWith(7, 41, 808));
+
+    // Refreshing drt_sibling_tracking while untouched does NOT trigger false conflict alert
+    fireEvent.change(screen.getByLabelText('Employee copy'), { target: { value: 'portal' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save copy status' }));
+    await waitFor(() => expect((screen.getByLabelText('Status') as HTMLSelectElement).value).toBe('submitted'));
+    expect(screen.queryByTestId('drt-sibling-reloaded')).toBeNull();
+
+    // Saving own W-2cGU status edit does NOT trigger false conflict alert
+    apiMocks.updateDrtSibling.mockResolvedValueOnce({
+      data: {
+        ...filedBatch,
+        lock_version: 6,
+        drt_sibling_tracking: { channel: 'guamtax_upload', status: 'accepted', reference: 'DRT-1', submitted_on: '2026-12-07', notes: null, updated_at: '2026-12-07T00:15:00+10:00', updated_by_name: 'Admin Operator' },
+      },
+      meta: meta(),
+    });
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'accepted' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save W-2cGU status' }));
+    await waitFor(() => expect(apiMocks.updateDrtSibling).toHaveBeenCalled());
+    await waitFor(() => expect((screen.getByLabelText('Status') as HTMLSelectElement).value).toBe('accepted'));
+    expect(screen.queryByTestId('drt-sibling-reloaded')).toBeNull();
+  });
+
   it('uses singular and plural copy wording for furnished counts and keeps mobile touch targets >= 44px', async () => {
     apiMocks.list.mockResolvedValue({
       data: [

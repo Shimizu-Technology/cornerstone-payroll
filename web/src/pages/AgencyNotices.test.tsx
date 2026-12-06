@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -1329,6 +1330,68 @@ describe('AgencyNotices page', () => {
     // 4. note_added already includes link summary in event.note — do not duplicate it
     expect(items[3].textContent).toContain('Linked Form 941-X Q3 2026 #2 — Verified filing');
     expect(within(items[3]).queryByText('Linked Form 941-X Q3 2026 #2')).toBeNull();
+  });
+
+  it('hides the Overdue badge when status is response_sent and clears the file input after upload', async () => {
+    const responseSentNotice: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 109,
+      module_enabled: true,
+      status: 'response_sent',
+      overdue: true,
+      due_soon: true,
+      response_due_on: '2026-11-01',
+    };
+    apiMocks.list.mockResolvedValue({
+      ...sampleQueue,
+      data: [responseSentNotice],
+    });
+    apiMocks.show.mockResolvedValue({ data: responseSentNotice });
+    apiMocks.uploadDocument.mockResolvedValue({
+      data: {
+        ...responseSentNotice,
+        documents: [
+          {
+            id: 501,
+            client_document_id: 901,
+            role: 'response_packet',
+            title: 'Response letter',
+            file_name: 'response.pdf',
+            content_type: 'application/pdf',
+            file_size: 1024,
+            category: 'tax_notice',
+            visible_to_client: false,
+            evidence_retained: true,
+            scan_status: 'clean',
+            attached_by_id: 1,
+            attached_by_name: 'Admin',
+            attached_at: '2026-12-07T00:05:00+10:00',
+          },
+        ],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/app/agency-notices?notice_id=109']}>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(screen.queryByText('Overdue (ChST)')).toBeNull();
+    expect(within(dialog).queryByText('Overdue (ChST)')).toBeNull();
+
+    const user = userEvent.setup();
+    const fileInput = within(dialog).getByLabelText('Upload notice file') as HTMLInputElement;
+    const pdf = new File(['%PDF-1.4'], 'response.pdf', { type: 'application/pdf' });
+    await user.upload(fileInput, pdf);
+    expect(fileInput.value).toBe('C:\\fakepath\\response.pdf');
+    const uploadBtn = within(dialog).getByRole('button', { name: 'Upload & retain' });
+    expect(uploadBtn.className).toContain('min-h-11');
+    fireEvent.click(uploadBtn);
+
+    await waitFor(() => expect(apiMocks.uploadDocument).toHaveBeenCalled());
+    expect(fileInput.value).toBe('');
   });
 
   it('renders Log Agency Notice and Refresh in the page header before the routing guidance and KPI cards', async () => {
