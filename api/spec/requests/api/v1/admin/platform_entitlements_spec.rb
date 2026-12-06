@@ -207,5 +207,24 @@ RSpec.describe "Platform catalog and entitlement read APIs", type: :request do
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body).to include("practice_copy" => true, "legacy" => false, "module_keys" => [])
     end
+
+    it "returns 409 when a live-home admin requests a preparing practice copy by URL" do
+      preparing = create(:company, organization: organization, payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "pending")
+      sign_in(org_admin)
+      get "/api/v1/admin/companies/#{preparing.id}/entitlements"
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body["error"]).to include("still being prepared")
+    end
+
+    it "allows an admin whose home company is a preparing practice copy to read a live company by URL" do
+      preparing = create(:company, organization: organization, payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "pending")
+      practice_home_admin = create(:user, company: preparing, role: :org_admin)
+      sign_in(practice_home_admin)
+      get path
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("company_id" => company.id, "practice_copy" => false)
+    end
   end
 end

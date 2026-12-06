@@ -20,6 +20,7 @@ module EntitlementVersioning
     validates :reason, presence: true, length: { maximum: REASON_MAX_LENGTH }
     validate :ends_on_not_before_effective_on
     validate :history_unchanged, on: :update
+    before_destroy :prevent_destroy
 
     scope :current, -> { where(superseded_at: nil) }
   end
@@ -41,8 +42,18 @@ module EntitlementVersioning
   end
 
   def history_unchanged
+    if superseded_at_in_database.present?
+      errors.add(:base, "Superseded entitlement versions cannot be modified") if has_changes_to_save?
+      return
+    end
+
     changed = changed_attribute_names_to_save - CLOSING_ATTRIBUTES
     errors.add(:base, "Entitlement history can't be changed; write a new version") if changed.any?
+  end
+
+  def prevent_destroy
+    errors.add(:base, "Entitlement versions are append-only and cannot be deleted")
+    throw :abort
   end
 
   def validate_string_array(attribute, allowed)

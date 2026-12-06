@@ -57,6 +57,19 @@ RSpec.describe "Platform entitlement records" do
       expect(system { record.update(enforcement_mode: "enforced") }).to be(false)
       expect(record.errors[:base]).to include("Entitlement history can't be changed; write a new version")
       expect(system { record.reload.update(superseded_at: Time.current, ends_on: Date.new(2026, 12, 6)) }).to be(true)
+
+      expect(system { record.reload.update(superseded_at: nil) }).to be(false)
+      expect(record.errors[:base]).to include("Superseded entitlement versions cannot be modified")
+      expect(system { record.reload.update(ends_on: Date.new(2026, 12, 7)) }).to be(false)
+      expect(record.errors[:base]).to include("Superseded entitlement versions cannot be modified")
+    end
+
+    it "prevents deleting entitlement versions" do
+      record = system { organization_entitlement.tap(&:save!) }
+      expect(system { record.destroy }).to be(false)
+      expect(record.errors[:base]).to include("Entitlement versions are append-only and cannot be deleted")
+      expect { system { record.destroy! } }.to raise_error(ActiveRecord::RecordNotDestroyed)
+      expect(system { OrganizationEntitlement.exists?(record.id) }).to be(true)
     end
 
     it "allows only one current row per organization at the database" do
@@ -115,6 +128,26 @@ RSpec.describe "Platform entitlement records" do
       record = company_entitlement(company: practice)
       expect(record).not_to be_valid
       expect(record.errors[:company]).to include(CompanyEntitlement::PRACTICE_COPY_ERROR)
+    end
+
+    it "keeps stored history immutable except for closing fields and rejects changes after supersession" do
+      record = system { company_entitlement.tap(&:save!) }
+      expect(system { record.update(enforcement_mode: "enforced") }).to be(false)
+      expect(record.errors[:base]).to include("Entitlement history can't be changed; write a new version")
+      expect(system { record.reload.update(superseded_at: Time.current, ends_on: Date.new(2026, 12, 6)) }).to be(true)
+
+      expect(system { record.reload.update(superseded_at: nil) }).to be(false)
+      expect(record.errors[:base]).to include("Superseded entitlement versions cannot be modified")
+      expect(system { record.reload.update(ends_on: Date.new(2026, 12, 7)) }).to be(false)
+      expect(record.errors[:base]).to include("Superseded entitlement versions cannot be modified")
+    end
+
+    it "prevents deleting entitlement versions" do
+      record = system { company_entitlement.tap(&:save!) }
+      expect(system { record.destroy }).to be(false)
+      expect(record.errors[:base]).to include("Entitlement versions are append-only and cannot be deleted")
+      expect { system { record.destroy! } }.to raise_error(ActiveRecord::RecordNotDestroyed)
+      expect(system { CompanyEntitlement.exists?(record.id) }).to be(true)
     end
 
     it "allows only one current row per company at the database" do

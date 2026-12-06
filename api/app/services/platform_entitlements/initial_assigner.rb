@@ -8,9 +8,9 @@ module PlatformEntitlements
   # Every write takes effect on Guam today. It closes the current row (same
   # day: superseded_at only; prior day: ends_on yesterday and superseded_at),
   # inserts the next version, and appends one audit entry. Practice copies are
-  # refused. Organization writes run under a system tenant scope (or the
-  # caller's own); the organization row is locked FOR NO KEY UPDATE, and a
-  # company write locks Organization FOR SHARE, then Company FOR UPDATE.
+  # refused. Organization writes always run under a system tenant scope; the
+  # organization row is locked FOR NO KEY UPDATE, and a company write locks
+  # Organization FOR SHARE, then Company FOR UPDATE.
   class InitialAssigner
     class Error < StandardError; end
     class PracticeCopyRefused < Error; end
@@ -23,13 +23,13 @@ module PlatformEntitlements
     end
 
     def assign_organization!(organization:, enforcement_mode:, enabled_module_keys: [], limits: {}, seasonal_seats_active_until: nil)
-      today = PayrollBusinessClock.today
       in_scope do
         ApplicationRecord.transaction do
           locked = Organization.lock("FOR NO KEY UPDATE").find(organization.id)
           limits = (limits || {}).to_h.stringify_keys
           limits["client_limit"] = locked.client_limit unless limits.key?("client_limit")
           previous = OrganizationEntitlement.current.lock.find_by(organization_id: locked.id)
+          today = PayrollBusinessClock.today
           record = OrganizationEntitlement.new(
             organization: locked, enforcement_mode: enforcement_mode, enabled_module_keys: Array(enabled_module_keys).map(&:to_s),
             limits: limits, seasonal_seats_active_until: seasonal_seats_active_until,
@@ -48,7 +48,6 @@ module PlatformEntitlements
     def assign_company!(company:, plan_key:, enforcement_mode:, addon_module_keys: [], payer_type: "firm", limits: {})
       raise PracticeCopyRefused, CompanyEntitlement::PRACTICE_COPY_ERROR if company.practice_copy?
 
-      today = PayrollBusinessClock.today
       in_scope(company_id: company.id) do
         ApplicationRecord.transaction do
           organization = Organization.lock("FOR SHARE").find(company.organization_id)
@@ -57,6 +56,7 @@ module PlatformEntitlements
           raise PracticeCopyRefused, CompanyEntitlement::PRACTICE_COPY_ERROR if locked.practice_copy?
 
           previous = CompanyEntitlement.current.lock.find_by(company_id: locked.id)
+          today = PayrollBusinessClock.today
           record = CompanyEntitlement.new(
             company: locked, organization: organization, plan_key: plan_key, enforcement_mode: enforcement_mode,
             addon_module_keys: Array(addon_module_keys).map(&:to_s), payer_type: payer_type, limits: (limits || {}).to_h.stringify_keys,
