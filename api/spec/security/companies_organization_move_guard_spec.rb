@@ -182,6 +182,15 @@ RSpec.describe "companies.organization_id move guard", :rls do
       connection.execute("CREATE ROLE payroll_app NOLOGIN NOSUPERUSER NOBYPASSRLS")
     end
 
+    def companies_owner
+      connection.quote_column_name(connection.select_value("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'companies'::regclass"))
+    end
+
+    def restore_trigger
+      "CREATE OR REPLACE TRIGGER companies_organization_move_guard BEFORE UPDATE ON companies FOR EACH ROW " \
+        "WHEN ((old.organization_id IS DISTINCT FROM new.organization_id)) EXECUTE FUNCTION #{RlsDatabase::COMPANY_MOVE_GUARD}"
+    end
+
     it "fails DatabaseIntegrity when the guard function becomes SECURITY DEFINER or loses its search_path" do
       TenantScope.as_system(reason: "Flip move guard function attributes") do
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
@@ -215,7 +224,13 @@ RSpec.describe "companies.organization_id move guard", :rls do
             "ALTER FUNCTION #{RlsDatabase::COMPANY_MOVE_GUARD} SET search_path = pg_catalog, pg_temp" ],
           [ "GRANT EXECUTE ON FUNCTION #{RlsDatabase::COMPANY_MOVE_GUARD} TO PUBLIC",
             "REVOKE EXECUTE ON FUNCTION #{RlsDatabase::COMPANY_MOVE_GUARD} FROM PUBLIC" ],
-          [ "GRANT DELETE ON companies TO payroll_app", "REVOKE DELETE ON companies FROM payroll_app" ]
+          [ "GRANT DELETE ON companies TO payroll_app", "REVOKE DELETE ON companies FROM payroll_app" ],
+          [ "GRANT #{companies_owner} TO payroll_app WITH INHERIT FALSE", "REVOKE #{companies_owner} FROM payroll_app" ],
+          [ "CREATE OR REPLACE TRIGGER companies_organization_move_guard BEFORE UPDATE ON companies FOR EACH ROW " \
+            "WHEN (false) EXECUTE FUNCTION #{RlsDatabase::COMPANY_MOVE_GUARD}", restore_trigger ],
+          [ "CREATE OR REPLACE TRIGGER companies_organization_move_guard BEFORE UPDATE OF name ON companies FOR EACH ROW " \
+            "WHEN ((old.organization_id IS DISTINCT FROM new.organization_id)) EXECUTE FUNCTION #{RlsDatabase::COMPANY_MOVE_GUARD}",
+            restore_trigger ]
         ].each do |drift, restore|
           connection.execute(drift)
           expect(RlsDatabase.company_move_guard_ready?(connection)).to be(false), drift

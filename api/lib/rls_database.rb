@@ -63,8 +63,13 @@ module RlsDatabase
   # Read-only facts about the companies.organization_id move guard (#950). The
   # guard must be SECURITY INVOKER with a pinned search_path, the rehome
   # function's owner must hold the companies owner role (or the guard refuses
-  # every transfer), and payroll_app must not DELETE companies.
+  # every transfer), and payroll_app must not DELETE companies or be a member
+  # of the companies owner role, even without INHERIT, since SET ROLE would
+  # make it the owner the guard admits. The trigger must stay a
+  # BEFORE UPDATE row trigger with no column list and the organization_id
+  # WHEN predicate, so it can't be kept in place but made inert.
   COMPANY_MOVE_GUARD = "protect_companies_organization_move()"
+  COMPANY_MOVE_GUARD_WHEN = "WHEN ((old.organization_id IS DISTINCT FROM new.organization_id)) EXECUTE FUNCTION"
   COMPANY_MOVE_GUARD_STATUS = <<~SQL.squish.freeze
     WITH fn AS (
       SELECT p.*, coalesce(p.proacl, acldefault('f', p.proowner)) AS acl
@@ -78,6 +83,8 @@ module RlsDatabase
         WHERE n.nspname = current_schema() AND c.relname = 'companies'
           AND t.tgname = 'companies_organization_move_guard' AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
           AND t.tgfoid = to_regprocedure('#{COMPANY_MOVE_GUARD}')
+          AND t.tgtype = 19 AND cardinality(t.tgattr::int2[]) = 0
+          AND strpos(pg_get_triggerdef(t.oid), '#{COMPANY_MOVE_GUARD_WHEN}') > 0
       ) AS trigger_enabled,
       (SELECT fn.oid IS NOT NULL FROM fn) IS TRUE AS function_installed,
       (SELECT fn.prosecdef FROM fn) AS security_definer,
@@ -85,7 +92,9 @@ module RlsDatabase
       (SELECT EXISTS (SELECT FROM aclexplode(fn.acl) a WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') FROM fn) AS public_can_execute,
       (SELECT pg_has_role(p.proowner, c.relowner, 'USAGE') FROM pg_proc p, pg_class c
        WHERE p.oid = to_regprocedure('#{REHOME_AUDIT_LOGS}') AND c.oid = to_regclass('companies')) AS rehome_owner_owns_companies,
-      (SELECT has_table_privilege(r.oid, to_regclass('companies'), 'DELETE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_delete
+      (SELECT has_table_privilege(r.oid, to_regclass('companies'), 'DELETE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_delete,
+      (SELECT pg_has_role(r.oid, c.relowner, 'MEMBER') FROM pg_roles r, pg_class c
+       WHERE r.rolname = 'payroll_app' AND c.oid = to_regclass('companies')) AS runtime_has_owner_role
   SQL
   # Read-only facts about the cross-company login link decision function.
   # The owner must bypass RLS to see every company; only the owner and the
@@ -299,7 +308,8 @@ module RlsDatabase
   def self.company_move_guard_ready?(connection)
     status = company_move_guard_status(connection)
     status.values_at("trigger_enabled", "function_installed", "search_path_pinned", "rehome_owner_owns_companies").all?(true) &&
-      status["security_definer"] == false && status["public_can_execute"] == false && status["runtime_can_delete"] != true
+      status["security_definer"] == false && status["public_can_execute"] == false &&
+      status["runtime_can_delete"] != true && status["runtime_has_owner_role"] != true
   end
 
   # The guard and tenant scope treat only a known bypass as a bypass, so an
