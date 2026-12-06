@@ -100,7 +100,8 @@ module Api
             organization_id: organization.id,
             tax_role: permitted.key?(:tax_role) ? permitted[:tax_role] : :unset,
             tax_user_id: permitted.key?(:tax_user_id) ? permitted[:tax_user_id].presence : :unset,
-            metadata: permitted.key?(:metadata) ? (permitted[:metadata]&.to_h || {}) : :unset
+            metadata: permitted.key?(:metadata) ? (permitted[:metadata]&.to_h || {}) : :unset,
+            expected_updated_at: permitted.key?(:expected_updated_at) ? permitted[:expected_updated_at] : :unset
           )
 
           render json: { data: grant_json(grant) }
@@ -216,7 +217,7 @@ module Api
 
         def update_params
           source = params[:tax_staff_access_grant].is_a?(ActionController::Parameters) ? params.require(:tax_staff_access_grant) : params
-          source.permit(:tax_role, :tax_user_id, metadata: {})
+          source.permit(:tax_role, :tax_user_id, :expected_updated_at, metadata: {})
         end
 
         def invited_user_json(user)
@@ -267,7 +268,7 @@ module Api
             revocation_reason: grant.revocation_reason,
             metadata: grant.metadata,
             created_at: grant.created_at&.iso8601,
-            updated_at: grant.updated_at&.iso8601
+            updated_at: grant.updated_at&.iso8601(6)
           }
         end
       end

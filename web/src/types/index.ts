@@ -44,6 +44,7 @@ export interface ActiveTaxStaffAccessGrant {
   tax_user_id: number | null;
   status: 'active' | 'revoked';
   granted_at: string | null;
+  updated_at?: string | null;
 }
 
 export interface TaxStaffAccessGrantRecord extends ActiveTaxStaffAccessGrant {

@@ -735,5 +735,128 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("user", "tax_staff_entrance_url")).to eq("#{tax_origin}/staff/sign-in")
     end
+
+    it "atomically rolls back user role and company assignments when nested tax_staff_access_grant collides on tax_user_id" do
+      mgr = create(:user, organization: organization, company: company, role: :manager, clerk_id: "user_atomic_rollback_868")
+      assignment = create(:company_assignment, user: mgr, company: client_company)
+      mgr_grant = TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: mgr,
+        tax_role: "employee",
+        tax_user_id: 8920,
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
+
+      other_staff = create(:user, organization: organization, company: company, role: :tax_only, clerk_id: "user_atomic_collision_868")
+      TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: other_staff,
+        tax_role: "admin",
+        tax_user_id: 8921,
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
+
+      patch "/api/v1/admin/users/#{mgr.id}", params: {
+        user: {
+          name: "Should Roll Back",
+          role: "tax_only",
+          company_ids: [],
+          tax_staff_access_grant: {
+            tax_role: "admin",
+            tax_user_id: 8921,
+            expected_updated_at: mgr_grant.updated_at.iso8601(6)
+          }
+        }
+      }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("tax_user_already_bound")
+
+      mgr.reload
+      expect(mgr.role).to eq("manager")
+      expect(mgr.name).not_to eq("Should Roll Back")
+      expect(mgr.accessible_company_ids).to eq([ client_company.id ])
+      expect(assignment.reload).to be_persisted
+      expect(mgr_grant.reload.tax_role).to eq("employee")
+      expect(mgr_grant.tax_user_id).to eq(8920)
+    end
+
+    it "atomically updates user role and nested tax_staff_access_grant on matching expected_updated_at and refuses stale expected_updated_at" do
+      mgr = create(:user, organization: organization, company: company, role: :manager, clerk_id: "user_atomic_stale_868")
+      create(:company_assignment, user: mgr, company: client_company)
+      mgr_grant = TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: mgr,
+        tax_role: "employee",
+        tax_user_id: 8930,
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
+      stale_timestamp = (mgr_grant.updated_at - 10.seconds).iso8601(6)
+
+      # Stale expected_updated_at returns 409 and rolls back user changes
+      patch "/api/v1/admin/users/#{mgr.id}", params: {
+        user: {
+          role: "tax_only",
+          company_ids: [],
+          tax_staff_access_grant: {
+            tax_role: "admin",
+            tax_user_id: 8931,
+            expected_updated_at: stale_timestamp
+          }
+        }
+      }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("stale_tax_staff_access_grant")
+      expect(mgr.reload.role).to eq("manager")
+      expect(mgr.accessible_company_ids).to eq([ client_company.id ])
+      expect(mgr_grant.reload.tax_role).to eq("employee")
+      expect(mgr_grant.tax_user_id).to eq(8930)
+
+      # Matching expected_updated_at commits both user and grant atomically
+      patch "/api/v1/admin/users/#{mgr.id}", params: {
+        user: {
+          role: "tax_only",
+          company_ids: [],
+          tax_staff_access_grant: {
+            tax_role: "admin",
+            tax_user_id: 8931,
+            expected_updated_at: mgr_grant.updated_at.iso8601(6)
+          }
+        }
+      }
+      expect(response).to have_http_status(:ok)
+      expect(mgr.reload.role).to eq("tax_only")
+      expect(mgr.accessible_company_ids).to eq([])
+      expect(mgr_grant.reload.tax_role).to eq("admin")
+      expect(mgr_grant.tax_user_id).to eq(8931)
+      expect(response.parsed_body.dig("data", "active_tax_staff_access_grant")).to include(
+        "id" => mgr_grant.id,
+        "tax_role" => "admin",
+        "tax_user_id" => 8931,
+        "updated_at" => mgr_grant.updated_at.iso8601(6)
+      )
+    end
+
+    it "rejects out-of-range bigint tax_user_id with 422 invalid_tax_user_id instead of 500 RangeError" do
+      expect(clerk_provider).not_to receive(:create_invitation)
+
+      expect do
+        post "/api/v1/admin/tax_staff_access_grants/invite", params: {
+          email: "overflow-tax-id@example.test",
+          name: "Overflow User",
+          tax_role: "employee",
+          tax_user_id: "9223372036854775808"
+        }
+      end.to change(User, :count).by(0).and change(TaxStaffAccessGrant, :count).by(0)
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("invalid_tax_user_id")
+    end
   end
 end

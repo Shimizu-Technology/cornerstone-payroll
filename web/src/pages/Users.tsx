@@ -20,7 +20,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { usersApi, companiesApi, taxStaffAccessGrantsApi, ApiError } from '@/services/api';
+import { usersApi, companiesApi, ApiError } from '@/services/api';
 import type { ClientAccessLevel, TaxStaffRole, User, UserRole } from '@/types';
 import type { CompanyListItem, InvitationDeliveryResponse } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
@@ -218,6 +218,13 @@ export function Users() {
   const [editClientIds, setEditClientIds] = useState<number[]>([]);
   const [editTaxRole, setEditTaxRole] = useState<TaxStaffRole>('employee');
   const [editTaxUserId, setEditTaxUserId] = useState('');
+  // Snapshot the active Tax grant when the form opens so a background list
+  // refresh never marks untouched grant fields dirty, and edits carry
+  // expected_updated_at for optimistic concurrency control.
+  const [editHadActiveTaxGrant, setEditHadActiveTaxGrant] = useState(false);
+  const [editOpenedTaxRole, setEditOpenedTaxRole] = useState<TaxStaffRole | null>(null);
+  const [editOpenedTaxUserId, setEditOpenedTaxUserId] = useState<number | null>(null);
+  const [editOpenedGrantUpdatedAt, setEditOpenedGrantUpdatedAt] = useState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const editRoleOptions = roleOptions.filter((role) =>
@@ -392,18 +399,19 @@ export function Users() {
 
   // --- Edit user ---
   const handleStartEdit = (user: User): void => {
+    const activeGrant = user.active_tax_staff_access_grant ?? null;
     setEditingId(user.id);
     setEditName(user.name);
     setEditRole(user.role);
     setEditClientAccess(user.client_access_level ?? 'manager');
     setEditOpenedAccess(user.client_access_level ?? 'manager');
     setEditClientIds(user.assigned_company_ids || []);
-    setEditTaxRole(user.active_tax_staff_access_grant?.tax_role ?? 'employee');
-    setEditTaxUserId(
-      user.active_tax_staff_access_grant?.tax_user_id != null
-        ? String(user.active_tax_staff_access_grant.tax_user_id)
-        : ''
-    );
+    setEditHadActiveTaxGrant(Boolean(activeGrant));
+    setEditTaxRole(activeGrant?.tax_role ?? 'employee');
+    setEditTaxUserId(activeGrant?.tax_user_id != null ? String(activeGrant.tax_user_id) : '');
+    setEditOpenedTaxRole(activeGrant?.tax_role ?? null);
+    setEditOpenedTaxUserId(activeGrant?.tax_user_id ?? null);
+    setEditOpenedGrantUpdatedAt(activeGrant?.updated_at ?? null);
     setEditError(null);
     void loadCompanies();
   };
@@ -411,11 +419,10 @@ export function Users() {
   const handleSaveEdit = async (): Promise<void> => {
     if (!editingId || !editName.trim()) { setEditError('Name is required'); return; }
     const editingUser = users.find(user => user.id === editingId);
-    const activeTaxGrant = editingUser?.active_tax_staff_access_grant ?? null;
 
-    let nextGrantTaxUserId: number | null = activeTaxGrant?.tax_user_id ?? null;
+    let nextGrantTaxUserId: number | null = editOpenedTaxUserId;
     let grantChanged = false;
-    if (activeTaxGrant) {
+    if (editHadActiveTaxGrant) {
       const trimmedTaxUserId = editTaxUserId.trim();
       if (trimmedTaxUserId === '') {
         if (editRole === 'tax_only') {
@@ -431,16 +438,24 @@ export function Users() {
         }
         nextGrantTaxUserId = parsed;
       }
-      grantChanged = editTaxRole !== activeTaxGrant.tax_role || nextGrantTaxUserId !== (activeTaxGrant.tax_user_id ?? null);
+      grantChanged = editTaxRole !== editOpenedTaxRole || nextGrantTaxUserId !== editOpenedTaxUserId;
     }
 
     setIsSavingEdit(true);
     setEditError(null);
-    let userUpdated = false;
     try {
       const loadedAccess = editOpenedAccess;
       const payload: {
-        name: string; role: UserRole; client_access_level?: ClientAccessLevel; expected_client_access_level?: ClientAccessLevel; company_ids?: number[];
+        name: string;
+        role: UserRole;
+        client_access_level?: ClientAccessLevel;
+        expected_client_access_level?: ClientAccessLevel;
+        company_ids?: number[];
+        tax_staff_access_grant?: {
+          tax_role: TaxStaffRole;
+          tax_user_id: number | null;
+          expected_updated_at?: string;
+        };
       } = {
         name: editName.trim(),
         role: editRole,
@@ -448,6 +463,15 @@ export function Users() {
         // saw, so a stale form can't quietly undo someone else's change.
         ...(editRole === 'client' && editClientAccess !== loadedAccess
           ? { client_access_level: editClientAccess, expected_client_access_level: loadedAccess }
+          : {}),
+        ...(grantChanged
+          ? {
+              tax_staff_access_grant: {
+                tax_role: editTaxRole,
+                tax_user_id: nextGrantTaxUserId,
+                ...(editOpenedGrantUpdatedAt ? { expected_updated_at: editOpenedGrantUpdatedAt } : {}),
+              },
+            }
           : {}),
       };
 
@@ -459,33 +483,16 @@ export function Users() {
         payload.company_ids = assignmentCompanyIdsForRole(editRole, editClientIds, availableCompanies);
       }
 
-      const existingCompanyIds = editingUser?.assigned_company_ids || [];
-      const nextCompanyIds = payload.company_ids ?? existingCompanyIds;
-      const userFieldsChanged = !editingUser
-        || payload.name !== editingUser.name
-        || payload.role !== editingUser.role
-        || payload.client_access_level !== undefined
-        || !sameIds(
-          [...existingCompanyIds].sort((a, b) => a - b),
-          [...nextCompanyIds].sort((a, b) => a - b),
-        );
-
-      if (!grantChanged || userFieldsChanged) {
-        await usersApi.update(editingId, payload);
-        userUpdated = true;
-      }
-      if (activeTaxGrant && grantChanged) {
-        await taxStaffAccessGrantsApi.update(activeTaxGrant.id, {
-          tax_role: editTaxRole,
-          tax_user_id: nextGrantTaxUserId,
-        });
-      }
+      await usersApi.update(editingId, payload);
       setEditingId(null);
       setEditClientIds([]);
       setEditTaxUserId('');
+      setEditHadActiveTaxGrant(false);
+      setEditOpenedTaxRole(null);
+      setEditOpenedTaxUserId(null);
+      setEditOpenedGrantUpdatedAt(null);
       fetchUsers();
     } catch (err) {
-      if (userUpdated) void fetchUsers({ keepFeedback: true });
       setEditError(err instanceof ApiError ? err.message : 'Failed to update user');
     } finally {
       setIsSavingEdit(false);
@@ -496,6 +503,10 @@ export function Users() {
     setEditingId(null);
     setEditClientIds([]);
     setEditTaxUserId('');
+    setEditHadActiveTaxGrant(false);
+    setEditOpenedTaxRole(null);
+    setEditOpenedTaxUserId(null);
+    setEditOpenedGrantUpdatedAt(null);
     setEditError(null);
   };
 

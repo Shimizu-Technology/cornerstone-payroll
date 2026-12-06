@@ -34,7 +34,7 @@ export function TaxOnlyAccessNotice(): ReactElement {
             Go to the Cornerstone Tax staff entrance
           </a>
         ) : (
-          <p className="text-sm text-neutral-700">Open the Cornerstone Tax staff entrance link to sign in to your Tax practice work.</p>
+          <p className="text-sm text-neutral-700">Ask your administrator for the Cornerstone Tax staff entrance URL.</p>
         )}
         <div>
           <Button type="button" variant="outline" loading={working} onClick={() => { void leave(); }}>Sign out</Button>

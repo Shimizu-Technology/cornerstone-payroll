@@ -40,6 +40,18 @@ module Api
 
           company_ids_provided = permitted.key?(:company_ids)
           company_ids = permitted.delete(:company_ids)
+          tax_grant_params = permitted.delete(:tax_staff_access_grant)
+          if tax_grant_params.nil? && params[:tax_staff_access_grant].is_a?(ActionController::Parameters)
+            tax_grant_params = params.require(:tax_staff_access_grant).permit(:tax_role, :tax_user_id, :expected_updated_at)
+          end
+          tax_grant_update_requested = tax_grant_params.present?
+
+          if tax_grant_update_requested && Current.view_as_grant
+            return render json: {
+              error: "Tax staff access grants cannot be managed while viewing as another user.",
+              code: "view_as_forbidden"
+            }, status: :forbidden
+          end
           tax_role = permitted.delete(:tax_role).presence || params[:tax_role].presence
           tax_user_id = permitted.delete(:tax_user_id).presence || params[:tax_user_id].presence
           tax_grant_metadata = permitted.delete(:tax_grant_metadata)
@@ -135,6 +147,18 @@ module Api
 
           company_ids_provided = permitted.key?(:company_ids)
           company_ids = permitted.delete(:company_ids)
+          tax_grant_params = permitted.delete(:tax_staff_access_grant)
+          if tax_grant_params.nil? && params[:tax_staff_access_grant].is_a?(ActionController::Parameters)
+            tax_grant_params = params.require(:tax_staff_access_grant).permit(:tax_role, :tax_user_id, :expected_updated_at)
+          end
+          tax_grant_update_requested = tax_grant_params.present?
+
+          if tax_grant_update_requested && Current.view_as_grant
+            return render json: {
+              error: "Tax staff access grants cannot be managed while viewing as another user.",
+              code: "view_as_forbidden"
+            }, status: :forbidden
+          end
 
           if @user.id == current_user_id && role_changing
             return render json: { error: "Cannot change your own role" }, status: :unprocessable_entity
@@ -212,6 +236,12 @@ module Api
                 code: "tax_grant_required"
               }, status: :unprocessable_entity
             end
+            if tax_grant_update_requested && active_tax_grant.blank?
+              return render json: {
+                error: "User does not have an active Tax staff access grant to update.",
+                code: "tax_grant_required"
+              }, status: :unprocessable_entity
+            end
             if permitted.key?(:email) && permitted[:email] != @user.email &&
                 !StaffRolePolicy.privileged_role_write_allowed?(current_user, @user.role, requested_role)
               return render json: { error: PayrollInvitation::PRIVILEGED_INVITATION_MESSAGE, code: "privileged_role" }, status: :forbidden
@@ -251,6 +281,15 @@ module Api
             )
             @user.save!
             @user.association(:company_assignments).reset
+            if tax_grant_update_requested
+              TaxStaffAccess::GrantService.new(actor: current_user).apply_locked_grant_update!(
+                grant: active_tax_grant,
+                target_user: @user,
+                tax_role: tax_grant_params.key?(:tax_role) ? tax_grant_params[:tax_role] : :unset,
+                tax_user_id: tax_grant_params.key?(:tax_user_id) ? tax_grant_params[:tax_user_id].presence : :unset,
+                expected_updated_at: tax_grant_params.key?(:expected_updated_at) ? tax_grant_params[:expected_updated_at] : :unset
+              )
+            end
             extra_metadata = {}
             if role_changing && active_tax_grant.present?
               extra_metadata[:tax_staff_access_grant_id] = active_tax_grant.id
@@ -267,6 +306,8 @@ module Api
 
           @user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(@user.id)
           render json: { data: user_json(@user) }
+        rescue TaxStaffAccess::GrantService::Error => e
+          render json: { error: e.message, code: e.code }, status: e.status
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -730,7 +771,14 @@ module Api
         end
 
         def user_params
-          params.require(:user).permit(:email, :name, :active, :client_access_level, company_ids: [])
+          params.require(:user).permit(
+            :email,
+            :name,
+            :active,
+            :client_access_level,
+            company_ids: [],
+            tax_staff_access_grant: [ :tax_role, :tax_user_id, :expected_updated_at ]
+          )
         end
 
         def requested_user_role
@@ -929,7 +977,8 @@ module Api
               tax_role: active_grant.tax_role,
               tax_user_id: active_grant.tax_user_id,
               status: active_grant.status,
-              granted_at: active_grant.granted_at&.iso8601
+              granted_at: active_grant.granted_at&.iso8601,
+              updated_at: active_grant.updated_at&.iso8601(6)
             }
           end
 

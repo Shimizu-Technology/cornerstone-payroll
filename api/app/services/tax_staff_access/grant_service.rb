@@ -3,6 +3,7 @@
 module TaxStaffAccess
   class GrantService
     INELIGIBLE_USER_ROLES = %w[client employee].freeze
+    MAX_TAX_USER_ID = (1 << 63) - 1
     InviteResult = Data.define(:user, :grant)
 
     class Error < StandardError
@@ -125,6 +126,8 @@ module TaxStaffAccess
     end
 
     def grant!(organization_id:, user_id:, tax_role:, tax_user_id: nil, metadata: {})
+      parsed_tax_user_id = parse_optional_tax_user_id!(tax_user_id)
+
       with_canonical_locks(organization_id: organization_id, user_id: user_id, check_role_eligibility: true) do |organization, target_user, existing_grants|
         if existing_grants.any?(&:active?)
           raise Error.new(
@@ -134,13 +137,13 @@ module TaxStaffAccess
           )
         end
 
-        ensure_tax_user_id_available!(tax_user_id)
+        ensure_tax_user_id_available!(parsed_tax_user_id)
 
         grant = TaxStaffAccessGrant.create!(
           organization: organization,
           user: target_user,
           tax_role: tax_role,
-          tax_user_id: tax_user_id,
+          tax_user_id: parsed_tax_user_id,
           status: "active",
           granted_by: @actor,
           granted_at: ApplicationRecord.database_now,
@@ -161,48 +164,66 @@ module TaxStaffAccess
       raise_uniqueness_conflict!(e)
     end
 
-    def update!(grant_id:, organization_id:, tax_role: :unset, tax_user_id: :unset, metadata: :unset)
+    def update!(grant_id:, organization_id:, tax_role: :unset, tax_user_id: :unset, metadata: :unset, expected_updated_at: :unset)
       target = load_grant!(grant_id, organization_id)
 
       with_canonical_locks(organization_id: target.organization_id, user_id: target.user_id, check_role_eligibility: true) do |_organization, target_user, existing_grants|
         grant = existing_grants.find { |row| row.id == target.id }
         raise ActiveRecord::RecordNotFound, "Tax staff access grant not found" unless grant
 
-        unless grant.active?
-          raise Error.new("Cannot update a revoked Tax staff access grant", code: "grant_revoked", status: :unprocessable_content)
-        end
-
-        resolved_tax_user_id = if tax_user_id == :unset
-          :unset
-        elsif target_user.tax_only?
-          parse_required_positive_tax_user_id!(
-            tax_user_id,
-            message: "Tax User ID must be a positive integer for a Tax-only staff member."
-          )
-        else
-          tax_user_id
-        end
-
-        ensure_tax_user_id_available!(resolved_tax_user_id, excluding_grant_id: grant.id) unless resolved_tax_user_id == :unset
-
-        before_values = audit_snapshot(grant)
-        updates = {}
-        updates[:tax_role] = tax_role unless tax_role == :unset
-        updates[:tax_user_id] = resolved_tax_user_id unless resolved_tax_user_id == :unset
-        updates[:metadata] = normalized_metadata(metadata) unless metadata == :unset
-
-        grant.update!(updates) if updates.any?
-
-        record_audit!(
-          action: "tax_staff_access_grants#updated",
+        apply_locked_grant_update!(
           grant: grant,
           target_user: target_user,
-          before_values: before_values,
-          after_values: audit_snapshot(grant)
+          tax_role: tax_role,
+          tax_user_id: tax_user_id,
+          metadata: metadata,
+          expected_updated_at: expected_updated_at
         )
-
-        grant
       end
+    end
+
+    # Updates an already-locked active TaxStaffAccessGrant inside the caller's
+    # transaction (canonical lock order: Organization -> Company -> User ->
+    # TaxStaffAccessGrant). Raises GrantService::Error on stale version,
+    # invalid tax_user_id, or uniqueness conflict so the caller's transaction
+    # rolls back atomically.
+    def apply_locked_grant_update!(grant:, target_user:, tax_role: :unset, tax_user_id: :unset, metadata: :unset, expected_updated_at: :unset)
+      unless grant.active?
+        raise Error.new("Cannot update a revoked Tax staff access grant", code: "grant_revoked", status: :unprocessable_content)
+      end
+
+      verify_expected_updated_at!(grant, expected_updated_at)
+
+      resolved_tax_user_id = if tax_user_id == :unset
+        :unset
+      elsif target_user.tax_only?
+        parse_required_positive_tax_user_id!(
+          tax_user_id,
+          message: "Tax User ID must be a positive integer for a Tax-only staff member."
+        )
+      else
+        parse_optional_tax_user_id!(tax_user_id)
+      end
+
+      ensure_tax_user_id_available!(resolved_tax_user_id, excluding_grant_id: grant.id) unless resolved_tax_user_id == :unset
+
+      before_values = audit_snapshot(grant)
+      updates = {}
+      updates[:tax_role] = tax_role unless tax_role == :unset
+      updates[:tax_user_id] = resolved_tax_user_id unless resolved_tax_user_id == :unset
+      updates[:metadata] = normalized_metadata(metadata) unless metadata == :unset
+
+      grant.update!(updates) if updates.any?
+
+      record_audit!(
+        action: "tax_staff_access_grants#updated",
+        grant: grant,
+        target_user: target_user,
+        before_values: before_values,
+        after_values: audit_snapshot(grant)
+      )
+
+      grant
     rescue ActiveRecord::RecordNotUnique => e
       raise_uniqueness_conflict!(e)
     end
@@ -317,7 +338,36 @@ module TaxStaffAccess
       end
     end
 
-    def parse_required_positive_tax_user_id!(value, message: "Tax User ID is required when inviting a Tax-only staff member.")
+    def verify_expected_updated_at!(grant, expected_updated_at)
+      return if expected_updated_at == :unset || expected_updated_at.nil?
+
+      raw = expected_updated_at.to_s.strip
+      return if raw.empty?
+
+      expected_time = begin
+        Time.iso8601(raw)
+      rescue ArgumentError
+        nil
+      end
+
+      current_updated_at = grant.updated_at
+      matched = if expected_time.nil? || current_updated_at.nil?
+        false
+      elsif raw.include?(".")
+        expected_time.utc.iso8601(6) == current_updated_at.utc.iso8601(6)
+      else
+        expected_time.to_i == current_updated_at.to_i
+      end
+      return if matched
+
+      raise Error.new(
+        "Tax staff access grant was modified by another administrator. Refresh and try again.",
+        code: "stale_tax_staff_access_grant",
+        status: :conflict
+      )
+    end
+
+    def parse_positive_integer(value)
       parsed = case value
       when Integer
         value
@@ -325,11 +375,37 @@ module TaxStaffAccess
         trimmed = value.strip
         Integer(trimmed, 10) if trimmed.match?(/\A[1-9]\d*\z/)
       end
-      return parsed if parsed&.positive?
+      parsed if parsed&.positive?
+    end
+
+    def parse_required_positive_tax_user_id!(value, message: "Tax User ID is required when inviting a Tax-only staff member.")
+      parsed = parse_positive_integer(value)
+      if parsed.nil?
+        raise Error.new(
+          message,
+          code: "tax_user_id_required",
+          status: :unprocessable_content
+        )
+      end
+
+      return parsed if parsed <= MAX_TAX_USER_ID
 
       raise Error.new(
-        message,
-        code: "tax_user_id_required",
+        "Tax User ID must be a positive integer within the supported range.",
+        code: "invalid_tax_user_id",
+        status: :unprocessable_content
+      )
+    end
+
+    def parse_optional_tax_user_id!(value)
+      return nil if value.blank?
+
+      parsed = parse_positive_integer(value)
+      return parsed if parsed && parsed <= MAX_TAX_USER_ID
+
+      raise Error.new(
+        "Tax User ID must be a positive integer within the supported range.",
+        code: "invalid_tax_user_id",
         status: :unprocessable_content
       )
     end

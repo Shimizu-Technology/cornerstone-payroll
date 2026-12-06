@@ -46,4 +46,17 @@ describe('TaxOnlyAccessNotice', () => {
     await user.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(mocks.signOut).toHaveBeenCalledWith({ redirectUrl: '/login' });
   });
+
+  it('shows actionable admin guidance when tax_staff_entrance_url is absent', () => {
+    mocks.user.tax_staff_entrance_url = null;
+
+    render(
+      <MemoryRouter>
+        <TaxOnlyAccessNotice />
+      </MemoryRouter>
+    );
+
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByText('Ask your administrator for the Cornerstone Tax staff entrance URL.')).toBeTruthy();
+  });
 });

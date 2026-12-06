@@ -15,7 +15,7 @@ vi.hoisted((): void => {
   });
 });
 
-import { adminClientDocumentsApi, clientDocumentsApi, apiClient, companyAssignmentsApi, employeesApi, nonEmployeeChecksApi, payPeriodsApi, payrollItemsApi, payrollLiabilityCenterApi, reportsApi, resolveApiUrl, setAuthToken, setAuthTokenProvider, timeTrackingSourcesApi } from './api';
+import { adminClientDocumentsApi, clientDocumentsApi, apiClient, companyAssignmentsApi, employeesApi, nonEmployeeChecksApi, payPeriodsApi, payrollItemsApi, payrollLiabilityCenterApi, reportsApi, resolveApiUrl, setAuthToken, setAuthTokenProvider, taxStaffAccessGrantsApi, timeTrackingSourcesApi } from './api';
 
 describe('API URL resolution', (): void => {
   it('resolves a same-origin API path against the current origin', (): void => {
@@ -679,5 +679,33 @@ describe('MoSa import upload', () => {
   it('sends the tip fallback only when the upload step offered it', async () => {
     expect(await sentFields(false)).toContain('tips_paid_out_from_tips');
     expect(await sentFields(undefined)).not.toContain('tips_paid_out_from_tips');
+  });
+});
+
+describe('taxStaffAccessGrantsApi.update organization scoping', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('sends X-Organization-Id header when organizationId is provided and omits it otherwise', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: { id: 41 } }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+
+    await taxStaffAccessGrantsApi.update(41, { tax_role: 'admin', tax_user_id: 901, expected_updated_at: '2026-12-06T00:00:00.123456Z' }, 77);
+    await taxStaffAccessGrantsApi.update(41, { tax_role: 'employee' });
+
+    const [firstUrl, firstOptions] = fetchMock.mock.calls[0];
+    expect(String(firstUrl)).toContain('/admin/tax_staff_access_grants/41');
+    expect(firstOptions?.method).toBe('PATCH');
+    expect(new Headers(firstOptions?.headers).get('X-Organization-Id')).toBe('77');
+    expect(JSON.parse(String(firstOptions?.body))).toEqual({
+      tax_staff_access_grant: {
+        tax_role: 'admin',
+        tax_user_id: 901,
+        expected_updated_at: '2026-12-06T00:00:00.123456Z',
+      },
+    });
+
+    const [, secondOptions] = fetchMock.mock.calls[1];
+    expect(new Headers(secondOptions?.headers).has('X-Organization-Id')).toBe(false);
   });
 });

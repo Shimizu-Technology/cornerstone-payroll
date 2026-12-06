@@ -73,5 +73,29 @@ RSpec.describe TaxStaffAccess::EntranceUrl do
 
       expect(described_class.resolve(env: env)).to be_nil
     end
+
+    it "rejects percent-encoded or non-LDH hosts before tenant subdomain checks" do
+      expect(described_class.resolve(env: {
+        "TAX_STAFF_ENTRANCE_URL" => "https://tenant%2Eshimizu-technology.com/staff/sign-in"
+      })).to be_nil
+
+      expect(described_class.resolve(env: {
+        "TAX_STAFF_ALLOWED_ORIGINS" => "https://tenant%2Eshimizu-technology.com, https://tax.example.test"
+      })).to eq("https://tax.example.test/staff/sign-in")
+    end
+
+    it "rejects out-of-range ports (0 and >65535) in explicit URLs and skips them in allowed origins" do
+      expect(described_class.resolve(env: {
+        "TAX_STAFF_ENTRANCE_URL" => "https://tax.example.test:0/staff/sign-in"
+      })).to be_nil
+
+      expect(described_class.resolve(env: {
+        "TAX_STAFF_ENTRANCE_URL" => "https://tax.example.test:65536/staff/sign-in"
+      })).to be_nil
+
+      expect(described_class.resolve(env: {
+        "TAX_STAFF_ALLOWED_ORIGINS" => "https://tax.example.test:0, https://tax.example.test:70000, https://tax.example.test:8443"
+      })).to eq("https://tax.example.test:8443/staff/sign-in")
+    end
   end
 end

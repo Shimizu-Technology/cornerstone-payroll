@@ -54,6 +54,7 @@ const taxOnlyUser: User = {
     tax_user_id: 901,
     status: 'active',
     granted_at: '2026-12-06T00:00:00Z',
+    updated_at: '2026-12-06T00:00:00.123456Z',
   },
   created_at: '2026-12-06T00:00:00Z',
   updated_at: '2026-12-06T00:00:00Z',
@@ -129,23 +130,16 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     });
   });
 
-  it('allows editing tax_role and tax_user_id on an existing active Tax staff access grant', async () => {
-    mocks.taxStaffAccessGrants.update.mockResolvedValue({
+  it('submits dirty tax_role and tax_user_id atomically via usersApi.update with expected_updated_at', async () => {
+    mocks.users.update.mockResolvedValue({
       data: {
-        id: 41,
-        organization_id: 1,
-        user_id: 9,
-        tax_role: 'employee',
-        tax_user_id: 955,
-        status: 'active',
-        granted_at: '2026-12-06T00:00:00Z',
-        granted_by_id: 1,
-        revoked_by_id: null,
-        revoked_at: null,
-        revocation_reason: null,
-        metadata: {},
-        created_at: '2026-12-06T00:00:00Z',
-        updated_at: '2026-12-06T00:00:00Z',
+        ...taxOnlyUser,
+        active_tax_staff_access_grant: {
+          ...taxOnlyUser.active_tax_staff_access_grant!,
+          tax_role: 'employee',
+          tax_user_id: 955,
+          updated_at: '2026-12-06T00:05:00.000000Z',
+        },
       },
     });
 
@@ -169,16 +163,71 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     expect(mocks.taxStaffAccessGrants.update).not.toHaveBeenCalled();
     expect(mocks.users.update).not.toHaveBeenCalled();
 
-    // Update both tax_role and tax_user_id cleanly.
+    // Update both tax_role and tax_user_id cleanly in one atomic usersApi.update call.
     await user.selectOptions(taxRoleSelect, 'employee');
     await user.clear(taxUserIdInput);
     await user.type(taxUserIdInput, '955');
     await user.click(within(table).getByRole('button', { name: /Save/ }));
 
-    expect(mocks.taxStaffAccessGrants.update).toHaveBeenCalledWith(41, {
-      tax_role: 'employee',
-      tax_user_id: 955,
+    expect(mocks.users.update).toHaveBeenCalledWith(9, {
+      name: 'Taylor Tax',
+      role: 'tax_only',
+      company_ids: [],
+      tax_staff_access_grant: {
+        tax_role: 'employee',
+        tax_user_id: 955,
+        expected_updated_at: '2026-12-06T00:00:00.123456Z',
+      },
     });
-    expect(mocks.users.update).not.toHaveBeenCalled();
+    expect(mocks.taxStaffAccessGrants.update).not.toHaveBeenCalled();
+  });
+
+  it('omits tax_staff_access_grant when editing name without touching Tax grant fields', async () => {
+    mocks.users.update.mockResolvedValue({ data: { ...taxOnlyUser, name: 'Taylor Updated' } });
+
+    const user = userEvent.setup();
+    render(<Users />);
+
+    await screen.findAllByText('Taylor Tax');
+    const table = screen.getByRole('table');
+    const row = within(table).getAllByRole('row').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Edit' }));
+
+    const nameInput = within(table).getByDisplayValue('Taylor Tax');
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Taylor Updated');
+    await user.click(within(table).getByRole('button', { name: /Save/ }));
+
+    expect(mocks.users.update).toHaveBeenCalledWith(9, {
+      name: 'Taylor Updated',
+      role: 'tax_only',
+      company_ids: [],
+    });
+  });
+
+  it('surfaces 409 stale_tax_staff_access_grant errors and keeps the edit row open', async () => {
+    mocks.users.update.mockRejectedValue(
+      new ApiError(
+        'Tax staff access grant was modified by another administrator. Refresh and try again.',
+        409,
+        undefined,
+        { code: 'stale_tax_staff_access_grant' },
+      ),
+    );
+
+    const user = userEvent.setup();
+    render(<Users />);
+
+    await screen.findAllByText('Taylor Tax');
+    const table = screen.getByRole('table');
+    const row = within(table).getAllByRole('row').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Edit' }));
+
+    const taxRoleSelect = within(table).getByRole('combobox', { name: 'Tax staff role' });
+    await user.selectOptions(taxRoleSelect, 'employee');
+    await user.click(within(table).getByRole('button', { name: /Save/ }));
+
+    expect(await within(table).findByText('Tax staff access grant was modified by another administrator. Refresh and try again.')).toBeTruthy();
+    expect(within(table).getByRole('button', { name: /Save/ })).toBeTruthy();
   });
 });

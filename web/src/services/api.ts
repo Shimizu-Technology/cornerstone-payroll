@@ -497,7 +497,7 @@ class ApiClient {
     });
   }
 
-  async patch<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId'> = {}): Promise<T> {
+  async patch<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId' | 'headers'> = {}): Promise<T> {
     return this.request<T>(endpoint, {
       method: 'PATCH',
       body: data ? JSON.stringify(data) : undefined,
@@ -969,7 +969,14 @@ export const usersApi = {
   }) =>
     api.post<UserCreateResponse>('/admin/users', { user: data }),
   update: (id: number, data: Partial<Pick<User, 'name' | 'role' | 'active'>> & {
-    client_access_level?: ClientAccessLevel; expected_client_access_level?: ClientAccessLevel; company_ids?: number[];
+    client_access_level?: ClientAccessLevel;
+    expected_client_access_level?: ClientAccessLevel;
+    company_ids?: number[];
+    tax_staff_access_grant?: {
+      tax_role?: TaxStaffRole;
+      tax_user_id?: number | null;
+      expected_updated_at?: string | null;
+    };
   }) =>
     api.patch<{ data: User }>(`/admin/users/${id}`, { user: data }),
   activate: (id: number) =>
@@ -989,10 +996,16 @@ export const usersApi = {
 };
 
 export const taxStaffAccessGrantsApi = {
-  update: (grantId: number, data: { tax_role?: TaxStaffRole; tax_user_id?: number | null }) =>
-    api.patch<{ data: TaxStaffAccessGrantRecord }>(`/admin/tax_staff_access_grants/${grantId}`, {
-      tax_staff_access_grant: data,
-    }),
+  update: (
+    grantId: number,
+    data: { tax_role?: TaxStaffRole; tax_user_id?: number | null; expected_updated_at?: string | null },
+    organizationId?: number | null,
+  ) =>
+    api.patch<{ data: TaxStaffAccessGrantRecord }>(
+      `/admin/tax_staff_access_grants/${grantId}`,
+      { tax_staff_access_grant: data },
+      organizationId ? { headers: { 'X-Organization-Id': String(organizationId) } } : {},
+    ),
 };
 
 export interface OrganizationAdminSummary {
