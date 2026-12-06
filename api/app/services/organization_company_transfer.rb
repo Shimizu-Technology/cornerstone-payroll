@@ -61,7 +61,22 @@ class OrganizationCompanyTransfer
       home_users.where.not(role: %w[client employee]).update_all(company_id: fallback_company_id)
       CompanyAssignment.where(company_id: company.id).where.not(id: preserved_assignment_ids).delete_all
 
-      company.update!(organization: destination)
+      # audit_logs is append-only for payroll_app (WISP addendum G-8, #943).
+      # Perform the company organization move and audit_logs rehome atomically
+      # inside the SECURITY DEFINER function (which also appends an immutable
+      # audit_logs#rehomed row).
+      ApplicationRecord.connection.select_value(
+        ActiveRecord::Base.sanitize_sql_array([
+          "SELECT rehome_company_audit_logs(?::bigint, ?::bigint, ?::bigint)",
+          company.id,
+          source.id,
+          destination.id
+        ])
+      )
+      company.reload
+      # The move no longer goes through company.update!, so run the model's
+      # validations explicitly (the controller maps RecordInvalid to 422).
+      company.validate!
       destination.update!(primary_company: company)
       destination_book = destination.finance_books.find_by!(is_default: true)
       destination_book.update!(company: company)
@@ -80,16 +95,6 @@ class OrganizationCompanyTransfer
       # organization, without a cross-tenant company reference.
       Invoice.where(id: source_invoice_ids).update_all(company_id: nil)
       InvoiceChatSession.where(id: source_session_ids).update_all(company_id: nil)
-      # audit_logs is append-only for payroll_app (WISP addendum G-8); rehome
-      # only organization_id via the narrowly scoped SECURITY DEFINER function.
-      ApplicationRecord.connection.select_value(
-        ActiveRecord::Base.sanitize_sql_array([
-          "SELECT rehome_company_audit_logs(?::bigint, ?::bigint, ?::bigint)",
-          company.id,
-          source.id,
-          destination.id
-        ])
-      )
 
       metadata = { company_id: company.id, source_organization_id: source.id,
                    destination_organization_id: destination.id, invoice_count: invoice_count }
