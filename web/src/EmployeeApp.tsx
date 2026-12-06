@@ -15,7 +15,7 @@ import { EmployeeSessionProvider } from './employee/SessionProvider';
 import { EmployeeShell } from './employee/Shell';
 import { SignOutProvider } from './employee/SignOut';
 import {
-  AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen,
+  AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TemporarilyUnavailableState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen,
 } from './employee/StateScreens';
 import { HelpTab } from './employee/help';
 import { ClockScreen } from './employee/clock';
@@ -85,7 +85,9 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
     <EmployeeShell viewAs={viewAs} showNav={false}>
       {state.problem === 'ended' || state.problem === 'unavailable'
         ? <p role="status" className="p-4">This support view is unavailable or has ended.</p>
-        : <ErrorState onRetry={retry} onSignOut={signOut} />}
+        : state.problem === 'employee_app_unavailable'
+          ? <TemporarilyUnavailableState onRetry={retry} onSignOut={signOut} />
+          : <ErrorState onRetry={retry} onSignOut={signOut} />}
     </EmployeeShell>
   );
   if (state.status === 'problem' && state.problem === 'unavailable') return <UnavailableScreen onRetry={retry} onSignOut={signOut} />;
@@ -100,7 +102,8 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
     const content = state.problem === 'offline' ? <OfflineState {...actions} />
       : state.problem === 'network' ? <NetworkErrorState {...actions} />
         : state.problem === 'rate_limited' ? <RateLimitedState {...actions} />
-          : <ErrorState {...actions} />;
+          : state.problem === 'employee_app_unavailable' ? <TemporarilyUnavailableState {...actions} />
+            : <ErrorState {...actions} />;
     // No tabs here: they would change the address without changing the screen.
     return <EmployeeShell viewAs={viewAs} showNav={false}>{content}</EmployeeShell>;
   }

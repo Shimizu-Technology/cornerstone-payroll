@@ -52,6 +52,7 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
   end
   let(:prod_env) do
     {
+      "DEPLOYMENT_ENV" => "production",
       "REQUIRE_MFA" => "true",
       "RLS_CONTEXT_GUARD_MODE" => "raise",
       "RLS_DATABASE_URL" => "postgres://payroll_app@db.example.test/payroll",
@@ -140,7 +141,7 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
       ENV["RLS_DATABASE_URL"] = "postgres://payroll_app@db.example.test/payroll"
 
       enforcement.reset_cache!
-      allow(RlsDatabase).to receive(:verify_runtime!).and_raise("BYPASSRLS role")
+      allow(RlsDatabase).to receive(:verify_runtime!).and_raise(RlsDatabase::InvalidRuntimeRoleError, "BYPASSRLS role")
       expect(enforcement.live_runtime_reasons(live_company)).to include(:rls_runtime_role_invalid)
       expect(CompanyFeatures.for(live_company).employee_portal_enabled?).to be(false)
       allow(RlsDatabase).to receive(:verify_runtime!).and_return(true)
@@ -151,6 +152,129 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
       expect(enforcement.live_runtime_reasons(live_company)).to eq([ :mfa_not_enforced ])
       expect(CompanyFeatures.for(live_company).employee_portal_enabled?).to be(false)
       expect(CompanyFeatures.for(live_company).subdomain_enabled?).to be(false)
+    end
+
+    it "gates only production deployments and fails closed if DEPLOYMENT_ENV is missing or invalid in Rails production" do
+      ENV["REQUIRE_MFA"] = "false"
+
+      # Explicit production deployment fails closed.
+      ENV["DEPLOYMENT_ENV"] = "production"
+      expect(enforcement.live_runtime_gate_active?).to be(true)
+      expect(enforcement.live_runtime_reasons(live_company)).to eq([ :mfa_not_enforced ])
+
+      # Missing, blank, or invalid DEPLOYMENT_ENV while Rails.env.production? stays fail-closed.
+      [ nil, "", "prod" ].each do |value|
+        ENV["DEPLOYMENT_ENV"] = value
+        expect(enforcement.live_runtime_gate_active?).to be(true), "expected fail-closed for DEPLOYMENT_ENV=#{value.inspect}"
+        expect(enforcement.live_runtime_reasons(live_company)).to eq([ :mfa_not_enforced ])
+      end
+
+      # Contained non-production deployments running RAILS_ENV=production bypass the live gate.
+      %w[local staging].each do |deployment|
+        ENV["DEPLOYMENT_ENV"] = deployment
+        expect(enforcement.live_runtime_gate_active?).to be(false), "expected gate off for DEPLOYMENT_ENV=#{deployment}"
+        expect(enforcement.live_runtime_reasons(live_company)).to eq([])
+        expect(CompanyFeatures.for(live_company).employee_portal_enabled?).to be(true)
+      end
+
+      # Non-production Rails.env never activates the gate even if DEPLOYMENT_ENV=production.
+      ENV["DEPLOYMENT_ENV"] = "production"
+      allow(Rails.env).to receive(:production?).and_return(false)
+      expect(enforcement.live_runtime_gate_active?).to be(false)
+      expect(enforcement.live_runtime_reasons(live_company)).to eq([])
+    end
+
+    it "does not cache transient runtime role errors, logs error class, reports :rls_check_unavailable, and recovers on next call" do
+      allow(Rails.logger).to receive(:warn)
+      calls = 0
+      allow(RlsDatabase).to receive(:verify_runtime!) do
+        calls += 1
+        raise ActiveRecord::ConnectionTimeoutError, "pool exhausted" if calls == 1
+
+        true
+      end
+      enforcement.reset_cache!
+
+      # First call fails closed with distinct :rls_check_unavailable reason and logs the error class.
+      expect(enforcement.live_runtime_reasons(live_company)).to eq([ :rls_check_unavailable ])
+      expect(Rails.logger).to have_received(:warn).with(/runtime role check failed: ActiveRecord::ConnectionTimeoutError/)
+
+      # Immediate second call (no clock advance) retries instead of serving a 30s cached failure, and recovers.
+      expect(enforcement.live_runtime_reasons(live_company)).to eq([])
+      expect(calls).to eq(2)
+    end
+
+    it "distinguishes verified-bad runtime role (:rls_runtime_role_invalid, cached) from transient errors (:rls_check_unavailable, uncached)" do
+      calls = 0
+      allow(RlsDatabase).to receive(:verify_runtime!) do
+        calls += 1
+        raise RlsDatabase::InvalidRuntimeRoleError, "BYPASSRLS role"
+      end
+      enforcement.reset_cache!
+
+      expect(enforcement.live_runtime_reasons(live_company)).to eq([ :rls_runtime_role_invalid ])
+      expect(enforcement.live_runtime_reasons(live_company)).to eq([ :rls_runtime_role_invalid ])
+      expect(calls).to eq(1)
+    end
+
+    it "does not cache transient database_state errors, logs error class, reports :rls_check_unavailable, and recovers on next call" do
+      allow(Rails.logger).to receive(:warn)
+      allow(enforcement).to receive(:database_state).and_call_original
+      calls = 0
+      allow(RlsDatabase).to receive(:table_status) do
+        calls += 1
+        raise ActiveRecord::ConnectionNotEstablished, "Neon connection reset" if calls == 1
+
+        RlsTables::PROTECTED_TABLES.map { |table| { "table" => table, "enabled" => true, "forced" => true, "policy" => true } }
+      end
+      allow(RlsDatabase).to receive(:kill_switch).and_return(false)
+      enforcement.reset_cache!
+
+      expect(enforcement.live_runtime_reasons(live_company)).to eq([ :rls_check_unavailable ])
+      expect(Rails.logger).to have_received(:warn).with(/database state unavailable: ActiveRecord::ConnectionNotEstablished/)
+
+      # Immediate next call retries and recovers without waiting for CACHE_SECONDS.
+      expect(enforcement.live_runtime_reasons(live_company)).to eq([])
+      expect(calls).to eq(2)
+    end
+
+    it "throttles denial audit rows to once per (company, surface, reasons) per minute while logging telemetry every time" do
+      clock_offset = [ 0.0 ]
+      allow(Process).to receive(:clock_gettime).and_wrap_original do |original, *args|
+        args == [ Process::CLOCK_MONOTONIC ] ? original.call(*args) + clock_offset.first : original.call(*args)
+      end
+      allow(PayrollTelemetry).to receive(:log).and_call_original
+      enforcement.reset_cache!
+
+      # Two identical denials within 60s -> 2 telemetry logs, 1 audit row.
+      expect do
+        2.times do
+          enforcement.record_live_denial!(company: live_company, user: live_worker, surface: "employee_portal", reasons: [ :mfa_not_enforced ])
+        end
+      end.to change { AuditLog.where(action: enforcement::DENIED_ACTION).count }.by(1)
+      expect(PayrollTelemetry).to have_received(:log).with(:warn, enforcement::DENIED_EVENT, anything).twice
+
+      # Different surface writes a new audit row immediately.
+      expect do
+        enforcement.record_live_denial!(company: live_company, user: live_worker, surface: "view_as", reasons: [ :mfa_not_enforced ])
+      end.to change { AuditLog.where(action: enforcement::DENIED_ACTION).count }.by(1)
+
+      # Different reasons writes a new audit row immediately.
+      expect do
+        enforcement.record_live_denial!(company: live_company, user: live_worker, surface: "employee_portal", reasons: [ :rls_database_not_enforced ])
+      end.to change { AuditLog.where(action: enforcement::DENIED_ACTION).count }.by(1)
+
+      # Different company writes a new audit row immediately.
+      other_live_company = create(:company, organization: organization, name: "Second Live Co", subdomain_slug: "second-live-g20")
+      expect do
+        enforcement.record_live_denial!(company: other_live_company, user: live_worker, surface: "employee_portal", reasons: [ :mfa_not_enforced ])
+      end.to change { AuditLog.where(action: enforcement::DENIED_ACTION).count }.by(1)
+
+      # After the 60s throttle window elapses, the original tuple writes a new audit row again.
+      clock_offset[0] += enforcement::DENIAL_AUDIT_THROTTLE_SECONDS + 1
+      expect do
+        enforcement.record_live_denial!(company: live_company, user: live_worker, surface: "employee_portal", reasons: [ :mfa_not_enforced ])
+      end.to change { AuditLog.where(action: enforcement::DENIED_ACTION).count }.by(1)
     end
   end
 
@@ -195,6 +319,48 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
 
       # Account-level employee routes (/links) are refused too.
       get "/api/v1/employee/links", headers: mfa_bearer(live_worker.clerk_id, azp: live_origin)
+      expect_unavailable_403!
+    end
+
+    it "resolves the target company from the requested employee link without breaking demo links or non-enumeration" do
+      second_live = create(:company, organization: organization, name: "Second Live Co", subdomain_slug: "second-live-g20")
+      second_origin = "https://second-live-g20.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}"
+      enable_employee_app!(second_live, subdomain: true)
+      second_employee = create(:employee, company: second_live, first_name: "Casey", last_name: "Santos",
+        email: "casey.santos@live-client.example", date_of_birth: Date.new(1992, 3, 14))
+      second_link = EmployeeAccountLink.create!(user: live_worker, company: second_live, employee: second_employee, status: "active")
+
+      EmployeeAppEarlyAccessWindow.create!(
+        organization: organization,
+        company_ids: [ demo_company.id ],
+        expires_on: PayrollBusinessClock.today + 7,
+        reason: "Demo rehearsal",
+        set_by: staff
+      )
+
+      allow(enforcement).to receive(:database_state).and_return(shadow_db_state)
+      ENV["REQUIRE_MFA"] = "false"
+      enforcement.reset_cache!
+
+      # Requesting second_live's link attributes the denial audit to second_live (not live_worker.company).
+      expect do
+        get "/api/v1/employee/context",
+          headers: mfa_bearer(live_worker.clerk_id, azp: second_origin).merge("X-Employee-Link-Id" => second_link.id.to_s, "Origin" => second_origin)
+      end.to change { AuditLog.where(action: enforcement::DENIED_ACTION, company_id: second_live.id).count }.by(1)
+      expect_unavailable_403!
+
+      # A bogus link ID on second_live's subdomain returns the exact same 403 (no enumeration).
+      get "/api/v1/employee/context",
+        headers: mfa_bearer(live_worker.clerk_id, azp: second_origin).merge("X-Employee-Link-Id" => "999999999", "Origin" => second_origin)
+      expect_unavailable_403!
+
+      # A demo-home login still opens its own demo link under early access, while targeting a live subdomain fails closed.
+      get "/api/v1/employee/context",
+        headers: bearer(demo_worker.clerk_id, azp: demo_origin).merge("X-Employee-Link-Id" => demo_link.id.to_s, "Origin" => demo_origin)
+      expect(response).to have_http_status(:ok), response.body
+
+      get "/api/v1/employee/links",
+        headers: bearer(demo_worker.clerk_id, azp: second_origin).merge("Origin" => second_origin)
       expect_unavailable_403!
     end
 

@@ -3,6 +3,8 @@
 require_relative "rls_tables"
 
 module RlsDatabase
+  class InvalidRuntimeRoleError < RuntimeError; end
+
   POLICY_FILE = File.expand_path("../db/rls_policies.sql", __dir__)
   SWITCH = "rls_admin.rls_kill_switch"
   ROLE_CHECK = <<~SQL.squish.freeze
@@ -116,7 +118,7 @@ module RlsDatabase
   def self.verify_runtime!(connection)
     return true if connection.select_value(ROLE_CHECK) == true
 
-    raise "RLS runtime must use the non-bypass payroll_app role with SELECT-only access to #{SWITCH}"
+    raise InvalidRuntimeRoleError, "RLS runtime must use the non-bypass payroll_app role with SELECT-only access to #{SWITCH}"
   end
 
   def self.table_status(connection)

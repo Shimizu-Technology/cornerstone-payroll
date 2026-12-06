@@ -5,6 +5,7 @@ import { askManager } from './brand';
 import type { TaxForm } from './contracts';
 import { useBrand, useHideAmounts, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useDownload } from './download';
 import { focusHeadingOnNextScreen } from './focus';
 import { pdfDownloadLabel } from './format';
@@ -65,6 +66,7 @@ function W2Card({ form }: { form: TaxForm }): ReactElement {
             {state === 'failed' && <p className="emp-field-error" role="alert">Couldn't download the form. Try again.</p>}
             {state === 'offline' && <p className="emp-field-error" role="alert">You're offline. Connect to download the form.</p>}
             {state === 'network' && <p className="emp-field-error" role="alert">We couldn't reach the server. Check your Wi-Fi or signal.</p>}
+            {state === 'employee_app_unavailable' && <p className="emp-field-error" role="alert">{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>}
           </>
         )}
         <PaperCopyLine />

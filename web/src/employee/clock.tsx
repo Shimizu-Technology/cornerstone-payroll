@@ -16,7 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { Link } from 'react-router';
-import { EmployeeApiError, type EmployeeApi } from './api';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, type EmployeeApi } from './api';
 import type {
   ClockBreak,
   ClockBreakType,
@@ -207,7 +207,11 @@ function statusChip(status: PhoneClockState['status']): { label: string; tone: '
 
 function isRetryableClockError(error: unknown): boolean {
   if (!(error instanceof EmployeeApiError)) return true;
-  return error.kind === 'offline' || error.kind === 'network' || error.kind === 'server' || error.kind === 'rate_limited';
+  return error.kind === 'offline'
+    || error.kind === 'network'
+    || error.kind === 'server'
+    || error.kind === 'rate_limited'
+    || error.kind === 'employee_app_unavailable';
 }
 
 function conflictMessage(error: EmployeeApiError): string {
@@ -288,6 +292,8 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'Select both a site and a work category, or leave both blank to clock in.';
     case 'resource_not_found':
       return 'Time clock is not turned on for this employer.';
+    case 'employee_app_unavailable':
+      return EMPLOYEE_APP_UNAVAILABLE_MESSAGE;
     default:
       return 'We could not save that clock action. Refresh your clock status and try again.';
   }

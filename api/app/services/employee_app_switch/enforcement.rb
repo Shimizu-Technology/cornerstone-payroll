@@ -42,12 +42,16 @@ module EmployeeAppSwitch
     UNAVAILABLE_MESSAGE = "Employee access is temporarily unavailable. Please try again later."
     DENIED_ACTION = "employee_app#runtime_protection_denied"
     DENIED_EVENT = "employee_app.runtime_protection_drift_denied"
+    DENIAL_AUDIT_THROTTLE_SECONDS = 60
+    DENIAL_AUDIT_CACHE_MAX_ENTRIES = 1_000
 
     STATE_CACHE = Concurrent::AtomicReference.new
     ROLE_CACHE = Concurrent::AtomicReference.new
     ATTESTATION_CACHE = Concurrent::AtomicReference.new
     # One refresh at a time per process; the others wait briefly for it.
     ATTESTATION_LOCK = Mutex.new
+    DENIAL_AUDIT_CACHE = {}
+    DENIAL_AUDIT_LOCK = Mutex.new
 
     module_function
 
@@ -55,6 +59,7 @@ module EmployeeAppSwitch
       STATE_CACHE.set(nil)
       ROLE_CACHE.set(nil)
       ATTESTATION_CACHE.set(nil)
+      DENIAL_AUDIT_LOCK.synchronize { DENIAL_AUDIT_CACHE.clear }
     end
 
     # Read fresh on this process (the switch screen and readiness checks).
@@ -78,7 +83,7 @@ module EmployeeAppSwitch
     rescue StandardError => error
       Rails.logger.warn("[EmployeeAppSwitch] database state unavailable: #{error.class}")
       { phase: "unknown", enforced: false, kill_switch_bypass: nil, enforced_tables: 0,
-        protected_tables: RlsTables::PROTECTED_TABLES.size }
+        protected_tables: RlsTables::PROTECTED_TABLES.size, unavailable: true }
     end
 
     # true, false, or nil when the switch can't be read (not installed,
@@ -106,12 +111,17 @@ module EmployeeAppSwitch
     # a demo's app off take effect on the next request, uncached.
     def cached_state
       cached = STATE_CACHE.get
-      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      now = monotonic_now
       return cached.first if cached && now < cached.last
 
-      state = database_state.slice(:phase, :enforced, :kill_switch_bypass).freeze
-      STATE_CACHE.compare_and_set(cached, [ state, now + CACHE_SECONDS ].freeze)
+      raw = database_state
+      state = raw.slice(:phase, :enforced, :kill_switch_bypass, :unavailable).freeze
+      # Do not cache transient DB/pool errors so the next request can recover immediately.
+      STATE_CACHE.compare_and_set(cached, [ state, now + CACHE_SECONDS ].freeze) unless raw[:unavailable]
       state
+    rescue StandardError => error
+      Rails.logger.warn("[EmployeeAppSwitch] database state unavailable: #{error.class}")
+      { phase: "unknown", enforced: false, kill_switch_bypass: nil, unavailable: true }.freeze
     end
 
     def verified?
@@ -137,30 +147,60 @@ module EmployeeAppSwitch
     end
 
     # Live (non-demo) company fail-closed gate (WISP addendum G-20).
-    # In production, live-client employee-app and view-only support paths are
-    # refused if runtime RLS enforcement or global MFA drifts off:
+    # In production deployments (`RAILS_ENV=production` and `DEPLOYMENT_ENV=production`,
+    # or fail-closed if `DEPLOYMENT_ENV` is missing/invalid in `RAILS_ENV=production`),
+    # live-client employee-app and view-only support paths are refused if runtime RLS
+    # enforcement or global MFA drifts off:
     #   - RLS_CONTEXT_GUARD_MODE != "raise"
     #   - RLS_DATABASE_URL missing or runtime role no longer non-bypass payroll_app
     #   - protected tables/policies or kill switch not enforced in PostgreSQL
     #   - REQUIRE_MFA not enabled
     #
+    # Explicitly contained non-production deployments (`DEPLOYMENT_ENV=local` via
+    # LocalDeployment, `DEPLOYMENT_ENV=staging` via StagingOutboundPolicy) bypass
+    # this gate so local-prod and staging rehearsals work without prod MFA/RLS.
+    #
     # Uses cached per-process checks (STATE_CACHE 5s TTL, ROLE_CACHE 30s TTL)
     # and in-memory ENV checks, so warm requests add zero database queries.
+    # Transient DB/pool errors are not cached and report :rls_check_unavailable.
     # Returns [] when allowed, or internal reason symbols for telemetry/audit
     # (never returned to callers).
+    def live_runtime_gate_active?(env: ENV, environment: Rails.env)
+      return false unless environment.production?
+      return false if LocalDeployment.local?(env)
+
+      !StagingOutboundPolicy.staging?(env)
+    rescue StagingOutboundPolicy::ConfigurationError
+      true
+    end
+
     def live_runtime_reasons(company = nil, env: ENV, environment: Rails.env)
       return [] if company&.demo?
-      return [] unless environment.production?
+      return [] unless live_runtime_gate_active?(env: env, environment: environment)
 
       reasons = []
       if RlsConfiguration.mode(env) == "raise"
-        reasons << :rls_runtime_role_invalid if RlsConfiguration.runtime_url(env).blank? || !runtime_role_verified?
+        if RlsConfiguration.runtime_url(env).blank?
+          reasons << :rls_runtime_role_invalid
+        else
+          case runtime_role_status
+          when :invalid then reasons << :rls_runtime_role_invalid
+          when :unavailable then reasons << :rls_check_unavailable
+          end
+        end
       else
         reasons << :rls_guard_not_raise
       end
-      reasons << :rls_database_not_enforced unless verified?
+
+      state = cached_state
+      if state[:unavailable]
+        reasons << :rls_check_unavailable
+      elsif state[:enforced] != true
+        reasons << :rls_database_not_enforced
+      end
+
       reasons << :mfa_not_enforced unless MfaPolicy.enabled?(env: env)
-      reasons
+      reasons.uniq
     end
 
     def live_runtime_allowed?(company = nil, env: ENV, environment: Rails.env)
@@ -185,6 +225,7 @@ module EmployeeAppSwitch
         request_id: request_id
       )
       return unless company || user
+      return unless should_audit_live_denial?(company: company, surface: surface, reasons: reason_strings)
 
       record = lambda do
         AuditLog.record!(
@@ -213,6 +254,23 @@ module EmployeeAppSwitch
       Rails.logger.warn("[EmployeeAppSwitch::Enforcement] could not audit #{DENIED_ACTION}: #{error.class}")
     end
 
+    def should_audit_live_denial?(company:, surface:, reasons:)
+      key = [ company&.id, surface.to_s, reasons.sort ].freeze
+      now = monotonic_now
+      DENIAL_AUDIT_LOCK.synchronize do
+        last_recorded_at = DENIAL_AUDIT_CACHE[key]
+        return false if last_recorded_at && (now - last_recorded_at) < DENIAL_AUDIT_THROTTLE_SECONDS
+
+        if DENIAL_AUDIT_CACHE.size >= DENIAL_AUDIT_CACHE_MAX_ENTRIES
+          DENIAL_AUDIT_CACHE.delete_if { |_k, recorded_at| (now - recorded_at) >= DENIAL_AUDIT_THROTTLE_SECONDS }
+          DENIAL_AUDIT_CACHE.clear if DENIAL_AUDIT_CACHE.size >= DENIAL_AUDIT_CACHE_MAX_ENTRIES
+        end
+        DENIAL_AUDIT_CACHE[key] = now
+        true
+      end
+    end
+    private_class_method :should_audit_live_denial?
+
     # The full gate every reader uses (CompanyFeatures, so requests, jobs and
     # mail alike):
     # - Demo companies keep their early-access / verified enforcement behavior
@@ -229,6 +287,8 @@ module EmployeeAppSwitch
       end
     end
 
+    # Historical name kept for existing callers and specs; delegates to app_open?
+    # so it gates both demo companies and live companies (G-20).
     def demo_app_open?(company, today: PayrollBusinessClock.today, retire_windows: true, env: ENV, environment: Rails.env)
       app_open?(company, today: today, retire_windows: retire_windows, env: env, environment: environment)
     end
@@ -280,7 +340,8 @@ module EmployeeAppSwitch
       )
     end
 
-    # Request-time check for the employee portal:
+    # Request-time check for the employee portal.
+    # Historical name kept for existing callers and specs; now gates live companies too (G-20):
     # - Live companies must satisfy live_runtime_allowed? (RLS + MFA enforced).
     # - Demo companies under the early-access waiver require THIS process to
     #   run the RLS guard in raise mode as the restricted role with no bypass.
@@ -292,7 +353,8 @@ module EmployeeAppSwitch
       waiver_state? && current_process_guarded?(env: env)
     end
 
-    # Whether a link's sign-up or claim may even be checked on this process:
+    # Whether a link's sign-up or claim may even be checked on this process.
+    # Historical name kept for existing callers and specs; now gates live companies too (G-20):
     # - Demo links: only a process running its own guard (the employee service)
     #   serves one, in the early-access and the verified state alike.
     # - Live links: refused fail-closed before Verify locks or counts anything
@@ -422,26 +484,36 @@ module EmployeeAppSwitch
     end
 
     def runtime_role_verified?(connection = nil)
+      runtime_role_status(connection) == :valid
+    end
+
+    # Returns :valid, :invalid (verified-bad role, cached for ROLE_CACHE_SECONDS),
+    # or :unavailable (transient DB/pool error, logged and not cached so the next
+    # request can recover immediately).
+    def runtime_role_status(connection = nil)
       cached = ROLE_CACHE.get
       now = monotonic_now
       return cached.first if cached && now < cached.last
 
-      value = if connection
+      status = if connection
         verify_runtime_role(connection)
       else
         ActiveRecord::Base.connection_pool.with_connection { |conn| verify_runtime_role(conn) }
       end
-      ROLE_CACHE.compare_and_set(cached, [ value, now + ROLE_CACHE_SECONDS ].freeze)
-      value
+      ROLE_CACHE.compare_and_set(cached, [ status, now + ROLE_CACHE_SECONDS ].freeze) unless status == :unavailable
+      status
     rescue StandardError => error
       Rails.logger.warn("[EmployeeAppSwitch::Enforcement] runtime role check failed: #{error.class}")
-      false
+      :unavailable
     end
 
     def verify_runtime_role(connection)
-      RlsDatabase.verify_runtime!(connection) == true
-    rescue StandardError
-      false
+      RlsDatabase.verify_runtime!(connection) == true ? :valid : :invalid
+    rescue RlsDatabase::InvalidRuntimeRoleError
+      :invalid
+    rescue StandardError => error
+      Rails.logger.warn("[EmployeeAppSwitch::Enforcement] runtime role check failed: #{error.class}")
+      :unavailable
     end
     private_class_method :verify_runtime_role
   end

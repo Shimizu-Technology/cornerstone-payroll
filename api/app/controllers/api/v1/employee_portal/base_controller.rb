@@ -58,13 +58,16 @@ module Api
         end
 
         # Live (non-demo) employee portal paths fail closed with 403 if runtime
-        # RLS enforcement or global MFA drifts off (WISP G-20). Checked before
-        # link resolution so the response never reveals whether a link ID exists.
+        # RLS enforcement or global MFA drifts off (WISP G-20). Runs before
+        # require_employee_link!; only when drift is active does it resolve the
+        # target company from the requested link (scoped strictly to @current_user)
+        # or tenant subdomain, returning the exact same 403 payload whether a live
+        # link ID exists or not so link existence is never enumerated.
         def require_live_runtime_protections!
           reasons = EmployeeAppSwitch::Enforcement.live_runtime_reasons
           return if reasons.empty?
 
-          company = Current.view_as_grant ? Current.view_as_grant.company : @current_user&.company
+          company = live_protection_target_company
           return if company&.demo?
 
           EmployeeAppSwitch::Enforcement.record_live_denial!(
@@ -75,6 +78,29 @@ module Api
             request: request
           )
           render json: EmployeeAppSwitch::Enforcement.unavailability_payload, status: :forbidden
+        end
+
+        def live_protection_target_company
+          return Current.view_as_grant.company if Current.view_as_grant
+
+          link_id = request.headers["X-Employee-Link-Id"]
+          if @current_user && link_id&.match?(/\A[1-9]\d{0,18}\z/) && link_id.to_i <= 2**63 - 1
+            link_company = TenantScope.as_system(reason: "Resolve employee link company for live runtime protection check") do
+              @current_user.employee_account_links.portal_eligible.includes(:company).find_by(id: link_id)&.company
+            end
+            return link_company if link_company
+          end
+
+          origin_company_id = TenantSubdomainRegistry.enabled_origin_company_id(request_origin) ||
+            TenantSubdomainRegistry.enabled_origin_company_id(@clerk_token_payload&.fetch("azp", nil))
+          if origin_company_id
+            origin_company = Company.find_by(id: origin_company_id)
+            return origin_company if origin_company
+          end
+
+          @current_user&.company
+        rescue StandardError
+          @current_user&.company
         end
 
         # A demo company running under the early-access waiver (database RLS

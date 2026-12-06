@@ -298,11 +298,13 @@ Use this when Payroll can't reach Clerk, a step didn't finish, both admins are l
 
 ### 3.4 Rollback and break-glass (no data is lost)
 
+> **Blast radius (G-20 live-client fail-closed gate):** In production (`DEPLOYMENT_ENV=production`), setting `REQUIRE_MFA=false` now immediately closes **every live (non-demo) client's** employee app, employee activation/sign-up, View-As support sessions (both client and employee views), new employee invitations, and employee pay-stub posting (`403 employee_app_unavailable` on web/API requests, with a calm retryable message and no session/link loss). Staff payroll paths and demo companies remain available, and staff can still end an active View-As grant (`DELETE /api/v1/auth/view_as`). Plan to notify affected live clients before rolling back MFA, and keep `REQUIRE_MFA=false` only as long as necessary to recover staff access.
+
 Neither setting writes payroll data, and enrolled factors stay in Clerk. Undo **both**: Clerk's toggle alone would still force enrollment at sign-in, and `REQUIRE_MFA` alone would still refuse unverified sessions.
 
 1. Clerk: **Require multi-factor authentication → Off**. Save.
 2. Render → Payroll web, worker and the employee API: set `REQUIRE_MFA=false`.
-3. Redeploy or restart each. Within a couple of minutes everyone signs in with their first factor again, and the system is back in MFA-ready mode (§0.1): step-up asks for a password or email code, the switch shows two-step sign-in as **Not required yet**, and the readiness MFA lines are WARNs.
+3. Redeploy or restart each. Within a couple of minutes staff and clients sign in with their first factor again, and the system is back in MFA-ready mode (§0.1): step-up asks for a password or email code, the switch shows two-step sign-in as **Not required yet**, and the readiness MFA lines are WARNs. Live-client employee app, View-As, employee invitations, and pay-stub posting stay failed closed until `REQUIRE_MFA=true` is restored on all three services.
 4. Leave `CLERK_MFA_ATTESTED_INSTANCE_ID` and `CLERK_MFA_EVIDENCE_REF` in place or clear them; either is safe.
 5. Fix the cause (3.3 for a locked user, Step 2 for a missing claim, Step 3 for strategy settings), then repeat from Step 4.
 6. Do not downgrade Clerk Pro or delete the instance during an incident. The cutover runbook keeps the production instance intact for investigation.
@@ -339,7 +341,7 @@ Notes:
 | 4 | **Readiness checks the attestation, not the provider.** It cannot tell whether SMS, passkey, and backup-code settings are on in Clerk or who has enrolled. | Low–medium | The roster in Step 5 is manual. | Show enrolled/not enrolled in the staff user list from `two_factor_enabled`. |
 | 5 | **Mid-session flip drops unsaved work.** The first 403 swaps the app to the prompt. | Low | Anyone mid-form loses it. | Procedural: quiet period. |
 | 6 | **Two-prompt experience on new devices.** Device Trust's email code and the text-message code can both appear; the app ignores the email code for enforcement. | Low | Confusing but safe. | Mention in the notices. |
-| 7 | **No system gate on real employees before the flip.** While MFA is off, a live company's employee app can be turned on (owner decision, Nov 25, 2026: MFA behaves the same for every company). | Process | Real employees could use the app before two-step sign-in is on. | Flip before opening a live company's employee app to its employees. |
+| 7 | **Live-client employee app fails closed when MFA is off (G-20).** While `REQUIRE_MFA` is off in production (`DEPLOYMENT_ENV=production`), every live (non-demo) company's employee app, View-As support view, employee invitations, and pay-stub posting fail closed (`403 employee_app_unavailable`). Demo companies under an approved early-access window are unaffected. | Guarded | Turning `REQUIRE_MFA=false` in an incident takes down live employee-app paths until MFA is restored (see §3.4 blast radius). | Keep `REQUIRE_MFA=true` on all three production services (staff web, worker, employee API) whenever live clients use the employee app. |
 | 8 | **AIRE is out of scope.** This runbook covers Payroll only; AIRE uses its own Clerk setup and `REQUIRE_MFA`. | Info | No change to AIRE. | Separate runbook when AIRE is scheduled. |
 
 ---

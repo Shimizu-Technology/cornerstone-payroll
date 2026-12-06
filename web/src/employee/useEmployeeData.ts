@@ -6,17 +6,20 @@ import { useReadySession } from './contexts';
  * Failures that belong to the whole session, not one screen: signed out, the
  * link gone (confirmed by the API client), or two-step sign-in needed. Screens pass these to
  * reportError so the session shows the right full screen.
+ * Temporary unavailability (`employee_app_unavailable`) is retryable and never counts as a session error.
  */
 export function isSessionError(error: unknown): error is EmployeeApiError {
   return error instanceof EmployeeApiError
     && (error.kind === 'not_found' || error.kind === 'unauthorized' || error.kind === 'mfa_enrollment_required' || error.kind === 'mfa_required');
 }
 
+export type LoadErrorKind = 'offline' | 'network' | 'rate_limited' | 'employee_app_unavailable' | 'server';
+
 export type DataState<T> =
   | { status: 'loading' }
   | { status: 'ready'; data: T }
-  /** A failure this screen can recover from on its own: offline, network unreachable, too many tries, a server error. */
-  | { status: 'error'; kind: 'offline' | 'network' | 'rate_limited' | 'server' };
+  /** A failure this screen can recover from on its own: offline, network unreachable, too many tries, temporarily unavailable, a server error. */
+  | { status: 'error'; kind: LoadErrorKind };
 
 /**
  * Loads one thing for the open link and keeps it in session memory, so going
@@ -48,7 +51,12 @@ export function useEmployeeData<T>(
       setLoaded({ key: cacheKey, state: { status: 'ready', data } });
     }, (error: unknown) => {
       if (controller.signal.aborted) return;
-      if (error instanceof EmployeeApiError && (error.kind === 'offline' || error.kind === 'network' || error.kind === 'rate_limited')) {
+      if (error instanceof EmployeeApiError && (
+        error.kind === 'offline'
+        || error.kind === 'network'
+        || error.kind === 'rate_limited'
+        || error.kind === 'employee_app_unavailable'
+      )) {
         setLoaded({ key: cacheKey, state: { status: 'error', kind: error.kind } });
       } else if (isSessionError(error)) {
         reportError(error);

@@ -289,7 +289,7 @@ Retain incident logs, non-PII counts/evidence, notices, and post-mortems for at 
 | G-17 | Confirm Cornerstone's Qualified Individual (asked Dec 6), backup, and existing WISP status (§1, §2). | Dafne | Before G2 sign-off |
 | G-18 | Move GitHub repository from PUBLIC to PRIVATE (`data/` already removed; internal plans and gap list remain public until moved). | Leon | Before Jan 1, 2027 |
 | G-19 | Digest-hash `user_invitations.token` or retire the legacy table (`api/app/models/user_invitation.rb:10`). | Leon | Before employees go live |
-| G-20 | Make live-client employee-app paths fail closed on runtime RLS/MFA drift (`CompanyFeatures#demo_gate_open?` currently returns `true` for non-demo companies, `api/app/services/employee_app_switch/enforcement.rb:140-144`). | Leon | Before real client employee invitations |
+| G-20 | **Implemented, pending deploy (PR #937):** Live-client employee-app, View-As, invitation, and pay-stub posting paths now fail closed (`403 employee_app_unavailable`) in production (`DEPLOYMENT_ENV=production`, or missing `DEPLOYMENT_ENV` under `RAILS_ENV=production`) whenever runtime RLS enforcement or global `REQUIRE_MFA` drifts off (`api/app/services/employee_app_switch/enforcement.rb`). Deploy to all three production services (staff web, worker, employee API) to close. | Leon | Before real client employee invitations |
 
 ---
 

@@ -27,10 +27,14 @@ import {
  * - conflict: 409, for example another change is already being reviewed.
  * - mfa_enrollment_required: 403, this login must set up two-step sign-in first (staff and client logins).
  * - mfa_required: 403, this session didn't finish two-step sign-in.
+ * - employee_app_unavailable: 403, employee access is temporarily unavailable (retryable; never clears session or link).
  */
+export const EMPLOYEE_APP_UNAVAILABLE_MESSAGE =
+  'Employee access is temporarily unavailable. Please try again in a moment.';
+
 export type EmployeeApiErrorKind =
   | 'not_found' | 'resource_not_found' | 'unauthorized' | 'rate_limited' | 'offline' | 'network' | 'server' | 'invalid' | 'conflict'
-  | 'mfa_enrollment_required' | 'mfa_required'
+  | 'mfa_enrollment_required' | 'mfa_required' | 'employee_app_unavailable'
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated'
   | 'email_mismatch' | 'code_retired'
@@ -141,6 +145,7 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
   if (status === 401) return new EmployeeApiError('unauthorized', status);
   if (status === 403 && code === 'mfa_enrollment_required') return new EmployeeApiError('mfa_enrollment_required', status);
   if (status === 403 && code === 'mfa_required') return new EmployeeApiError('mfa_required', status);
+  if (status === 403 && code === 'employee_app_unavailable') return new EmployeeApiError('employee_app_unavailable', status);
   // Sign-up and claim name these only after the invite check passed
   // (EmployeeLinks::EMAIL_MISMATCH, CODE_RETIRED), so they reveal nothing.
   if ((status === 403 || status === 422) && (code === 'email_mismatch' || code === 'code_retired')) {
@@ -775,7 +780,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 export type EmployeeApi = ReturnType<typeof createEmployeeApi>;
 
 /** What the signed-in shell shows when it can't open the employee's pay. */
-export type EmployeeProblem = 'unavailable' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required';
+export type EmployeeProblem = 'unavailable' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
 
 /**
  * A failed link check means "isn't available" during setup and "access ended"
@@ -788,6 +793,7 @@ export function problemFor(error: unknown, { opened }: { opened: boolean }): Emp
     case 'unauthorized': return 'signed_out';
     case 'mfa_enrollment_required': return 'mfa_setup';
     case 'mfa_required': return 'mfa_required';
+    case 'employee_app_unavailable': return 'employee_app_unavailable';
     case 'rate_limited': return 'rate_limited';
     case 'offline': return 'offline';
     case 'network': return 'network';
