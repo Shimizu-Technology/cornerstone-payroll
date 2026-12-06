@@ -26,6 +26,11 @@ class W2cCorrectionBatch < ApplicationRecord
   DRT_SIBLING_KEYS = %w[channel status reference submitted_on notes updated_at updated_by_id].freeze
   BASELINE_ADJUSTMENT_SOURCES = %w[agency_examination outside_correction].freeze
   EVIDENCE_AUDIT_ACTION = "w2c_correction_batches#evidence_linked"
+  EFW2C_DOWNLOAD_AUDIT_ACTION = "efw2c#download"
+  SSA_COMPLETE_METADATA_KEYS = %w[
+    verified_on reference_or_note verified_by_id verified_at
+    original_source original_status original_filing_record_id external_reference_fingerprint
+  ].freeze
 
   belongs_to :company
   belongs_to :ssa_original_filing_record, class_name: "PayrollFilingRecord", optional: true
@@ -43,6 +48,10 @@ class W2cCorrectionBatch < ApplicationRecord
            dependent: :restrict_with_error,
            inverse_of: :w2c_correction_batch
   has_many :form_941x_corrections,
+           foreign_key: :linked_w2c_batch_id,
+           dependent: :restrict_with_error,
+           inverse_of: :linked_w2c_batch
+  has_many :agency_notices,
            foreign_key: :linked_w2c_batch_id,
            dependent: :restrict_with_error,
            inverse_of: :linked_w2c_batch
@@ -66,13 +75,35 @@ class W2cCorrectionBatch < ApplicationRecord
   scope :for_agency, ->(agency) { where("target_agencies ? :agency", agency: agency) }
 
   # Seam for PayrollFilingEvidenceRecorder#verify_ready_correction_record!.
-  # Stays closed in p1.04: SSA / Guam DRT amendment filing submission opens
-  # in p1.05 (#837), once PayrollFilingEvidenceRecorder transactionally sets
-  # ssa_filing_record_id / drt_filing_record_id, moves the batch to filed,
-  # and tells retries apart from new submissions. Until then no W-2c batch
-  # can back an amendment filing record.
-  def self.ready_for_filing_amendment?(_record, filing_type:, tax_year:, quarter:, agency:, amendment_track:)
-    false
+  # Verifies that this W-2c batch is ready (or partially filed on its other
+  # agency) and satisfies all statutory/channel prerequisites to back an SSA
+  # or Guam DRT W-2GU / W-3SS amendment filing record.
+  def self.ready_for_filing_amendment?(record, filing_type:, tax_year:, quarter:, agency:, amendment_track:, as_of: nil)
+    return false unless record.is_a?(self)
+    return false unless filing_type.to_s == "w2_gu_w3_ss" && quarter.nil? && amendment_track.to_s.empty?
+    return false unless agency.to_s.in?(AGENCIES)
+    return false unless record.tax_year == tax_year.to_i && record.targets?(agency.to_s)
+    return false unless record.status.in?(%w[ready_to_file filed])
+    return false if record.inputs_fingerprint.blank? || record.baseline_verified_at.blank?
+    return false unless record.inputs_fingerprint == record.compute_inputs_fingerprint
+    return false if record.items.empty?
+
+    linked = record.agency_filing_record_for(agency.to_s)
+    return false if linked.present? && linked.status != "rejected"
+
+    if agency.to_s == "ssa"
+      return false unless record.ssa_original_complete_verified?
+      return false unless W2c::Readiness.ssa_complete_blockers(record).empty?
+
+      eligibility = W2c::ChannelEligibility.evaluate(record, as_of: as_of)
+      return false unless eligibility.eligible? && eligibility.effective_channel.in?(W2c::ChannelEligibility::SSA_CHANNELS)
+      return false if eligibility.effective_channel == "efw2c_upload" && !record.efw2c_download_recorded?
+    else
+      return false unless W2c::Readiness.original_blockers(record, "drt").empty?
+      return false unless W2c::Readiness.drt_original_blockers(record).empty?
+    end
+
+    true
   end
 
   # True when the agency accepted the filing record: accepted or accepted
@@ -161,6 +192,20 @@ class W2cCorrectionBatch < ApplicationRecord
       .exists?
   end
 
+  def latest_efw2c_download_audit(fingerprint: inputs_fingerprint)
+    return nil if fingerprint.blank?
+
+    AuditLog.where(company_id: company_id, action: EFW2C_DOWNLOAD_AUDIT_ACTION)
+      .where("metadata->>'batch_fingerprint' = :fp", fp: fingerprint)
+      .where("metadata->>'batch_id' = :bid OR metadata->>'w2c_correction_batch_id' = :bid", bid: id.to_s)
+      .order(created_at: :desc, id: :desc)
+      .first
+  end
+
+  def efw2c_download_recorded?(fingerprint: inputs_fingerprint)
+    latest_efw2c_download_audit(fingerprint: fingerprint).present?
+  end
+
   # SHA-256 over canonical batch inputs and items. SSNs enter only as keyed
   # digests, so SSN edits change the fingerprint without exposing digits.
   def compute_inputs_fingerprint
@@ -169,6 +214,8 @@ class W2cCorrectionBatch < ApplicationRecord
       tax_year: tax_year,
       sequence_number: sequence_number,
       target_agencies: Array(target_agencies),
+      ssa_submission_channel: ssa_submission_channel,
+      manual_ssa_review_required: manual_ssa_review_required,
       ssa_original_filing_record_id: ssa_original_filing_record_id,
       drt_original_filing_record_id: drt_original_filing_record_id,
       ssa_external_original_reference: ssa_external_original_reference,

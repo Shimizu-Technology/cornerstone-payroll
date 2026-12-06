@@ -707,6 +707,103 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
     expect(json.dig("data", "corrected", "line_8_ss_wages")).to eq("1500.00")
   end
 
+  it "serializes linked same-company agency notices on index and show, including after switch-off" do
+    correction = create_correction
+    notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+      company: company,
+      attributes: {
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Form 941 Q3 balance inquiry",
+        tax_year: 2026,
+        quarter: 3,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-03",
+        response_due_on: "2026-12-20",
+        linked_form_941x_id: correction["id"]
+      }
+    )
+
+    get base
+    expect(response).to have_http_status(:ok), response.body
+    index_row = json.fetch("data").find { |row| row["id"] == correction["id"] }
+    expect(index_row["linked_agency_notices"]).to contain_exactly(
+      include(
+        "id" => notice.id,
+        "agency" => "irs",
+        "notice_code" => "CP161",
+        "title" => "Form 941 Q3 balance inquiry",
+        "status" => "open",
+        "response_due_on" => "2026-12-20"
+      )
+    )
+
+    activation = CompanyModuleSwitch.open.find_by!(company: company, key: Form941xCorrection::SWITCH_KEY)
+    ModuleSwitch.turn_off!(company, Form941xCorrection::SWITCH_KEY, actor: org_admin, expected_id: activation.id, reason: "Testing switch-off readability")
+
+    get "#{base}/#{correction['id']}"
+    expect(response).to have_http_status(:ok), response.body
+    expect(json.dig("meta", "switch_on")).to be(false)
+    expect(json.dig("data", "linked_agency_notices")).to contain_exactly(
+      include("id" => notice.id, "notice_code" => "CP161")
+    )
+  end
+
+  it "redacts SSN-shaped text in linked agency notice titles and notice codes on index and show while preserving ordinary codes" do
+    correction = create_correction
+    ssn_notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+      company: company,
+      attributes: {
+        agency: "irs",
+        notice_code: "CP161-123-45-6789",
+        title: "Form 941 Q3 inquiry for 987654321",
+        tax_year: 2026,
+        quarter: 3,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-03",
+        response_due_on: "2026-12-20",
+        linked_form_941x_id: correction["id"]
+      }
+    )
+    ordinary_notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+      company: company,
+      attributes: {
+        agency: "ssa",
+        notice_code: "CAWR-2025",
+        title: "Form 941 reconciliation follow-up",
+        tax_year: 2025,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-03",
+        response_due_on: "2026-12-25",
+        linked_form_941x_id: correction["id"]
+      }
+    )
+
+    expected_notices = [
+      include(
+        "id" => ssn_notice.id,
+        "notice_code" => "CP161-[REDACTED]",
+        "title" => "Form 941 Q3 inquiry for [REDACTED]"
+      ),
+      include(
+        "id" => ordinary_notice.id,
+        "notice_code" => "CAWR-2025",
+        "title" => "Form 941 reconciliation follow-up"
+      )
+    ]
+
+    get base
+    expect(response).to have_http_status(:ok), response.body
+    index_row = json.fetch("data").find { |row| row["id"] == correction["id"] }
+    expect(index_row["linked_agency_notices"]).to match_array(expected_notices)
+    expect(response.body).not_to include("123-45-6789", "987654321")
+
+    get "#{base}/#{correction['id']}"
+    expect(response).to have_http_status(:ok), response.body
+    expect(json.dig("data", "linked_agency_notices")).to match_array(expected_notices)
+    expect(response.body).not_to include("123-45-6789", "987654321")
+  end
+
   describe "statute evaluation" do
     let(:claim_payload) do
       {

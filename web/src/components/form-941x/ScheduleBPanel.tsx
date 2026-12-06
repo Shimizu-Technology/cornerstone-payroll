@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -84,6 +84,7 @@ export function ScheduleBEditorPanel({
   suggestedDepositorSchedule,
   onChange,
 }: ScheduleBEditorPanelProps) {
+  const depositorHelperId = useId();
   const months = useMemo(
     () => (evaluation?.month_metadata?.length === 3 ? evaluation.month_metadata : quarterMonths(taxYear, quarter)),
     [evaluation?.month_metadata, taxYear, quarter],
@@ -152,15 +153,18 @@ export function ScheduleBEditorPanel({
             label="Federal depositor schedule"
             value={value.depositor_schedule ?? ''}
             placeholder="Choose monthly or semiweekly"
-            helperText={suggestedDepositorSchedule
-              ? `Confirmed ${taxYear} deposit schedule on file: ${suggestedDepositorSchedule}.`
-              : 'Determines whether Schedule B applies; decoupled from payment-by-filing interest-free timing.'}
+            aria-describedby={depositorHelperId}
             onChange={event => setField('depositor_schedule', event.target.value as Form941xDepositorSchedule | '')}
             options={[
               { value: 'monthly', label: 'Monthly schedule depositor' },
               { value: 'semiweekly', label: 'Semiweekly schedule depositor' },
             ]}
           />
+          <p id={depositorHelperId} className="mt-1.5 text-xs text-neutral-600">
+            {suggestedDepositorSchedule
+              ? `Confirmed ${taxYear} deposit schedule on file: ${suggestedDepositorSchedule}.`
+              : 'Determines whether Schedule B applies; decoupled from payment-by-filing interest-free timing.'}
+          </p>
         </div>
         <div className="pt-5">
           <Badge variant={modeBadgeVariant(mode)} data-testid="schedule-b-mode-badge">

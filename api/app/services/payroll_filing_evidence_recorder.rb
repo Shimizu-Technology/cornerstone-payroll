@@ -26,6 +26,7 @@ class PayrollFilingEvidenceRecorder
   #   Organization (FOR KEY SHARE)
   #   -> Company (FOR NO KEY UPDATE / FOR KEY SHARE)
   #   -> CompanyModuleSwitch (FOR SHARE)
+  #   -> W2cCorrectionBatch (id ASC, FOR NO KEY UPDATE)
   #   -> Form941xCorrection (id ASC, FOR NO KEY UPDATE) [when binding a Form 941-X amendment]
   #   -> PayrollFilingRecord (id ASC, FOR NO KEY UPDATE / FOR SHARE)
   #   -> advisory(company: payroll_filing_evidence)
@@ -66,6 +67,7 @@ class PayrollFilingEvidenceRecorder
 
       validate_identity!
       validate_event!
+      prelock_w2c_batches!(locked_company: locked_company)
 
       @locked_form_941x_correction = lock_form_941x_correction(locked_company: locked_company)
 
@@ -340,9 +342,11 @@ class PayrollFilingEvidenceRecorder
       source: source,
       occurred_at: occurred_at,
       download: nil,
+      file_digest: @w2c_efw2c_download_audit&.metadata&.fetch("file_digest", nil),
       retained_document: retained_evidence
     )
     bind_form_941x_correction!(record)
+    bind_locked_w2c_batch!(record: record, occurred_at: occurred_at)
     event
   end
 
@@ -412,9 +416,11 @@ class PayrollFilingEvidenceRecorder
       source: source,
       occurred_at: occurred_at,
       download: nil,
+      file_digest: @w2c_efw2c_download_audit&.metadata&.fetch("file_digest", nil),
       retained_document: retained_evidence
     )
     bind_form_941x_correction!(record)
+    bind_locked_w2c_batch!(record: record, occurred_at: occurred_at)
     event
   end
 
@@ -470,7 +476,7 @@ class PayrollFilingEvidenceRecorder
     )
     source = PayrollFilingSourceSnapshot::Result.new(snapshot: record.source_snapshot, fingerprint: record.source_fingerprint)
 
-    record_preserved_outcome!(
+    event = record_preserved_outcome!(
       locked_company: locked_company,
       record: record,
       source: source,
@@ -478,6 +484,8 @@ class PayrollFilingEvidenceRecorder
       download: nil,
       retained_document: retained_evidence
     )
+    sync_drt_sibling_outcome!(locked_company: locked_company, record: record)
+    event
   end
 
   def verify_expected_chain_state!(chain)
@@ -726,7 +734,7 @@ class PayrollFilingEvidenceRecorder
     event
   end
 
-  def create_event!(record:, locked_company:, from_status:, source:, occurred_at:, download:, retained_document:)
+  def create_event!(record:, locked_company:, from_status:, source:, occurred_at:, download:, retained_document:, file_digest: nil)
     PayrollFilingEvent.create!(
       payroll_filing_record: record,
       company: locked_company,
@@ -744,7 +752,7 @@ class PayrollFilingEvidenceRecorder
       source_fingerprint: source.fingerprint,
       source_snapshot: source.snapshot,
       download_audit: download,
-      file_digest: download&.metadata&.fetch("file_digest", nil),
+      file_digest: file_digest || download&.metadata&.fetch("file_digest", nil),
       request_target_record_id: requested_filing_record_id,
       request_target_omitted: requested_filing_record_id.nil?,
       request_filing_kind: filing_kind,
@@ -843,8 +851,8 @@ class PayrollFilingEvidenceRecorder
     unless type.in?(PayrollFilingEvent::CORRECTION_RECORD_TYPES)
       raise Error, "Unsupported correction record type"
     end
-    if type == "W2cCorrectionBatch" && !(filing_type == "w2_gu_w3_ss" && agency == "ssa")
-      raise Error, "W2cCorrectionBatch can only be linked to SSA W-2GU / W-3SS amendments"
+    if type == "W2cCorrectionBatch" && !(filing_type == "w2_gu_w3_ss" && agency.in?(%w[ssa drt]))
+      raise Error, "W2cCorrectionBatch can only be linked to SSA or Guam DRT W-2GU / W-3SS amendments"
     end
     if type == "Form941xCorrection" && filing_type != "federal_941"
       raise Error, "Form941xCorrection can only be linked to Federal Form 941 amendments"
@@ -887,13 +895,9 @@ class PayrollFilingEvidenceRecorder
     [ derived, source.external_original_document_id ]
   end
 
-  def validate_specialized_amendment_readiness!(locked_company:, chain:, occurred_at:)
-    if filing_type == "w2_gu_w3_ss" && agency == "ssa"
-      verify_ready_correction_record!(
-        locked_company: locked_company,
-        expected_type: "W2cCorrectionBatch",
-        error_message: "SSA W-2c amendments require a ready W-2c correction batch"
-      )
+  def validate_specialized_amendment_readiness!(locked_company:, chain:, occurred_at: nil)
+    if filing_type == "w2_gu_w3_ss" && (agency == "ssa" || requested_correction_record_type == "W2cCorrectionBatch")
+      lock_and_verify_w2c_batch!(locked_company: locked_company, occurred_at: occurred_at)
     elsif filing_type == "federal_941"
       validate_form_941x_amendment_readiness!(
         locked_company: locked_company,
@@ -1003,6 +1007,151 @@ class PayrollFilingEvidenceRecorder
     )
     if live_cpa.any?
       raise Error, "Form 941-X requires manual CPA review on #{submission_date.iso8601}: #{live_cpa.join(' ')}"
+    end
+  end
+
+  def prelock_w2c_batches!(locked_company:)
+    @prelocked_w2c_batch = nil
+    @prelocked_drt_outcome_batches = []
+    return unless amendment? && filing_type == "w2_gu_w3_ss"
+
+    if event_type.in?(AMENDMENT_SUBMISSION_EVENTS)
+      return unless requested_correction_record_type == "W2cCorrectionBatch" && requested_correction_record_id.present?
+
+      @prelocked_w2c_batch = W2cCorrectionBatch.where(
+        id: requested_correction_record_id,
+        company_id: locked_company.id
+      ).order(:id).lock("FOR NO KEY UPDATE").first
+    elsif agency == "drt" && event_type.in?(OUTCOME_EVENTS) && requested_filing_record_id.present?
+      @prelocked_drt_outcome_batches = W2cCorrectionBatch.where(
+        company_id: locked_company.id,
+        drt_filing_record_id: requested_filing_record_id
+      ).order(:id).lock("FOR NO KEY UPDATE").to_a
+    end
+  end
+
+  def lock_and_verify_w2c_batch!(locked_company:, occurred_at:)
+    default_error = "SSA W-2c amendments require a ready W-2c correction batch"
+    unless requested_correction_record_type == "W2cCorrectionBatch" && requested_correction_record_id.present?
+      raise Error, default_error
+    end
+
+    batch = @prelocked_w2c_batch
+    raise Error, default_error unless batch
+
+    ActiveRecord::Associations::Preloader.new(
+      records: [ batch ],
+      associations: %i[items ssa_original_filing_record drt_original_filing_record ssa_filing_record drt_filing_record]
+    ).call
+    raise Error, "W-2c batch tax year does not match this filing" unless batch.tax_year == tax_year
+    raise Error, "W-2c batch does not target #{agency.upcase}" unless batch.targets?(agency)
+    raise Error, "Mark the W-2c batch ready to file before recording filing evidence" unless batch.status.in?(%w[ready_to_file filed])
+    raise Error, "W-2c batch baseline verification and inputs fingerprint are required before filing" if batch.inputs_fingerprint.blank? || batch.baseline_verified_at.blank?
+    unless batch.inputs_fingerprint == batch.compute_inputs_fingerprint
+      raise Conflict, "W-2c batch inputs changed after it was marked ready. Reload and verify before filing."
+    end
+    raise Error, "W-2c batch has no employee corrections" if batch.items.empty?
+
+    linked = batch.agency_filing_record_for(agency)
+    if event_type == "submitted" && linked.present?
+      if linked.status == "rejected"
+        raise Error, "This W-2c batch's previous #{agency.upcase} filing was rejected. Use event_type 'resubmitted' to retry it."
+      end
+      raise Conflict, "This W-2c batch already has an active #{agency.upcase} filing record (##{linked.id}, #{linked.status.humanize.downcase})."
+    elsif event_type == "resubmitted"
+      raise Error, "No rejected #{agency.upcase} filing is linked to this W-2c batch to retry." if linked.nil?
+      unless linked.status == "rejected"
+        raise Conflict, "This W-2c batch's linked #{agency.upcase} filing is #{linked.status.humanize.downcase}, not rejected."
+      end
+    end
+
+    @w2c_efw2c_download_audit = nil
+    if agency == "ssa"
+      ssa_complete_errors = W2c::Readiness.ssa_complete_blockers(batch)
+      raise Error, ssa_complete_errors.join(" ") if ssa_complete_errors.any?
+
+      as_of_date = occurred_at ? PayrollBusinessClock.date_for(occurred_at) : PayrollBusinessClock.today
+      eligibility = W2c::ChannelEligibility.evaluate(batch, as_of: as_of_date)
+      raise Error, eligibility.blockers.join(" ") unless eligibility.eligible?
+      unless eligibility.effective_channel.in?(W2c::ChannelEligibility::SSA_CHANNELS)
+        raise Error, "This W-2c batch is not eligible for SSA submission"
+      end
+
+      if eligibility.effective_channel == "efw2c_upload"
+        download_audit = batch.latest_efw2c_download_audit
+        unless download_audit
+          raise Error, "Download the current SSA EFW2C file for this ready batch before recording an EFW2C upload submission"
+        end
+        @w2c_efw2c_download_audit = download_audit
+      elsif eligibility.effective_channel == "paper_ssa"
+        raise Error, "Enter the paper W-2c filing date (occurred_at) before recording a Paper SSA submission" if attributes[:occurred_at].blank?
+      end
+    else
+      drt_errors = W2c::Readiness.original_blockers(batch, "drt") + W2c::Readiness.drt_original_blockers(batch)
+      raise Error, drt_errors.join(" ") if drt_errors.any?
+    end
+
+    resolver = W2c::CumulativeBaselineResolver.new(
+      company_id: locked_company.id,
+      tax_year: tax_year,
+      excluding_batch_id: batch.id
+    )
+    items = batch.items.to_a
+    if batch.combined? && batch.ssa_filing_record_id.nil? && batch.drt_filing_record_id.nil?
+      divergent = items.select { |item| resolver.divergent_shared_leaves(item: item).any? }
+      if divergent.any?
+        raise Conflict, "SSA and Guam DRT baselines diverged after this combined W-2c batch was marked ready. Void it and file separate single-agency batches."
+      end
+    end
+    stale = items.select { |item| resolver.mismatches(item: item, agency: agency).any? }
+    if stale.any?
+      raise Conflict, "Previously Reported values on this W-2c batch no longer match the verified cumulative #{agency.upcase} baseline. Void this batch and start a new batch."
+    end
+
+    @locked_w2c_batch = batch
+  end
+
+  def bind_locked_w2c_batch!(record:, occurred_at:)
+    return unless @locked_w2c_batch
+
+    batch = @locked_w2c_batch
+    if agency == "ssa"
+      batch.ssa_filing_record_id = record.id
+    elsif agency == "drt"
+      batch.drt_filing_record_id = record.id
+      existing_tracking = (batch.drt_sibling_tracking || {}).deep_dup
+      batch.drt_sibling_tracking = existing_tracking.merge(
+        "status" => "submitted",
+        "reference" => W2c::Fields.redact_ssn_text(record.confirmation_number.to_s).first(255),
+        "submitted_on" => PayrollBusinessClock.date_for(occurred_at).iso8601,
+        "updated_at" => Time.current.utc.iso8601,
+        "updated_by_id" => actor&.id
+      ).compact
+    end
+    batch.status = "filed"
+    batch.save!
+  end
+
+  def sync_drt_sibling_outcome!(locked_company:, record:)
+    return unless record.filing_type == "w2_gu_w3_ss" && record.agency == "drt" && record.amendment?
+    return unless event_type.in?(OUTCOME_EVENTS)
+
+    prelocked_ids = @prelocked_drt_outcome_batches.map(&:id)
+    if W2cCorrectionBatch.where(company_id: locked_company.id, drt_filing_record_id: record.id).where.not(id: prelocked_ids).exists?
+      raise Conflict, "W-2c batch link changed concurrently; please retry."
+    end
+
+    mapped_status = event_type == "rejected" ? "rejected" : "accepted"
+    @prelocked_drt_outcome_batches.each do |batch|
+      next unless batch.company_id == locked_company.id && batch.drt_filing_record_id == record.id
+
+      existing_tracking = (batch.drt_sibling_tracking || {}).deep_dup
+      batch.drt_sibling_tracking = existing_tracking.merge(
+        "status" => mapped_status,
+        "updated_at" => Time.current.utc.iso8601,
+        "updated_by_id" => actor&.id
+      ).compact
+      batch.save!
     end
   end
 

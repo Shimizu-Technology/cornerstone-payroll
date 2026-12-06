@@ -59,8 +59,9 @@ module W2c
           prepared_by: @actor
         )
         assign_editable_attributes!(batch, attrs)
+        sync_channel_state!(batch, explicit_channel: attrs.key?(:ssa_submission_channel))
         batch.save!
-        audit!(batch, "w2c_correction_batches#create", { tax_year: batch.tax_year, target_agencies: batch.target_agencies })
+        audit!(batch, "w2c_correction_batches#create", { tax_year: batch.tax_year, target_agencies: batch.target_agencies, ssa_submission_channel: batch.ssa_submission_channel })
         batch
       end
     end
@@ -79,6 +80,7 @@ module W2c
         assign_editable_attributes!(fresh, attrs)
         detached = detach_external_proof_for_in_app_originals(fresh)
         clear_baseline_verification(fresh) if (fresh.changed & ORIGINAL_SOURCE_ATTRIBUTES).any?
+        sync_channel_state!(fresh, explicit_channel: attrs.key?(:ssa_submission_channel))
         fresh.save!
         audit!(fresh, "w2c_correction_batches#update", { changed: fresh.previous_changes.keys - %w[updated_at lock_version] })
         detached.each { |metadata| audit!(fresh, W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION, metadata) }
@@ -119,6 +121,8 @@ module W2c
         item.save!
 
         clear_baseline_verification(fresh)
+        fresh.items.reload
+        sync_channel_state!(fresh, explicit_channel: false)
         touch_batch!(fresh)
         audit!(fresh, created ? "w2c_correction_batches#add_item" : "w2c_correction_batches#update_item", {
           item_id: item.id,
@@ -141,6 +145,8 @@ module W2c
 
         item.destroy!
         clear_baseline_verification(fresh)
+        fresh.items.reload
+        sync_channel_state!(fresh, explicit_channel: false)
         touch_batch!(fresh)
         audit!(fresh, "w2c_correction_batches#remove_item", { item_id: id, employee_id: item.employee_id })
         fresh
@@ -218,11 +224,12 @@ module W2c
         raise ValidationError, blockers.join(" ") if blockers.any?
 
         check_baselines!(fresh, fresh.items.to_a, stage: :review)
+        sync_channel_state!(fresh, explicit_channel: false)
         fresh.status = "reviewed"
         fresh.reviewed_by = @actor
         fresh.reviewed_at = Time.current
         fresh.save!
-        audit!(fresh, "w2c_correction_batches#review", { item_count: fresh.items.size })
+        audit!(fresh, "w2c_correction_batches#review", { item_count: fresh.items.size, ssa_submission_channel: fresh.ssa_submission_channel, manual_ssa_review_required: fresh.manual_ssa_review_required })
         fresh
       end
     end
@@ -250,7 +257,8 @@ module W2c
         raise ValidationError, "The BSO reference or note #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(note)
 
         fresh.ssa_original_complete_verified = true
-        fresh.ssa_original_complete_metadata = {
+        existing_meta = (fresh.ssa_original_complete_metadata || {}).except(*W2cCorrectionBatch::SSA_COMPLETE_METADATA_KEYS)
+        fresh.ssa_original_complete_metadata = existing_meta.merge({
           "verified_on" => verified_on.iso8601,
           "reference_or_note" => note.first(500),
           "verified_by_id" => @actor&.id,
@@ -261,9 +269,99 @@ module W2c
           # ready-to-file if the linked original no longer matches.
           "original_filing_record_id" => original&.id,
           "external_reference_fingerprint" => (fresh.ssa_external_reference_fingerprint unless original)
-        }.compact
+        }.compact)
         fresh.save!
         audit!(fresh, "w2c_correction_batches#confirm_ssa_complete", { verified_on: verified_on.iso8601, original_source: original ? "in_app" : "external" })
+        fresh
+      end
+    end
+
+    def record_form_8508_waiver!(batch:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      with_batch_write_locks(batch, lock_version: attrs[:lock_version]) do |fresh|
+        raise ValidationError, "Form 8508 waivers can only be updated on draft or reviewed batches" unless fresh.status.in?(%w[draft reviewed])
+        raise ValidationError, "This batch does not target SSA" unless fresh.targets?("ssa")
+
+        meta = (fresh.ssa_original_complete_metadata || {}).deep_dup
+        if truthy?(attrs[:clear])
+          meta.delete("form_8508_waiver")
+          meta.delete("manual_ssa_review")
+          fresh.ssa_original_complete_metadata = meta
+          fresh.ssa_submission_channel = nil if fresh.ssa_submission_channel == "paper_ssa"
+          sync_channel_state!(fresh, explicit_channel: false)
+          fresh.save!
+          audit!(fresh, "w2c_correction_batches#record_form_8508_waiver", { cleared: true })
+          return fresh
+        end
+
+        reference = attrs[:reference].to_s.strip
+        raise ValidationError, "Enter the IRS Form 8508 waiver approval reference" if reference.empty?
+        raise ValidationError, "The Form 8508 waiver reference #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(reference)
+
+        approved_on = parse_past_date!(attrs[:approved_on], "Form 8508 waiver approval date")
+        notes = attrs[:notes].to_s.strip.first(1000).presence
+        raise ValidationError, "The Form 8508 waiver notes #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(notes)
+
+        meta["form_8508_waiver"] = {
+          "reference" => reference.first(120),
+          "approved_on" => approved_on.iso8601,
+          "notes" => notes,
+          "recorded_by_id" => @actor&.id,
+          "recorded_at" => Time.current.utc.iso8601
+        }.compact
+        meta.delete("manual_ssa_review")
+        fresh.ssa_original_complete_metadata = meta
+        fresh.ssa_submission_channel = "paper_ssa" if truthy?(attrs[:select_paper_ssa])
+        sync_channel_state!(fresh, explicit_channel: truthy?(attrs[:select_paper_ssa]))
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#record_form_8508_waiver", {
+          approved_on: approved_on.iso8601,
+          ssa_submission_channel: fresh.ssa_submission_channel,
+          manual_ssa_review_required: fresh.manual_ssa_review_required
+        })
+        fresh
+      end
+    end
+
+    def attest_manual_ssa_review!(batch:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      with_batch_write_locks(batch, lock_version: attrs[:lock_version]) do |fresh, locked_company|
+        require_ready_permission!(locked_company)
+        raise ValidationError, "Manual SSA review sign-off can only be recorded on draft or reviewed batches" unless fresh.status.in?(%w[draft reviewed])
+        raise ValidationError, "This batch does not target SSA" unless fresh.targets?("ssa")
+
+        eligibility = W2c::ChannelEligibility.evaluate(fresh)
+        unless eligibility.manual_ssa_review_required
+          raise ValidationError, "This batch does not currently require manual SSA/CPA review sign-off"
+        end
+
+        reviewed_on = parse_past_date!(attrs[:reviewed_on], "Manual SSA review date")
+        proof = attrs[:exception_proof_reference].to_s.strip
+        raise ValidationError, "Enter the documented exception proof reference for manual SSA/CPA review" if proof.empty?
+        raise ValidationError, "The exception proof reference #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(proof)
+
+        notes = attrs[:notes].to_s.strip.first(1000).presence
+        raise ValidationError, "The manual review notes #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(notes)
+
+        meta = (fresh.ssa_original_complete_metadata || {}).deep_dup
+        reason_codes = eligibility.manual_ssa_review_reason_codes.sort
+        meta["manual_ssa_review"] = {
+          "attested" => true,
+          "reviewed_on" => reviewed_on.iso8601,
+          "exception_proof_reference" => proof.first(255),
+          "reason_codes" => reason_codes,
+          "notes" => notes,
+          "reviewed_by_id" => @actor&.id,
+          "reviewed_at" => Time.current.utc.iso8601
+        }.compact
+        fresh.ssa_original_complete_metadata = meta
+        fresh.manual_ssa_review_required = true
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#attest_manual_ssa_review", {
+          reviewed_on: reviewed_on.iso8601,
+          reasons_count: eligibility.manual_ssa_review_reasons.size,
+          reason_codes: reason_codes
+        })
         fresh
       end
     end
@@ -308,10 +406,15 @@ module W2c
         raise ValidationError, blockers.join(" ") if blockers.any?
 
         check_baselines!(fresh, fresh.items.to_a, stage: :ready)
+        sync_channel_state!(fresh, explicit_channel: false)
         fresh.status = "ready_to_file"
         fresh.inputs_fingerprint = fresh.compute_inputs_fingerprint
         fresh.save!
-        audit!(fresh, "w2c_correction_batches#mark_ready", { inputs_fingerprint: fresh.inputs_fingerprint })
+        audit!(fresh, "w2c_correction_batches#mark_ready", {
+          inputs_fingerprint: fresh.inputs_fingerprint,
+          ssa_submission_channel: fresh.ssa_submission_channel,
+          manual_ssa_review_required: fresh.manual_ssa_review_required
+        })
         fresh
       end
     end
@@ -583,6 +686,32 @@ module W2c
 
     def assign_editable_attributes!(batch, attrs)
       batch.reason_summary = attrs[:reason_summary].to_s.strip.presence if attrs.key?(:reason_summary)
+      if attrs.key?(:ssa_submission_channel)
+        channel = attrs[:ssa_submission_channel].to_s.strip.presence
+        if channel && !channel.in?(W2cCorrectionBatch::SSA_SUBMISSION_CHANNELS)
+          raise ValidationError, "Choose a valid SSA submission channel"
+        end
+        if channel != batch.ssa_submission_channel
+          meta = (batch.ssa_original_complete_metadata || {}).deep_dup
+          meta.delete("manual_ssa_review")
+          batch.ssa_original_complete_metadata = meta
+        end
+        batch.ssa_submission_channel = channel
+      end
+      if attrs.key?(:original_return_count)
+        meta = (batch.ssa_original_complete_metadata || {}).deep_dup
+        raw_count = attrs[:original_return_count]
+        if raw_count.nil? || raw_count.to_s.strip.empty?
+          meta.delete("original_return_count")
+        else
+          parsed_count = Integer(raw_count.to_s.strip, exception: false)
+          raise ValidationError, "Original return count must be a non-negative integer" unless parsed_count && parsed_count >= 0 && parsed_count < 100_000_000
+
+          meta["original_return_count"] = parsed_count
+        end
+        meta.delete("manual_ssa_review")
+        batch.ssa_original_complete_metadata = meta
+      end
       W2cCorrectionBatch::AGENCIES.each do |agency|
         record_key = :"#{agency}_original_filing_record_id"
         if attrs.key?(record_key)
@@ -604,7 +733,39 @@ module W2c
         batch.public_send("#{reference_key}=", normalize_external_reference(attrs[reference_key], agency))
         batch.ssa_original_complete_verified = false if agency == "ssa" && batch.will_save_change_to_ssa_external_original_reference?
       end
-      batch.ssa_original_complete_metadata = {} unless batch.ssa_original_complete_verified?
+      unless batch.ssa_original_complete_verified?
+        batch.ssa_original_complete_metadata = (batch.ssa_original_complete_metadata || {}).except(*W2cCorrectionBatch::SSA_COMPLETE_METADATA_KEYS)
+      end
+    end
+
+    def sync_channel_state!(batch, explicit_channel:)
+      eligibility = W2c::ChannelEligibility.evaluate(batch)
+      unless batch.targets?("ssa")
+        if explicit_channel && batch.ssa_submission_channel.present? && batch.ssa_submission_channel != W2c::ChannelEligibility::NOT_APPLICABLE_CHANNEL
+          raise ValidationError, "Guam DRT-only batches are not submitted to SSA"
+        end
+        batch.ssa_submission_channel = W2c::ChannelEligibility::NOT_APPLICABLE_CHANNEL
+        batch.manual_ssa_review_required = false
+        return
+      end
+
+      if explicit_channel && batch.ssa_submission_channel.present?
+        if batch.ssa_submission_channel == W2c::ChannelEligibility::NOT_APPLICABLE_CHANNEL
+          raise ValidationError, "Switch target agencies to Guam DRT only instead of selecting not_applicable_guam_only on an SSA batch"
+        end
+        original_known = eligibility.original_medium.present? || !eligibility.efile_required_for_original.nil?
+        if original_known && !eligibility.channel_allowed?(batch.ssa_submission_channel)
+          raise ValidationError, eligibility.blocked_channels[batch.ssa_submission_channel] || "Selected SSA submission channel is not permitted for this batch"
+        end
+      elsif batch.ssa_submission_channel.blank? || batch.ssa_submission_channel == W2c::ChannelEligibility::NOT_APPLICABLE_CHANNEL
+        if eligibility.recommended_channel.present? && (eligibility.channel_allowed?(eligibility.recommended_channel) || eligibility.recommended_channel == W2c::ChannelEligibility::NOT_APPLICABLE_CHANNEL)
+          batch.ssa_submission_channel = eligibility.recommended_channel
+        end
+      end
+
+      # Re-evaluate with updated ssa_submission_channel to keep manual_ssa_review_required in sync.
+      updated = W2c::ChannelEligibility.evaluate(batch)
+      batch.manual_ssa_review_required = updated.manual_ssa_review_required
     end
 
     def normalize_external_reference(raw, agency)
@@ -701,6 +862,9 @@ module W2c
       batch.baseline_verified_at = nil
       batch.baseline_verified_by = nil
       batch.shared_baseline_attestation = {}
+      if batch.ssa_original_complete_metadata.is_a?(Hash) && batch.ssa_original_complete_metadata.key?("manual_ssa_review")
+        batch.ssa_original_complete_metadata = batch.ssa_original_complete_metadata.except("manual_ssa_review")
+      end
     end
 
     def touch_batch!(batch)

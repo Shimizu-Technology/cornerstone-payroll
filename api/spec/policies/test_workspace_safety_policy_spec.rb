@@ -29,4 +29,17 @@ RSpec.describe TestWorkspaceSafetyPolicy do
     expect(described_class.blocked?(controller_path: "api/v1/admin/employee_contact_hygiene", action_name: "shared_emails", request_method: "GET")).to be(false)
     expect(described_class.blocked?(controller_path: "api/v1/admin/employee_contact_hygiene", action_name: "clear_shared_emails", request_method: "POST")).to be(false)
   end
+
+  it "blocks SSA EFW2C download on practice copies and non-local demos while allowing local demos and gating to client admin" do
+    expect(described_class.blocked?(controller_path: "api/v1/admin/w2c_correction_batches", action_name: "efw2c_download", request_method: "GET")).to be(true)
+
+    allow(LocalDeployment).to receive(:local?).and_return(false)
+    expect(described_class.blocked?(controller_path: "api/v1/admin/w2c_correction_batches", action_name: "efw2c_download", request_method: "GET", demo: true)).to be(true)
+
+    allow(LocalDeployment).to receive(:local?).and_return(true)
+    expect(described_class.blocked?(controller_path: "api/v1/admin/w2c_correction_batches", action_name: "efw2c_download", request_method: "GET", demo: true)).to be(false)
+
+    expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/w2c_correction_batches", action_name: "efw2c_download"))
+      .to eq(:manage_client_administration)
+  end
 end

@@ -137,6 +137,42 @@ RSpec.describe AgencyNotice, type: :model do
       expect(cross_filing).not_to be_valid
       expect(cross_filing.errors[:linked_filing_record_id]).to be_present
     end
+
+    it "allows same-company W-2c and Form 941-X links, rejects cross-company or nonexistent IDs identically, and restricts parent destroy" do
+      same_w2c = W2cCorrectionBatch.create!(company: company, tax_year: 2025, sequence_number: 1)
+      other_w2c = W2cCorrectionBatch.create!(company: other_company, tax_year: 2025, sequence_number: 1)
+      same_941x = Form941xCorrection.create!(
+        company: company, tax_year: 2026, quarter: 1, sequence_number: 1,
+        process_type: "underreported", amendment_track: "adjustment"
+      )
+      other_941x = Form941xCorrection.create!(
+        company: other_company, tax_year: 2026, quarter: 1, sequence_number: 1,
+        process_type: "underreported", amendment_track: "adjustment"
+      )
+
+      cross_w2c = described_class.new(valid_attributes(linked_w2c_batch_id: other_w2c.id))
+      missing_w2c = described_class.new(valid_attributes(linked_w2c_batch_id: 999_999_999))
+      expect(cross_w2c).not_to be_valid
+      expect(missing_w2c).not_to be_valid
+      expect(cross_w2c.errors[:linked_w2c_batch_id]).to eq([ "must belong to the same company" ])
+      expect(missing_w2c.errors[:linked_w2c_batch_id]).to eq(cross_w2c.errors[:linked_w2c_batch_id])
+
+      cross_941x = described_class.new(valid_attributes(linked_form_941x_id: other_941x.id))
+      missing_941x = described_class.new(valid_attributes(linked_form_941x_id: 999_999_999))
+      expect(cross_941x).not_to be_valid
+      expect(missing_941x).not_to be_valid
+      expect(cross_941x.errors[:linked_form_941x_id]).to eq([ "must belong to the same company" ])
+      expect(missing_941x.errors[:linked_form_941x_id]).to eq(cross_941x.errors[:linked_form_941x_id])
+
+      linked = described_class.create!(valid_attributes(linked_w2c_batch: same_w2c, linked_form_941x: same_941x))
+      expect(same_w2c.agency_notices).to contain_exactly(linked)
+      expect(same_941x.agency_notices).to contain_exactly(linked)
+
+      expect(same_w2c.destroy).to be(false)
+      expect(same_w2c.errors[:base]).to be_present
+      expect(same_941x.destroy).to be(false)
+      expect(same_941x.errors[:base]).to be_present
+    end
   end
 
   describe "append-only agency_notice_events and retained proof DB triggers" do

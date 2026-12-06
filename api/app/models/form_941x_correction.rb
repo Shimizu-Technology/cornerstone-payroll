@@ -57,6 +57,10 @@ class Form941xCorrection < ApplicationRecord
   belongs_to :baseline_verified_by, class_name: "User", optional: true
   belongs_to :prepared_by, class_name: "User", optional: true
   belongs_to :reviewed_by, class_name: "User", optional: true
+  has_many :agency_notices,
+           foreign_key: :linked_form_941x_id,
+           dependent: :restrict_with_error,
+           inverse_of: :linked_form_941x
 
   validates :tax_year, numericality: { only_integer: true, greater_than_or_equal_to: 2000, less_than_or_equal_to: 2100 }
   validates :quarter, numericality: { only_integer: true, greater_than_or_equal_to: 1, less_than_or_equal_to: 4 }

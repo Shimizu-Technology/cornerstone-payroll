@@ -35,6 +35,32 @@ export interface AgencyNoticeFilingRecordSummary {
   submitted_at: string | null;
 }
 
+export interface AgencyNoticeW2cBatchSummary {
+  id: number;
+  tax_year: number;
+  sequence_number: number;
+  target_agencies: string[];
+  status: string;
+  label: string;
+}
+
+export interface AgencyNoticeForm941xSummary {
+  id: number;
+  tax_year: number;
+  quarter: number;
+  sequence_number: number;
+  process_type: string;
+  amendment_track: string;
+  status: string;
+  irs_disposition: string;
+  label: string;
+}
+
+export interface AgencyNoticeLinkableAmendments {
+  w2c_batches: AgencyNoticeW2cBatchSummary[];
+  form_941x_corrections: AgencyNoticeForm941xSummary[];
+}
+
 export interface AgencyNoticeActiveDocument {
   id: number;
   client_document_id: number;
@@ -118,7 +144,9 @@ export interface AgencyNoticeSummary {
   resolved_at: string | null;
   linked_filing_record_id: number | null;
   linked_w2c_batch_id: number | null;
+  linked_w2c_batch?: AgencyNoticeW2cBatchSummary | null;
   linked_form_941x_id: number | null;
+  linked_form_941x?: AgencyNoticeForm941xSummary | null;
   active_document_count: number;
   proof_document_count: number;
   lock_version: number;
@@ -203,6 +231,8 @@ export interface CreateAgencyNoticeInput {
   response_due_on?: string | null;
   assigned_to_id?: number | null;
   linked_filing_record_id?: number | null;
+  linked_w2c_batch_id?: number | null;
+  linked_form_941x_id?: number | null;
   receipt_reference?: string | null;
   note?: string | null;
 }
@@ -215,6 +245,8 @@ export interface UpdateAgencyNoticeInput {
   resolution_summary?: string | null;
   receipt_reference?: string | null;
   linked_filing_record_id?: number | null;
+  linked_w2c_batch_id?: number | null;
+  linked_form_941x_id?: number | null;
   lock_version: number;
   note?: string | null;
 }
@@ -306,6 +338,14 @@ export const agencyNoticesApi = {
     return api.get<{ data: AgencyNoticeFilingRecordSummary[]; meta?: AgencyNoticePickerMeta }>(
       '/admin/agency_notices/filing_records',
       params,
+      { companyId: null, signal },
+    );
+  },
+
+  linkableAmendments(companyId: number, signal?: AbortSignal) {
+    return api.get<{ data: AgencyNoticeLinkableAmendments }>(
+      '/admin/agency_notices/linkable_amendments',
+      { company_id: companyId },
       { companyId: null, signal },
     );
   },

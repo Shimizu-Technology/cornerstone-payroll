@@ -76,6 +76,7 @@ module Api
             snapshot_notice = AgencyNotice
               .includes(
                 :company, :assigned_to, :created_by, :resolved_by, :linked_filing_record,
+                :linked_w2c_batch, :linked_form_941x,
                 notice_documents: %i[attached_by client_document],
                 events: %i[actor client_document]
               )
@@ -315,6 +316,31 @@ module Api
           }
         end
 
+        def linkable_amendments
+          company = resolve_accessible_company!(params[:company_id])
+          return if performed?
+
+          authorized_company_ids = accessible_companies_relation.where(id: company.id).select(:id)
+          w2c_scope = W2cCorrectionBatch.where(company_id: authorized_company_ids)
+            .order(tax_year: :desc, sequence_number: :desc, id: :desc)
+            .limit(100)
+          form_941x_scope = Form941xCorrection.where(company_id: authorized_company_ids)
+            .ordered
+            .limit(100)
+
+          w2c_batches, form_941x_corrections = AgencyNotices::QueueQuery.with_consistent_read_snapshot do
+            [ w2c_scope.to_a, form_941x_scope.to_a ]
+          end
+          return render json: { error: "Company not found" }, status: :not_found unless verify_company_read_access!(company)
+
+          render json: {
+            data: {
+              w2c_batches: w2c_batches.map { |batch| AgencyNotices::Serializer.serialize_w2c_batch(batch) },
+              form_941x_corrections: form_941x_corrections.map { |correction| AgencyNotices::Serializer.serialize_form_941x(correction) }
+            }
+          }
+        end
+
         private
 
         def rls_system_reason
@@ -382,7 +408,7 @@ module Api
           notice_id = parse_notice_id
           return render json: { error: "Agency notice not found" }, status: :not_found unless notice_id
 
-          @notice = AgencyNotice.includes(:company, :assigned_to, :created_by, :resolved_by, :linked_filing_record)
+          @notice = AgencyNotice.includes(:company, :assigned_to, :created_by, :resolved_by, :linked_filing_record, :linked_w2c_batch, :linked_form_941x)
             .where(company_id: accessible_companies_relation.select(:id))
             .find_by(id: notice_id)
           return if @notice
@@ -509,10 +535,12 @@ module Api
             :response_due_on,
             :assigned_to_id,
             :linked_filing_record_id,
+            :linked_w2c_batch_id,
+            :linked_form_941x_id,
             :receipt_reference,
             :note
           )
-          validate_assigned_to_id_param!(source, permitted)
+          validate_scalar_id_params!(source, permitted)
         end
 
         def update_params
@@ -532,21 +560,27 @@ module Api
             :resolution_summary,
             :receipt_reference,
             :linked_filing_record_id,
+            :linked_w2c_batch_id,
+            :linked_form_941x_id,
             :lock_version,
             :note
           )
-          validate_assigned_to_id_param!(source, permitted)
+          validate_scalar_id_params!(source, permitted)
         end
 
         # ActionController::Parameters#permit silently drops non-scalar JSON arrays
-        # and objects for scalar keys like :assigned_to_id. Reject those explicitly
-        # so malformed payloads fail with 422 instead of silently clearing or ignoring
-        # the assignee field.
-        def validate_assigned_to_id_param!(source, permitted)
-          return permitted unless source.key?(:assigned_to_id)
+        # and objects for scalar keys. Reject those explicitly so malformed payloads
+        # fail with 422 instead of silently clearing or ignoring ID fields.
+        def validate_scalar_id_params!(source, permitted)
+          {
+            assigned_to_id: "Invalid assignee ID",
+            linked_w2c_batch_id: "Invalid W-2c batch ID",
+            linked_form_941x_id: "Invalid Form 941-X correction ID"
+          }.each do |key, message|
+            next unless source.key?(key)
+            next if permitted.key?(key)
 
-          unless permitted.key?(:assigned_to_id)
-            raise AgencyNotices::NoticeService::ValidationError, "Invalid assignee ID"
+            raise AgencyNotices::NoticeService::ValidationError, message
           end
 
           permitted

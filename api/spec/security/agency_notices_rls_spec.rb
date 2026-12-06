@@ -174,5 +174,54 @@ RSpec.describe "Agency notices RLS isolation", :rls, type: :model do
       expect(accountant_queue[:data].map { |row| row[:id] }).to eq([ records_a[:notice_id] ])
       expect(accountant_queue[:meta][:eligible_companies].map { |c| c[:id] }).to eq([ company_a.id ])
     end
+
+    # Composite tenant FKs enforce amendment link isolation under enforced RLS
+    w2c_a_id = nil
+    f941x_a_id = nil
+    TenantScope.with_company(company_a.id) do
+      w2c_a_id = W2cCorrectionBatch.create!(company: company_a, tax_year: 2025, sequence_number: 1).id
+      f941x_a_id = Form941xCorrection.create!(
+        company: company_a, tax_year: 2026, quarter: 2, sequence_number: 1,
+        process_type: "underreported", amendment_track: "adjustment"
+      ).id
+    end
+    w2c_b_id = nil
+    f941x_b_id = nil
+    TenantScope.with_company(company_b.id) do
+      w2c_b_id = W2cCorrectionBatch.create!(company: company_b, tax_year: 2025, sequence_number: 1).id
+      f941x_b_id = Form941xCorrection.create!(
+        company: company_b, tax_year: 2026, quarter: 2, sequence_number: 1,
+        process_type: "underreported", amendment_track: "adjustment"
+      ).id
+    end
+
+    TenantScope.with_company(company_a.id) do
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            "UPDATE agency_notices SET linked_w2c_batch_id = ? WHERE id = ?",
+            w2c_b_id, records_a[:notice_id]
+          ]))
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_agency_notices_w2c_batch_tenant/)
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            "UPDATE agency_notices SET linked_form_941x_id = ? WHERE id = ?",
+            f941x_b_id, records_a[:notice_id]
+          ]))
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_agency_notices_form_941x_tenant/)
+
+      connection.execute(ActiveRecord::Base.sanitize_sql_array([
+        "UPDATE agency_notices SET linked_w2c_batch_id = ?, linked_form_941x_id = ? WHERE id = ?",
+        w2c_a_id, f941x_a_id, records_a[:notice_id]
+      ]))
+      expect(AgencyNotice.find(records_a[:notice_id])).to have_attributes(
+        linked_w2c_batch_id: w2c_a_id,
+        linked_form_941x_id: f941x_a_id
+      )
+    end
   end
 end

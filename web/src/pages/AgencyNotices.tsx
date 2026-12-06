@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Clock,
   Download,
   FileText,
@@ -55,13 +57,86 @@ import {
   type AgencyNoticeAssigneeOption,
   type AgencyNoticeCompanyOption,
   type AgencyNoticeDetail,
+  type AgencyNoticeEvent,
   type AgencyNoticeFilingRecordSummary,
+  type AgencyNoticeForm941xSummary,
   type AgencyNoticePickerMeta,
   type AgencyNoticeQueueResponse,
   type AgencyNoticeSummary,
+  type AgencyNoticeW2cBatchSummary,
   type LinkableClientDocumentOption,
   type UpdateAgencyNoticeInput,
 } from '@/services/agency-notices';
+
+function parsePositiveIntParam(raw: string | null): number | null {
+  if (!raw || !/^[1-9]\d{0,18}$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function parseMetadataPositiveInt(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === 'string') {
+    return parsePositiveIntParam(value);
+  }
+  return null;
+}
+
+function readMetadataLabel(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+function formatEventAmendmentLinkSummary(event: AgencyNoticeEvent): string | null {
+  if (event.event_type === 'note_added' && event.note) return null;
+  const metadata = event.metadata;
+  if (!metadata || typeof metadata !== 'object') return null;
+
+  const parts: string[] = [];
+
+  if (Object.prototype.hasOwnProperty.call(metadata, 'to_linked_w2c_batch_id')) {
+    const toW2cId = parseMetadataPositiveInt(metadata.to_linked_w2c_batch_id);
+    if (toW2cId !== null) {
+      const label = readMetadataLabel(metadata.to_linked_w2c_batch_label) ?? `W-2c batch #${toW2cId}`;
+      parts.push(`Linked ${label}`);
+    } else if (metadata.to_linked_w2c_batch_id === null) {
+      parts.push('Unlinked W-2c batch');
+    }
+  } else if (Object.prototype.hasOwnProperty.call(metadata, 'linked_w2c_batch_id')) {
+    const w2cId = parseMetadataPositiveInt(metadata.linked_w2c_batch_id);
+    if (w2cId !== null) {
+      const label = readMetadataLabel(metadata.linked_w2c_batch_label) ?? `W-2c batch #${w2cId}`;
+      parts.push(`Linked ${label}`);
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(metadata, 'to_linked_form_941x_id')) {
+    const to941xId = parseMetadataPositiveInt(metadata.to_linked_form_941x_id);
+    if (to941xId !== null) {
+      const label = readMetadataLabel(metadata.to_linked_form_941x_label) ?? `Form 941-X #${to941xId}`;
+      parts.push(`Linked ${label}`);
+    } else if (metadata.to_linked_form_941x_id === null) {
+      parts.push('Unlinked Form 941-X correction');
+    }
+  } else if (Object.prototype.hasOwnProperty.call(metadata, 'linked_form_941x_id')) {
+    const form941xId = parseMetadataPositiveInt(metadata.linked_form_941x_id);
+    if (form941xId !== null) {
+      const label = readMetadataLabel(metadata.linked_form_941x_label) ?? `Form 941-X #${form941xId}`;
+      parts.push(`Linked ${label}`);
+    }
+  }
+
+  return parts.length > 0 ? parts.join('; ') : null;
+}
+
+function w2cBatchLinkPath(companyId: number, batchId: number): string {
+  return `/app/w2c-corrections?batch_id=${batchId}&company_id=${companyId}`;
+}
+
+function form941xLinkPath(companyId: number, correctionId: number): string {
+  return `/app/form-941x?correction_id=${correctionId}&company_id=${companyId}`;
+}
 
 function formatIsoDate(value: string | null): string {
   if (!value) return '—';
@@ -120,6 +195,9 @@ export function AgencyNotices() {
 }
 
 function AgencyNoticesView() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const queryNoticeId = parsePositiveIntParam(searchParams.get('notice_id'));
+
   const [queue, setQueue] = useState<AgencyNoticeQueueResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -133,7 +211,22 @@ function AgencyNoticesView() {
   const [revision, setRevision] = useState(0);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [selectedNoticeId, setSelectedNoticeId] = useState<number | null>(null);
+  const [selectedNoticeId, setSelectedNoticeId] = useState<number | null>(queryNoticeId);
+
+  useEffect(() => {
+    if (queryNoticeId !== null) {
+      setSelectedNoticeId(queryNoticeId);
+    }
+  }, [queryNoticeId]);
+
+  const handleCloseDetail = useCallback(() => {
+    setSelectedNoticeId(null);
+    if (searchParams.has('notice_id')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('notice_id');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -471,7 +564,7 @@ function AgencyNoticesView() {
       {selectedNoticeId !== null && (
         <AgencyNoticeDetailDialog
           noticeId={selectedNoticeId}
-          onClose={() => setSelectedNoticeId(null)}
+          onClose={handleCloseDetail}
           onChanged={refreshQueue}
         />
       )}
@@ -520,6 +613,31 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
               {notice.active_document_count} active · {notice.proof_document_count} proof
             </span>
           </div>
+
+          {(notice.linked_w2c_batch || notice.linked_form_941x) && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {notice.linked_w2c_batch && (
+                <Link
+                  to={w2cBatchLinkPath(notice.company_id, notice.linked_w2c_batch.id)}
+                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                >
+                  <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {notice.linked_w2c_batch.label}
+                  <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </Link>
+              )}
+              {notice.linked_form_941x && (
+                <Link
+                  to={form941xLinkPath(notice.company_id, notice.linked_form_941x.id)}
+                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                >
+                  <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {notice.linked_form_941x.label}
+                  <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </Link>
+              )}
+            </div>
+          )}
 
           {notice.eastern_time_cutoff_warning && (
             <p className="inline-flex items-center gap-1.5 rounded-md bg-warning-50 px-2.5 py-1 text-xs font-medium text-warning-900">
@@ -574,35 +692,47 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
   const [responseDueOn, setResponseDueOn] = useState('');
   const [assignedToId, setAssignedToId] = useState('');
   const [linkedFilingId, setLinkedFilingId] = useState('');
+  const [linkedW2cBatchId, setLinkedW2cBatchId] = useState('');
+  const [linkedForm941xId, setLinkedForm941xId] = useState('');
   const [selectedFilingOption, setSelectedFilingOption] = useState<AgencyNoticeFilingRecordSummary | null>(null);
   const [note, setNote] = useState('');
 
   const [assignees, setAssignees] = useState<AgencyNoticeAssigneeOption[]>([]);
   const [filingRecords, setFilingRecords] = useState<AgencyNoticeFilingRecordSummary[]>([]);
+  const [w2cBatches, setW2cBatches] = useState<AgencyNoticeW2cBatchSummary[]>([]);
+  const [form941xCorrections, setForm941xCorrections] = useState<AgencyNoticeForm941xSummary[]>([]);
   const [filingSearch, setFilingSearch] = useState('');
   const [filingPage, setFilingPage] = useState(1);
   const [filingMeta, setFilingMeta] = useState<AgencyNoticePickerMeta | null>(null);
   const [assigneesError, setAssigneesError] = useState<string | null>(null);
   const [filingsError, setFilingsError] = useState<string | null>(null);
+  const [amendmentsError, setAmendmentsError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const assigneesRequestIdRef = useRef(0);
   const filingRequestIdRef = useRef(0);
+  const amendmentsRequestIdRef = useRef(0);
 
   const handleCompanyChange = (nextCompanyId: string) => {
     assigneesRequestIdRef.current += 1;
     filingRequestIdRef.current += 1;
+    amendmentsRequestIdRef.current += 1;
     setCompanyId(nextCompanyId);
     setAssignedToId('');
     setAssignees([]);
     setAssigneesError(null);
     setLinkedFilingId('');
+    setLinkedW2cBatchId('');
+    setLinkedForm941xId('');
     setSelectedFilingOption(null);
     setFilingRecords([]);
     setFilingMeta(null);
     setFilingSearch('');
     setFilingPage(1);
     setFilingsError(null);
+    setW2cBatches([]);
+    setForm941xCorrections([]);
+    setAmendmentsError(null);
   };
 
   useEffect(() => {
@@ -663,6 +793,32 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
     return () => controller.abort();
   }, [companyId, filingSearch, filingPage]);
 
+  useEffect(() => {
+    const requestId = ++amendmentsRequestIdRef.current;
+    const parsed = Number(companyId);
+    setW2cBatches([]);
+    setForm941xCorrections([]);
+    setAmendmentsError(null);
+    if (!parsed) {
+      return;
+    }
+    const controller = new AbortController();
+    void agencyNoticesApi.linkableAmendments(parsed, controller.signal).then(
+      amendmentsRes => {
+        if (controller.signal.aborted || amendmentsRequestIdRef.current !== requestId) return;
+        setW2cBatches(amendmentsRes.data.w2c_batches);
+        setForm941xCorrections(amendmentsRes.data.form_941x_corrections);
+      },
+      failure => {
+        if (controller.signal.aborted || amendmentsRequestIdRef.current !== requestId) return;
+        setW2cBatches([]);
+        setForm941xCorrections([]);
+        setAmendmentsError(failure instanceof Error ? failure.message : 'Could not load linkable amendments.');
+      },
+    );
+    return () => controller.abort();
+  }, [companyId]);
+
   const displayedFilingOptions = useMemo(() => {
     if (!selectedFilingOption || !linkedFilingId || String(selectedFilingOption.id) !== linkedFilingId) {
       return filingRecords;
@@ -700,6 +856,8 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
         response_due_on: responseDueOn || null,
         assigned_to_id: assignedToId ? Number(assignedToId) : null,
         linked_filing_record_id: linkedFilingId ? Number(linkedFilingId) : null,
+        linked_w2c_batch_id: linkedW2cBatchId ? Number(linkedW2cBatchId) : null,
+        linked_form_941x_id: linkedForm941xId ? Number(linkedForm941xId) : null,
         note: note.trim() || null,
       });
       onCreated(response.data);
@@ -964,6 +1122,46 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
             </div>
           </div>
 
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="create-linked-w2c-batch">Linked W-2c batch (optional)</Label>
+              <Select
+                id="create-linked-w2c-batch"
+                value={linkedW2cBatchId}
+                onChange={e => setLinkedW2cBatchId(e.target.value)}
+              >
+                <option value="">None</option>
+                {w2cBatches.map(batch => (
+                  <option key={batch.id} value={String(batch.id)}>
+                    {batch.label} ({batch.status.replace(/_/g, ' ')})
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div>
+              <Label htmlFor="create-linked-form-941x">Linked Form 941-X correction (optional)</Label>
+              <Select
+                id="create-linked-form-941x"
+                value={linkedForm941xId}
+                onChange={e => setLinkedForm941xId(e.target.value)}
+              >
+                <option value="">None</option>
+                {form941xCorrections.map(correction => (
+                  <option key={correction.id} value={String(correction.id)}>
+                    {correction.label} ({correction.status.replace(/_/g, ' ')})
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          {amendmentsError && (
+            <p role="alert" className="text-xs text-danger-700">
+              {amendmentsError}
+            </p>
+          )}
+
           <div>
             <Label htmlFor="create-notice-note">Initial internal note (optional)</Label>
             <Textarea
@@ -1015,6 +1213,11 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
   const [receiptReference, setReceiptReference] = useState('');
   const [disposition, setDisposition] = useState<AgencyNoticeDisposition | ''>('');
   const [resolutionSummary, setResolutionSummary] = useState('');
+  const [linkedW2cBatchId, setLinkedW2cBatchId] = useState('');
+  const [linkedForm941xId, setLinkedForm941xId] = useState('');
+  const [w2cBatches, setW2cBatches] = useState<AgencyNoticeW2cBatchSummary[]>([]);
+  const [form941xCorrections, setForm941xCorrections] = useState<AgencyNoticeForm941xSummary[]>([]);
+  const [amendmentsError, setAmendmentsError] = useState<string | null>(null);
   const [noteInput, setNoteInput] = useState('');
 
   const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -1032,6 +1235,8 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     setReceiptReference(loaded.receipt_reference ?? '');
     setDisposition(loaded.disposition ?? '');
     setResolutionSummary(loaded.resolution_summary ?? '');
+    setLinkedW2cBatchId(loaded.linked_w2c_batch_id ? String(loaded.linked_w2c_batch_id) : '');
+    setLinkedForm941xId(loaded.linked_form_941x_id ? String(loaded.linked_form_941x_id) : '');
   }, []);
 
   // Preserve unsaved workflow form edits and original lock_version when
@@ -1136,6 +1341,31 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     return () => controller.abort();
   }, [noticeCompanyId, linkDocSearch, linkDocPage]);
 
+  useEffect(() => {
+    if (!noticeCompanyId) {
+      setW2cBatches([]);
+      setForm941xCorrections([]);
+      setAmendmentsError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setAmendmentsError(null);
+    void agencyNoticesApi.linkableAmendments(noticeCompanyId, controller.signal).then(
+      res => {
+        if (controller.signal.aborted) return;
+        setW2cBatches(res.data.w2c_batches);
+        setForm941xCorrections(res.data.form_941x_corrections);
+      },
+      failure => {
+        if (controller.signal.aborted) return;
+        setW2cBatches([]);
+        setForm941xCorrections([]);
+        setAmendmentsError(failure instanceof Error ? failure.message : 'Could not load linkable amendments.');
+      },
+    );
+    return () => controller.abort();
+  }, [noticeCompanyId]);
+
   const handleSaveChanges = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!notice) return;
@@ -1143,6 +1373,8 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     setBusyAction('save');
     try {
       const initialAssignedToId = notice.assigned_to_id != null ? String(notice.assigned_to_id) : '';
+      const initialLinkedW2cBatchId = notice.linked_w2c_batch_id != null ? String(notice.linked_w2c_batch_id) : '';
+      const initialLinkedForm941xId = notice.linked_form_941x_id != null ? String(notice.linked_form_941x_id) : '';
       const payload: UpdateAgencyNoticeInput = {
         status,
         response_due_on: responseDueOn || null,
@@ -1153,6 +1385,12 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       };
       if (assignedToId !== initialAssignedToId) {
         payload.assigned_to_id = assignedToId ? Number(assignedToId) : null;
+      }
+      if (linkedW2cBatchId !== initialLinkedW2cBatchId) {
+        payload.linked_w2c_batch_id = linkedW2cBatchId ? Number(linkedW2cBatchId) : null;
+      }
+      if (linkedForm941xId !== initialLinkedForm941xId) {
+        payload.linked_form_941x_id = linkedForm941xId ? Number(linkedForm941xId) : null;
       }
       const res = await agencyNoticesApi.update(notice.id, payload);
       syncForm(res.data);
@@ -1276,6 +1514,20 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     return baseName;
   }, [assignees, assigneesError, assigneesLoaded, notice]);
 
+  const displayedW2cBatches = useMemo(() => {
+    if (!notice?.linked_w2c_batch) return w2cBatches;
+    if (w2cBatches.some(batch => batch.id === notice.linked_w2c_batch?.id)) return w2cBatches;
+    return [notice.linked_w2c_batch, ...w2cBatches];
+  }, [notice?.linked_w2c_batch, w2cBatches]);
+
+  const displayedForm941xCorrections = useMemo(() => {
+    if (!notice?.linked_form_941x) return form941xCorrections;
+    if (form941xCorrections.some(correction => correction.id === notice.linked_form_941x?.id)) {
+      return form941xCorrections;
+    }
+    return [notice.linked_form_941x, ...form941xCorrections];
+  }, [form941xCorrections, notice?.linked_form_941x]);
+
   const readOnly = notice ? !notice.module_enabled : true;
 
   return (
@@ -1310,6 +1562,28 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                 <Badge variant="info">
                   Linked filing: {notice.linked_filing_record.display_name} ({notice.linked_filing_record.confirmation_number})
                 </Badge>
+              )}
+              {notice.linked_w2c_batch && (
+                <Link
+                  to={w2cBatchLinkPath(notice.company_id, notice.linked_w2c_batch.id)}
+                  data-testid="detail-linked-w2c-link"
+                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                >
+                  <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  Linked W-2c: {notice.linked_w2c_batch.label}
+                  <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </Link>
+              )}
+              {notice.linked_form_941x && (
+                <Link
+                  to={form941xLinkPath(notice.company_id, notice.linked_form_941x.id)}
+                  data-testid="detail-linked-form-941x-link"
+                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                >
+                  <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  Linked 941-X: {notice.linked_form_941x.label}
+                  <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </Link>
               )}
             </div>
 
@@ -1425,6 +1699,48 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                   </div>
                 )}
               </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <Label htmlFor="detail-linked-w2c-batch">Linked W-2c batch</Label>
+                  <Select
+                    id="detail-linked-w2c-batch"
+                    value={linkedW2cBatchId}
+                    onChange={e => setLinkedW2cBatchId(e.target.value)}
+                    disabled={readOnly || busyAction !== null}
+                  >
+                    <option value="">None</option>
+                    {displayedW2cBatches.map(batch => (
+                      <option key={batch.id} value={String(batch.id)}>
+                        {batch.label} ({batch.status.replace(/_/g, ' ')})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div>
+                  <Label htmlFor="detail-linked-form-941x">Linked Form 941-X correction</Label>
+                  <Select
+                    id="detail-linked-form-941x"
+                    value={linkedForm941xId}
+                    onChange={e => setLinkedForm941xId(e.target.value)}
+                    disabled={readOnly || busyAction !== null}
+                  >
+                    <option value="">None</option>
+                    {displayedForm941xCorrections.map(correction => (
+                      <option key={correction.id} value={String(correction.id)}>
+                        {correction.label} ({correction.status.replace(/_/g, ' ')})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+
+              {amendmentsError && (
+                <p role="alert" className="text-xs text-danger-700">
+                  {amendmentsError}
+                </p>
+              )}
 
               <div>
                 <Label htmlFor="detail-resolution-summary">Resolution summary</Label>
@@ -1723,28 +2039,34 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
               )}
 
               <ol className="space-y-2 border-l-2 border-neutral-200 pl-4">
-                {notice.events.map(event => (
-                  <li key={event.id} className="text-sm">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-neutral-900">
-                        {EVENT_TYPE_LABELS[event.event_type] ?? event.event_type}
-                      </span>
-                      <span className="text-xs text-neutral-500">
-                        {event.actor_name ?? 'Staff'} · {formatChstTimestamp(event.occurred_at)}
-                      </span>
-                    </div>
-                    {event.from_status && event.to_status && (
-                      <p className="text-xs text-neutral-600">
-                        {STATUS_LABELS[event.from_status as AgencyNoticeStatus] ?? event.from_status} →{' '}
-                        {STATUS_LABELS[event.to_status as AgencyNoticeStatus] ?? event.to_status}
-                      </p>
-                    )}
-                    {event.document_file_name && (
-                      <p className="text-xs text-neutral-600">Document: {event.document_file_name}</p>
-                    )}
-                    {event.note && <p className="mt-0.5 text-xs text-neutral-800">{event.note}</p>}
-                  </li>
-                ))}
+                {notice.events.map(event => {
+                  const amendmentLinkSummary = formatEventAmendmentLinkSummary(event);
+                  return (
+                    <li key={event.id} className="text-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-neutral-900">
+                          {EVENT_TYPE_LABELS[event.event_type] ?? event.event_type}
+                        </span>
+                        <span className="text-xs text-neutral-500">
+                          {event.actor_name ?? 'Staff'} · {formatChstTimestamp(event.occurred_at)}
+                        </span>
+                      </div>
+                      {event.from_status && event.to_status && (
+                        <p className="text-xs text-neutral-600">
+                          {STATUS_LABELS[event.from_status as AgencyNoticeStatus] ?? event.from_status} →{' '}
+                          {STATUS_LABELS[event.to_status as AgencyNoticeStatus] ?? event.to_status}
+                        </p>
+                      )}
+                      {event.document_file_name && (
+                        <p className="text-xs text-neutral-600">Document: {event.document_file_name}</p>
+                      )}
+                      {amendmentLinkSummary && (
+                        <p className="text-xs text-neutral-600">{amendmentLinkSummary}</p>
+                      )}
+                      {event.note && <p className="mt-0.5 text-xs text-neutral-800">{event.note}</p>}
+                    </li>
+                  );
+                })}
               </ol>
             </section>
           </div>
