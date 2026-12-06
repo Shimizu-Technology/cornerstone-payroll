@@ -1,0 +1,309 @@
+import api from '@/services/api';
+
+export type ShiftReviewStatus = 'pending' | 'approved' | 'denied' | 'needs_correction';
+export type ShiftDecisionStatus = 'approved' | 'denied' | 'needs_correction';
+export type OvertimeAuthorizationStatus = 'not_applicable' | 'pending' | 'approved' | 'denied_unauthorized';
+
+export interface TimekeepingReviewGroupSummary {
+  id: number;
+  name: string;
+  code: string | null;
+  status: 'active' | 'archived';
+}
+
+export interface TimekeepingShiftPunch {
+  id: string;
+  punch_type: string;
+  capture_channel: string;
+  occurred_at: string;
+  work_date: string;
+  timezone: string;
+  notes: string | null;
+}
+
+export interface TimekeepingShiftBreak {
+  id: string;
+  break_type: string;
+  status: string;
+  paid: boolean;
+  qualifying_unpaid_meal: boolean;
+  started_at: string;
+  ended_at: string | null;
+  duration_seconds: number | null;
+  notes: string | null;
+}
+
+export interface TimekeepingShiftExceptionItem {
+  id: string;
+  shift_id?: string;
+  exception_type: 'meal_waiver' | 'split_shift_emergency';
+  authority_kind: 'worker_report' | 'employer_attestation';
+  capture_channel: string;
+  work_date: string;
+  related_shift_id: string | null;
+  worker_consented: boolean;
+  employer_consented: boolean;
+  extraordinary_emergency: boolean;
+  reason: string;
+  evidence_summary: string;
+  recorded_at: string;
+  actor_user_id: number;
+  actor_name: string | null;
+}
+
+export interface TimekeepingShiftRecoveryEvent {
+  id: string;
+  recovery_kind: string;
+  recovery_source: string;
+  reason: string;
+  occurred_at: string;
+  work_date: string;
+  actor_user_id: number;
+}
+
+export interface TimekeepingShiftCorrectionItem {
+  id: string;
+  shift_id: string;
+  revision_number: number;
+  supersedes_correction_id: string | null;
+  review_group_id: number;
+  actor_user_id: number;
+  actor_name: string | null;
+  corrected_clocked_in_at: string;
+  corrected_clocked_out_at: string;
+  corrected_clock_in_work_date: string;
+  corrected_clock_out_work_date: string;
+  corrected_workweek_started_on: string;
+  timezone: string;
+  corrected_paid_break_seconds: number;
+  corrected_unpaid_break_seconds: number;
+  corrected_worked_seconds: number;
+  reason: string;
+  recorded_at: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface TimekeepingShiftReviewDecisionItem {
+  id: string;
+  shift_id: string;
+  decision_number: number;
+  supersedes_decision_id: string | null;
+  shift_correction_id: string | null;
+  target_source_revision: number;
+  review_group_id: number;
+  actor_user_id: number;
+  actor_name: string | null;
+  review_status: ShiftDecisionStatus;
+  overtime_authorization_status: OvertimeAuthorizationStatus;
+  compensable_worked_seconds: number;
+  reason: string;
+  decided_at: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface TimekeepingSourceRevision {
+  shift_id: string;
+  clock_subject_id: string;
+  correction_revision: number;
+  latest_correction_id: string | null;
+  decision_number: number;
+  latest_decision_id: string | null;
+  target_source_revision: number | null;
+  decision_covers_latest_correction: boolean;
+  decision_covers_current_material?: boolean;
+  material_evidence_fingerprint?: string;
+  effective_work_date: string;
+  effective_workweek_started_on: string;
+  timezone: string;
+  revision_token: string;
+}
+
+export interface TimekeepingShiftReviewItem {
+  id: string;
+  clock_subject_id: string;
+  employee: {
+    id: number;
+    full_name: string;
+    status: string;
+  } | null;
+  review_group: TimekeepingReviewGroupSummary | null;
+  status: 'working' | 'on_break' | 'completed';
+  entry_source: 'phone' | 'kiosk' | 'manual_recovery';
+  self_review_blocked: boolean;
+  current_review_status: ShiftReviewStatus;
+  has_exceptions: boolean;
+  original: {
+    clocked_in_at: string;
+    clocked_out_at: string | null;
+    clock_in_work_date: string;
+    clock_out_work_date: string | null;
+    workweek_started_on: string;
+    timezone: string;
+    worked_seconds: number;
+    paid_break_seconds: number;
+    unpaid_break_seconds: number;
+  };
+  effective: {
+    corrected: boolean;
+    clocked_in_at: string;
+    clocked_out_at: string | null;
+    clock_in_work_date: string;
+    clock_out_work_date: string | null;
+    workweek_started_on: string;
+    timezone: string;
+    worked_seconds: number;
+    paid_break_seconds: number;
+    unpaid_break_seconds: number;
+  };
+  compensable_time: {
+    known_compensable_worked_seconds: number;
+    original_worked_seconds: number;
+    corrected_worked_seconds: number | null;
+    weekly_worked_seconds: number;
+    weekly_overtime_threshold_seconds: number | null;
+    weekly_overtime_seconds: number;
+    workweek_breakdown?: Record<string, { worked_seconds: number; overtime_seconds: number }>;
+    weekly_totals_scope?: 'complete' | 'review_group_scoped';
+    includes_out_of_scope_shifts?: boolean;
+    daily_over_8h: boolean;
+    overtime_flagged: boolean;
+    overtime_authorization_status: OvertimeAuthorizationStatus;
+    compensable_regardless_of_ot_authorization: boolean;
+    notice: string;
+  };
+  pay_policy: {
+    workweek: {
+      starts_on_weekday: number;
+      timezone: string;
+      confirmation_status: string;
+      workweek_started_on: string;
+    };
+    work_profile: {
+      pay_basis: string | null;
+      overtime_status: string;
+      confirmation_status: string;
+      standard_weekly_hours: number | null;
+    };
+  };
+  policy_summary: Record<string, unknown>;
+  work_choice: Record<string, unknown> | null;
+  punches: TimekeepingShiftPunch[];
+  breaks: TimekeepingShiftBreak[];
+  exceptions: TimekeepingShiftExceptionItem[];
+  recovery_events: TimekeepingShiftRecoveryEvent[];
+  corrections: TimekeepingShiftCorrectionItem[];
+  decisions: TimekeepingShiftReviewDecisionItem[];
+  current_decision: TimekeepingShiftReviewDecisionItem | null;
+  source_revision: TimekeepingSourceRevision;
+}
+
+export interface TimekeepingReviewWorkspace {
+  company_id: number;
+  timezone: string;
+  workweek_starts_on_weekday: number;
+  assigned_review_groups: TimekeepingReviewGroupSummary[];
+  summary: {
+    total_shifts: number;
+    pending_count: number;
+    approved_count: number;
+    denied_count: number;
+    needs_correction_count: number;
+    exceptions_count: number;
+    overtime_flagged_count: number;
+  };
+  shifts: TimekeepingShiftReviewItem[];
+  pagination?: { next_cursor: string | null };
+}
+
+export function formatSecondsAsHours(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds)) return '0.00 h';
+  return `${(seconds / 3600).toFixed(2)} h`;
+}
+
+export function generateReviewActionKey(prefix: string): string {
+  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}-${random}`.slice(0, 128);
+}
+
+export const timekeepingReviewsApi = {
+  getWorkspace: (filters?: {
+    review_group_id?: number | string;
+    employee_id?: number | string;
+    status?: string;
+    exceptions_only?: boolean;
+    work_date_from?: string;
+    work_date_to?: string;
+    cursor?: string;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.review_group_id) query.set('review_group_id', String(filters.review_group_id));
+    if (filters?.employee_id) query.set('employee_id', String(filters.employee_id));
+    if (filters?.status && filters.status !== 'all') query.set('status', filters.status);
+    if (filters?.exceptions_only) query.set('exceptions_only', 'true');
+    if (filters?.work_date_from) query.set('work_date_from', filters.work_date_from);
+    if (filters?.work_date_to) query.set('work_date_to', filters.work_date_to);
+    if (filters?.cursor) query.set('cursor', filters.cursor);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return api.get<TimekeepingReviewWorkspace>(`/admin/timekeeping_reviews${suffix}`);
+  },
+
+  getShiftDetail: (shiftId: string | number) =>
+    api.get<{ shift: TimekeepingShiftReviewItem }>(`/admin/timekeeping_reviews/shifts/${shiftId}`),
+
+  createDecision: (
+    shiftId: string | number,
+    payload: {
+      action_key: string;
+      review_status: ShiftDecisionStatus;
+      overtime_authorization_status?: OvertimeAuthorizationStatus;
+      reason: string;
+      expected_correction_revision: number;
+      expected_decision_number: number;
+      expected_revision_token: string;
+    },
+  ) =>
+    api.post<{
+      action: 'decide_shift';
+      decision: TimekeepingShiftReviewDecisionItem;
+      shift: TimekeepingShiftReviewItem;
+    }>(`/admin/timekeeping_reviews/shifts/${shiftId}/decisions`, payload),
+
+  createCorrection: (
+    shiftId: string | number,
+    payload: {
+      action_key: string;
+      corrected_clocked_in_at: string;
+      corrected_clocked_out_at: string;
+      corrected_paid_break_seconds?: number;
+      corrected_unpaid_break_seconds?: number;
+      reason: string;
+      expected_correction_revision: number;
+      expected_decision_number: number;
+      expected_revision_token: string;
+    },
+  ) =>
+    api.post<{
+      action: 'correct_shift';
+      correction: TimekeepingShiftCorrectionItem;
+      shift: TimekeepingShiftReviewItem;
+    }>(`/admin/timekeeping_reviews/shifts/${shiftId}/corrections`, payload),
+
+  attestException: (
+    shiftId: string | number,
+    payload: {
+      action_key: string;
+      exception_type: 'meal_waiver' | 'split_shift_emergency';
+      reason: string;
+      evidence_summary: string;
+      expected_revision_token: string;
+      work_date?: string;
+      related_shift_id?: string | number;
+    },
+  ) =>
+    api.post<Record<string, unknown>>(
+      `/admin/timekeeping_reviews/shifts/${shiftId}/exceptions/attest`,
+      payload,
+    ),
+};

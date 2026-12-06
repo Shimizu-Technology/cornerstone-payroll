@@ -9,6 +9,7 @@ require_relative "../db/migrate/support/timekeeping_phone_clock_guards"
 require_relative "../db/migrate/support/timekeeping_breaks_and_recovery_guards"
 require_relative "../db/migrate/support/timekeeping_assignment_guards"
 require_relative "../db/migrate/support/timekeeping_kiosk_guards"
+require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -77,7 +78,8 @@ module DatabaseIntegrity
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql +
       TimekeepingBreaksAndRecoveryGuards.schema_sql +
       TimekeepingAssignmentGuards.schema_sql +
-      TimekeepingKioskGuards.schema_sql
+      TimekeepingKioskGuards.schema_sql +
+      TimekeepingShiftReviewGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)

@@ -23,6 +23,7 @@ require Rails.root.join("db/migrate/20261205210000_create_timekeeping_breaks_and
 require Rails.root.join("db/migrate/20261205211000_create_timekeeping_assignments_tables")
 require Rails.root.join("db/migrate/20261205212000_create_timekeeping_kiosk_tables")
 require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_kiosk")
+require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -51,7 +52,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         validate_phone_clock_key = ValidateTimekeepingPhoneClockConstraints.new
         limit_worked_seconds = LimitTimekeepingShiftWorkedSeconds.new
         assignments_tables = CreateTimekeepingAssignmentsTables.new
+        shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        shift_review_tables.suppress_messages { shift_review_tables.down }
         kiosk_tables = CreateTimekeepingKioskTables.new
         kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.down }
@@ -123,6 +126,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         assignments_tables.suppress_messages { assignments_tables.up }
         kiosk_tables.suppress_messages { kiosk_tables.up }
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.up }
+        shift_review_tables.suppress_messages { shift_review_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -151,12 +155,14 @@ RSpec.describe CreateCompanyModuleSwitches do
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
       dependent_migrations = [
+        CreateTimekeepingShiftReviewTables.new,
         ExtendTimekeepingClockForKiosk.new,
         CreateTimekeepingKioskTables.new,
         CreateTimekeepingAssignmentsTables.new,
         CreateTimekeepingBreaksAndRecoveryTables.new
       ]
-      all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES + CreateTimekeepingKioskTables::TABLES
+      all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
+        CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

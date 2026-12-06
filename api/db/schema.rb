@@ -6588,6 +6588,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020100) do
     t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_recovery_events_workweek_check"
   end
 
+  create_table "timekeeping_review_group_reviewers", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "review_group_id", null: false
+    t.bigint "user_id", null: false
+    t.string "status", default: "active", null: false
+    t.bigint "assigned_by_user_id", null: false
+    t.datetime "assigned_at", null: false
+    t.bigint "revoked_by_user_id"
+    t.datetime "revoked_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "assigned_by_user_id" ], name: "idx_on_assigned_by_user_id_43922b3273"
+    t.index [ "company_id", "review_group_id", "status" ], name: "idx_tk_review_group_reviewers_company_group_status"
+    t.index [ "company_id", "review_group_id", "user_id" ], name: "idx_tk_review_group_reviewers_active_unique", unique: true, where: "((status)::text = 'active'::text)"
+    t.index [ "company_id", "user_id", "status" ], name: "idx_tk_review_group_reviewers_company_user_status"
+    t.index [ "revoked_by_user_id" ], name: "index_timekeeping_review_group_reviewers_on_revoked_by_user_id"
+    t.index [ "user_id" ], name: "index_timekeeping_review_group_reviewers_on_user_id"
+    t.check_constraint "status::text = 'active'::text AND revoked_at IS NULL AND revoked_by_user_id IS NULL OR status::text = 'revoked'::text AND revoked_at IS NOT NULL AND revoked_by_user_id IS NOT NULL", name: "tk_review_group_reviewers_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'revoked'::character varying]::text[])", name: "tk_review_group_reviewers_status_check"
+  end
+
   create_table "timekeeping_review_groups", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "name", null: false
@@ -6641,6 +6662,53 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020100) do
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "timekeeping_schedules_status_check"
   end
 
+  create_table "timekeeping_shift_corrections", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id"
+    t.bigint "shift_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.bigint "review_group_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.integer "revision_number", null: false
+    t.bigint "supersedes_correction_id"
+    t.datetime "corrected_clocked_in_at", null: false
+    t.datetime "corrected_clocked_out_at", null: false
+    t.date "corrected_clock_in_work_date", null: false
+    t.date "corrected_clock_out_work_date", null: false
+    t.date "corrected_workweek_started_on", null: false
+    t.string "timezone", default: "Pacific/Guam", null: false
+    t.integer "corrected_paid_break_seconds", default: 0, null: false
+    t.integer "corrected_unpaid_break_seconds", default: 0, null: false
+    t.integer "corrected_worked_seconds", null: false
+    t.string "reason", null: false
+    t.string "action_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "recorded_at", null: false
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "index_timekeeping_shift_corrections_on_actor_user_id"
+    t.index [ "company_id", "clock_subject_id", "action_key" ], name: "idx_tk_shift_corrections_action_key", unique: true
+    t.index [ "company_id", "clock_subject_id", "corrected_workweek_started_on" ], name: "idx_tk_shift_corrections_subject_workweek"
+    t.index [ "company_id", "review_group_id", "recorded_at" ], name: "idx_tk_shift_corrections_group_recorded", order: { recorded_at: :desc }
+    t.index [ "company_id", "shift_id", "revision_number" ], name: "idx_tk_shift_corrections_shift_revision", unique: true
+    t.index [ "company_id", "shift_id", "supersedes_correction_id" ], name: "idx_tk_shift_corrections_supersedes_unique", unique: true, where: "(supersedes_correction_id IS NOT NULL)"
+    t.index [ "employee_id" ], name: "index_timekeeping_shift_corrections_on_employee_id"
+    t.index [ "id", "company_id", "shift_id", "revision_number" ], name: "idx_tk_shift_corrections_tenant_shift_rev_key", unique: true
+    t.index [ "id", "company_id", "shift_id" ], name: "idx_tk_shift_corrections_tenant_shift_key", unique: true
+    t.check_constraint "char_length(btrim(action_key::text)) >= 1 AND char_length(btrim(action_key::text)) <= 128", name: "tk_shift_corrections_action_key_check"
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 1000", name: "tk_shift_corrections_reason_check"
+    t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "tk_shift_corrections_timezone_check"
+    t.check_constraint "corrected_clock_out_work_date >= corrected_clock_in_work_date", name: "tk_shift_corrections_work_date_check"
+    t.check_constraint "corrected_clocked_out_at >= corrected_clocked_in_at", name: "tk_shift_corrections_interval_check"
+    t.check_constraint "corrected_paid_break_seconds >= 0 AND corrected_unpaid_break_seconds >= 0 AND corrected_worked_seconds >= 0", name: "tk_shift_corrections_non_negative_seconds_check"
+    t.check_constraint "corrected_worked_seconds::numeric <= round(EXTRACT(epoch FROM corrected_clocked_out_at - corrected_clocked_in_at))", name: "tk_shift_corrections_worked_bound_check"
+    t.check_constraint "corrected_workweek_started_on <= corrected_clock_in_work_date", name: "tk_shift_corrections_workweek_check"
+    t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_corrections_fingerprint_check"
+    t.check_constraint "revision_number = 1 AND supersedes_correction_id IS NULL OR revision_number > 1 AND supersedes_correction_id IS NOT NULL", name: "tk_shift_corrections_supersedes_check"
+    t.check_constraint "revision_number >= 1", name: "tk_shift_corrections_revision_check"
+  end
+
   create_table "timekeeping_shift_exceptions", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -6665,9 +6733,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020100) do
     t.string "client_action_key", null: false
     t.jsonb "metadata", default: {}, null: false
     t.datetime "created_at", null: false
+    t.index ["company_id", "shift_id", "exception_type", "related_shift_id"], name: "idx_timekeeping_shift_exceptions_split_worker_unique", unique: true, where: "((related_shift_id IS NOT NULL) AND ((authority_kind)::text = 'worker_report'::text))"
+    t.index "company_id, shift_id, related_shift_id, exception_type, COALESCE((metadata ->> 'originating_shift_id'::text), ''::text), COALESCE((metadata ->> 'originating_shift_clocked_in_at'::text), ''::text), COALESCE((metadata ->> 'originating_shift_clocked_out_at'::text), ''::text), COALESCE((metadata ->> 'paired_shift_id'::text), ''::text), COALESCE((metadata ->> 'paired_shift_clocked_in_at'::text), ''::text), COALESCE((metadata ->> 'paired_shift_clocked_out_at'::text), ''::text)", name: "idx_timekeeping_shift_exceptions_split_attestation_v2_unique", unique: true, where: "((related_shift_id IS NOT NULL) AND ((authority_kind)::text = 'employer_attestation'::text))"
     t.index ["actor_user_id"], name: "index_timekeeping_shift_exceptions_on_actor_user_id"
     t.index ["company_id", "clock_subject_id", "client_action_key"], name: "idx_timekeeping_shift_exceptions_scoped_key", unique: true
-    t.index ["company_id", "shift_id", "exception_type", "related_shift_id", "authority_kind"], name: "idx_timekeeping_shift_exceptions_split_unique", unique: true, where: "(related_shift_id IS NOT NULL)"
     t.index ["company_id", "shift_id", "exception_type", "work_date", "authority_kind"], name: "idx_timekeeping_shift_exceptions_meal_waiver_unique", unique: true, where: "(related_shift_id IS NULL)"
     t.index ["employee_account_link_id"], name: "index_timekeeping_shift_exceptions_on_employee_account_link_id"
     t.index ["id", "company_id"], name: "idx_timekeeping_shift_exceptions_tenant_key", unique: true
@@ -6687,6 +6756,45 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020100) do
     t.check_constraint "exception_type::text = ANY (ARRAY['meal_waiver'::character varying::text, 'split_shift_emergency'::character varying::text])", name: "timekeeping_shift_exceptions_type_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_shift_exceptions_metadata_check"
     t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_shift_exceptions_workweek_check"
+  end
+
+  create_table "timekeeping_shift_review_decisions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id"
+    t.bigint "shift_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.bigint "review_group_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.integer "decision_number", null: false
+    t.bigint "supersedes_decision_id"
+    t.bigint "shift_correction_id"
+    t.integer "target_source_revision", default: 0, null: false
+    t.string "review_status", null: false
+    t.string "overtime_authorization_status", default: "not_applicable", null: false
+    t.integer "compensable_worked_seconds", null: false
+    t.string "reason", null: false
+    t.string "action_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "decided_at", null: false
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "index_timekeeping_shift_review_decisions_on_actor_user_id"
+    t.index [ "company_id", "clock_subject_id", "action_key" ], name: "idx_tk_shift_review_decisions_action_key", unique: true
+    t.index [ "company_id", "review_group_id", "decided_at" ], name: "idx_tk_shift_review_decisions_group_decided", order: { decided_at: :desc }
+    t.index [ "company_id", "shift_id", "decision_number" ], name: "idx_tk_shift_review_decisions_shift_number", unique: true
+    t.index [ "company_id", "shift_id", "supersedes_decision_id" ], name: "idx_tk_shift_review_decisions_supersedes_unique", unique: true, where: "(supersedes_decision_id IS NOT NULL)"
+    t.index [ "employee_id" ], name: "index_timekeeping_shift_review_decisions_on_employee_id"
+    t.index [ "id", "company_id", "shift_id" ], name: "idx_tk_shift_review_decisions_tenant_shift_key", unique: true
+    t.check_constraint "char_length(btrim(action_key::text)) >= 1 AND char_length(btrim(action_key::text)) <= 128", name: "tk_shift_review_decisions_action_key_check"
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 1000", name: "tk_shift_review_decisions_reason_check"
+    t.check_constraint "compensable_worked_seconds >= 0", name: "tk_shift_review_decisions_compensable_seconds_check"
+    t.check_constraint "decision_number = 1 AND supersedes_decision_id IS NULL OR decision_number > 1 AND supersedes_decision_id IS NOT NULL", name: "tk_shift_review_decisions_supersedes_check"
+    t.check_constraint "decision_number >= 1", name: "tk_shift_review_decisions_number_check"
+    t.check_constraint "overtime_authorization_status::text = ANY (ARRAY['not_applicable'::character varying, 'pending'::character varying, 'approved'::character varying, 'denied_unauthorized'::character varying]::text[])", name: "tk_shift_review_decisions_ot_status_check"
+    t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_review_decisions_fingerprint_check"
+    t.check_constraint "review_status::text = ANY (ARRAY['approved'::character varying, 'denied'::character varying, 'needs_correction'::character varying]::text[])", name: "tk_shift_review_decisions_review_status_check"
+    t.check_constraint "target_source_revision = 0 AND shift_correction_id IS NULL OR target_source_revision > 0 AND shift_correction_id IS NOT NULL", name: "tk_shift_review_decisions_source_revision_check"
   end
 
   create_table "timekeeping_shifts", force: :cascade do |t|
@@ -8188,12 +8296,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020100) do
   add_foreign_key "timekeeping_recovery_events", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_recovery_events_subject", on_delete: :restrict
   add_foreign_key "timekeeping_recovery_events", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_timekeeping_recovery_events_shift", on_delete: :restrict
   add_foreign_key "timekeeping_recovery_events", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_review_group_reviewers", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_review_group_reviewers", "timekeeping_review_groups", column: ["review_group_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_review_group_reviewers_group", on_delete: :restrict
+  add_foreign_key "timekeeping_review_group_reviewers", "users", column: "assigned_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_review_group_reviewers", "users", column: "revoked_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_review_group_reviewers", "users", on_delete: :restrict
   add_foreign_key "timekeeping_review_groups", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_review_groups", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_review_groups", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_schedules", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_schedules", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_schedules", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_corrections", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_corrections", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_corrections_module_switch", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_corrections", "employees", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_corrections", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_shift_corrections_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_corrections", "timekeeping_review_groups", column: ["review_group_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_corrections_review_group", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_corrections", "timekeeping_shift_corrections", column: ["supersedes_correction_id", "company_id", "shift_id"], primary_key: ["id", "company_id", "shift_id"], name: "fk_tk_shift_corrections_supersedes", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_corrections", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_corrections_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_corrections", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_shift_exceptions", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_shift_exceptions", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_shift_exceptions_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_shift_exceptions", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_timekeeping_shift_exceptions_employee_account_link", on_delete: :restrict
@@ -8202,6 +8323,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020100) do
   add_foreign_key "timekeeping_shift_exceptions", "timekeeping_shifts", column: ["related_shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_timekeeping_shift_exceptions_related_shift", on_delete: :restrict
   add_foreign_key "timekeeping_shift_exceptions", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_timekeeping_shift_exceptions_shift", on_delete: :restrict
   add_foreign_key "timekeeping_shift_exceptions", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_review_decisions_module_switch", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "employees", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_shift_review_decisions_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_review_groups", column: ["review_group_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_review_decisions_review_group", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_shift_corrections", column: ["shift_correction_id", "company_id", "shift_id", "target_source_revision"], primary_key: ["id", "company_id", "shift_id", "revision_number"], name: "fk_tk_shift_review_decisions_correction", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_shift_review_decisions", column: ["supersedes_decision_id", "company_id", "shift_id"], primary_key: ["id", "company_id", "shift_id"], name: "fk_tk_shift_review_decisions_supersedes", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_review_decisions_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_shifts", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_shifts", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_shifts_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_shifts", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_shifts_subject", on_delete: :restrict

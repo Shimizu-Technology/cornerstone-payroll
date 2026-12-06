@@ -81,6 +81,38 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
         actor: org_admin,
         expected_id: nil
       )
+
+      group = TimekeepingReviewGroup.create!(
+        company: company,
+        name: "Default Attest Group",
+        status: "active",
+        created_by_user: org_admin
+      )
+      subject = TimekeepingClockSubject.create!(
+        company: company,
+        employee: employee,
+        subject_kind: "employee"
+      )
+      TimekeepingWorkerAssignment.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        review_group: group,
+        version: 1,
+        status: "active",
+        assigned_by_user: org_admin,
+        assigned_at: Time.find_zone("Pacific/Guam").local(2026, 12, 1).utc
+      )
+      [ org_admin, assigned_manager, delegated_accountant ].each do |reviewer_user|
+        TimekeepingReviewGroupReviewer.create!(
+          company: company,
+          review_group: group,
+          user: reviewer_user,
+          status: "active",
+          assigned_by_user: org_admin,
+          assigned_at: Time.current
+        )
+      end
     end
   end
 
@@ -95,6 +127,8 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
     }.merge(extra).tap do
       allow_any_instance_of(Api::V1::Admin::TimekeepingExceptionAttestationsController).to receive(:authenticate_user!).and_return(true)
       allow_any_instance_of(Api::V1::Admin::TimekeepingExceptionAttestationsController).to receive(:current_user).and_return(user)
+      allow_any_instance_of(Api::V1::Admin::TimekeepingReviewsController).to receive(:authenticate_user!).and_return(true)
+      allow_any_instance_of(Api::V1::Admin::TimekeepingReviewsController).to receive(:current_user).and_return(user)
     end
   end
 
@@ -126,6 +160,12 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
     shift_id
   end
 
+  def fetch_revision_token(shift_id, actor_user)
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}", headers: staff_headers(actor_user)
+    expect(response).to have_http_status(:ok), "expected 200 fetching revision token, got #{response.status}: #{response.body}"
+    response.parsed_body.dig("shift", "source_revision", "revision_token")
+  end
+
   describe "POST /api/v1/admin/timekeeping/shifts/:shift_id/exceptions/attest" do
     it "allows org_admin, actively assigned manager, and client_management-delegated accountant, and journals exact actor and proof" do
       travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-07 16:00:00")) do
@@ -136,13 +176,15 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
         ].each do |actor_user, expected_role, shift_date|
           shift_id = record_short_shift_with_worker_waiver!(date_str: shift_date)
           action_key = "op-attest-#{expected_role}-#{SecureRandom.hex(4)}"
+          revision_token = fetch_revision_token(shift_id, actor_user)
 
           post "/api/v1/admin/timekeeping/shifts/#{shift_id}/exceptions/attest",
             params: {
               action_key: action_key,
               exception_type: "meal_waiver",
               reason: "Confirmed mutual meal waiver",
-              evidence_summary: "Signed waiver form ##{expected_role}"
+              evidence_summary: "Signed waiver form ##{expected_role}",
+              expected_revision_token: revision_token
             }.to_json,
             headers: staff_headers(actor_user)
 
@@ -266,11 +308,13 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
       travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-05 16:00:00")) do
         shift_id = record_short_shift_with_worker_waiver!
         action_key = "idemp-attest-#{SecureRandom.hex(4)}"
+        revision_token = fetch_revision_token(shift_id, assigned_manager)
         request_body = {
           action_key: action_key,
           exception_type: "meal_waiver",
           reason: "Confirmed short shift waiver",
-          evidence_summary: "Signed form #99"
+          evidence_summary: "Signed form #99",
+          expected_revision_token: revision_token
         }.to_json
 
         post "/api/v1/admin/timekeeping/shifts/#{shift_id}/exceptions/attest",
@@ -306,7 +350,8 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
             action_key: action_key,
             exception_type: "meal_waiver",
             reason: "Different reason",
-            evidence_summary: "Signed form #99"
+            evidence_summary: "Signed form #99",
+            expected_revision_token: revision_token
           }.to_json,
           headers: staff_headers(assigned_manager)
         expect(response).to have_http_status(:conflict)
@@ -348,6 +393,7 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
       end
 
       travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-05 22:30:00")) do
+        open_token = fetch_revision_token(open_shift_id, org_admin)
         # Employer attestation on open shift C (provisional span 06:00 -> 22:30 = 16.5h > 14h) MUST be rejected
         post "/api/v1/admin/timekeeping/shifts/#{open_shift_id}/exceptions/attest",
           params: {
@@ -355,7 +401,8 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
             exception_type: "split_shift_emergency",
             related_shift_id: shift_a_id,
             reason: "Premature attestation",
-            evidence_summary: "Draft ref"
+            evidence_summary: "Draft ref",
+            expected_revision_token: open_token
           }.to_json,
           headers: staff_headers(org_admin)
         expect(response).to have_http_status(:conflict)
@@ -381,13 +428,15 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
         expect(response).to have_http_status(:created)
         shift_a2_id = response.parsed_body.dig("shift", "id")
 
+        closed_token = fetch_revision_token(open_shift_id, org_admin)
         # Omitting related_shift_id when multiple completed pairs qualify -> 409 ambiguous_split_shift_pair
         post "/api/v1/admin/timekeeping/shifts/#{open_shift_id}/exceptions/attest",
           params: {
             action_key: "sp-attest-ambiguous",
             exception_type: "split_shift_emergency",
             reason: "Emergency",
-            evidence_summary: "Incident #77"
+            evidence_summary: "Incident #77",
+            expected_revision_token: closed_token
           }.to_json,
           headers: staff_headers(org_admin)
         expect(response).to have_http_status(:conflict)
@@ -401,7 +450,8 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
             exception_type: "split_shift_emergency",
             related_shift_id: shift_a_id,
             reason: "Emergency for pair A-C",
-            evidence_summary: "Incident #77-AC"
+            evidence_summary: "Incident #77-AC",
+            expected_revision_token: closed_token
           }.to_json,
           headers: staff_headers(org_admin)
         expect(response).to have_http_status(:created)
@@ -419,6 +469,262 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
         expect(shift_c_view["exceptions"].map { |e| e["evidence_summary"] }).to include("Incident #77-AC")
         # C still has unapproved pair (A2, C), so C's overall split_shift_emergency_effective stays false until A2-C is also approved
         expect(shift_c_view.dig("policy_summary", "split_shift_emergency_effective")).to be(false)
+      end
+    end
+
+    it "requires explicit review-group scope on the #910 route, denies explicit-null work choices, and removes unused can_attest_exceptions?" do
+      expect(Timekeeping::PhoneClock.respond_to?(:can_attest_exceptions?)).to be(false)
+
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-07 16:00:00")) do
+        shift_id = record_short_shift_with_worker_waiver!(date_str: "2026-12-05")
+
+        # An org_admin with NO review-group assignment is denied on #910 route
+        unscoped_org_admin = create(:user, role: :org_admin, organization: organization, company: company, name: "Unscoped Admin", clerk_id: "user_attest_unscoped_admin")
+        post "/api/v1/admin/timekeeping/shifts/#{shift_id}/exceptions/attest",
+          params: {
+            action_key: "unscoped-910-deny",
+            exception_type: "meal_waiver",
+            work_date: "2026-12-05",
+            reason: "No group grant",
+            evidence_summary: "Ref"
+          }.to_json,
+          headers: staff_headers(unscoped_org_admin)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+
+        # A shift with an immutable explicit-null work choice (review_group_id: nil) is denied even for an assigned reviewer
+        null_choice_shift_id = nil
+        TenantScope.with_company(company.id) do
+          activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+          subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
+          site = TimekeepingSite.create!(company: company, name: "Null Group Site", status: "active", created_by_user: org_admin)
+          cat = TimekeepingWorkCategory.create!(company: company, name: "Null Group Cat", status: "active", created_by_user: org_admin)
+          assignment = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: subject.id).last!
+          TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: site)
+          TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: cat)
+          s_in = Time.zone.parse("2026-12-06 08:00:00 +10:00").utc
+          s_out = Time.zone.parse("2026-12-06 13:30:00 +10:00").utc
+          null_shift = TimekeepingShift.create!(
+            company: company, clock_subject: subject, module_switch: activation,
+            status: "completed", entry_source: "phone",
+            clocked_in_at: s_in, clocked_out_at: s_out,
+            clock_in_work_date: Date.new(2026, 12, 6), clock_out_work_date: Date.new(2026, 12, 6),
+            workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam", worked_seconds: 19_800
+          )
+          opening_punch = TimekeepingPunch.create!(
+            company: company, clock_subject: subject, employee: employee, shift: null_shift,
+            module_switch: activation, actor_user: worker, employee_account_link: link,
+            punch_type: "clock_in", capture_channel: "phone", occurred_at: s_in,
+            work_date: Date.new(2026, 12, 6), workweek_started_on: Date.new(2026, 12, 6),
+            timezone: "Pacific/Guam", client_action_key: "null-choice-in-#{null_shift.id}"
+          )
+          TimekeepingWorkChoiceRecord.create!(
+            company: company,
+            clock_subject: subject,
+            employee: employee,
+            shift: null_shift,
+            punch: opening_punch,
+            punch_type: "clock_in",
+            module_switch: activation,
+            worker_assignment: assignment,
+            assignment_version: assignment.version,
+            site: site,
+            work_category: cat,
+            review_group_id: nil,
+            capture_channel: "phone",
+            actor_user: worker,
+            employee_account_link: link,
+            site_name_snapshot: site.name,
+            work_category_name_snapshot: cat.name,
+            recorded_at: s_in,
+            work_date: Date.new(2026, 12, 6),
+            timezone: "Pacific/Guam",
+            client_action_key: opening_punch.client_action_key
+          )
+          null_choice_shift_id = null_shift.id.to_s
+        end
+
+        post "/api/v1/admin/timekeeping/shifts/#{null_choice_shift_id}/exceptions/attest",
+          params: {
+            action_key: "explicit-null-choice-deny",
+            exception_type: "meal_waiver",
+            work_date: "2026-12-06",
+            reason: "Shift has explicit null work choice",
+            evidence_summary: "Ref"
+          }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+      end
+    end
+
+    it "enforces expected_revision_token freshness on fresh attestations (including stale pair corrections that still qualify), while preserving retained pre-token legacy replays" do
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 16:00:00")) do
+        # Create split-shift pair on Dec 5: A (06:00-08:00) and B (21:00-22:00) -> 16h span (>14h)
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "fresh-split-a",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Morning shift A",
+            clocked_in_at: "2026-12-05T06:00:00+10:00",
+            clocked_out_at: "2026-12-05T08:00:00+10:00"
+          }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:created)
+        shift_a_id = response.parsed_body.dig("shift", "id")
+
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "fresh-split-b",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Evening shift B",
+            clocked_in_at: "2026-12-05T21:00:00+10:00",
+            clocked_out_at: "2026-12-05T22:00:00+10:00"
+          }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:created)
+        shift_b_id = response.parsed_body.dig("shift", "id")
+
+        # 1. Fresh attestation omitting expected_revision_token is rejected (422) with zero mutation
+        post "/api/v1/admin/timekeeping/shifts/#{shift_a_id}/exceptions/attest",
+          params: {
+            action_key: "fresh-missing-token",
+            exception_type: "split_shift_emergency",
+            related_shift_id: shift_b_id,
+            reason: "Missing token attempt",
+            evidence_summary: "Ref"
+          }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_expected_revision")
+        expect(TimekeepingShiftException.where(shift_id: shift_a_id, authority_kind: "employer_attestation").count).to eq(0)
+
+        # 2. Fetch authorized revision token BEFORE correcting paired shift B
+        stale_token_a = fetch_revision_token(shift_a_id, org_admin)
+        token_b = fetch_revision_token(shift_b_id, org_admin)
+
+        # Correct paired shift B from 21:00-22:00 to 21:00-22:30 (16.5h span — STILL qualifies >14h!)
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_b_id}/corrections",
+          params: {
+            action_key: "correct-pair-b-still-qualifies",
+            corrected_clocked_in_at: "2026-12-05T21:00:00+10:00",
+            corrected_clocked_out_at: "2026-12-05T22:30:00+10:00",
+            reason: "Extended evening shift by 30m",
+            expected_correction_revision: 0,
+            expected_decision_number: 0,
+            expected_revision_token: token_b
+          }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:created)
+
+        # Submitting stale_token_a on EITHER route -> 409 stale_review_revision with zero mutation!
+        [
+          "/api/v1/admin/timekeeping/shifts/#{shift_a_id}/exceptions/attest",
+          "/api/v1/admin/timekeeping_reviews/shifts/#{shift_a_id}/exceptions/attest"
+        ].each_with_index do |path, idx|
+          post path,
+            params: {
+              action_key: "stale-pair-attest-#{idx}",
+              exception_type: "split_shift_emergency",
+              related_shift_id: shift_b_id,
+              reason: "Stale pair review",
+              evidence_summary: "Ref stale",
+              expected_revision_token: stale_token_a
+            }.to_json,
+            headers: staff_headers(org_admin)
+          expect(response).to have_http_status(:conflict)
+          expect(response.parsed_body["code"]).to eq("stale_review_revision")
+          expect(response.parsed_body["current_revision_token"]).to be_present
+          expect(response.parsed_body["current_revision_token"]).not_to eq(stale_token_a)
+        end
+        expect(TimekeepingShiftException.where(shift_id: shift_a_id, authority_kind: "employer_attestation").count).to eq(0)
+
+        # 3. Refreshing token succeeds, and exact replay with original token continues even after another correction
+        fresh_token_a = fetch_revision_token(shift_a_id, org_admin)
+        attest_payload = {
+          action_key: "fresh-pair-attest-ok",
+          exception_type: "split_shift_emergency",
+          related_shift_id: shift_b_id,
+          reason: "Confirmed after refreshing pair",
+          evidence_summary: "Incident #FRESH-1",
+          expected_revision_token: fresh_token_a
+        }.to_json
+        post "/api/v1/admin/timekeeping/shifts/#{shift_a_id}/exceptions/attest",
+          params: attest_payload,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:created)
+        first_body = response.parsed_body
+
+        # Subsequent correction changes shift_a's live token, yet exact replay still succeeds!
+        post_attest_token_b = fetch_revision_token(shift_b_id, org_admin)
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_b_id}/corrections",
+          params: {
+            action_key: "correct-pair-b-after-attest",
+            corrected_clocked_in_at: "2026-12-05T21:00:00+10:00",
+            corrected_clocked_out_at: "2026-12-05T22:45:00+10:00",
+            reason: "Further adjustment after attestation",
+            expected_correction_revision: 1,
+            expected_decision_number: 0,
+            expected_revision_token: post_attest_token_b
+          }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:created)
+
+        post "/api/v1/admin/timekeeping/shifts/#{shift_a_id}/exceptions/attest",
+          params: attest_payload,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:created)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body).to eq(first_body)
+
+        # 4. Retained pre-token legacy TimekeepingClockAction row still replays with matching legacy fingerprint (no token)
+        legacy_key = "legacy-pre-token-replay-#{SecureRandom.hex(4)}"
+        TenantScope.with_company(company.id) do
+          subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
+          legacy_fp = Digest::SHA256.hexdigest(JSON.generate(
+            version: 2,
+            channel: "employer_review",
+            action_type: "attest_exception",
+            company_id: company.id,
+            clock_subject_id: subject.id,
+            params: {
+              actor_user_id: org_admin.id,
+              shift_id: shift_a_id.to_i,
+              exception_type: "meal_waiver",
+              reason: "Legacy pre-token waiver",
+              evidence_summary: "Legacy form #1",
+              work_date: "2026-12-05"
+            }
+          ))
+          TimekeepingClockAction.create!(
+            company: company, clock_subject: subject, employee: employee, shift_id: shift_a_id.to_i,
+            actor_user: org_admin, capture_channel: "employer_review",
+            action_type: "attest_exception", action_key: legacy_key,
+            request_fingerprint: legacy_fp, outcome_kind: "succeeded", response_status: 201,
+            outcome_payload: {
+              "action" => "attest_exception",
+              "action_key" => legacy_key,
+              "saved" => true,
+              "exception" => { "id" => "999", "shift_id" => shift_a_id, "metadata" => {} },
+              "shift" => { "id" => shift_a_id, "exceptions" => [], "policy_summary" => {} }
+            }
+          )
+        end
+
+        post "/api/v1/admin/timekeeping/shifts/#{shift_a_id}/exceptions/attest",
+          params: {
+            action_key: legacy_key,
+            exception_type: "meal_waiver",
+            work_date: "2026-12-05",
+            reason: "Legacy pre-token waiver",
+            evidence_summary: "Legacy form #1"
+          }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:created)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body["action_key"]).to eq(legacy_key)
       end
     end
   end

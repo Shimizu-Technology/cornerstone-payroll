@@ -9,6 +9,9 @@ class TimekeepingReviewGroup < ApplicationRecord
 
   has_many :worker_assignments, class_name: "TimekeepingWorkerAssignment", foreign_key: :review_group_id, dependent: :restrict_with_error
   has_many :work_choice_records, class_name: "TimekeepingWorkChoiceRecord", foreign_key: :review_group_id, dependent: :restrict_with_error
+  has_many :review_group_reviewers, class_name: "TimekeepingReviewGroupReviewer", foreign_key: :review_group_id, dependent: :restrict_with_error
+  has_many :shift_corrections, class_name: "TimekeepingShiftCorrection", foreign_key: :review_group_id, dependent: :restrict_with_error
+  has_many :shift_review_decisions, class_name: "TimekeepingShiftReviewDecision", foreign_key: :review_group_id, dependent: :restrict_with_error
 
   scope :active, -> { where(status: "active") }
   scope :archived, -> { where(status: "archived") }
