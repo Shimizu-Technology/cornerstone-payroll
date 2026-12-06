@@ -7,6 +7,8 @@ module Api
       # company. Writes need payroll.filing_corrections_and_notices; recorded
       # corrections stay readable (and IRS outcomes recordable) after switch-off.
       class Form941xCorrectionsController < BaseController
+        include PdfGenerationFailureHandling
+
         # Rails would derive "form941x_corrections"; keep policy and audit keys
         # on the routed name.
         def self.controller_path
@@ -15,7 +17,10 @@ module Api
 
         # Raw JSON keys whose numeric amounts are checked before Ruby rounds
         # them to Float.
-        RAW_MONEY_KEYS = %w[line_values verified_applied_deltas lookback_eligible_payment_total statute_extension_recoverable_cap].freeze
+        RAW_MONEY_KEYS = %w[
+          line_values verified_applied_deltas lookback_eligible_payment_total
+          statute_extension_recoverable_cap amended_schedule_b
+        ].freeze
         RAW_COLUMN_LABELS = {
           "corrected" => "Column 1",
           "previously_reported" => "Column 2",
@@ -63,7 +68,7 @@ module Api
         before_action :reject_imprecise_json_amounts!, only: %i[preview create update record_disposition]
         before_action :set_correction, only: %i[
           show update verify_baseline review mark_ready void record_disposition
-          external_original_evidence statute_extension_evidence download_document
+          external_original_evidence statute_extension_evidence download_document worksheet_pdf
         ]
 
         def index
@@ -88,16 +93,23 @@ module Api
             correction_id: params[:correction_id])
           result = payload.fetch(:result)
           statute = payload.fetch(:statute)
+          schedule_b = payload.fetch(:schedule_b)
+          certifications = payload.fetch(:certifications)
           baseline = payload.fetch(:baseline)
           render json: {
             data: {
               line_values: result.line_values,
               total_tax_correction: Form941x::Calculator.format_money(result.total_tax_correction),
-              errors: result.errors + payload.fetch(:adjustment_bar_errors),
-              readiness_blockers: (result.readiness_blockers + statute.blocking_reasons).uniq,
-              warnings: (result.warnings + statute.warnings).uniq,
-              cpa_review_reasons: Form941x::CorrectionService.cpa_review_reasons(result, statute),
+              errors: (result.errors + payload.fetch(:adjustment_bar_errors) + schedule_b.errors + certifications.errors).uniq,
+              readiness_blockers: (result.readiness_blockers + statute.blocking_reasons +
+                schedule_b.readiness_blockers + certifications.readiness_blockers).uniq,
+              warnings: (result.warnings + statute.warnings + schedule_b.warnings + certifications.warnings).uniq,
+              cpa_review_reasons: Form941x::CorrectionService.cpa_review_reasons(result, statute, schedule_b),
               statute_evaluation: statute.payload,
+              schedule_b_evaluation: schedule_b.payload,
+              cawr_comparison: certifications.cawr_comparison,
+              includes_employee_share: certifications.includes_employee_share,
+              within_protective_claim_window: certifications.within_protective_claim_window,
               process_bars: payload.fetch(:process_bars),
               baseline_previously_reported: baseline.previously_reported,
               baseline_fingerprint: baseline.fingerprint,
@@ -216,6 +228,34 @@ module Api
           send_data data, filename: document.download_filename, type: document.content_type, disposition: "attachment"
         end
 
+        def worksheet_pdf
+          response.set_header("Cache-Control", "private, no-store")
+          response.set_header("X-Content-Type-Options", "nosniff")
+          generator = Form941xWorksheetPdfGenerator.new(correction: @correction)
+          pdf_bytes = generator.generate
+
+          AuditLog.record!(
+            user: current_user,
+            company_id: current_company.id,
+            organization_id: current_company.organization_id,
+            action: "form_941x_corrections#worksheet_pdf",
+            record_type: "form_941x_corrections",
+            record_id: @correction.id,
+            subject_name: @correction.label,
+            metadata: {
+              status: @correction.status,
+              schedule_b_mode: @correction.schedule_b_mode,
+              draft: generator.draft?,
+              demo: generator.demo?
+            }.compact,
+            ip_address: request.remote_ip,
+            user_agent: request.user_agent,
+            event_category: "document_access"
+          )
+          skip_default_audit_log!
+          send_data pdf_bytes, filename: generator.filename, type: "application/pdf", disposition: "attachment"
+        end
+
         private
 
         # JSON numbers reach params as Float, which silently rounds
@@ -255,6 +295,8 @@ module Api
         end
 
         def raw_amount_label(path, money_key)
+          return "Amended Schedule B" if money_key == "amended_schedule_b"
+
           line_key, column = path.drop(path.index(money_key) + 1).map(&:to_s)
           number = Form941x::Calculator::LINE_DEFINITIONS.dig(line_key, :number)
           statute_label = Form941x::CorrectionService::STATUTE_MONEY_LABELS[money_key.to_sym]
@@ -351,16 +393,23 @@ module Api
               { key: key, number: definition[:number], label: definition[:label], kind: definition[:kind].to_s }
             end,
             original_filing_records: Form941x::CorrectionService.eligible_original_filing_records(current_company)
-              .map { |record| Form941x::Serializer.original_filing_record(record) }
+              .map { |record| Form941x::Serializer.original_filing_record(record) },
+            w2c_batches: Form941x::CorrectionService.eligible_w2c_batches(current_company)
+              .map { |batch| Form941x::Serializer.w2c_batch_option(batch) },
+            depositor_schedules_by_year: Form941x::CorrectionService.depositor_schedules_by_year(current_company)
           }
         end
 
         def correction_params(include_identity:)
           source = params[:form_941x_correction].is_a?(ActionController::Parameters) ? params[:form_941x_correction] : params
-          keys = Form941x::CorrectionService::EDITABLE_ATTRIBUTES - %i[qualifying_postmark_proof]
+          keys = Form941x::CorrectionService::EDITABLE_ATTRIBUTES -
+            %i[qualifying_postmark_proof amended_schedule_b part2_certifications cawr_w2_certification]
           keys += %i[tax_year quarter] if include_identity
           permitted = source.permit(*keys).to_h.symbolize_keys
           permitted[:qualifying_postmark_proof] = postmark_proof_param(source[:qualifying_postmark_proof]) if source.key?(:qualifying_postmark_proof)
+          permitted[:amended_schedule_b] = object_param(source[:amended_schedule_b], "Amended Schedule B") if source.key?(:amended_schedule_b)
+          permitted[:part2_certifications] = object_param(source[:part2_certifications], "Part 2 certifications") if source.key?(:part2_certifications)
+          permitted[:cawr_w2_certification] = object_param(source[:cawr_w2_certification], "Part 2 Line 3 CAWR certification") if source.key?(:cawr_w2_certification)
           if source.key?(:line_values)
             raw = source[:line_values]
             raise Form941x::CorrectionService::ValidationError, "Line values must be an object." unless raw.is_a?(ActionController::Parameters)
@@ -370,6 +419,14 @@ module Api
             ).to_h
           end
           permitted
+        end
+
+        def object_param(raw, label)
+          return nil if raw.nil? || raw == ""
+          return raw.to_unsafe_h if raw.is_a?(ActionController::Parameters)
+          return raw if raw.is_a?(Hash)
+
+          raise Form941x::CorrectionService::ValidationError, "#{label} must be an object."
         end
 
         def postmark_proof_param(raw)

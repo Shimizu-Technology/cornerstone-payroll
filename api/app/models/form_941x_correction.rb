@@ -51,6 +51,7 @@ class Form941xCorrection < ApplicationRecord
   belongs_to :amendment_filing_record, class_name: "PayrollFilingRecord", optional: true
   belongs_to :external_original_document, class_name: "ClientDocument", optional: true
   belongs_to :statute_extension_document, class_name: "ClientDocument", optional: true
+  belongs_to :linked_w2c_batch, class_name: "W2cCorrectionBatch", optional: true
   belongs_to :paired_941x_correction, class_name: "Form941xCorrection", optional: true
   belongs_to :irs_disposition_recorded_by, class_name: "User", optional: true
   belongs_to :baseline_verified_by, class_name: "User", optional: true
@@ -71,6 +72,7 @@ class Form941xCorrection < ApplicationRecord
   validates :interest_free_exclusion_reason, inclusion: { in: Form941x::StatuteEngine::INTEREST_FREE_EXCLUSIONS.keys },
     allow_nil: true
   validate :postmark_proof_is_object
+  validate :amended_schedule_b_is_object
 
   validate :company_eligible
   validate :track_matches_process_type
@@ -78,6 +80,7 @@ class Form941xCorrection < ApplicationRecord
   validate :ready_requires_no_cpa_review
   validate :original_filing_record_matches_quarter
   validate :original_form_variant_available
+  validate :linked_w2c_batch_matches_company_and_year
 
   scope :pending_irs_disposition, -> { where(irs_disposition: "pending") }
   scope :for_quarter, ->(tax_year, quarter) { where(tax_year: tax_year, quarter: quarter) }
@@ -89,12 +92,78 @@ class Form941xCorrection < ApplicationRecord
 
   # Seam for PayrollFilingEvidenceRecorder#verify_ready_correction_record!.
   #
-  # Closed in p1.06: federal Form 941-X submission opens in p1.08 (#842),
-  # once PayrollFilingEvidenceRecorder binds amendment_filing_record_id and
-  # moves status to "filed" in the same transaction. Until then a recorded
-  # amendment could point at a correction that never learns it was filed.
-  def self.ready_for_filing_amendment?(_record, filing_type:, tax_year:, quarter:, agency:, amendment_track:)
-    false
+  # Verifies that the correction matches the federal Form 941 amendment
+  # identity and track, is ready or awaiting resubmission while still pending
+  # IRS disposition, needs no manual CPA review, has a verified Column 2
+  # baseline, and has an up-to-date inputs fingerprint. Full transactional
+  # locking, submission-date statute re-evaluation, baseline freshness, and
+  # atomic filing-record binding run inside PayrollFilingEvidenceRecorder.
+  def self.ready_for_filing_amendment?(record, filing_type:, tax_year:, quarter:, agency:, amendment_track:)
+    return false unless record.is_a?(self)
+    return false unless filing_type.to_s == "federal_941"
+    return false unless agency.to_s == ""
+    return false unless record.tax_year == tax_year.to_i && record.quarter == quarter.to_i
+    return false unless record.amendment_track == amendment_track.to_s
+    return false unless record.status.in?(%w[ready_to_file filed])
+    return false unless record.pending_irs_disposition?
+    return false if record.manual_cpa_review_required?
+    return false if record.baseline_verified_at.blank? || record.inputs_fingerprint.blank?
+
+    record.compute_inputs_fingerprint == record.inputs_fingerprint
+  end
+
+  # Deterministic SHA-256 fingerprint over all staff-controlled Form 941-X
+  # inputs so editing lines, statute facts, Schedule B, Part 2 certifications,
+  # CAWR/W-2c linkage, or Part 4 explanation invalidates prior readiness.
+  def compute_inputs_fingerprint(line_inputs: nil)
+    lines = if line_inputs
+      line_inputs.to_h.stringify_keys.slice(*Form941x::Calculator::LINE_KEYS)
+    else
+      line_values.to_h.stringify_keys.slice(*Form941x::Calculator::LINE_KEYS)
+    end
+    payload = {
+      company_id: company_id,
+      tax_year: tax_year,
+      quarter: quarter,
+      process_type: process_type,
+      amendment_track: amendment_track,
+      includes_us_fit_withholding: includes_us_fit_withholding == true,
+      irc_3509_applicable: irc_3509_applicable == true,
+      original_filing_record_id: original_filing_record_id,
+      external_original_reference: external_original_reference,
+      external_original_document_id: external_original_document_id,
+      overreporting_recovery_kind: overreporting_recovery_kind,
+      unpaid_assessment_reference: unpaid_assessment_reference,
+      prior_claim_for_same_overpayment: prior_claim_for_same_overpayment == true,
+      prior_claim_reference: prior_claim_reference,
+      overpayment_category_key: overpayment_category_key,
+      distinct_overpayment_note: distinct_overpayment_note,
+      irs_adjustment_impermissible_notice: irs_adjustment_impermissible_notice == true,
+      irs_impermissible_notice_reference: irs_impermissible_notice_reference,
+      discovery_date: discovery_date&.iso8601,
+      expected_filing_date: expected_filing_date&.iso8601,
+      overpayment_paid_on: overpayment_paid_on&.iso8601,
+      lookback_eligible_payment_total: lookback_eligible_payment_total && Form941x::Calculator.format_money(lookback_eligible_payment_total),
+      underpayment_paid_on: underpayment_paid_on&.iso8601,
+      underpayment_payment_reference: underpayment_payment_reference,
+      interest_free_exclusion_reason: interest_free_exclusion_reason,
+      qualifying_postmark_proof: qualifying_postmark_proof,
+      has_statute_consent_agreement: has_statute_consent_agreement == true,
+      consent_executed_on: consent_executed_on&.iso8601,
+      consent_assessment_expires_on: consent_assessment_expires_on&.iso8601,
+      consent_refund_expires_on: consent_refund_expires_on&.iso8601,
+      statute_extension_authority: statute_extension_authority,
+      statute_extension_document_id: statute_extension_document_id,
+      statute_extension_recoverable_cap: statute_extension_recoverable_cap && Form941x::Calculator.format_money(statute_extension_recoverable_cap),
+      lines: lines,
+      schedule_b_mode: schedule_b_mode,
+      amended_schedule_b: amended_schedule_b,
+      part2_certifications: part2_certifications || {},
+      cawr_w2_certification: cawr_w2_certification || {},
+      linked_w2c_batch_id: linked_w2c_batch_id,
+      part4_explanation: part4_explanation
+    }
+    Digest::SHA256.hexdigest(canonical_json(payload))
   end
 
   # Corrections whose verified Column 2 may seed later corrections in the
@@ -181,6 +250,30 @@ class Form941xCorrection < ApplicationRecord
     return if qualifying_postmark_proof.nil? || qualifying_postmark_proof.is_a?(Hash)
 
     errors.add(:qualifying_postmark_proof, "must be an object")
+  end
+
+  def amended_schedule_b_is_object
+    return if amended_schedule_b.nil? || amended_schedule_b.is_a?(Hash)
+
+    errors.add(:amended_schedule_b, "must be an object")
+  end
+
+  def linked_w2c_batch_matches_company_and_year
+    return if linked_w2c_batch_id.blank?
+    return unless new_record? || will_save_change_to_linked_w2c_batch_id? || advancing_on_original?
+
+    batch = W2cCorrectionBatch.find_by(id: linked_w2c_batch_id, company_id: company_id)
+    unless batch && batch.tax_year == tax_year && batch.status != "voided" && batch.targets?("ssa")
+      errors.add(:linked_w2c_batch_id, "must be an eligible non-void SSA W-2c correction batch for this company and tax year")
+    end
+  end
+
+  def canonical_json(value)
+    case value
+    when Hash then "{#{value.map { |k, v| [ k.to_s, v ] }.sort_by(&:first).map { |k, v| "#{k.to_json}:#{canonical_json(v)}" }.join(',')}}"
+    when Array then "[#{value.map { |entry| canonical_json(entry) }.join(',')}]"
+    else value.to_json
+    end
   end
 
   def track_matches_process_type

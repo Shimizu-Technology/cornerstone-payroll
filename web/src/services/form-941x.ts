@@ -29,7 +29,155 @@ export type Form941xCapBasis =
   | 'unpaid_abatement_not_applicable'
   | 'expired'
   | 'manual_cpa_review';
-export type Form941xFilingDateBasis = 'section_7502_postmark' | 'expected_filing_date' | 'current_chst_date';
+export type Form941xFilingDateBasis =
+  | 'section_7502_postmark'
+  | 'actual_filing_date'
+  | 'expected_filing_date'
+  | 'current_chst_date';
+export type Form941xScheduleBMode =
+  | 'not_applicable_monthly'
+  | 'omitted_timely_increase'
+  | 'omitted_decrease_no_ftd_penalty'
+  | 'reconciled_amended_schedule_b'
+  | 'manual_cpa_schedule_b';
+export type Form941xDepositorSchedule = 'monthly' | 'semiweekly';
+export type Form941xCawrW2Status =
+  | 'w2c_linked'
+  | 'w2_not_yet_filed'
+  | 'w2_already_accurate'
+  | 'w2c_filed_externally'
+  | 'w2c_pending_preparation';
+
+export interface Form941xAmendedScheduleBInput {
+  depositor_schedule?: Form941xDepositorSchedule | '';
+  has_assessed_ftd_penalty?: boolean;
+  ftd_penalty_caused_by_schedule_b_error?: boolean;
+  prior_ftd_abatement_or_interest_free?: boolean;
+  schedule_b_contested_or_uncertain?: boolean;
+  original_line_12_total_tax?: string;
+  target_total_liability?: string;
+  daily_liabilities?: {
+    month_1?: Record<string, string>;
+    month_2?: Record<string, string>;
+    month_3?: Record<string, string>;
+  };
+}
+
+export interface Form941xScheduleBMonthMeta {
+  key: 'month_1' | 'month_2' | 'month_3';
+  slot: number;
+  month: number;
+  name: string;
+  days_in_month: number;
+}
+
+export interface Form941xScheduleBEvaluation {
+  mode: Form941xScheduleBMode | null;
+  mode_label: string | null;
+  disposition_explanation: string;
+  depositor_schedule: Form941xDepositorSchedule | null;
+  has_assessed_ftd_penalty: boolean;
+  ftd_penalty_caused_by_schedule_b_error: boolean;
+  prior_ftd_abatement_or_interest_free: boolean;
+  schedule_b_contested_or_uncertain: boolean;
+  original_line_12_total_tax: string | null;
+  target_total_liability: string | null;
+  resolved_target_total_liability: string | null;
+  daily_liabilities: {
+    month_1: Record<string, string>;
+    month_2: Record<string, string>;
+    month_3: Record<string, string>;
+  };
+  month_totals: {
+    month_1: string;
+    month_2: string;
+    month_3: string;
+  };
+  quarter_total: string;
+  reconciliation_difference: string | null;
+  reconciled: boolean | null;
+  month_metadata: Form941xScheduleBMonthMeta[];
+  errors: string[];
+  readiness_blockers: string[];
+  warnings: string[];
+  manual_cpa_review_reasons: string[];
+  manual_cpa_review_required: boolean;
+}
+
+export interface Form941xPart2Certifications {
+  line_4a_repaid_or_reimbursed?: boolean;
+  line_4b_employee_consent_obtained?: boolean;
+  line_4c_employer_only_or_not_withheld?: boolean;
+  line_5a_repaid_or_reimbursed?: boolean;
+  line_5b_employee_consent_obtained?: boolean;
+  line_5c_protective_claim_pending_consent?: boolean;
+  line_5d_employer_only_or_not_withheld?: boolean;
+  protective_claim_attested?: boolean;
+  line_43_protective_claim_explanation?: string;
+}
+
+export interface Form941xCawrCertification {
+  line_3_certified?: boolean;
+  w2_status?: Form941xCawrW2Status | '';
+  w2c_required?: boolean | null;
+  explanation?: string;
+  discrepancy_explanation?: string;
+}
+
+export interface Form941xCawrDiscrepancy {
+  field: string;
+  label: string;
+  form_941x_delta: string;
+  w2c_delta: string;
+  difference: string;
+}
+
+export interface Form941xCawrComparison {
+  linked_batch: {
+    id: number;
+    display_name: string;
+    tax_year: number;
+    sequence_number: number;
+    status: string;
+    employee_count: number;
+  };
+  form_941x_fica_deltas: Record<string, string>;
+  w2c_fica_deltas: Record<string, string>;
+  aligned: boolean;
+  discrepancies: Form941xCawrDiscrepancy[];
+}
+
+export interface Form941xW2cBatchOption {
+  id: number;
+  display_name: string;
+  tax_year: number;
+  sequence_number: number;
+  status: string;
+  target_agencies: string[];
+  employee_count: number;
+  fica_deltas: Record<string, string>;
+}
+
+export interface Form941xAmendmentFilingRecord {
+  id: number;
+  sequence_number: number;
+  amendment_track: 'adjustment' | 'claim';
+  status: string;
+  confirmation_number: string;
+  submitted_at: string | null;
+  resolved_at: string | null;
+}
+
+export interface Form941xFilingSubmissionState {
+  amendment_filing_record: Form941xAmendmentFilingRecord | null;
+  chain_head_id: number | null;
+  effective_baseline_id: number | null;
+  next_sequence_number: number;
+  in_flight_amendment_id: number | null;
+  can_submit: boolean;
+  can_resubmit: boolean;
+  can_record_outcome: boolean;
+}
 
 export interface Form941xPostmarkProof {
   relies_on_section_7502?: boolean;
@@ -207,9 +355,20 @@ export interface Form941xDetail extends Form941xSummary {
   statute_extension_recoverable_cap: string | null;
   stored_statute_dates: Form941xStoredStatuteDates;
   statute_evaluation: Form941xStatuteEvaluation;
+  schedule_b_mode: Form941xScheduleBMode | null;
+  amended_schedule_b: Form941xAmendedScheduleBInput | null;
+  schedule_b_evaluation?: Form941xScheduleBEvaluation;
+  part2_certifications?: Form941xPart2Certifications;
+  cawr_w2_certification?: Form941xCawrCertification;
+  cawr_comparison?: Form941xCawrComparison | null;
+  includes_employee_share?: boolean;
+  within_protective_claim_window?: boolean;
+  linked_w2c_batch_id?: number | null;
+  inputs_fingerprint?: string | null;
   part4_explanation: string | null;
   original_filing_record_id: number | null;
   amendment_filing_record_id: number | null;
+  filing_submission?: Form941xFilingSubmissionState;
   external_original_reference: Record<string, string> | null;
   /** The original's form variant, own or inherited from an earlier quarter correction. */
   effective_original_form_variant: string | null;
@@ -237,6 +396,7 @@ export interface Form941xDetail extends Form941xSummary {
     can_void: boolean;
     can_record_disposition: boolean;
     can_attach_evidence: boolean;
+    can_download_worksheet_pdf?: boolean;
   };
 }
 
@@ -259,6 +419,8 @@ export interface Form941xMeta {
   guam_w1_guidance: string;
   line_definitions: Form941xLineDefinition[];
   original_filing_records: Form941xOriginalFilingRecord[];
+  w2c_batches?: Form941xW2cBatchOption[];
+  depositor_schedules_by_year?: Record<string, Form941xDepositorSchedule>;
 }
 
 export interface Form941xInput {
@@ -289,6 +451,10 @@ export interface Form941xInput {
   consent_refund_expires_on?: string;
   statute_extension_authority?: string;
   statute_extension_recoverable_cap?: string;
+  amended_schedule_b?: Form941xAmendedScheduleBInput | null;
+  part2_certifications?: Form941xPart2Certifications;
+  cawr_w2_certification?: Form941xCawrCertification;
+  linked_w2c_batch_id?: number | null;
   part4_explanation?: string;
   /** Accepted in-app Form 941 original; null when the original was filed elsewhere. */
   original_filing_record_id?: number | null;
@@ -303,6 +469,10 @@ export interface Form941xPreview {
   warnings: string[];
   cpa_review_reasons: string[];
   statute_evaluation: Form941xStatuteEvaluation;
+  schedule_b_evaluation?: Form941xScheduleBEvaluation;
+  cawr_comparison?: Form941xCawrComparison | null;
+  includes_employee_share?: boolean;
+  within_protective_claim_window?: boolean;
   /** Bars that rule out a process before staff pick it. */
   process_bars: Partial<Record<Form941xProcessType, string[]>>;
   baseline_previously_reported: Partial<Record<Form941xLineKey, string>>;
@@ -408,5 +578,13 @@ export const form941xApi = {
 
   downloadDocument(id: number, documentId: number) {
     return api.getBlobWithParams(`${base}/${id}/documents/${documentId}/download`);
+  },
+
+  downloadWorksheetPdf(id: number) {
+    return api.getBlobWithParams(`${base}/${id}/worksheet_pdf`);
+  },
+
+  recordFilingEvent(formData: FormData) {
+    return api.postForm<{ recorded_filing?: Form941xAmendmentFilingRecord | null }>('/admin/payroll_filing_records/events', formData);
   },
 };

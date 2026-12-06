@@ -117,7 +117,7 @@ module Form941x
     end
 
     def self.for(correction, total_tax_correction: correction.total_tax_correction, claim_bar_errors: [],
-      today: PayrollBusinessClock.today)
+      today: PayrollBusinessClock.today, actual_filing_date: nil)
       new(
         tax_year: correction.tax_year,
         quarter: correction.quarter,
@@ -126,6 +126,7 @@ module Form941x
         total_tax_correction: total_tax_correction,
         original_filed_on: original_filed_on(correction),
         expected_filing_date: correction.expected_filing_date,
+        actual_filing_date: actual_filing_date,
         overpayment_paid_on: correction.overpayment_paid_on,
         lookback_eligible_payment_total: correction.lookback_eligible_payment_total,
         underpayment_paid_on: correction.underpayment_paid_on,
@@ -146,7 +147,7 @@ module Form941x
     end
 
     def initialize(tax_year:, quarter:, process_type:, total_tax_correction:, original_filed_on:, today:,
-      overreporting_recovery_kind: nil, expected_filing_date: nil, overpayment_paid_on: nil,
+      overreporting_recovery_kind: nil, expected_filing_date: nil, actual_filing_date: nil, overpayment_paid_on: nil,
       lookback_eligible_payment_total: nil, underpayment_paid_on: nil, underpayment_payment_reference: nil,
       interest_free_exclusion_reason: nil, discovery_date: nil, postmark_proof: nil, has_statute_consent_agreement: false,
       consent_executed_on: nil, consent_assessment_expires_on: nil, consent_refund_expires_on: nil,
@@ -160,6 +161,7 @@ module Form941x
       @original_filed_on = self.class.parse_date(original_filed_on)
       @today = today
       @expected_filing_date = self.class.parse_date(expected_filing_date)
+      @actual_filing_date = self.class.parse_date(actual_filing_date)
       @overpayment_paid_on = self.class.parse_date(overpayment_paid_on)
       @lookback_total = lookback_eligible_payment_total.nil? ? nil : Calculator.money(lookback_eligible_payment_total)
       @underpayment_paid_on = self.class.parse_date(underpayment_paid_on)
@@ -229,11 +231,15 @@ module Form941x
     end
 
     # The date every gate measures: the 7502 postmark when timeliness rests
-    # on mailing, otherwise the planned filing date, otherwise today (ChST).
+    # on mailing, otherwise the recorded actual filing date (at submission),
+    # otherwise the planned filing date, otherwise today (ChST).
     def resolve_filing_date!
       if relies_on_section_7502? && postmark_date
         @result.effective_filing_date = postmark_date
         @result.filing_date_basis = "section_7502_postmark"
+      elsif @actual_filing_date
+        @result.effective_filing_date = @actual_filing_date
+        @result.filing_date_basis = "actual_filing_date"
       elsif @expected_filing_date
         @result.effective_filing_date = @expected_filing_date
         @result.filing_date_basis = "expected_filing_date"

@@ -18,6 +18,13 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
       quarter: 3,
       process_type: "underreported",
       part4_explanation: "Bonus wages were omitted from the original return.",
+      amended_schedule_b: { depositor_schedule: "monthly" },
+      cawr_w2_certification: {
+        line_3_certified: true,
+        w2_status: "w2_not_yet_filed",
+        w2c_required: false,
+        explanation: "Current-year 2026 Forms W-2 have not been filed yet."
+      },
       line_values: {
         line_8_ss_wages: { corrected: "11000.00", previously_reported: "10000.00", share_split: "both_shares" },
         line_12_medicare_wages_tips: { corrected: "11000.00", previously_reported: "10000.00" }
@@ -806,7 +813,15 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
         consent_assessment_expires_on: "2028-04-15",
         consent_refund_expires_on: "2028-10-15",
         statute_extension_authority: "Signed Form SS-10 consent",
-        statute_extension_recoverable_cap: "124.00"
+        statute_extension_recoverable_cap: "124.00",
+        amended_schedule_b: { depositor_schedule: "monthly" },
+        part2_certifications: { line_4a_repaid_or_reimbursed: true },
+        cawr_w2_certification: {
+          line_3_certified: true,
+          w2_status: "w2_already_accurate",
+          w2c_required: false,
+          explanation: "Filed 2022 Forms W-2 accurately reported employee wages."
+        }
       )
 
       post base, params: consent_payload, as: :json
@@ -913,6 +928,105 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
       post "#{base}/preview", params: claim_payload.merge(original_filing_record_id: foreign_original.id), as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(json.dig("data", "statute_evaluation", "original_filed_on")).to be_nil
+    end
+  end
+
+  describe "Schedule B, W-2c linkage, worksheet PDF, and transactional filing binding (p1.08)" do
+    it "downloads the Guam-adjusted worksheet PDF with security headers, audit logging, switch-off readability, and client/practice blocks" do
+      data = create_correction
+      get "#{base}/#{data['id']}/worksheet_pdf"
+      expect(response).to have_http_status(:ok)
+      expect(response.media_type).to eq("application/pdf")
+      expect(response.headers["Cache-Control"]).to include("private", "no-store")
+      expect(response.headers["X-Content-Type-Options"]).to eq("nosniff")
+      expect(response.body).to start_with("%PDF")
+
+      log = AuditLog.find_by!(action: "form_941x_corrections#worksheet_pdf", record_id: data["id"])
+      expect(log.event_category).to eq("document_access")
+      expect(log.metadata).to include("status" => "draft", "schedule_b_mode" => "not_applicable_monthly", "draft" => true)
+      expect(log.metadata.to_s).not_to include("Bonus wages")
+
+      # Stays readable after switch-off
+      turn_switch_off!
+      get "#{base}/#{data['id']}/worksheet_pdf"
+      expect(response).to have_http_status(:ok)
+
+      # Blocked for clients
+      act_as(client_user)
+      get "#{base}/#{data['id']}/worksheet_pdf"
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "rejects a forged cross-company linked_w2c_batch_id with a non-enumerating 422 and rejects imprecise Schedule B JSON amounts" do
+      other_company = create(:company, organization: organization, name: "Coral Logistics Co")
+      foreign_batch = W2cCorrectionBatch.create!(company: other_company, tax_year: 2026, sequence_number: 1,
+        target_agencies: %w[ssa drt], reason_summary: "Other company")
+
+      post base, params: create_payload.merge(linked_w2c_batch_id: foreign_batch.id), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      foreign_error = json["error"]
+
+      post base, params: create_payload.merge(linked_w2c_batch_id: 999_999_999), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to eq(foreign_error)
+
+      # Imprecise >2-decimal JSON number inside amended_schedule_b is refused before Float rounding
+      raw_body = create_payload.merge(
+        amended_schedule_b: { depositor_schedule: "semiweekly", original_line_12_total_tax: 1000.005 }
+      ).to_json
+      post base, params: raw_body, headers: { "CONTENT_TYPE" => "application/json" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("Amended Schedule B")
+    end
+
+    it "binds a ready Form 941-X through POST /api/v1/admin/payroll_filing_records/events and exposes filing_submission state" do
+      allow_any_instance_of(Api::V1::Admin::PayrollFilingRecordsController).to receive(:current_user) { User.find(@acting_user.id) }
+      allow_any_instance_of(Api::V1::Admin::PayrollFilingRecordsController).to receive(:current_company_id) { @acting_company_id }
+
+      original = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3,
+        status: "accepted", submitted_at: Time.utc(2026, 10, 30, 2, 0, 0), confirmation_number: "MEF-Q3", source_fingerprint: "a" * 64)
+      post base, params: create_payload.merge(original_filing_record_id: original.id), as: :json
+      expect(response).to have_http_status(:created), response.body
+      data = json.fetch("data")
+
+      post "#{base}/#{data['id']}/verify_baseline", params: {
+        lock_version: data["lock_version"], expected_baseline_fingerprint: data.dig("baseline", "fingerprint")
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      post "#{base}/#{data['id']}/review", params: { lock_version: json.dig("data", "lock_version") }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      post "#{base}/#{data['id']}/mark_ready", params: { lock_version: json.dig("data", "lock_version") }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      ready = json.fetch("data")
+      expect(ready.dig("filing_submission", "can_submit")).to be(true)
+
+      post "/api/v1/admin/payroll_filing_records/events", params: {
+        filing_type: "federal_941",
+        tax_year: 2026,
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        event_type: "submitted",
+        expected_head_id: ready.dig("filing_submission", "chain_head_id"),
+        expected_effective_baseline_id: ready.dig("filing_submission", "effective_baseline_id"),
+        correction_record_type: "Form941xCorrection",
+        correction_record_id: ready["id"],
+        occurred_at: Time.current.iso8601,
+        reference_number: "MEF-941X-001",
+        preparer_name: "Staff Preparer",
+        notes: "Submitted Q3 2026 Form 941-X",
+        idempotency_key: SecureRandom.uuid,
+        file: Rack::Test::UploadedFile.new(fixture_path, "text/plain")
+      }
+      expect(response).to have_http_status(:created), response.body
+
+      get "#{base}/#{ready['id']}"
+      expect(response).to have_http_status(:ok)
+      filed = json.fetch("data")
+      expect(filed["status"]).to eq("filed")
+      expect(filed["amendment_filing_record_id"]).to be_present
+      expect(filed["irs_disposition"]).to eq("pending")
+      expect(filed.dig("filing_submission", "can_record_outcome")).to be(true)
     end
   end
 end

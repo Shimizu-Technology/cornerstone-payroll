@@ -229,11 +229,61 @@ RSpec.describe Form941xCorrection, type: :model do
   end
 
   describe ".ready_for_filing_amendment?" do
-    it "stays closed in p1.06 even for a ready, pending correction (federal submission opens in p1.08)" do
-      correction = build_correction(status: "ready_to_file").tap(&:save!)
+    it "returns true for a verified ready/filed pending correction with current inputs_fingerprint and false on drift or gates" do
       args = { filing_type: "federal_941", tax_year: 2026, quarter: 3, agency: "", amendment_track: "adjustment" }
+      correction = build_correction(
+        status: "ready_to_file",
+        baseline_verified_at: Time.current,
+        schedule_b_mode: "not_applicable_monthly",
+        amended_schedule_b: { "depositor_schedule" => "monthly" },
+        cawr_w2_certification: { "line_3_certified" => true, "w2c_required" => false, "explanation" => "Current year." },
+        part4_explanation: "Omitted bonus wages."
+      )
+      correction.inputs_fingerprint = correction.compute_inputs_fingerprint
+      correction.save!
 
-      expect(described_class.ready_for_filing_amendment?(correction, **args)).to be(false)
+      expect(described_class.ready_for_filing_amendment?(correction, **args)).to be(true)
+      expect(described_class.ready_for_filing_amendment?(correction, **args.merge(amendment_track: "claim"))).to be(false)
+      expect(described_class.ready_for_filing_amendment?(correction, **args.merge(quarter: 2))).to be(false)
+      expect(described_class.ready_for_filing_amendment?(correction, **args.merge(filing_type: "w1"))).to be(false)
+
+      # Fingerprint drift rejects readiness
+      correction.update_columns(part4_explanation: "Edited outside workflow")
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(false)
+
+      # Refresh fingerprint, then verify CPA review and missing baseline reject readiness
+      correction.update_columns(inputs_fingerprint: correction.compute_inputs_fingerprint)
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(true)
+
+      correction.update_columns(baseline_verified_at: nil)
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(false)
+
+      correction.update_columns(baseline_verified_at: Time.current, status: "draft")
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(false)
+    end
+
+    it "changes compute_inputs_fingerprint when Schedule B, Part 2, CAWR, linked W-2c, or Part 4 changes" do
+      correction = build_correction(
+        schedule_b_mode: "not_applicable_monthly",
+        amended_schedule_b: { "depositor_schedule" => "monthly" },
+        part2_certifications: {},
+        cawr_w2_certification: { "line_3_certified" => true, "w2c_required" => false, "explanation" => "Current year." },
+        part4_explanation: "Initial explanation."
+      )
+      base_fp = correction.compute_inputs_fingerprint
+
+      [
+        { schedule_b_mode: "omitted_timely_increase" },
+        { amended_schedule_b: { "depositor_schedule" => "semiweekly" } },
+        { part2_certifications: { "line_4c_employer_only_or_not_withheld" => true } },
+        { cawr_w2_certification: { "line_3_certified" => true, "w2c_required" => true, "explanation" => "External." } },
+        { linked_w2c_batch_id: 99 },
+        { part4_explanation: "Changed explanation." }
+      ].each do |change|
+        candidate = correction.dup
+        candidate.assign_attributes(change)
+        expect(candidate.compute_inputs_fingerprint).not_to eq(base_fp), "Expected fingerprint change for #{change.keys.first}"
+      end
     end
   end
 

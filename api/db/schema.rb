@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_110000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -3004,6 +3004,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_110000) do
     t.index [ "company_id", "amendment_filing_record_id" ], name: "idx_form_941x_corrections_amendment_filing", unique: true, where: "(amendment_filing_record_id IS NOT NULL)"
     t.index [ "company_id", "correction_group_id" ], name: "idx_form_941x_corrections_group", where: "(correction_group_id IS NOT NULL)"
     t.index [ "company_id", "external_original_document_id" ], name: "idx_form_941x_corrections_external_original_document", where: "(external_original_document_id IS NOT NULL)"
+    t.index [ "company_id", "linked_w2c_batch_id" ], name: "idx_form_941x_corrections_linked_w2c_batch", where: "(linked_w2c_batch_id IS NOT NULL)"
     t.index [ "company_id", "original_filing_record_id" ], name: "idx_form_941x_corrections_original_filing", where: "(original_filing_record_id IS NOT NULL)"
     t.index [ "company_id", "paired_941x_correction_id" ], name: "idx_form_941x_corrections_paired", where: "(paired_941x_correction_id IS NOT NULL)"
     t.index [ "company_id", "statute_extension_document_id" ], name: "idx_form_941x_corrections_statute_extension_document", where: "(statute_extension_document_id IS NOT NULL)"
@@ -7879,6 +7880,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_110000) do
   add_foreign_key "form_941x_corrections", "users", column: "irs_disposition_recorded_by_id", on_delete: :restrict
   add_foreign_key "form_941x_corrections", "users", column: "prepared_by_id", on_delete: :restrict
   add_foreign_key "form_941x_corrections", "users", column: "reviewed_by_id", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "w2c_correction_batches", column: [ "linked_w2c_batch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_form_941x_corrections_linked_w2c_batch_tenant", on_delete: :restrict
   add_foreign_key "general_transmittal_artifacts", "companies"
   add_foreign_key "general_transmittal_artifacts", "general_transmittals"
   add_foreign_key "general_transmittal_artifacts", "users", column: "created_by_id"

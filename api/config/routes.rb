@@ -341,6 +341,7 @@ Rails.application.routes.draw do
             post :external_original_evidence
             post :statute_extension_evidence
             get "documents/:document_id/download", action: :download_document, as: :download_document
+            get :worksheet_pdf
           end
         end
         resources :w2c_correction_batches, only: %i[index show create update] do

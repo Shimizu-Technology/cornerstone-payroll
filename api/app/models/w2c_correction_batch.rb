@@ -42,6 +42,10 @@ class W2cCorrectionBatch < ApplicationRecord
            class_name: "W2cCorrectionItem",
            dependent: :restrict_with_error,
            inverse_of: :w2c_correction_batch
+  has_many :form_941x_corrections,
+           foreign_key: :linked_w2c_batch_id,
+           dependent: :restrict_with_error,
+           inverse_of: :linked_w2c_batch
 
   validates :tax_year, numericality: { only_integer: true, greater_than_or_equal_to: 2000, less_than_or_equal_to: 2200 }
   validates :sequence_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }

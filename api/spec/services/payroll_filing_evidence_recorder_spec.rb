@@ -568,4 +568,265 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       end.to raise_error(described_class::Error, /already has an amendment filed against it\. Further corrections must proceed as a new amendment/)
     end
   end
+
+  describe "transactional Form 941-X filing-evidence binding" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:org_admin) { create(:user, company: company, organization: company.organization, role: :org_admin) }
+    let(:f941x_service) { Form941x::CorrectionService.new(actor: org_admin) }
+
+    around { |example| travel_to(Time.utc(2026, 12, 10, 2, 0, 0)) { example.run } }
+
+    before do
+      ModuleSwitch.turn_on!(company, Form941xCorrection::SWITCH_KEY, actor: org_admin, expected_id: nil)
+    end
+
+    def ready_form_941x(original: nil, process_type: "underreported", quarter: 3, tax_year: 2026, lines: nil, **attrs)
+      default_lines = if process_type == "underreported"
+        { "line_8_ss_wages" => { "corrected" => "11000.00", "previously_reported" => "10000.00" } }
+      else
+        { "line_8_ss_wages" => { "corrected" => "9000.00", "previously_reported" => "10000.00" } }
+      end
+      part2 = case process_type
+      when "overreported_adjustment" then { "line_4a_repaid_or_reimbursed" => true }
+      when "overreported_claim" then { "line_5a_repaid_or_reimbursed" => true }
+      else {}
+      end
+      correction = f941x_service.create!(company: company, attributes: {
+        tax_year: tax_year,
+        quarter: quarter,
+        process_type: process_type,
+        original_filing_record_id: original&.id,
+        overreporting_recovery_kind: process_type == "underreported" ? nil : "paid_refund_or_credit",
+        overpayment_paid_on: process_type == "underreported" ? nil : "2026-10-15",
+        lookback_eligible_payment_total: process_type == "underreported" ? nil : "200.00",
+        discovery_date: "2026-11-20",
+        amended_schedule_b: { "depositor_schedule" => "monthly" },
+        part2_certifications: part2,
+        cawr_w2_certification: {
+          "line_3_certified" => true,
+          "w2_status" => "w2_not_yet_filed",
+          "w2c_required" => false,
+          "explanation" => "Current-year W-2s not yet filed."
+        },
+        part4_explanation: "Omitted bonus wages corrected.",
+        line_values: lines || default_lines
+      }.merge(attrs))
+
+      if original.nil?
+        ext_doc = create(:client_document, company: company, uploaded_by: org_admin, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+        correction = f941x_service.attach_evidence!(
+          correction: correction,
+          field: "external_original",
+          lock_version: correction.lock_version,
+          client_document_id: ext_doc.id,
+          external_original_reference: { original_filed_on: "2026-10-30", original_form_variant: "941", confirmation_number: "EXT-Q3", provider_label: "Prior Provider" }
+        )
+      end
+
+      verified = f941x_service.verify_baseline!(
+        correction: correction,
+        lock_version: correction.lock_version,
+        expected_baseline_fingerprint: Form941x::CorrectionService.baseline_fingerprint(correction)
+      )
+      reviewed = f941x_service.review!(correction: verified, lock_version: verified.lock_version)
+      f941x_service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
+    end
+
+    it "atomically binds amendment_filing_record_id and moves status to filed, enforces duplicate/retry rules, and keeps irs_disposition pending across agency outcomes" do
+      original = PayrollFilingRecord.create!(
+        company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3,
+        status: "accepted", submitted_at: Time.utc(2026, 10, 30, 2, 0, 0),
+        confirmation_number: "MEF-Q3-ORIG", source_fingerprint: "a" * 64
+      )
+      correction = ready_form_941x(original: original)
+
+      # First submission atomically links and moves status to filed
+      submit_event = record_event(
+        event_type: "submitted",
+        filing_type: "federal_941",
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        expected_head_id: original.id,
+        expected_effective_baseline_id: original.id,
+        correction_record_type: "Form941xCorrection",
+        correction_record_id: correction.id,
+        notes: "Submitted Form 941-X Q3 #1 via MeF"
+      )
+      filing_1 = submit_event.payroll_filing_record
+      expect(correction.reload).to have_attributes(
+        status: "filed",
+        amendment_filing_record_id: filing_1.id,
+        irs_disposition: "pending"
+      )
+
+      # Duplicate submitted refused with Conflict while active filing exists
+      expect do
+        record_event(
+          event_type: "submitted",
+          filing_type: "federal_941",
+          quarter: 3,
+          filing_kind: "amendment",
+          amendment_track: "adjustment",
+          expected_head_id: filing_1.id,
+          expected_effective_baseline_id: original.id,
+          correction_record_type: "Form941xCorrection",
+          correction_record_id: correction.id,
+          notes: "Duplicate attempt"
+        )
+      end.to raise_error(described_class::Conflict, /already has an active amendment filing record/)
+
+      # Record rejection outcome on linked filing record: irs_disposition remains pending!
+      record_event(
+        event_type: "rejected",
+        filing_type: "federal_941",
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        filing_record_id: filing_1.id,
+        expected_head_id: filing_1.id,
+        expected_effective_baseline_id: original.id,
+        occurred_at: (Time.current + 1.minute).iso8601,
+        notes: "MeF schema mismatch"
+      )
+      expect(filing_1.reload.status).to eq("rejected")
+      expect(correction.reload.irs_disposition).to eq("pending")
+
+      # Calling submitted instead of resubmitted on rejected filing raises Error (422)
+      expect do
+        record_event(
+          event_type: "submitted",
+          filing_type: "federal_941",
+          quarter: 3,
+          filing_kind: "amendment",
+          amendment_track: "adjustment",
+          expected_head_id: filing_1.id,
+          expected_effective_baseline_id: original.id,
+          correction_record_type: "Form941xCorrection",
+          correction_record_id: correction.id,
+          occurred_at: (Time.current + 2.minutes).iso8601,
+          notes: "Wrong event type"
+        )
+      end.to raise_error(described_class::Error, /event_type 'resubmitted'/)
+
+      # Resubmitted creates replacement filing and re-binds correction.amendment_filing_record_id
+      retry_event = record_event(
+        event_type: "resubmitted",
+        filing_type: "federal_941",
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        filing_record_id: filing_1.id,
+        expected_head_id: filing_1.id,
+        expected_effective_baseline_id: original.id,
+        correction_record_type: "Form941xCorrection",
+        correction_record_id: correction.id,
+        occurred_at: (Time.current + 2.minutes).iso8601,
+        notes: "Resubmitted after fixing transmission header"
+      )
+      filing_2 = retry_event.payroll_filing_record
+      expect(filing_2.sequence_number).to eq(2)
+      expect(correction.reload).to have_attributes(
+        status: "filed",
+        amendment_filing_record_id: filing_2.id,
+        irs_disposition: "pending"
+      )
+
+      # Recording accepted outcome does NOT release irs_disposition hold
+      record_event(
+        event_type: "accepted",
+        filing_type: "federal_941",
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        filing_record_id: filing_2.id,
+        expected_head_id: filing_2.id,
+        expected_effective_baseline_id: original.id,
+        occurred_at: (Time.current + 3.minutes).iso8601,
+        notes: "MeF acknowledged receipt"
+      )
+      expect(filing_2.reload.status).to eq("accepted")
+      expect(correction.reload.irs_disposition).to eq("pending")
+    end
+
+    it "supports external-original Form 941-X binding and refuses fingerprint drift, voided W-2c batch, and late submission-date shifts" do
+      batch = W2cCorrectionBatch.create!(company: company, tax_year: 2026, sequence_number: 1,
+        target_agencies: %w[ssa drt], reason_summary: "Bonus correction")
+      correction = ready_form_941x(
+        original: nil,
+        linked_w2c_batch_id: batch.id,
+        amended_schedule_b: { "depositor_schedule" => "semiweekly" },
+        cawr_w2_certification: {
+          "line_3_certified" => true,
+          "discrepancy_explanation" => "Batch tracks separate wage adjustment."
+        }
+      )
+
+      # Fingerprint drift -> Conflict (409)
+      correction.update_columns(part4_explanation: "Tampered text")
+      expect do
+        record_event(
+          event_type: "submitted",
+          filing_type: "federal_941",
+          quarter: 3,
+          filing_kind: "amendment",
+          amendment_track: "adjustment",
+          correction_record_type: "Form941xCorrection",
+          correction_record_id: correction.id,
+          notes: "Should fail on drift"
+        )
+      end.to raise_error(described_class::Conflict, /inputs changed/)
+      correction.update_columns(part4_explanation: "Omitted bonus wages corrected.")
+
+      # Voided linked W-2c batch -> Conflict (409)
+      batch.update_columns(status: "voided")
+      expect do
+        record_event(
+          event_type: "submitted",
+          filing_type: "federal_941",
+          quarter: 3,
+          filing_kind: "amendment",
+          amendment_track: "adjustment",
+          correction_record_type: "Form941xCorrection",
+          correction_record_id: correction.id,
+          notes: "Should fail on voided W-2c"
+        )
+      end.to raise_error(described_class::Conflict, /linked W-2c correction batch was voided/)
+      batch.update_columns(status: "draft")
+
+      # Submission recorded AFTER discovery due date (2027-02-01) turns semiweekly timely increase late -> Error (422)
+      travel_back
+      travel_to(Time.utc(2027, 2, 10, 2, 0, 0))
+      expect do
+        record_event(
+          event_type: "submitted",
+          filing_type: "federal_941",
+          quarter: 3,
+          filing_kind: "amendment",
+          amendment_track: "adjustment",
+          correction_record_type: "Form941xCorrection",
+          correction_record_id: correction.id,
+          occurred_at: Time.current.iso8601,
+          notes: "Filed late without Amended Schedule B"
+        )
+      end.to raise_error(described_class::Error, /cannot be filed on 2027-02-10.*Amended Schedule B/)
+      travel_back
+      travel_to(Time.utc(2026, 12, 10, 2, 0, 0))
+
+      # Valid timely submission with derived external original succeeds atomically
+      event = record_event(
+        event_type: "submitted",
+        filing_type: "federal_941",
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        correction_record_type: "Form941xCorrection",
+        correction_record_id: correction.id,
+        notes: "Timely external-original submission"
+      )
+      expect(correction.reload).to have_attributes(status: "filed", amendment_filing_record_id: event.payroll_filing_record_id)
+      expect(event.payroll_filing_record.external_original_reference).to include("original_filed_on" => "2026-10-30")
+    end
+  end
 end
