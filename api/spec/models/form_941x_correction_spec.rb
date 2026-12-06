@@ -358,6 +358,58 @@ RSpec.describe Form941xCorrection, type: :model do
         ActiveRecord::Base.transaction(requires_new: true) { correction.delete }
       }.to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
     end
+
+    it "keeps compute_inputs_fingerprint stable when a linked W-2c batch advances from ready_to_file to filed, but changes it if voided" do
+      employee = create(:employee, company: company, department: nil)
+      batch = W2cCorrectionBatch.create!(
+        company: company,
+        tax_year: 2026,
+        sequence_number: 1,
+        target_agencies: %w[ssa],
+        status: "draft",
+        reason_summary: "FICA adjustment",
+        ssa_submission_channel: "bso_direct_entry",
+        ssa_external_original_reference: w2c_external_reference
+      )
+      W2cCorrectionItem.create!(
+        company: company,
+        w2c_correction_batch: batch,
+        employee: employee,
+        before_ssn: "123456789",
+        before_values: w2c_values(social_security_wages: "50000.00"),
+        after_values: w2c_values(social_security_wages: "51000.00")
+      )
+      batch.update!(
+        status: "ready_to_file",
+        baseline_verified_at: Time.current,
+        baseline_verified_by: admin,
+        reviewed_at: Time.current,
+        reviewed_by: admin,
+        ssa_original_complete_verified: true,
+        ssa_original_complete_metadata: { "verified_on" => "2026-02-05", "reference_or_note" => "BSO" },
+        inputs_fingerprint: batch.reload.compute_inputs_fingerprint
+      )
+      correction = build_correction(linked_w2c_batch_id: batch.id).tap(&:save!)
+      ready_fp = correction.compute_inputs_fingerprint
+
+      batch.update!(status: "filed")
+      expect(correction.reload.compute_inputs_fingerprint).to eq(ready_fp)
+
+      other_batch = W2cCorrectionBatch.create!(
+        company: company,
+        tax_year: 2026,
+        sequence_number: 2,
+        target_agencies: %w[ssa],
+        status: "draft",
+        reason_summary: "Second batch",
+        ssa_submission_channel: "bso_direct_entry",
+        ssa_external_original_reference: w2c_external_reference
+      )
+      other_correction = build_correction(quarter: 2, linked_w2c_batch_id: other_batch.id).tap(&:save!)
+      draft_fp = other_correction.compute_inputs_fingerprint
+      other_batch.update!(status: "voided")
+      expect(other_correction.reload.compute_inputs_fingerprint).not_to eq(draft_fp)
+    end
   end
 end
 

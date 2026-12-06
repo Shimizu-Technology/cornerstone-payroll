@@ -209,15 +209,22 @@ export function CawrAndW2cEditor({
 
   const handleBatchSelect = (raw: string) => {
     const id = raw ? Number(raw) : null;
+    const changed = id !== linkedW2cBatchId;
     onLinkedBatchChange(id);
     if (id) {
       const next: Form941xCawrCertification = { ...value, w2_status: 'w2c_linked', w2c_required: true };
-      delete next.reviewed_discrepancy_snapshot;
+      if (changed) {
+        delete next.reviewed_discrepancy_snapshot;
+        delete next.discrepancy_explanation;
+      }
       onChange(next);
     } else {
       const next: Form941xCawrCertification = { ...value };
       if (next.w2_status === 'w2c_linked') next.w2_status = '';
-      delete next.reviewed_discrepancy_snapshot;
+      if (changed) {
+        delete next.reviewed_discrepancy_snapshot;
+        delete next.discrepancy_explanation;
+      }
       onChange(next);
     }
   };

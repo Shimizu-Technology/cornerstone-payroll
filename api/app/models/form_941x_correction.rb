@@ -181,7 +181,7 @@ class Form941xCorrection < ApplicationRecord
     boxes = w3c.fetch(:boxes)
     {
       id: batch.id,
-      status: batch.status,
+      voided: batch.status == "voided",
       tax_year: batch.tax_year,
       target_agencies: Array(batch.target_agencies).map(&:to_s).sort,
       employee_count: w3c[:employee_count],

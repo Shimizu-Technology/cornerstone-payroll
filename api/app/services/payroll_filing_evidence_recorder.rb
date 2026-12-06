@@ -510,7 +510,10 @@ class PayrollFilingEvidenceRecorder
           raise Error, "External original document does not match the Form 941-X correction's verified external original document"
         end
       elsif provided_ref.present? || provided_doc_id.present?
-        raise Error, "External original reference and document cannot be supplied for a Form 941-X linked to an in-app original return"
+        if @locked_form_941x_correction.original_filing_record_id.present?
+          raise Error, "External original reference and document cannot be supplied for a Form 941-X linked to an in-app original return"
+        end
+        raise Error, "Form 941-X correction does not have a complete verified external original reference"
       end
     end
 
