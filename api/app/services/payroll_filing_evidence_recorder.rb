@@ -26,6 +26,7 @@ class PayrollFilingEvidenceRecorder
   #   Organization (FOR KEY SHARE)
   #   -> Company (FOR NO KEY UPDATE / FOR KEY SHARE)
   #   -> CompanyModuleSwitch (FOR SHARE)
+  #   -> W2cCorrectionBatch (id ASC, FOR NO KEY UPDATE)
   #   -> PayrollFilingRecord (id ASC, FOR NO KEY UPDATE / FOR SHARE)
   #   -> advisory(company: payroll_filing_evidence)
   #   -> ClientDocument (id ASC, FOR NO KEY UPDATE / FOR SHARE)
@@ -65,6 +66,7 @@ class PayrollFilingEvidenceRecorder
 
       validate_identity!
       validate_event!
+      prelock_w2c_batches!(locked_company: locked_company)
 
       pre_2026_w2_split = filing_type == "w2_gu_w3_ss" && tax_year < YearEnd::Checklist::FIRST_TAX_YEAR && agency.in?(%w[ssa drt])
       agencies_to_lock = pre_2026_w2_split ? [ agency, "legacy" ] : [ agency ]
@@ -860,16 +862,39 @@ class PayrollFilingEvidenceRecorder
     end
   end
 
+  def prelock_w2c_batches!(locked_company:)
+    @prelocked_w2c_batch = nil
+    @prelocked_drt_outcome_batches = []
+    return unless amendment? && filing_type == "w2_gu_w3_ss"
+
+    if event_type.in?(AMENDMENT_SUBMISSION_EVENTS)
+      return unless requested_correction_record_type == "W2cCorrectionBatch" && requested_correction_record_id.present?
+
+      @prelocked_w2c_batch = W2cCorrectionBatch.where(
+        id: requested_correction_record_id,
+        company_id: locked_company.id
+      ).order(:id).lock("FOR NO KEY UPDATE").first
+    elsif agency == "drt" && event_type.in?(OUTCOME_EVENTS) && requested_filing_record_id.present?
+      @prelocked_drt_outcome_batches = W2cCorrectionBatch.where(
+        company_id: locked_company.id,
+        drt_filing_record_id: requested_filing_record_id
+      ).order(:id).lock("FOR NO KEY UPDATE").to_a
+    end
+  end
+
   def lock_and_verify_w2c_batch!(locked_company:, occurred_at:)
     default_error = "SSA W-2c amendments require a ready W-2c correction batch"
     unless requested_correction_record_type == "W2cCorrectionBatch" && requested_correction_record_id.present?
       raise Error, default_error
     end
 
-    batch = W2cCorrectionBatch.lock("FOR NO KEY UPDATE")
-      .includes(:items, :ssa_original_filing_record, :drt_original_filing_record, :ssa_filing_record, :drt_filing_record)
-      .find_by(id: requested_correction_record_id, company_id: locked_company.id)
+    batch = @prelocked_w2c_batch
     raise Error, default_error unless batch
+
+    ActiveRecord::Associations::Preloader.new(
+      records: [ batch ],
+      associations: %i[items ssa_original_filing_record drt_original_filing_record ssa_filing_record drt_filing_record]
+    ).call
     raise Error, "W-2c batch tax year does not match this filing" unless batch.tax_year == tax_year
     raise Error, "W-2c batch does not target #{agency.upcase}" unless batch.targets?(agency)
     raise Error, "Mark the W-2c batch ready to file before recording filing evidence" unless batch.status.in?(%w[ready_to_file filed])
@@ -963,18 +988,23 @@ class PayrollFilingEvidenceRecorder
     return unless record.filing_type == "w2_gu_w3_ss" && record.agency == "drt" && record.amendment?
     return unless event_type.in?(OUTCOME_EVENTS)
 
+    prelocked_ids = @prelocked_drt_outcome_batches.map(&:id)
+    if W2cCorrectionBatch.where(company_id: locked_company.id, drt_filing_record_id: record.id).where.not(id: prelocked_ids).exists?
+      raise Conflict, "W-2c batch link changed concurrently; please retry."
+    end
+
     mapped_status = event_type == "rejected" ? "rejected" : "accepted"
-    W2cCorrectionBatch.lock("FOR NO KEY UPDATE")
-      .where(company_id: locked_company.id, drt_filing_record_id: record.id)
-      .find_each do |batch|
-        existing_tracking = (batch.drt_sibling_tracking || {}).deep_dup
-        batch.drt_sibling_tracking = existing_tracking.merge(
-          "status" => mapped_status,
-          "updated_at" => Time.current.utc.iso8601,
-          "updated_by_id" => actor&.id
-        ).compact
-        batch.save!
-      end
+    @prelocked_drt_outcome_batches.each do |batch|
+      next unless batch.company_id == locked_company.id && batch.drt_filing_record_id == record.id
+
+      existing_tracking = (batch.drt_sibling_tracking || {}).deep_dup
+      batch.drt_sibling_tracking = existing_tracking.merge(
+        "status" => mapped_status,
+        "updated_at" => Time.current.utc.iso8601,
+        "updated_by_id" => actor&.id
+      ).compact
+      batch.save!
+    end
   end
 
   def verify_ready_correction_record!(locked_company:, expected_type:, error_message:)

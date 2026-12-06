@@ -237,3 +237,40 @@ class Form941xDispositionLogPrivacy
 end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, Form941xDispositionLogPrivacy
+
+# W-2c form_8508_waiver takes IRS waiver approval proof as top-level
+# `reference` and `approved_on`, names other endpoints use for values
+# that stay readable. Mirror Form941xDispositionLogPrivacy ahead of
+# Rails::Rack::Logger so body parameters and query-string values on that
+# endpoint are filtered without hiding bare `reference` elsewhere.
+class W2cForm8508WaiverLogPrivacy
+  PATH = %r{/w2c_correction_batches/[^/]+/form_8508_waiver\b}
+  KEY = /\A(?:reference|approved_on)\z/i
+  FILTERS = [
+    KEY,
+    ->(key, value) { value.replace("[FILTERED]") if value.is_a?(String) && Rack::Utils.unescape(key.to_s).match?(KEY) }
+  ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    if PATH.match?(Rack::Utils.unescape_path(env["PATH_INFO"].to_s))
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS + query_filters(env)
+    end
+    @app.call(env)
+  end
+
+  private
+
+  def query_filters(env)
+    keys = env["QUERY_STRING"].to_s.split(/[&;]/).filter_map { |part| part.split("=", 2).first.presence }
+    return [] if keys.empty?
+
+    keys = keys.to_set
+    [ ->(key, value) { value.replace("[FILTERED]") if value.is_a?(String) && keys.include?(key.to_s) } ]
+  end
+end
+
+Rails.application.config.middleware.insert_before Rails::Rack::Logger, W2cForm8508WaiverLogPrivacy

@@ -137,6 +137,7 @@ export interface W2cManualSsaReview {
   attested: boolean;
   reviewed_on: string;
   exception_proof_reference: string;
+  reason_codes?: string[];
   notes?: string | null;
   reviewed_by_id?: number | null;
   reviewed_by_name?: string | null;
@@ -165,6 +166,7 @@ export interface W2cChannelEligibility {
   wage_reduction_outside_window: boolean;
   manual_ssa_review_required: boolean;
   manual_ssa_review_reasons: string[];
+  manual_ssa_review_reason_codes?: string[];
   manual_ssa_review_attested: boolean;
   manual_ssa_review: W2cManualSsaReview | null;
   eligible: boolean;

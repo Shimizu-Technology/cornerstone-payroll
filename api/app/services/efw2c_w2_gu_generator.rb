@@ -12,7 +12,7 @@ require "bigdecimal"
 # - Federal Box 1 (pos 244-265) and Box 2 (pos 266-287) on RCW (and pos 11-70
 #   on RCT) are ALWAYS blank spaces for Guam W-2GU employees.
 # - RCO is emitted ONLY for SSA-reportable employees touching an RCO-mapped
-#   Box 12 code (EE, TA, TP, TT); RCU is emitted ONLY when RCO count > 0.
+#   Box 12 code (S, EE, TA, TP, TT); RCU is emitted ONLY when RCO count > 0.
 # - Decrypted SSNs are read solely here and never logged or placed in error messages.
 class Efw2cW2GuGenerator
   include Efw2Formatting
@@ -37,30 +37,31 @@ class Efw2cW2GuGenerator
     "social_security_tax_withheld" => [ 310, 321, 101, 116 ],
     "medicare_wages_tips" => [ 332, 343, 131, 146 ],
     "medicare_tax_withheld" => [ 354, 365, 161, 176 ],
-    "social_security_tips" => [ 376, 387, 191, 206 ],
-    "nonqualified_plans" => [ 640, 651, 551, 566 ]
+    "social_security_tips" => [ 376, 387, 191, 206 ]
   }.freeze
 
-  # Box 12 codes mapped directly on RCW -> RCT (1-based).
+  # Box 12 codes mapped directly on RCW -> RCT (1-based, Pub. 42-014 2026).
+  # Note: RCW 574-595 / RCT 461-490 are blank/reserved in 2026 EFW2C;
+  # Code S (SIMPLE IRA) lives on RCO/RCU.
   RCW_BOX12_MAP = {
     "D" => [ 442, 453, 281, 296 ],
     "E" => [ 464, 475, 311, 326 ],
     "F" => [ 486, 497, 341, 356 ],
     "G" => [ 508, 519, 371, 386 ],
     "H" => [ 530, 541, 401, 416 ],
-    "S" => [ 574, 585, 461, 476 ],
+    "W" => [ 618, 629, 521, 536 ],
     "Q" => [ 662, 673, 581, 596 ],
     "C" => [ 706, 717, 641, 656 ],
     "V" => [ 728, 739, 671, 686 ],
     "Y" => [ 750, 761, 701, 716 ],
     "AA" => [ 772, 783, 731, 746 ],
     "BB" => [ 794, 805, 761, 776 ],
-    "DD" => [ 816, 827, 791, 806 ],
-    "W" => [ 838, 849, 821, 836 ]
+    "DD" => [ 816, 827, 791, 806 ]
   }.freeze
 
-  # Box 12 codes mapped on optional RCO -> RCU (1-based, Pub. 42-014 2026 p. 77).
+  # Box 12 codes mapped on optional RCO -> RCU (1-based, Pub. 42-014 2026).
   RCO_BOX12_MAP = {
+    "S" => [ 79, 90, 101, 116 ],
     "EE" => [ 211, 222, 281, 296 ],
     "TA" => [ 431, 442, 581, 596 ],
     "TP" => [ 453, 464, 611, 626 ],
@@ -69,11 +70,11 @@ class Efw2cW2GuGenerator
 
   SUPPORTED_BOX12_CODES = (RCW_BOX12_MAP.keys + RCO_BOX12_MAP.keys).freeze
 
-  # Box 13 indicators: [rcw_orig_pos, rcw_corr_pos] (1-based)
+  # Box 13 indicators: [rcw_orig_pos, rcw_corr_pos] (1-based, Pub. 42-014 2026)
   RCW_BOX13_MAP = {
-    "statutory_employee" => [ 1000, 1004 ],
-    "retirement_plan" => [ 1001, 1006 ],
-    "third_party_sick_pay" => [ 1002, 1008 ]
+    "statutory_employee" => [ 1003, 1004 ],
+    "retirement_plan" => [ 1005, 1006 ],
+    "third_party_sick_pay" => [ 1007, 1008 ]
   }.freeze
 
   attr_reader :batch, :rcw_count, :rco_count
@@ -83,8 +84,9 @@ class Efw2cW2GuGenerator
     @company = batch.company
     @submitter = submitter
     @resub = resub == true
-    @ssa_items = W2c::ChannelEligibility.ssa_reportable_items(batch)
-    @employees = Employee.where(company_id: @company.id, id: @ssa_items.map(&:employee_id)).index_by(&:id)
+    @ssa_items, @invalid_item_errors = partition_ssa_items(batch)
+    all_item_employee_ids = (@ssa_items.map(&:employee_id) + @invalid_item_errors.map { |item, _| item.employee_id }).uniq
+    @employees = Employee.where(company_id: @company.id, id: all_item_employee_ids).index_by(&:id)
     @rcw_count = 0
     @rco_count = 0
   end
@@ -125,7 +127,9 @@ class Efw2cW2GuGenerator
   def problems
     list = []
     list << "This batch does not target SSA" unless @batch.targets?("ssa")
-    list << "No SSA-reportable employees to export (Guam-only Box 1/2 corrections are excluded from SSA EFW2C)" if @ssa_items.empty?
+    if @ssa_items.empty? && @invalid_item_errors.empty?
+      list << "No SSA-reportable employees to export (Guam-only Box 1/2 corrections are excluded from SSA EFW2C)"
+    end
     list << "Employee count exceeds the 7-digit EFW2C field" if @ssa_items.size > 9_999_999
 
     unless @submitter
@@ -142,6 +146,12 @@ class Efw2cW2GuGenerator
 
     list.concat(employer_problems(@company))
 
+    @invalid_item_errors.each do |item, message|
+      employee = @employees[item.employee_id]
+      label = employee&.full_name.presence || "Employee ##{item.employee_id}"
+      list << "#{label}: #{message}"
+    end
+
     @ssa_items.each do |item|
       employee = @employees[item.employee_id]
       unless employee
@@ -150,8 +160,13 @@ class Efw2cW2GuGenerator
       end
 
       label = employee.full_name.presence || "Employee ##{employee.id}"
-      before = W2c::ChannelEligibility.ssa_sanitized_values(item.canonical_before)
-      after = W2c::ChannelEligibility.ssa_sanitized_values(item.canonical_after)
+      begin
+        before = W2c::ChannelEligibility.ssa_sanitized_values(item.canonical_before)
+        after = W2c::ChannelEligibility.ssa_sanitized_values(item.canonical_after)
+      rescue W2c::Fields::InvalidValue => e
+        list << "#{label}: #{e.message}"
+        next
+      end
 
       validate_ssn_pair(item, label, list)
       validate_name_values(before, "#{label} (Previously Reported)", list) if name_changed?(before, after)
@@ -166,6 +181,17 @@ class Efw2cW2GuGenerator
   end
 
   private
+
+  def partition_ssa_items(batch)
+    ssa_items = []
+    invalid = []
+    batch.items.to_a.each do |item|
+      ssa_items << item if W2c::ChannelEligibility.ssa_reportable_item?(item)
+    rescue W2c::Fields::InvalidValue => e
+      invalid << [ item, e.message ]
+    end
+    [ ssa_items, invalid ]
+  end
 
   def validate_inputs!
     found = problems
@@ -203,12 +229,18 @@ class Efw2cW2GuGenerator
   end
 
   def validate_money_bounds(before, after, label, list)
+    if cents(before.fetch("nonqualified_plans", "0.00")) != cents(after.fetch("nonqualified_plans", "0.00"))
+      list << "#{label}: Box 11 (Nonqualified plans) cannot be exported via automated EFW2C without separating Section 457 vs. Non-Section 457 plans; use BSO W-2c Online or paper Form W-2c"
+    end
+
     RCW_MONEY_MAP.each_key do |field|
       b_cents = cents(before.fetch(field, "0.00"))
       a_cents = cents(after.fetch(field, "0.00"))
       next if b_cents == a_cents
 
-      unless b_cents.between?(0, MAX_11_DIGIT_CENTS) && a_cents.between?(0, MAX_11_DIGIT_CENTS)
+      if b_cents.negative? || a_cents.negative?
+        list << "#{label}: #{W2c::Fields.label(field)} cannot be negative in EFW2C"
+      elsif b_cents > MAX_11_DIGIT_CENTS || a_cents > MAX_11_DIGIT_CENTS
         list << "#{label}: #{W2c::Fields.label(field)} exceeds EFW2C 11-digit money bounds"
       end
     end
@@ -226,7 +258,9 @@ class Efw2cW2GuGenerator
         list << "#{label}: Box 12 code #{code} is not mapped in this EFW2C generator"
         next
       end
-      unless b_cents.between?(0, MAX_11_DIGIT_CENTS) && a_cents.between?(0, MAX_11_DIGIT_CENTS)
+      if b_cents.negative? || a_cents.negative?
+        list << "#{label}: Box 12 code #{code} cannot be negative in EFW2C"
+      elsif b_cents > MAX_11_DIGIT_CENTS || a_cents > MAX_11_DIGIT_CENTS
         list << "#{label}: Box 12 code #{code} exceeds EFW2C 11-digit money bounds"
       end
     end
@@ -295,8 +329,10 @@ class Efw2cW2GuGenerator
     put(r, 44, 57, clean(@company.name))
     put_address(r, @company, [ 101, 123, 145, 167, 169, 174 ])
     put(r, 223, 1, @company.employment_code.to_s)
-    # Pos 224: Originally Reported Third-Party Sick Pay Indicator (blank if unchanged).
-    put(r, 225, 1, any_third_party_sick_pay? ? "1" : "0")
+    # Pos 224-225: Originally Reported / Correct Third-Party Sick Pay Indicator
+    # (employer-level W-3c indicator). Employer-level corrections are not
+    # modeled here, so both positions remain strictly blank spaces.
+    put(r, 224, 2, "  ")
     # Pos 226 MUST remain strictly blank/space in 2026 EFW2C (reserved; never "G").
     put(r, 226, 1, " ")
     put(r, 227, 1, @company.kind_of_employer.to_s)
@@ -361,9 +397,15 @@ class Efw2cW2GuGenerator
 
     before_14b = Array(before["box14b"])
     after_14b = Array(after["box14b"])
-    if before_14b != after_14b
-      before_14b.first(2).each_with_index { |code, idx| put(rcw, 1009 + (idx * 3), 3, code) }
-      after_14b.first(2).each_with_index { |code, idx| put(rcw, 1015 + (idx * 3), 3, code) }
+    # Pub. 42-014 (2026) RCW Box 14b pairs: Primary Orig 1009-1011 / Corr 1012-1014,
+    # Secondary Orig 1015-1017 / Corr 1018-1020. Unchanged slots stay blank.
+    [ [ 0, 1009, 1012 ], [ 1, 1015, 1018 ] ].each do |idx, orig_pos, corr_pos|
+      orig_code = before_14b[idx].to_s
+      corr_code = after_14b[idx].to_s
+      next if orig_code == corr_code
+
+      put(rcw, orig_pos, 3, orig_code)
+      put(rcw, corr_pos, 3, corr_code)
     end
 
     rco = build_rco_record(before_12, after_12)
@@ -430,10 +472,6 @@ class Efw2cW2GuGenerator
     %w[first_name middle_name last_name].any? { |field| clean(before[field], name: true) != clean(after[field], name: true) }
   end
 
-  def any_third_party_sick_pay?
-    @ssa_items.any? { |item| item.canonical_after.dig("box13", "third_party_sick_pay") == true }
-  end
-
   def self_check!(records)
     errors = []
     errors << "Every EFW2C record must be exactly 1,024 printable ASCII bytes" unless records.all? { |r| r.bytesize == RECORD_LENGTH && r.ascii_only? && r.match?(PRINTABLE_ASCII_RECORD) }
@@ -441,6 +479,7 @@ class Efw2cW2GuGenerator
     errors << "EFW2C file must end with RCF" unless records.last&.start_with?("RCF")
 
     rce = records[1]
+    errors << "RCE positions 224-225 (Third-Party Sick Pay Indicator) must remain blank spaces" unless rce && rce[223, 2] == "  "
     errors << "RCE position 226 must be strictly blank (reserved in 2026 EFW2C)" unless rce && rce[225, 1] == " "
 
     rcws = records.select { |r| r.start_with?("RCW") }
@@ -459,8 +498,17 @@ class Efw2cW2GuGenerator
     if rcws.any? { |row| row[243, 44] != (" " * 44) }
       errors << "Guam Box 1/2 fields on RCW must remain blank spaces"
     end
+    if rcws.any? { |row| row[573, 22] != (" " * 22) }
+      errors << "Reserved RCW positions 574-595 must remain blank spaces"
+    end
+    if rcws.any? { |row| row[999, 3] != (" " * 3) }
+      errors << "Reserved RCW positions 1000-1002 must remain blank spaces"
+    end
     if rct && rct[10, 60] != (" " * 60)
       errors << "Guam Box 1/2 totals on RCT must remain blank spaces"
+    end
+    if rct && rct[460, 30] != (" " * 30)
+      errors << "Reserved RCT positions 461-490 must remain blank spaces"
     end
     if rcos.any? { |row| row[3, RECORD_LENGTH - 3].strip.empty? }
       errors << "Blank RCO records are not permitted"

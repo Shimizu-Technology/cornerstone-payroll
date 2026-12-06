@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe "W-2c EFW2C download, channel eligibility, and transactional filing evidence binding", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:organization) { create(:organization, status: "active") }
   let(:company) do
     create(
@@ -72,10 +74,10 @@ RSpec.describe "W-2c EFW2C download, channel eligibility, and transactional fili
     { "X-Company-Id" => target_company.id.to_s }
   end
 
-  def uploaded_pdf(name = "receipt.pdf")
+  def uploaded_pdf(name = "receipt.pdf", body: "%PDF-1.4\n%W2cTestReceipt\n%%EOF\n")
     tempfile = Tempfile.new([ name, ".pdf" ])
     tempfile.binmode
-    tempfile.write("%PDF-1.4\n%W2cTestReceipt\n%%EOF\n")
+    tempfile.write(body)
     tempfile.rewind
     Rack::Test::UploadedFile.new(tempfile.path, "application/pdf", original_filename: name)
   end
@@ -463,6 +465,302 @@ RSpec.describe "W-2c EFW2C download, channel eligibility, and transactional fili
       post "/api/v1/admin/w2c_correction_batches/#{batch.id}/ready", params: { lock_version: batch.reload.lock_version }, as: :json, headers: auth_headers(admin)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("data", "status")).to eq("ready_to_file")
+    end
+
+    it "invalidates a Form 8508-only manual review sign-off when a wage-reduction window expires before submission" do
+      ext_ref = w2c_external_reference(original_filed_on: "2023-01-25", original_medium: "electronic", efile_required_for_original: true)
+      service = W2c::BatchService.new(actor: admin)
+      batch = nil
+
+      travel_to(Time.utc(2026, 4, 15, 2, 0, 0)) do
+        batch = service.create!(
+          company: company,
+          attributes: { tax_year: 2022, target_agencies: %w[ssa], reason_summary: "2022 SS wage reduction", ssa_external_original_reference: ext_ref }
+        )
+        service.upsert_item!(
+          batch: batch,
+          attributes: {
+            lock_version: batch.lock_version,
+            employee_id: employee.id,
+            before_ssn: "123456789",
+            before_values: w2c_values(social_security_wages: "50000.00"),
+            after_values: w2c_values(social_security_wages: "48000.00")
+          }
+        )
+        batch = service.record_form_8508_waiver!(
+          batch: batch.reload,
+          attributes: { lock_version: batch.lock_version, reference: "IRS-8508-2026-22", approved_on: "2026-03-01", select_paper_ssa: true }
+        )
+        batch = service.verify_baseline!(batch: batch, lock_version: batch.lock_version)
+        batch = service.review!(batch: batch, lock_version: batch.lock_version)
+        batch = service.confirm_ssa_complete!(
+          batch: batch,
+          attributes: { lock_version: batch.lock_version, verified_on: "2026-03-05", reference_or_note: "BSO" }
+        )
+        batch = service.attest_manual_ssa_review!(
+          batch: batch,
+          attributes: { lock_version: batch.lock_version, reviewed_on: "2026-04-15", exception_proof_reference: "WAIVER-ONLY-PROOF" }
+        )
+        expect(batch.ssa_original_complete_metadata.dig("manual_ssa_review", "reason_codes")).to eq([ W2c::ChannelEligibility::MANUAL_REASON_FORM_8508_WAIVER ])
+        batch = service.mark_ready!(batch: batch, lock_version: batch.lock_version)
+      end
+
+      # Submitting on April 16, 2026 (past April 15 cutoff for 2022) must be refused because
+      # wage_reduction_outside_window was not part of the signed-off reason_codes.
+      travel_to(Time.utc(2026, 4, 16, 2, 0, 0)) do
+        post "/api/v1/admin/payroll_filing_records/events",
+          params: {
+            filing_type: "w2_gu_w3_ss",
+            tax_year: 2022,
+            agency: "ssa",
+            filing_kind: "amendment",
+            event_type: "submitted",
+            external_original_reference: ext_ref.to_json,
+            correction_record_type: "W2cCorrectionBatch",
+            correction_record_id: batch.id,
+            reference_number: "USPS-2022-LATE",
+            preparer_name: "Payroll Admin",
+            occurred_at: "2026-04-16",
+            notes: "Paper W-2c past wage reduction cutoff",
+            idempotency_key: SecureRandom.uuid,
+            file: uploaded_pdf("paper-late.pdf")
+          },
+          headers: auth_headers(admin)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.fetch("error")).to match(/Manual SSA\/CPA review sign-off/)
+        expect(batch.reload.ssa_filing_record_id).to be_nil
+      end
+    end
+
+    it "returns 409 Conflict on idempotency replay mismatch with a different batch, agency, or evidence" do
+      ssa_orig = w2c_original_record(company, agency: "ssa", tax_year: 2026, status: "accepted")
+      drt_orig = w2c_original_record(company, agency: "drt", tax_year: 2026, status: "accepted")
+      batch_one = create_ready_batch(tax_year: 2026, agencies: %w[ssa drt], channel: "bso_direct_entry", ssa_orig: ssa_orig, drt_orig: drt_orig)
+      batch_two = create_ready_batch(tax_year: 2026, agencies: %w[ssa], channel: "bso_direct_entry", ssa_orig: ssa_orig)
+
+      shared_key = SecureRandom.uuid
+      base_params = {
+        filing_type: "w2_gu_w3_ss",
+        tax_year: 2026,
+        agency: "ssa",
+        filing_kind: "amendment",
+        event_type: "submitted",
+        expected_head_id: ssa_orig.id,
+        expected_effective_baseline_id: ssa_orig.id,
+        correction_record_type: "W2cCorrectionBatch",
+        correction_record_id: batch_one.id,
+        reference_number: "BSO-IDEMP-1",
+        preparer_name: "Payroll Admin",
+        occurred_at: "2026-03-10T12:00:00Z",
+        notes: "BSO submission",
+        idempotency_key: shared_key,
+        file: uploaded_pdf("receipt-a.pdf", body: "%PDF-1.4\n%ReceiptA\n%%EOF\n")
+      }
+
+      post "/api/v1/admin/payroll_filing_records/events", params: base_params, headers: auth_headers(admin)
+      expect(response).to have_http_status(:created), response.body
+
+      # Different batch under same idempotency_key -> 409
+      post "/api/v1/admin/payroll_filing_records/events",
+        params: base_params.merge(
+          correction_record_id: batch_two.id,
+          file: uploaded_pdf("receipt-a.pdf", body: "%PDF-1.4\n%ReceiptA\n%%EOF\n")
+        ),
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:conflict)
+
+      # Different agency under same idempotency_key -> 409
+      post "/api/v1/admin/payroll_filing_records/events",
+        params: base_params.merge(
+          agency: "drt",
+          expected_head_id: drt_orig.id,
+          expected_effective_baseline_id: drt_orig.id,
+          file: uploaded_pdf("receipt-a.pdf", body: "%PDF-1.4\n%ReceiptA\n%%EOF\n")
+        ),
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:conflict)
+
+      # Different evidence bytes under same idempotency_key -> 409
+      post "/api/v1/admin/payroll_filing_records/events",
+        params: base_params.merge(
+          file: uploaded_pdf("receipt-b.pdf", body: "%PDF-1.4\n%ReceiptB-DifferentBytes\n%%EOF\n")
+        ),
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:conflict)
+    end
+
+    it "refuses W-2c amendment submission when payroll.filing_corrections_and_notices switch is OFF" do
+      ssa_orig = w2c_original_record(company, agency: "ssa", tax_year: 2026, status: "accepted")
+      batch = create_ready_batch(tax_year: 2026, agencies: %w[ssa], channel: "bso_direct_entry", ssa_orig: ssa_orig)
+
+      active_switch = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: W2cCorrectionBatch::SWITCH_KEY)
+      ModuleSwitch.turn_off!(company, W2cCorrectionBatch::SWITCH_KEY, actor: admin, expected_id: active_switch.id, reason: "Close corrections module")
+
+      post "/api/v1/admin/payroll_filing_records/events",
+        params: {
+          filing_type: "w2_gu_w3_ss",
+          tax_year: 2026,
+          agency: "ssa",
+          filing_kind: "amendment",
+          event_type: "submitted",
+          expected_head_id: ssa_orig.id,
+          expected_effective_baseline_id: ssa_orig.id,
+          correction_record_type: "W2cCorrectionBatch",
+          correction_record_id: batch.id,
+          reference_number: "BSO-SWOFF-1",
+          preparer_name: "Payroll Admin",
+          occurred_at: "2026-03-10T12:00:00Z",
+          notes: "Attempt while switch off",
+          idempotency_key: SecureRandom.uuid,
+          file: uploaded_pdf("switch-off.pdf")
+        },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to match(/filing corrections module to be enabled/)
+      expect(batch.reload.status).to eq("ready_to_file")
+      expect(batch.ssa_filing_record_id).to be_nil
+    end
+
+    it "returns 409 Conflict when another accepted W-2c amendment makes the cumulative baseline stale after mark_ready" do
+      ssa_orig = w2c_original_record(company, agency: "ssa", tax_year: 2026, status: "accepted")
+      batch = create_ready_batch(
+        tax_year: 2026,
+        agencies: %w[ssa],
+        channel: "bso_direct_entry",
+        ssa_orig: ssa_orig,
+        before_vals: w2c_values(social_security_wages: "50000.00"),
+        after_vals: w2c_values(social_security_wages: "52000.00")
+      )
+
+      # Another W-2c amendment for the same employee is filed and accepted by SSA after batch was marked ready.
+      intervening_filing = w2c_amendment_record(company, parent: ssa_orig, status: "accepted")
+      w2c_filed_batch!(
+        company,
+        employee: employee,
+        before: w2c_values(social_security_wages: "50000.00"),
+        after: w2c_values(social_security_wages: "51000.00"),
+        before_ssn: "123456789",
+        agencies: %w[ssa],
+        filing_records: { "ssa" => intervening_filing },
+        tax_year: 2026
+      )
+
+      post "/api/v1/admin/payroll_filing_records/events",
+        params: {
+          filing_type: "w2_gu_w3_ss",
+          tax_year: 2026,
+          agency: "ssa",
+          filing_kind: "amendment",
+          event_type: "submitted",
+          expected_head_id: intervening_filing.id,
+          expected_effective_baseline_id: intervening_filing.id,
+          correction_record_type: "W2cCorrectionBatch",
+          correction_record_id: batch.id,
+          reference_number: "BSO-STALE-1",
+          preparer_name: "Payroll Admin",
+          occurred_at: "2026-07-01T12:00:00Z",
+          notes: "Submit against stale cumulative baseline",
+          idempotency_key: SecureRandom.uuid,
+          file: uploaded_pdf("stale-baseline.pdf")
+        },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("error")).to match(/no longer match the verified cumulative SSA baseline/)
+      expect(batch.reload.ssa_filing_record_id).to be_nil
+    end
+
+    it "refuses an EFW2C download recorded under an earlier inputs_fingerprint after batch revision and re-readiness" do
+      ssa_orig = w2c_original_record(company, agency: "ssa", tax_year: 2026, status: "accepted")
+      batch = create_ready_batch(tax_year: 2026, agencies: %w[ssa], channel: "efw2c_upload", ssa_orig: ssa_orig)
+      original_fingerprint = batch.inputs_fingerprint
+
+      # Download EFW2C under original_fingerprint
+      get "/api/v1/admin/w2c_correction_batches/#{batch.id}/efw2c_download", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+
+      # Simulate the batch being revised and re-readied under a new inputs_fingerprint
+      item = batch.items.first
+      item.update!(after_values: w2c_values(social_security_wages: "53000.00"))
+      new_fingerprint = batch.reload.compute_inputs_fingerprint
+      expect(new_fingerprint).not_to eq(original_fingerprint)
+      batch.update!(inputs_fingerprint: new_fingerprint)
+
+      # Submitting with only the earlier fingerprint's EFW2C download is refused
+      post "/api/v1/admin/payroll_filing_records/events",
+        params: {
+          filing_type: "w2_gu_w3_ss",
+          tax_year: 2026,
+          agency: "ssa",
+          filing_kind: "amendment",
+          event_type: "submitted",
+          expected_head_id: ssa_orig.id,
+          expected_effective_baseline_id: ssa_orig.id,
+          correction_record_type: "W2cCorrectionBatch",
+          correction_record_id: batch.id,
+          reference_number: "BSO-STALE-DL-1",
+          preparer_name: "Payroll Admin",
+          occurred_at: "2026-03-10T12:00:00Z",
+          notes: "Submit with stale download fingerprint",
+          idempotency_key: SecureRandom.uuid,
+          file: uploaded_pdf("stale-download.pdf")
+        },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to match(/Download the current SSA EFW2C file/)
+
+      # Re-downloading under the current fingerprint unblocks submission
+      get "/api/v1/admin/w2c_correction_batches/#{batch.id}/efw2c_download", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+
+      post "/api/v1/admin/payroll_filing_records/events",
+        params: {
+          filing_type: "w2_gu_w3_ss",
+          tax_year: 2026,
+          agency: "ssa",
+          filing_kind: "amendment",
+          event_type: "submitted",
+          expected_head_id: ssa_orig.id,
+          expected_effective_baseline_id: ssa_orig.id,
+          correction_record_type: "W2cCorrectionBatch",
+          correction_record_id: batch.id,
+          reference_number: "BSO-FRESH-DL-1",
+          preparer_name: "Payroll Admin",
+          occurred_at: "2026-03-10T12:00:00Z",
+          notes: "Submit with fresh download fingerprint",
+          idempotency_key: SecureRandom.uuid,
+          file: uploaded_pdf("fresh-download.pdf")
+        },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:created), response.body
+      expect(batch.reload.status).to eq("filed")
+    end
+
+    it "filters Form 8508 waiver reference and approved_on in request logs without hiding bare reference elsewhere" do
+      ssa_orig = w2c_original_record(company, agency: "ssa", tax_year: 2026, status: "accepted")
+      service = W2c::BatchService.new(actor: admin)
+      batch = service.create!(
+        company: company,
+        attributes: { tax_year: 2026, target_agencies: %w[ssa], reason_summary: "Waiver log test", ssa_original_filing_record_id: ssa_orig.id }
+      )
+
+      output = StringIO.new
+      capture = ActiveSupport::Logger.new(output).tap { |logger| logger.level = :info }
+      Rails.logger.broadcast_to(capture)
+      begin
+        post "/api/v1/admin/w2c_correction_batches/#{batch.id}/form_8508_waiver?reference=QS-WAIVER-SECRET&%72eference=QS-ENC-SECRET&approved_on=2026-02-01",
+          params: { lock_version: batch.lock_version, reference: "IRS-8508-SECRET-44", approved_on: "2026-02-05", select_paper_ssa: true },
+          as: :json,
+          headers: auth_headers(admin)
+        get "/api/v1/admin/w2c_correction_batches?reference=keep-readable", headers: auth_headers(admin)
+      ensure
+        Rails.logger.stop_broadcasting_to(capture)
+      end
+
+      started_post = output.string.lines.find { |line| line.include?("Started POST") }
+      started_get = output.string.lines.find { |line| line.include?("Started GET") }
+      expect(started_post).to include("form_8508_waiver?", "reference=[FILTERED]", "approved_on=[FILTERED]")
+      expect(output.string).not_to include("QS-WAIVER-SECRET", "QS-ENC-SECRET", "IRS-8508-SECRET-44", "2026-02-01", "2026-02-05")
+      expect(started_get).to include("reference=keep-readable")
     end
   end
 end

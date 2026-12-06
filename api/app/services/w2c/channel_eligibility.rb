@@ -13,6 +13,8 @@ module W2c
     MODERN_THRESHOLD = 10
     NOT_APPLICABLE_CHANNEL = "not_applicable_guam_only"
     SSA_CHANNELS = %w[efw2c_upload bso_direct_entry paper_ssa].freeze
+    MANUAL_REASON_FORM_8508_WAIVER = "form_8508_waiver_paper_ssa"
+    MANUAL_REASON_WAGE_REDUCTION_WINDOW = "wage_reduction_outside_window"
     SSA_WAGE_REDUCTION_FIELDS = %w[
       social_security_wages
       medicare_wages_tips
@@ -45,6 +47,7 @@ module W2c
       :wage_reduction_outside_window,
       :manual_ssa_review_required,
       :manual_ssa_review_reasons,
+      :manual_ssa_review_reason_codes,
       :manual_ssa_review_attested,
       :manual_ssa_review,
       :blockers,
@@ -89,6 +92,7 @@ module W2c
           wage_reduction_outside_window: wage_reduction_outside_window,
           manual_ssa_review_required: manual_ssa_review_required,
           manual_ssa_review_reasons: manual_ssa_review_reasons,
+          manual_ssa_review_reason_codes: manual_ssa_review_reason_codes,
           manual_ssa_review_attested: manual_ssa_review_attested,
           manual_ssa_review: manual_ssa_review,
           eligible: eligible?,
@@ -198,6 +202,7 @@ module W2c
         "attested" => true,
         "reviewed_on" => reviewed_on.iso8601,
         "exception_proof_reference" => proof,
+        "reason_codes" => Array(raw["reason_codes"]).map(&:to_s).reject(&:empty?).uniq.sort,
         "notes" => raw["notes"].to_s.strip.presence,
         "reviewed_by_id" => raw["reviewed_by_id"],
         "reviewed_at" => raw["reviewed_at"]
@@ -254,6 +259,7 @@ module W2c
           wage_reduction_outside_window: false,
           manual_ssa_review_required: false,
           manual_ssa_review_reasons: [],
+          manual_ssa_review_reason_codes: [],
           manual_ssa_review_attested: false,
           manual_ssa_review: nil,
           blockers: []
@@ -268,6 +274,7 @@ module W2c
       blocked_channels = {}
       blockers = []
       manual_reasons = []
+      manual_reason_codes = []
 
       if all_items.any? && ssa_items.empty?
         guam_only_msg = "Every employee in this batch only changes Guam territorial Boxes 1-2. Guam-only corrections are excluded from all SSA channels; switch target agencies to Guam DRT only or add a federal/FICA/SSN/name change."
@@ -299,15 +306,18 @@ module W2c
       end
 
       if effective == "paper_ssa" && waiver_documented && (efile_required == true || original_medium == "electronic")
+        manual_reason_codes << MANUAL_REASON_FORM_8508_WAIVER
         manual_reasons << "Paper SSA filing under an IRS Form 8508 corrections-only waiver (ref #{waiver['reference']}) requires reviewed manual SSA/CPA handling."
       end
 
       if wage_reduction_outside_window
+        manual_reason_codes << MANUAL_REASON_WAGE_REDUCTION_WINDOW
         manual_reasons << "SSA wage reduction is outside SSA's 3-year, 3-month, 15-day statutory correction window (cutoff #{cutoff_date.iso8601}, Pub. 42-014 §3.1) and requires reviewed manual SSA/CPA handling with documented exception proof."
       end
 
-      manual_required = manual_reasons.any?
-      manual_attested = manual_review.present?
+      manual_reason_codes = manual_reason_codes.uniq.sort
+      manual_required = manual_reason_codes.any?
+      manual_attested = manual_required && manual_review.present? && (manual_reason_codes - Array(manual_review["reason_codes"])).empty?
 
       if manual_required && !manual_attested
         blockers << "Manual SSA/CPA review sign-off with documented exception proof is required before this batch can be marked ready to file."
@@ -335,6 +345,7 @@ module W2c
         wage_reduction_outside_window: wage_reduction_outside_window,
         manual_ssa_review_required: manual_required,
         manual_ssa_review_reasons: manual_reasons,
+        manual_ssa_review_reason_codes: manual_reason_codes,
         manual_ssa_review_attested: manual_attested,
         manual_ssa_review: manual_review,
         blockers: blockers.uniq

@@ -125,4 +125,40 @@ RSpec.describe "W-2c request log filtering" do
     filtered = filter.filter("reference" => "ref123-45-6789", "uuid" => uuid, "digest" => digest, "tail" => "x123456789y")
     expect(filtered).to include("reference" => "[FILTERED]", "uuid" => uuid, "digest" => digest, "tail" => "x123456789y")
   end
+
+  it "masks reference and approved_on on /w2c_correction_batches/:id/form_8508_waiver while leaving bare reference readable elsewhere" do
+    captured_env = nil
+    middleware = W2cForm8508WaiverLogPrivacy.new(->(env) { captured_env = env; [ 200, {}, [ "ok" ] ] })
+
+    waiver_env = Rails.application.env_config.merge(
+      Rack::MockRequest.env_for(
+        "/api/v1/admin/w2c_correction_batches/42/form_8508_waiver?reference=WAIVER-QS-1&%72eference=WAIVER-QS-2&approved_on=2026-02-10",
+        method: "POST",
+        "CONTENT_TYPE" => "application/json",
+        input: { reference: "IRS-8508-BODY-9", approved_on: "2026-02-11", lock_version: 2 }.to_json
+      )
+    )
+    middleware.call(waiver_env)
+    waiver_request = ActionDispatch::Request.new(captured_env)
+
+    expect(waiver_request.filtered_path).to include("reference=[FILTERED]", "approved_on=[FILTERED]")
+    expect(waiver_request.filtered_path).not_to include("WAIVER-QS-1", "WAIVER-QS-2", "2026-02-10")
+    expect(waiver_request.filtered_parameters).to include(
+      "reference" => "[FILTERED]",
+      "approved_on" => "[FILTERED]",
+      "lock_version" => 2
+    )
+
+    other_env = Rails.application.env_config.merge(
+      Rack::MockRequest.env_for(
+        "/api/v1/admin/w2c_correction_batches?reference=keep-me",
+        method: "GET"
+      )
+    )
+    middleware.call(other_env)
+    other_request = ActionDispatch::Request.new(captured_env)
+
+    expect(other_request.filtered_path).to include("reference=keep-me")
+    expect(other_request.filtered_parameters).to include("reference" => "keep-me")
+  end
 end

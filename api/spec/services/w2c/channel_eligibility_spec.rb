@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe W2c::ChannelEligibility do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:company) { create(:company) }
   let(:employee) { create(:employee, company: company, first_name: "Ana", last_name: "Reyes") }
 
@@ -232,8 +234,82 @@ RSpec.describe W2c::ChannelEligibility do
       outside = described_class.evaluate(batch, as_of: Date.new(2026, 4, 16))
       expect(outside.wage_reduction_outside_window).to be(true)
       expect(outside.manual_ssa_review_required).to be(true)
+      expect(outside.manual_ssa_review_reason_codes).to eq([ described_class::MANUAL_REASON_WAGE_REDUCTION_WINDOW ])
       expect(outside.manual_ssa_review_reasons.join).to include("3-year, 3-month, 15-day")
       expect(outside.eligible?).to be(false)
+    end
+
+    it "binds manual_ssa_review attestation to exact reason codes so a Form 8508 sign-off does not satisfy a later wage-reduction window reason" do
+      admin = create(:user, role: :org_admin, organization: company.organization, company: company, name: "Payroll Admin")
+      ModuleSwitch.turn_on!(company, W2cCorrectionBatch::SWITCH_KEY, actor: admin, expected_id: nil)
+
+      batch = build_batch(
+        tax_year: 2022,
+        channel: "paper_ssa",
+        external_ref: w2c_external_reference(original_filed_on: "2023-01-25", original_medium: "electronic", efile_required_for_original: true),
+        metadata: {
+          "form_8508_waiver" => { "reference" => "IRS-8508-2026-09", "approved_on" => "2026-02-10" }
+        },
+        items_spec: [
+          {
+            employee: employee,
+            before: w2c_values(social_security_wages: "50000.00"),
+            after: w2c_values(social_security_wages: "48000.00")
+          }
+        ]
+      )
+
+      service = W2c::BatchService.new(actor: admin)
+      # On April 15, 2026 (cutoff date), only the Form 8508 waiver reason is active.
+      travel_to(Time.utc(2026, 4, 15, 2, 0, 0)) do
+        before_signoff = described_class.evaluate(batch)
+        expect(before_signoff.manual_ssa_review_reason_codes).to eq([ described_class::MANUAL_REASON_FORM_8508_WAIVER ])
+        expect(before_signoff.manual_ssa_review_attested).to be(false)
+
+        batch = service.attest_manual_ssa_review!(
+          batch: batch,
+          attributes: {
+            lock_version: batch.lock_version,
+            reviewed_on: "2026-04-15",
+            exception_proof_reference: "WAIVER-SIGN-OFF-1"
+          }
+        )
+
+        attested_on_cutoff = described_class.evaluate(batch)
+        expect(attested_on_cutoff.manual_ssa_review_attested).to be(true)
+        expect(attested_on_cutoff.manual_ssa_review["reason_codes"]).to eq([ described_class::MANUAL_REASON_FORM_8508_WAIVER ])
+        expect(attested_on_cutoff.eligible?).to be(true)
+      end
+
+      # One day later (April 16, 2026), the wage-reduction statutory window has expired.
+      # The earlier Form 8508-only attestation must NOT satisfy the new reason code!
+      travel_to(Time.utc(2026, 4, 16, 2, 0, 0)) do
+        after_cutoff = described_class.evaluate(batch.reload)
+        expect(after_cutoff.manual_ssa_review_reason_codes).to eq([
+          described_class::MANUAL_REASON_FORM_8508_WAIVER,
+          described_class::MANUAL_REASON_WAGE_REDUCTION_WINDOW
+        ])
+        expect(after_cutoff.manual_ssa_review_attested).to be(false)
+        expect(after_cutoff.eligible?).to be(false)
+        expect(after_cutoff.blockers.join).to include("Manual SSA/CPA review sign-off")
+
+        # Re-attesting now binds both reason codes and restores eligibility.
+        batch = service.attest_manual_ssa_review!(
+          batch: batch,
+          attributes: {
+            lock_version: batch.lock_version,
+            reviewed_on: "2026-04-16",
+            exception_proof_reference: "CPA-MEMO-BOTH-REASONS"
+          }
+        )
+        re_attested = described_class.evaluate(batch.reload)
+        expect(re_attested.manual_ssa_review_attested).to be(true)
+        expect(re_attested.manual_ssa_review["reason_codes"]).to eq([
+          described_class::MANUAL_REASON_FORM_8508_WAIVER,
+          described_class::MANUAL_REASON_WAGE_REDUCTION_WINDOW
+        ])
+        expect(re_attested.eligible?).to be(true)
+      end
     end
   end
 end

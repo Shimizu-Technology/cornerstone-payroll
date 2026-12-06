@@ -344,10 +344,12 @@ module W2c
         raise ValidationError, "The manual review notes #{SSN_TEXT_MESSAGE}" if W2c::Fields.ssn_text?(notes)
 
         meta = (fresh.ssa_original_complete_metadata || {}).deep_dup
+        reason_codes = eligibility.manual_ssa_review_reason_codes.sort
         meta["manual_ssa_review"] = {
           "attested" => true,
           "reviewed_on" => reviewed_on.iso8601,
           "exception_proof_reference" => proof.first(255),
+          "reason_codes" => reason_codes,
           "notes" => notes,
           "reviewed_by_id" => @actor&.id,
           "reviewed_at" => Time.current.utc.iso8601
@@ -357,7 +359,8 @@ module W2c
         fresh.save!
         audit!(fresh, "w2c_correction_batches#attest_manual_ssa_review", {
           reviewed_on: reviewed_on.iso8601,
-          reasons_count: eligibility.manual_ssa_review_reasons.size
+          reasons_count: eligibility.manual_ssa_review_reasons.size,
+          reason_codes: reason_codes
         })
         fresh
       end
