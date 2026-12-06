@@ -176,6 +176,36 @@ RSpec.describe "Operating profile immutability and parity" do
       expect(workbook_settings(on: start).required_sources).to eq([])
     end
 
+    it "audits an edit back to the baseline's stored tip default as a change from the resolved value" do
+      baseline = create_workbook_baseline!(before: today - 30)
+      kept = baseline.attributes.slice("options", "changed_by_id", "reason", "effective_on", "version", "legacy_pinned")
+      start = today + 8
+      draft_period!(start)
+      expect(baseline.option_value("tips.default")).to eq("paid_in_check")
+      expect(workbook_settings(on: start).tips_default).to eq("already_paid_out")
+
+      edited = update_profile!(effective_on: start, changes: { "tips.default" => "paid_in_check" })
+
+      expect(edited).to have_attributes(version: 2, effective_on: start)
+      expect(edited.option_value("tips.default")).to eq("paid_in_check")
+      expect(workbook_settings(on: start).tips_default).to eq("paid_in_check")
+      expect(baseline.reload.attributes.slice(*kept.keys)).to eq(kept)
+      audit = creation_audit(edited)
+      expect(audit.metadata).to include(
+        "changed_fields" => [], "before_values" => {}, "after_values" => {}, "baseline_split" => true,
+        "resolved_before_values" => { "tips.default" => "already_paid_out" },
+        "resolved_after_values" => { "tips.default" => "paid_in_check" }
+      )
+      expect(parity).to be_passed
+      expect(parity(on: start)).to be_passed
+
+      # An empty audit without the baseline split's resolved values explains nothing.
+      AuditLog.record!(user: actor, company_id: company.id, organization_id: organization.id, action: audit_action,
+        record_type: edited.class.name, record_id: edited.id, subject_name: company.name, event_category: "configuration",
+        metadata: audit.metadata.except("baseline_split", "resolved_before_values", "resolved_after_values"))
+      expect(parity(on: start).differences.map(&:field)).to include("profile.audit.v2")
+    end
+
     it "refuses an edit that would only carry the baseline's resolved values" do
       draft_period!(today + 8)
 
@@ -208,17 +238,49 @@ RSpec.describe "Operating profile immutability and parity" do
       [ today, today + 7, today + 21 ].each { |date| expect(parity(on: date)).to be_passed }
     end
 
-    it "flags a version whose named parent doesn't explain it" do
-      create_profile!(client_portal_enabled: true)
-      draft_period!(today + 7)
-      update_profile!(effective_on: today + 7, changes: { "tips.default" => "already_paid_out" })
-      split = write_switches!({ "client_portal_enabled" => false }).find { |profile| profile.effective_on == today }
-      audit = creation_audit(split)
-      AuditLog.record!(user: actor, company_id: company.id, organization_id: organization.id, action: audit_action,
-        record_type: split.class.name, record_id: split.id, subject_name: company.name, event_category: "configuration",
-        metadata: audit.metadata.merge("parent_version" => 3))
+    describe "a split written with a single creation audit" do
+      before do
+        create_profile!(client_portal_enabled: true)
+        draft_period!(today + 7)
+        update_profile!(effective_on: today + 7, changes: { "tips.default" => "already_paid_out" })
+      end
 
-      expect(parity.differences.map(&:field)).to include("profile.audit.v3")
+      # Writes version 3 from version 1 for today, ahead of scheduled version 2.
+      def write_split!(changes, parent_version:)
+        baseline = company.client_operating_profiles.find_by!(version: 1)
+        before = OperatingProfileCatalog.values_for(baseline)
+        baseline.update!(ends_on: today - 1)
+        split = ClientOperatingProfile.create!(
+          **OperatingProfileCatalog.attributes_from(before.merge(changes)),
+          company: company, version: 3, effective_on: today, ends_on: today + 6, changed_by: actor, reason: "Synthetic split"
+        )
+        AuditLog.record!(user: actor, company_id: company.id, organization_id: organization.id, action: audit_action,
+          record_type: split.class.name, record_id: split.id, subject_name: company.name, event_category: "configuration",
+          metadata: { version: 3, effective_on: today.iso8601, reason: split.reason, amended: false,
+                      changed_fields: changes.keys, before_values: before.slice(*changes.keys), after_values: changes,
+                      parent_version: parent_version })
+        split
+      end
+
+      it "replays from the parent its audit names" do
+        write_split!({ "client_portal_enabled" => false, "tips.default" => "already_paid_out" }, parent_version: 1)
+
+        expect(parity).to be_passed
+      end
+
+      it "flags a version that names itself as its parent" do
+        # Version 2 explains this audit too, so only the parent number fails.
+        write_split!({ "client_portal_enabled" => false }, parent_version: 3)
+
+        expect(parity.differences.map(&:field)).to include("profile.audit.v3")
+      end
+
+      it "flags a version whose named parent doesn't explain its audit" do
+        # Version 2 already pays tips out, so its values don't match the audit's before values.
+        write_split!({ "tips.default" => "already_paid_out" }, parent_version: 2)
+
+        expect(parity.differences.map(&:field)).to include("profile.audit.v3")
+      end
     end
   end
 
@@ -298,6 +360,13 @@ RSpec.describe "Operating profile immutability and parity" do
       off = on.merge("client_portal_enabled" => false, "employee_portal_enabled" => false)
       expect(OperatingProfileCatalog.change_errors(off, before: on)).to include(/pay stubs requires Employee portal enabled/)
       expect(OperatingProfileCatalog.change_errors(off.merge("employee_portal.features.stubs" => false), before: on)).to be_empty
+
+      # Forthcoming employee portal features turn off with the portal too.
+      %w[employee_portal.features.documents employee_portal.features.pto employee_portal.features.bank_requests].each do |key|
+        featured = values.merge("employee_portal_enabled" => true, key => true)
+        expect(OperatingProfileCatalog.change_errors(featured.merge("employee_portal_enabled" => false), before: featured))
+          .to include("#{OperatingProfileCatalog.fetch(key).label} requires Employee portal enabled.")
+      end
     end
 
     it "exempts only the former access window from the employee portal's milestone lock" do

@@ -800,11 +800,13 @@ class OperatingProfileCatalog
 
     private
 
-    # Employee app switches still need their master switch; they turn off with it.
+    # Employee app switches and forthcoming portal features still need their
+    # master switch; they turn off with it.
     def dormant_portal_value?(entry, value, before)
       return true if DORMANT_PORTAL_OPTION_IDS.include?(entry.id)
+      return false if EMPLOYEE_APP_SWITCH_IDS.include?(entry.id) || M4_TO_M6_TOGGLE_IDS.include?(entry.id)
 
-      !EMPLOYEE_APP_SWITCH_IDS.include?(entry.id) && before.is_a?(Hash) && before.key?(entry.id) && before[entry.id] == value
+      before.is_a?(Hash) && before.key?(entry.id) && before[entry.id] == value
     end
 
     def incompatible_workweek_alignment?(overtime, alignment)

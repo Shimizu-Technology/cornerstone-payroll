@@ -11,7 +11,9 @@ module ClientOperatingProfiles
   # following the schedule through the workbook defaults marker. Payroll
   # resolves the same before and after the split; each writer audits any
   # difference from the baseline's stored options in changed_fields, so
-  # operating_profiles:parity still explains the new version.
+  # operating_profiles:parity still explains the new version. An edit that
+  # differs only from the resolved values (setting the stored tip treatment
+  # back) records them as baseline_split resolved values instead.
   #
   # Shared by every writer that splits a version from a baseline
   # (UpdateService and EmployeeAppSwitch::ProfileWriter). Call before the

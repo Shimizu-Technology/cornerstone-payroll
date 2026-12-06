@@ -147,6 +147,14 @@ module ClientOperatingProfiles
         amended: amend, changed_fields: changed_fields, before_values: before.slice(*changed_fields), after_values: after.slice(*changed_fields)
       }
       metadata[:parent_version] = previous.version unless amend || profile.version == previous.version + 1
+      # Setting a value the baseline already stores, but the split would have
+      # resolved differently (a workbook tip default, say), changes no stored
+      # field. Record what it changed from the resolved values instead.
+      if changed_fields.empty? && !amend && previous.legacy_workbook_baseline?
+        resolved_fields = after.keys.reject { |key| after.fetch(key) == base.fetch(key) }
+        metadata.merge!(baseline_split: true, resolved_before_values: base.slice(*resolved_fields),
+          resolved_after_values: after.slice(*resolved_fields))
+      end
       AuditLog.record!(
         user: @actor, company_id: @company.id, organization_id: @company.organization_id,
         action: AUDIT_ACTION, record_type: profile.class.name, record_id: profile.id,

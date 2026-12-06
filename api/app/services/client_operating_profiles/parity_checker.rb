@@ -103,7 +103,7 @@ module ClientOperatingProfiles
         end
         overrides = overrides_by_version.fetch(parent_version).dup
         rows.each do |audit|
-          changes = audited_changes(profile, audit.metadata, values)
+          changes = audited_changes(profile, parent, audit.metadata, values)
           if changes
             values.merge!(changes)
             overrides.merge!(changes)
@@ -178,18 +178,34 @@ module ClientOperatingProfiles
       actual.keys.reject { |key| actual.fetch(key) == expected.fetch(key) }
     end
 
-    def audited_changes(profile, metadata, values)
+    def audited_changes(profile, parent, metadata, values)
       return unless metadata.is_a?(Hash)
       return unless metadata["version"] == profile.version && metadata["effective_on"] == profile.effective_on.iso8601
 
       before = metadata["before_values"]
       after = metadata["after_values"]
       fields = metadata["changed_fields"]
-      return unless before.is_a?(Hash) && after.is_a?(Hash) && fields.is_a?(Array) && fields.present?
+      return unless before.is_a?(Hash) && after.is_a?(Hash) && fields.is_a?(Array)
+      return baseline_split_changes(parent, metadata, values) if fields.empty? && before.empty? && after.empty?
       return unless fields.tally == before.keys.tally && fields.tally == after.keys.tally
       return unless before == values.slice(*fields) && fields.all? { |key| before[key] != after[key] }
 
       after
+    end
+
+    # A version split from a version 1 workbook baseline can change only the
+    # values the split resolved, leaving every stored option as the baseline
+    # had it. Its audit names those resolved values, and the stored options
+    # replay unchanged.
+    def baseline_split_changes(parent, metadata, values)
+      return unless parent.legacy_workbook_baseline? && metadata["baseline_split"] == true
+
+      before = metadata["resolved_before_values"]
+      after = metadata["resolved_after_values"]
+      return unless before.is_a?(Hash) && after.is_a?(Hash) && before.present? && before.keys.tally == after.keys.tally
+      return unless after == values.slice(*after.keys) && after.all? { |key, value| before[key] != value }
+
+      {}
     end
   end
 end
