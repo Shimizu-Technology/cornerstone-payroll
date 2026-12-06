@@ -31,17 +31,38 @@ module Form941x
       unpaid_assessment_reference prior_claim_for_same_overpayment prior_claim_reference overpayment_category_key
       irs_adjustment_impermissible_notice irs_impermissible_notice_reference original_filing_record_id
       discovery_date part4_explanation distinct_overpayment_note
+      expected_filing_date overpayment_paid_on lookback_eligible_payment_total underpayment_paid_on
+      underpayment_payment_reference interest_free_exclusion_reason qualifying_postmark_proof
+      has_statute_consent_agreement consent_executed_on consent_assessment_expires_on consent_refund_expires_on
+      statute_extension_authority statute_extension_recoverable_cap
     ].freeze
     BOOLEAN_ATTRIBUTES = %i[
       includes_us_fit_withholding irc_3509_applicable prior_claim_for_same_overpayment irs_adjustment_impermissible_notice
+      has_statute_consent_agreement
     ].freeze
+    STATUTE_DATE_LABELS = {
+      expected_filing_date: "Expected filing date",
+      overpayment_paid_on: "Overpaid tax payment date",
+      underpayment_paid_on: "Underreported tax payment date",
+      consent_executed_on: "Consent execution date",
+      consent_assessment_expires_on: "Consent assessment expiration",
+      consent_refund_expires_on: "Consent refund claim expiration"
+    }.freeze
+    # Facts that already happened cannot carry a future (ChST) date.
+    PAST_STATUTE_DATES = %i[overpayment_paid_on underpayment_paid_on consent_executed_on].freeze
+    STATUTE_MONEY_LABELS = {
+      lookback_eligible_payment_total: "Lookback-eligible payment total",
+      statute_extension_recoverable_cap: "Recoverable cap under the consent"
+    }.freeze
     TEXT_LIMITS = {
       unpaid_assessment_reference: 255,
       prior_claim_reference: 255,
       overpayment_category_key: 100,
       irs_impermissible_notice_reference: 255,
       part4_explanation: 5_000,
-      distinct_overpayment_note: 2_000
+      distinct_overpayment_note: 2_000,
+      underpayment_payment_reference: 255,
+      statute_extension_authority: 1_000
     }.freeze
     LINE_INPUT_KEYS = %w[
       corrected previously_reported share_split employee_share_wage_delta employer_share_wage_delta
@@ -98,18 +119,33 @@ module Form941x
     end
 
     # Bars that rule a process out before staff pick it, keyed by process.
-    def self.process_bars(correction, result)
+    def self.process_bars(correction, result, include_statute: true)
       current = correction.process_type
       correction.process_type = "overreported_adjustment"
-      { "overreported_adjustment" => adjustment_bar_errors(correction), "overreported_claim" => result.claim_bar_errors }
+      {
+        "overreported_adjustment" => adjustment_bar_errors(correction, result, include_statute: include_statute),
+        "overreported_claim" => result.claim_bar_errors
+      }
     ensure
       correction.process_type = current
     end
 
-    # Adjustment bars from 26 CFR 31.6413(a)-2(d)(3)-(4). A Claim already
+    # Drafts whose statute clocks depend on proof attached after creation
+    # (an external original whose filing date is not recorded yet, or a claimed
+    # section 6511(c) consent without its verified agreement file) can still be
+    # saved as drafts; review and mark_ready enforce all statute bars unconditionally.
+    def self.statute_adjustment_bar_deferred_for_draft?(correction, statute)
+      statute.original_filed_on.nil? ||
+        (correction.has_statute_consent_agreement? && (!statute.consent_verified || correction.statute_extension_document_id.blank?))
+    end
+
+    # Adjustment bars from 26 CFR 31.6413(a)-2(d)(2)-(4). A Claim already
     # made for the same overpayment, in-app or externally verified, bars the
-    # Adjustment; a distinct overpayment in the same quarter does not.
-    def self.adjustment_bar_errors(correction)
+    # Adjustment; a distinct overpayment in the same quarter does not. Paid
+    # tax within 90 days of the controlling refund statute (or past it) also
+    # rules the Adjustment out. result is the calculation being saved or
+    # previewed; without it the stored total applies.
+    def self.adjustment_bar_errors(correction, result = nil, statute: nil, include_statute: true)
       return [] unless correction.process_type == "overreported_adjustment"
 
       errors = []
@@ -126,7 +162,20 @@ module Form941x
         errors << "#{labels} already claims an overpayment in this quarter. Use an Adjustment only for a distinct " \
           "overpayment, and give both forms different overpayment categories."
       end
-      errors
+      return errors unless include_statute
+
+      errors + (statute || statute_for(correction, result)).adjustment_blocking_reasons
+    end
+
+    # Statute clocks, refund cap, and interest-free checks as of today (ChST).
+    def self.statute_for(correction, result = nil)
+      StatuteEngine.for(correction,
+        total_tax_correction: result ? result.total_tax_correction : correction.total_tax_correction,
+        claim_bar_errors: result ? result.claim_bar_errors : []).call
+    end
+
+    def self.cpa_review_reasons(result, statute)
+      (result.cpa_review_reasons + statute.manual_cpa_review_reasons).uniq
     end
 
     # A different category alone does not prove a distinct overpayment;
@@ -160,14 +209,15 @@ module Form941x
 
     def self.readiness(correction)
       result = calculator_for(correction).call
-      blockers = result.errors + result.readiness_blockers + adjustment_bar_errors(correction) +
-        distinct_overpayment_blockers(correction)
+      statute = statute_for(correction, result)
+      blockers = result.errors + result.readiness_blockers + adjustment_bar_errors(correction, result, statute: statute) +
+        distinct_overpayment_blockers(correction) + statute.blocking_reasons
       blockers << "Verify Column 2 against the filed return before review." if correction.baseline_verified_at.blank?
       blockers << SOURCE_CHANGED_MESSAGE if baseline_source_changed?(correction)
       blockers << LINKED_ORIGINAL_MESSAGE unless source_original_current?(correction)
       blockers << "Link the accepted Form 941 original or attach the external original return." unless original_source_present?(correction)
       blockers << "Explain each correction in Part 4." if correction.part4_explanation.blank?
-      { result: result, blockers: blockers.uniq }
+      { result: result, statute: statute, blockers: blockers.uniq }
     end
 
     def self.baseline_source_changed?(correction)
@@ -250,10 +300,13 @@ module Form941x
       end
       lines, baseline = resolve_lines(correction, attrs.key?(:line_values) ? attrs[:line_values] : correction.line_values)
       result = self.class.calculator_for(correction, line_inputs: lines).call
+      statute = self.class.statute_for(correction, result)
+      include_statute = !self.class.statute_adjustment_bar_deferred_for_draft?(correction, statute)
       {
         result: result,
-        adjustment_bar_errors: self.class.adjustment_bar_errors(correction),
-        process_bars: self.class.process_bars(correction, result),
+        statute: statute,
+        adjustment_bar_errors: self.class.adjustment_bar_errors(correction, result, statute: statute, include_statute: include_statute),
+        process_bars: self.class.process_bars(correction, result, include_statute: include_statute),
         baseline: baseline,
         baseline_verified: correction.baseline_verified_at.present?
       }
@@ -346,7 +399,7 @@ module Form941x
       with_locked_correction(correction, lock_version, revalidate) do |fresh|
         raise ValidationError, "Only draft corrections can be reviewed." unless fresh.status == "draft" && fresh.editable?
 
-        sync_cpa_review!(fresh, ensure_ready_inputs!(fresh))
+        sync_statute_and_cpa_review!(fresh, ensure_ready_inputs!(fresh))
         fresh.status = "reviewed"
         fresh.reviewed_by = @actor
         fresh.reviewed_at = Time.current
@@ -364,7 +417,7 @@ module Form941x
       ready = with_locked_correction(correction, lock_version, revalidate) do |fresh|
         raise ValidationError, "Review this correction before marking it ready to file." unless fresh.status == "reviewed" && fresh.editable?
 
-        sync_cpa_review!(fresh, ensure_ready_inputs!(fresh))
+        sync_statute_and_cpa_review!(fresh, ensure_ready_inputs!(fresh))
         if fresh.manual_cpa_review_required?
           refusal = "Manual CPA review is required: #{fresh.manual_cpa_review_reasons.join(' ')}"
           fresh.save! if fresh.changed?
@@ -466,7 +519,8 @@ module Form941x
           document = if upload
             create_uploaded_document!(fresh, upload, title, field)
           else
-            ClientDocument.find_by(id: client_document_id.to_s.to_i, company_id: fresh.company_id)
+            raw_doc_id = client_document_id.to_s
+            ClientDocument.find_by(id: raw_doc_id.to_i, company_id: fresh.company_id) if raw_doc_id.match?(/\A[1-9]\d{0,18}\z/)
           end
           raise NotFound, "Document not found" unless document
 
@@ -491,6 +545,9 @@ module Form941x
           fresh.statute_extension_authority = statute_extension_authority.to_s.strip.first(1_000).presence if field == "statute_extension" && statute_extension_authority
           fresh.has_statute_consent_agreement = true if field == "statute_extension"
           invalidate_baseline_if_source_changed!(fresh)
+          # A new original filing date or consent proof moves the statute clocks.
+          result = self.class.calculator_for(fresh).call
+          apply_statute_and_cpa_review!(fresh, result, self.class.statute_for(fresh, result))
           reset_review!(fresh)
           fresh.save!
           audit_evidence_link!(fresh, field, previous_id, document.id)
@@ -576,6 +633,10 @@ module Form941x
         end
         value = Form941xCorrection.normalize_category_key(value) if name == :overpayment_category_key
         value = value.presence if name.in?(%i[overreporting_recovery_kind original_filing_record_id discovery_date])
+        value = statute_date!(name, value) if STATUTE_DATE_LABELS.key?(name)
+        value = statute_money!(name, value) if STATUTE_MONEY_LABELS.key?(name)
+        value = interest_free_exclusion!(value) if name == :interest_free_exclusion_reason
+        value = postmark_proof!(value) if name == :qualifying_postmark_proof
         correction.public_send(:"#{name}=", value)
       end
 
@@ -587,6 +648,76 @@ module Form941x
       if correction.discovery_date.present? && correction.discovery_date > @today
         raise ValidationError, "Discovery date cannot be in the future."
       end
+      validate_consent_dates!(correction)
+    end
+
+    def statute_date!(name, value)
+      return nil if value.blank?
+
+      date = StatuteEngine.parse_date(value)
+      raise ValidationError, "#{STATUTE_DATE_LABELS.fetch(name)} must be a valid date." unless date
+      if PAST_STATUTE_DATES.include?(name) && date > @today
+        raise ValidationError, "#{STATUTE_DATE_LABELS.fetch(name)} cannot be in the future (Guam time)."
+      end
+
+      date
+    end
+
+    def statute_money!(name, value)
+      return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+
+      amount = Calculator.money(value, strict: true)
+      raise ArgumentError, "negative" if amount.negative?
+
+      amount
+    rescue ArgumentError, TypeError
+      raise ValidationError, "#{STATUTE_MONEY_LABELS.fetch(name)} #{Calculator::MONEY_FORMAT_MESSAGE}, and cannot be negative."
+    end
+
+    def interest_free_exclusion!(value)
+      value = value.to_s.strip.presence
+      return nil unless value
+      return value if StatuteEngine::INTEREST_FREE_EXCLUSIONS.key?(value)
+
+      raise ValidationError, "Choose IRS notice and demand, IRS examination, knowing underreporting, or IRC section 7436 " \
+        "worker classification as the interest-free exclusion."
+    end
+
+    # Stored with only the known keys; a blank proof clears the column.
+    def postmark_proof!(value)
+      return nil if value.blank?
+
+      hash = value.respond_to?(:to_unsafe_h) ? value.to_unsafe_h : value
+      raise ValidationError, "Section 7502 proof must be an object." unless hash.is_a?(Hash)
+
+      proof = StatuteEngine.normalize_postmark_proof(hash)
+      if proof["proof_type"] && !StatuteEngine::POSTMARK_PROOF_TYPES.include?(proof["proof_type"])
+        raise ValidationError, "Choose USPS postmark, certified or registered mail, IRS-designated private delivery " \
+          "service, or electronic submission timestamp as the section 7502 proof type."
+      end
+      if proof["postmark_date"]
+        date = StatuteEngine.parse_date(proof["postmark_date"])
+        raise ValidationError, "The postmark or submission date must be a valid date." unless date
+        raise ValidationError, "The postmark or submission date cannot be in the future (Guam time)." if date > @today
+
+        proof["postmark_date"] = date.iso8601
+      end
+      %w[carrier_or_channel tracking_or_receipt_reference].each do |key|
+        raise ValidationError, "#{key.humanize} is too long." if proof[key].to_s.length > 255
+      end
+      proof.presence
+    end
+
+    def validate_consent_dates!(correction)
+      executed = correction.consent_executed_on
+      assessment = correction.consent_assessment_expires_on
+      refund = correction.consent_refund_expires_on
+      if executed && assessment && executed > assessment
+        raise ValidationError, "The consent must be executed on or before its agreed assessment expiration date."
+      end
+      return unless assessment && refund && refund < assessment
+
+      raise ValidationError, "The consent's refund claim expiration cannot be earlier than its assessment expiration."
     end
 
     # A verified Column 2 stays frozen (so a later IRS settlement surfaces as
@@ -613,20 +744,21 @@ module Form941x
       result = self.class.calculator_for(correction, line_inputs: lines).call
       raise ValidationError, result.errors.join(" ") unless result.valid?
 
-      bars = self.class.adjustment_bar_errors(correction)
-      raise ValidationError, bars.join(" ") if bars.any?
-
       if Calculator.recovery_not_applicable?(correction.process_type, result.total_tax_correction)
         correction.overreporting_recovery_kind = nil
       end
+      statute = self.class.statute_for(correction, result)
+      include_statute = !self.class.statute_adjustment_bar_deferred_for_draft?(correction, statute)
+      bars = self.class.adjustment_bar_errors(correction, result, statute: statute, include_statute: include_statute)
+      raise ValidationError, bars.join(" ") if bars.any?
+
       line_values = result.line_values
       if correction.baseline_verified_at.present?
         line_values["baseline"] = baseline.snapshot.merge("source" => correction.original_source_fingerprint)
       end
       correction.line_values = line_values
       correction.total_tax_correction = result.total_tax_correction
-      correction.manual_cpa_review_reasons = result.cpa_review_reasons
-      correction.manual_cpa_review_required = result.cpa_review_reasons.any?
+      apply_statute_and_cpa_review!(correction, result, statute)
       correction.inputs_fingerprint = Digest::SHA256.hexdigest(fingerprint_payload(correction, lines).to_json)
       result
     end
@@ -669,12 +801,21 @@ module Form941x
       readiness = self.class.readiness(correction)
       raise ValidationError, readiness[:blockers].join(" ") if readiness[:blockers].any?
 
-      readiness.fetch(:result)
+      readiness
     end
 
-    def sync_cpa_review!(correction, result)
-      correction.manual_cpa_review_reasons = result.cpa_review_reasons
-      correction.manual_cpa_review_required = result.cpa_review_reasons.any?
+    def sync_statute_and_cpa_review!(correction, readiness)
+      apply_statute_and_cpa_review!(correction, readiness.fetch(:result), readiness.fetch(:statute))
+    end
+
+    # Statute dates are stored as of each save, Column 2 verification,
+    # review, and ready-to-file check, and CPA review covers both the line
+    # math and the statute checks.
+    def apply_statute_and_cpa_review!(correction, result, statute)
+      correction.assign_attributes(statute.persisted_dates)
+      reasons = self.class.cpa_review_reasons(result, statute)
+      correction.manual_cpa_review_reasons = reasons
+      correction.manual_cpa_review_required = reasons.any?
     end
 
     # Column 2 frozen against one original return must be verified again once

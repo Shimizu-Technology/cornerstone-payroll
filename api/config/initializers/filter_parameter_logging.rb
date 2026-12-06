@@ -23,8 +23,9 @@
 # Personal details, compensation figures, emergency contacts, Form 500/941 and
 # Form 941-X tax figures and proof (worksheet lines, IRS-applied deltas, notice
 # references, original-return confirmation numbers, statute-extension
-# authority), and tax IDs use exact leaf names (plus bracketed/URL-encoded
-# query-string forms). Generic `name`, `rate`, and `amount` are path-scoped to
+# authority and recoverable cap, section 7502 mailing proof, payment
+# references, lookback payment totals), and tax IDs use exact leaf names
+# (plus bracketed/URL-encoded query-string forms). Generic `name`, `rate`, and `amount` are path-scoped to
 # PII/compensation containers so non-PII debugging values (`department.name`,
 # `company.name`, `tax_config.rate`, `invoice.amount`, `company_name`,
 # `department_name`, `settings`) stay readable in request logs.
@@ -89,6 +90,8 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   line_values verified_applied_deltas irs_disposition_metadata part4_explanation
   unpaid_assessment_reference prior_claim_reference irs_impermissible_notice_reference distinct_overpayment_note
   statute_extension_authority external_original_reference
+  qualifying_postmark_proof tracking_or_receipt_reference underpayment_payment_reference lookback_eligible_payment_total
+  statute_extension_recoverable_cap
   irs_disposition_reference disposition_reference
 ].freeze
 

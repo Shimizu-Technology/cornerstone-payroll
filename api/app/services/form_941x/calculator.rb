@@ -48,6 +48,7 @@ module Form941x
     MIXED_SHARE_GUIDANCE = "IRS Form 941-X instructions: for an overreported decrease, the employer share covers the " \
       "entire decrease, and the employee share covers only the part repaid to employees or that they consented to " \
       "have refunded or credited."
+    MIXED_RECOVERY_REASON = "Paid recovery versus unpaid abatement is mixed or uncertain; route to manual CPA review"
 
     Result = Struct.new(:lines, :totals, :errors, :readiness_blockers, :warnings, :cpa_review_reasons, :claim_bar_errors,
       keyword_init: true) do
@@ -492,7 +493,7 @@ module Form941x
         end
         @readiness_blockers << "Add the unpaid assessment reference before review" unless @unpaid_assessment_reference
       when "mixed_or_uncertain"
-        @cpa_review_reasons << "Paid recovery versus unpaid abatement is mixed or uncertain; route to manual CPA review"
+        @cpa_review_reasons << MIXED_RECOVERY_REASON
       else
         @errors << "Unknown recovery kind" unless Form941xCorrection::RECOVERY_KINDS.include?(@overreporting_recovery_kind)
       end

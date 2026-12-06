@@ -48,6 +48,25 @@ module Form941x
         irs_adjustment_impermissible_notice: correction.irs_adjustment_impermissible_notice,
         irs_impermissible_notice_reference: correction.irs_impermissible_notice_reference,
         discovery_date: correction.discovery_date&.iso8601,
+        expected_filing_date: correction.expected_filing_date&.iso8601,
+        overpayment_paid_on: correction.overpayment_paid_on&.iso8601,
+        lookback_eligible_payment_total: money_or_nil(correction.lookback_eligible_payment_total),
+        underpayment_paid_on: correction.underpayment_paid_on&.iso8601,
+        underpayment_payment_reference: correction.underpayment_payment_reference,
+        interest_free_exclusion_reason: correction.interest_free_exclusion_reason,
+        qualifying_postmark_proof: correction.qualifying_postmark_proof,
+        has_statute_consent_agreement: correction.has_statute_consent_agreement,
+        consent_executed_on: correction.consent_executed_on&.iso8601,
+        consent_assessment_expires_on: correction.consent_assessment_expires_on&.iso8601,
+        consent_refund_expires_on: correction.consent_refund_expires_on&.iso8601,
+        statute_extension_recoverable_cap: money_or_nil(correction.statute_extension_recoverable_cap),
+        stored_statute_dates: {
+          three_year_expires_on: correction.three_year_expires_on&.iso8601,
+          two_year_payment_expires_on: correction.two_year_payment_expires_on&.iso8601,
+          refund_statute_expires_on: correction.refund_statute_expires_on&.iso8601,
+          assessment_statute_expires_on: correction.assessment_statute_expires_on&.iso8601
+        },
+        statute_evaluation: readiness.fetch(:statute).payload,
         part4_explanation: correction.part4_explanation,
         original_filing_record_id: correction.original_filing_record_id,
         amendment_filing_record_id: correction.amendment_filing_record_id,
@@ -63,7 +82,7 @@ module Form941x
         reviewed_by_name: correction.reviewed_by&.name,
         reviewed_at: correction.reviewed_at&.iso8601,
         readiness_blockers: readiness.fetch(:blockers),
-        warnings: result.warnings,
+        warnings: (result.warnings + readiness.fetch(:statute).warnings).uniq,
         evidence: {
           external_original: document_payload(documents[correction.external_original_document_id]),
           statute_extension: document_payload(documents[correction.statute_extension_document_id]),
@@ -120,6 +139,10 @@ module Form941x
         confirmation_number: record.confirmation_number,
         submitted_at: record.submitted_at&.iso8601
       }
+    end
+
+    def money_or_nil(value)
+      value.nil? ? nil : Calculator.format_money(value)
     end
 
     def document_payload(document)

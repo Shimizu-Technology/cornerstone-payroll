@@ -12,6 +12,84 @@ export type Form941xDisposition =
 export type Form941xShareSplit = 'both_shares' | 'employer_only' | 'mixed';
 export type Form941xWithholdingErrorKind = 'actually_withheld' | 'administrative_error';
 export type Form941xRecoveryKind = 'paid_refund_or_credit' | 'unpaid_abatement' | 'mixed_or_uncertain';
+export type Form941xPostmarkProofType =
+  | 'usps_postmark'
+  | 'certified_registered_mail'
+  | 'irs_designated_pds'
+  | 'electronic_submission_timestamp';
+export type Form941xInterestFreeExclusion =
+  | 'irs_notice_and_demand'
+  | 'irs_examination'
+  | 'knowing_underreporting'
+  | 'irc_7436_worker_classification';
+export type Form941xCapBasis =
+  | 'active_section_6511c_consent'
+  | 'section_6511b2_three_year_lookback'
+  | 'section_6511b2_two_year_lookback'
+  | 'unpaid_abatement_not_applicable'
+  | 'expired'
+  | 'manual_cpa_review';
+export type Form941xFilingDateBasis = 'section_7502_postmark' | 'expected_filing_date' | 'current_chst_date';
+
+export interface Form941xPostmarkProof {
+  relies_on_section_7502?: boolean;
+  proof_type?: Form941xPostmarkProofType | '';
+  postmark_date?: string;
+  carrier_or_channel?: string;
+  tracking_or_receipt_reference?: string;
+  non_standard_postmark_dispute?: boolean;
+  multi_payment_partial_lookback?: boolean;
+}
+
+export interface Form941xInterestFreeCheck {
+  key: 'open_assessment_period' | 'timely_by_discovery_due_date' | 'full_payment_by_filing' | 'no_statutory_exclusion' | string;
+  status: 'pass' | 'fail';
+  message: string;
+}
+
+export interface Form941xStoredStatuteDates {
+  three_year_expires_on: string | null;
+  two_year_payment_expires_on: string | null;
+  refund_statute_expires_on: string | null;
+  assessment_statute_expires_on: string | null;
+}
+
+export interface Form941xStatuteEvaluation {
+  effective_filing_date: string;
+  filing_date_basis: Form941xFilingDateBasis;
+  deemed_filing_date: string;
+  original_filed_on: string | null;
+  three_year_expires_on: string;
+  two_year_payment_expires_on: string | null;
+  consent_assessment_expires_on: string | null;
+  consent_refund_expires_on: string | null;
+  refund_statute_expires_on: string | null;
+  assessment_statute_expires_on: string;
+  remaining_refund_days: number | null;
+  paid_recovery: boolean;
+  adjustment_blocked_90_day: boolean | null;
+  refund_statute_expired: boolean | null;
+  unpaid_abatement_exempt: boolean;
+  consent_verified: boolean;
+  consent_active: boolean;
+  governing_cap_basis: Form941xCapBasis | null;
+  lookback_start_date: string | null;
+  holiday_lookback_applied: boolean;
+  requested_refund: string | null;
+  recoverable_cap: string | null;
+  cap_exceeded: boolean;
+  section_7502_proof_required: boolean;
+  section_7502_proof_valid: boolean;
+  discovery_due_date: string | null;
+  timely_by_discovery_due_date: boolean | null;
+  interest_free_eligible: boolean | null;
+  interest_free_checks: Form941xInterestFreeCheck[];
+  blocking_reasons: string[];
+  adjustment_blocking_reasons: string[];
+  warnings: string[];
+  manual_cpa_review_reasons: string[];
+  manual_cpa_review_required: boolean;
+}
 export type Form941xLineKey =
   | 'line_6_fit_wages'
   | 'line_7_fit_withheld'
@@ -115,6 +193,20 @@ export interface Form941xDetail extends Form941xSummary {
   irs_adjustment_impermissible_notice: boolean;
   irs_impermissible_notice_reference: string | null;
   discovery_date: string | null;
+  expected_filing_date: string | null;
+  overpayment_paid_on: string | null;
+  lookback_eligible_payment_total: string | null;
+  underpayment_paid_on: string | null;
+  underpayment_payment_reference: string | null;
+  interest_free_exclusion_reason: Form941xInterestFreeExclusion | null;
+  qualifying_postmark_proof: Form941xPostmarkProof | null;
+  has_statute_consent_agreement: boolean;
+  consent_executed_on: string | null;
+  consent_assessment_expires_on: string | null;
+  consent_refund_expires_on: string | null;
+  statute_extension_recoverable_cap: string | null;
+  stored_statute_dates: Form941xStoredStatuteDates;
+  statute_evaluation: Form941xStatuteEvaluation;
   part4_explanation: string | null;
   original_filing_record_id: number | null;
   amendment_filing_record_id: number | null;
@@ -184,6 +276,19 @@ export interface Form941xInput {
   irs_adjustment_impermissible_notice: boolean;
   irs_impermissible_notice_reference?: string;
   discovery_date?: string;
+  expected_filing_date?: string;
+  overpayment_paid_on?: string;
+  lookback_eligible_payment_total?: string;
+  underpayment_paid_on?: string;
+  underpayment_payment_reference?: string;
+  interest_free_exclusion_reason?: Form941xInterestFreeExclusion | '';
+  qualifying_postmark_proof?: Form941xPostmarkProof | null;
+  has_statute_consent_agreement?: boolean;
+  consent_executed_on?: string;
+  consent_assessment_expires_on?: string;
+  consent_refund_expires_on?: string;
+  statute_extension_authority?: string;
+  statute_extension_recoverable_cap?: string;
   part4_explanation?: string;
   /** Accepted in-app Form 941 original; null when the original was filed elsewhere. */
   original_filing_record_id?: number | null;
@@ -197,6 +302,7 @@ export interface Form941xPreview {
   readiness_blockers: string[];
   warnings: string[];
   cpa_review_reasons: string[];
+  statute_evaluation: Form941xStatuteEvaluation;
   /** Bars that rule out a process before staff pick it. */
   process_bars: Partial<Record<Form941xProcessType, string[]>>;
   baseline_previously_reported: Partial<Record<Form941xLineKey, string>>;
@@ -276,12 +382,17 @@ export const form941xApi = {
   attachEvidence(
     id: number,
     field: 'external_original' | 'statute_extension',
-    file: File,
+    file: File | null,
     lockVersion: number,
-    options: { externalOriginalReference?: ExternalOriginalReferenceInput; statuteExtensionAuthority?: string },
+    options: {
+      clientDocumentId?: number;
+      externalOriginalReference?: ExternalOriginalReferenceInput;
+      statuteExtensionAuthority?: string;
+    },
   ) {
     const formData = new FormData();
-    formData.append('file', file);
+    if (file) formData.append('file', file);
+    if (options.clientDocumentId) formData.append('client_document_id', String(options.clientDocumentId));
     formData.append('lock_version', String(lockVersion));
     if (options.externalOriginalReference) {
       Object.entries(options.externalOriginalReference).forEach(([key, value]) => {
