@@ -46,7 +46,8 @@ module Api
             employee_links_count: links.size,
             tax_staff: !Current.view_as_grant && current_user.active_tax_staff_access_grant?
           },
-          features: current_company ? CompanyFeatures.for(current_company).summary : nil
+          features: current_company ? CompanyFeatures.for(current_company).summary : nil,
+          entitlements: PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)
         }
         if current_user.portal_employee? && !Current.view_as_grant
           url = employee_app_url
