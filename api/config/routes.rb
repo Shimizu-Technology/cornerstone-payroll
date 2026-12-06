@@ -432,6 +432,7 @@ Rails.application.routes.draw do
         resources :companies, only: [ :index, :show, :create, :update ] do
           resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
+          resource :entitlements, only: [ :show ], controller: "companies/entitlements"
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
             post :activate_lifecycle_mode, on: :member
@@ -462,7 +463,9 @@ Rails.application.routes.draw do
           member do
             post "admin_users", to: "organizations#create_admin_user"
           end
+          resource :entitlements, only: [ :show ], controller: "organizations/entitlements"
         end
+        get "platform/catalog", to: "platform/catalog#show"
         resources :company_assignments, only: [ :index, :create, :update, :destroy ] do
           collection do
             put :bulk_update
