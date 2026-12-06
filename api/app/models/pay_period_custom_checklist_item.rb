@@ -19,6 +19,7 @@ class PayPeriodCustomChecklistItem < ApplicationRecord
   validates :auto_check_signal, inclusion: { in: CloseoutChecklists::Catalog::AUTO_CHECK_SIGNALS }
   validates :proof_notes, length: { maximum: PROOF_NOTES_MAX_LENGTH }
   validate :pay_period_matches_company
+  validate :assignee_eligible
 
   scope :pending, -> { where(status: "pending") }
   scope :ordered, -> { order(:position, :id) }
@@ -41,5 +42,14 @@ class PayPeriodCustomChecklistItem < ApplicationRecord
     return unless pay_period
 
     errors.add(:pay_period, "must belong to the same company") if pay_period.company_id != company_id
+  end
+
+  def assignee_eligible
+    return if assignee_id.blank?
+    return unless new_record? || will_save_change_to_assignee_id?
+    return unless company
+    return if CompanyStaffAccess.active_staff_for_company?(user_id: assignee_id, company: company)
+
+    errors.add(:assignee_id, "must be an active staff member with payroll operations access to this company")
   end
 end

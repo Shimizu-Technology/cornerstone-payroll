@@ -89,6 +89,7 @@ module CloseoutChecklists
           item.save!
           AuditLog.record!(
             user: actor,
+            organization_id: locked_period.company.organization_id,
             company_id: item.company_id,
             action: "pay_period_custom_checklist_item##{event}",
             record_type: "PayPeriodCustomChecklistItem",

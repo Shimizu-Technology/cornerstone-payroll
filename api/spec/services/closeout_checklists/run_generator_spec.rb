@@ -90,6 +90,23 @@ RSpec.describe CloseoutChecklists::RunGenerator do
 
       expect(run_items(period).find_by!(item_key: "retirement_remittance").assignee_id).to be_nil
     end
+
+    it "records audit logs under the target company's organization when a cross-org super_admin acts" do
+      turn_on_firm_ops!
+      other_org = create(:organization)
+      other_company = create(:company, organization: other_org)
+      cross_org_super_admin = create(:user, organization: other_org, company: other_company, role: :super_admin)
+
+      described_class.generate!(pay_period: period, actor: cross_org_super_admin)
+      generated_audit = AuditLog.find_by!(action: "pay_period_custom_checklist#generated", record_id: period.id)
+      expect(generated_audit.organization_id).to eq(organization.id)
+      expect(generated_audit.organization_id).not_to eq(other_org.id)
+
+      described_class.cancel_pending!(pay_period: period, actor: cross_org_super_admin)
+      cancelled_audit = AuditLog.find_by!(action: "pay_period_custom_checklist#cancelled", record_id: period.id)
+      expect(cancelled_audit.organization_id).to eq(organization.id)
+      expect(cancelled_audit.organization_id).not_to eq(other_org.id)
+    end
   end
 
   describe "PayPeriodLifecycleService#commit!" do

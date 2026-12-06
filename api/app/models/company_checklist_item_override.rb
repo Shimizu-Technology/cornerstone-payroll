@@ -21,7 +21,7 @@ class CompanyChecklistItemOverride < ApplicationRecord
   validates :auto_check_signal, inclusion: { in: CloseoutChecklists::Catalog::AUTO_CHECK_SIGNALS }, allow_nil: true
   validates :due_offset_days_from_payday, numericality: { only_integer: true, in: CloseoutChecklists::Catalog::DUE_OFFSET_RANGE },
     allow_nil: true
-  validates :position, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+  validates :position, numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: 10_000 }
   validate :item_key_namespace
   validate :organization_matches_company
   validate :default_assignee_eligible

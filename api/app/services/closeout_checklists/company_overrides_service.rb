@@ -57,7 +57,7 @@ module CloseoutChecklists
           locked_company = locked.fetch(:company)
           raise Forbidden, StaffRolePolicy.error_message(:manage_client_configuration) unless allowed?(actor, locked_company)
 
-          firm_keys = EffectiveChecklist.new(locked_company, overrides: []).templates.map { |template| template.fetch("item_key") }
+          firm_templates = EffectiveChecklist.new(locked_company, overrides: []).templates.index_by { |template| template.fetch("item_key") }
           existing = CompanyChecklistItemOverride.where(company_id: locked_company.id).order(:id).lock.to_a.index_by(&:item_key)
           before = existing.values.sort_by(&:item_key).map { |row| snapshot(row) }
 
@@ -66,7 +66,7 @@ module CloseoutChecklists
 
           rows = entries.each_with_index.map do |entry, index|
             row = existing[entry["item_key"]] || CompanyChecklistItemOverride.new(company: locked_company, item_key: entry["item_key"])
-            row.assign_attributes(attributes_for(entry, index, firm_keys, locked_company))
+            row.assign_attributes(attributes_for(entry, index, firm_templates, locked_company))
             row.updated_by = actor if row.new_record? || row.changed?
             row.save!
             row
@@ -120,21 +120,23 @@ module CloseoutChecklists
         entries
       end
 
-      def attributes_for(entry, index, firm_keys, company)
+      def attributes_for(entry, index, firm_templates, company)
         item_key = entry["item_key"]
+        firm_template = firm_templates[item_key]
         source = if Catalog.company_item_key?(item_key)
           "company_custom"
-        elsif firm_keys.include?(item_key)
+        elsif firm_template
           "firm_override"
         else
           raise Invalid, "#{item_key} is not one of the firm's checklist items. Company items need a key starting with " \
                          "#{Catalog::COMPANY_ITEM_KEY_PREFIX}."
         end
 
+        default_enabled = firm_template ? firm_template.fetch("default_enabled") : true
         {
           organization_id: company.organization_id,
           source: source,
-          enabled: entry.key?("enabled") ? boolean!(entry["enabled"], "enabled") : true,
+          enabled: entry.key?("enabled") ? boolean!(entry["enabled"], "enabled") : default_enabled,
           label: optional_string(entry["label"]),
           category: optional_string(entry["category"]),
           auto_check_signal: optional_string(entry["auto_check_signal"]),

@@ -85,6 +85,25 @@ RSpec.describe CloseoutChecklists::EffectiveChecklist do
         .to raise_error(ActiveRecord::RecordInvalid, /active staff member/)
     end
 
+    it "validates PayPeriodCustomChecklistItem assignee_id on create/change while allowing completion or clearing after deactivation" do
+      period = create(:pay_period, :committed, company: company)
+      other_company = create(:company)
+      outsider = create(:user, organization: other_company.organization, company: other_company, role: :admin)
+
+      expect do
+        PayPeriodCustomChecklistItem.create!(company: company, pay_period: period, item_key: "federal_deposit",
+          label: "Federal deposit", category: "tax_remittance", assignee: outsider)
+      end.to raise_error(ActiveRecord::RecordInvalid, /active staff member/)
+
+      item = PayPeriodCustomChecklistItem.create!(company: company, pay_period: period, item_key: "federal_deposit",
+        label: "Federal deposit", category: "tax_remittance", assignee: assignee)
+
+      assignee.update!(active: false)
+      expect { item.update!(status: "completed", completed_at: Time.current, completed_by_name: "Admin") }.not_to raise_error
+      expect { item.update!(assignee_id: nil) }.not_to raise_error
+      expect(item.reload.assignee_id).to be_nil
+    end
+
     it "validates core step defaults and template shape strictly" do
       record = OrganizationFulfillmentStepDefault.new(organization: create(:organization),
         core_step_defaults: { "mail_w2s" => {}, "drop_tax_checks" => { "due_offset_days_from_payday" => 30, "color" => "red" } },

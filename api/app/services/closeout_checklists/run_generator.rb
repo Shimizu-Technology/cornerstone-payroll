@@ -34,7 +34,7 @@ module CloseoutChecklists
         inserted = PayPeriodCustomChecklistItem.insert_all(rows, unique_by: UNIQUE_INDEX, returning: %w[id item_key])
         item_keys = inserted.rows.map(&:last)
         if item_keys.any?
-          record_audit!(pay_period, actor, "pay_period_custom_checklist#generated", "item_keys" => item_keys)
+          record_audit!(pay_period, actor, "pay_period_custom_checklist#generated", { "item_keys" => item_keys }, company: company)
         end
         item_keys
       end
@@ -47,7 +47,7 @@ module CloseoutChecklists
 
         PayPeriodCustomChecklistItem.where(company_id: pay_period.company_id, pay_period_id: pay_period.id, item_key: cancelled)
           .pending.update_all(status: "cancelled", updated_at: now)
-        record_audit!(pay_period, actor, "pay_period_custom_checklist#cancelled", "item_keys" => cancelled)
+        record_audit!(pay_period, actor, "pay_period_custom_checklist#cancelled", { "item_keys" => cancelled })
         cancelled
       end
 
@@ -74,10 +74,11 @@ module CloseoutChecklists
         }
       end
 
-      def record_audit!(pay_period, actor, action, metadata)
+      def record_audit!(pay_period, actor, action, metadata, company: pay_period.company)
         AuditLog.record!(
           user: actor,
           actor: actor ? nil : AuditActor.operator("Pay run close-out checklist"),
+          organization_id: company.organization_id,
           company_id: pay_period.company_id,
           action: action,
           record_type: "PayPeriod",

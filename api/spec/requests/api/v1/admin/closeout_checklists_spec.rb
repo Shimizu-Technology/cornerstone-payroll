@@ -193,9 +193,15 @@ RSpec.describe "Close-out checklist admin APIs", type: :request do
       expect(response.parsed_body["items"].pluck("item_key", "source")).to eq([
         %w[federal_deposit firm_default], %w[retirement_remittance firm_default], %w[company_child_support company_custom]
       ])
+
+      # Omitting enabled on a firm_override inherits the firm template's default_enabled (false here).
+      patch path, params: { items: [ { item_key: "retirement_remittance", label: "401(k) remittance" } ] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      retirement = response.parsed_body["items"].find { |row| row["item_key"] == "retirement_remittance" }
+      expect(retirement).to include("source" => "firm_override", "label" => "401(k) remittance", "enabled" => false)
     end
 
-    it "refuses unknown firm keys, cross-organization assignees and malformed lists" do
+    it "refuses unknown firm keys, cross-organization assignees, out-of-range positions and malformed lists" do
       sign_in(admin)
       outsider = create(:user, organization: other_org, company: other_company, role: :admin)
 
@@ -206,6 +212,9 @@ RSpec.describe "Close-out checklist admin APIs", type: :request do
       patch path, params: { items: [ { item_key: "retirement_remittance", default_assignee_id: outsider.id } ] }, as: :json
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["error"]).to include("active staff member")
+
+      patch path, params: { items: [ { item_key: "company_x", label: "X", category: "other", position: 2**31 } ] }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
 
       patch path, params: { items: [ { item_key: "company_x", label: "X", category: "other", owner: 1 } ] }, as: :json
       expect(response).to have_http_status(:unprocessable_content)
@@ -370,6 +379,27 @@ RSpec.describe "Close-out checklist admin APIs", type: :request do
       patch item_path(demo_item, pay_period: demo_period), params: { status: "completed" }, headers: { "X-Company-Id" => demo.id.to_s }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(demo_item.reload).to be_completed
+    end
+
+    it "records audit logs under the target company's organization when a cross-org super_admin completes or reopens an item" do
+      other_period = create(:pay_period, :committed, company: other_company)
+      other_item = PayPeriodCustomChecklistItem.create!(company: other_company, pay_period: other_period,
+        item_key: "company_child_support", label: "Child support", category: "garnishment_remittance")
+      sign_in(super_admin)
+
+      patch item_path(other_item, pay_period: other_period), params: { status: "completed" },
+        headers: { "X-Company-Id" => other_company.id.to_s }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      completed_audit = AuditLog.find_by!(action: "pay_period_custom_checklist_item#completed", record_id: other_item.id)
+      expect(completed_audit.organization_id).to eq(other_org.id)
+      expect(completed_audit.organization_id).not_to eq(organization.id)
+
+      patch item_path(other_item, pay_period: other_period), params: { status: "pending" },
+        headers: { "X-Company-Id" => other_company.id.to_s }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      reopened_audit = AuditLog.find_by!(action: "pay_period_custom_checklist_item#reopened", record_id: other_item.id)
+      expect(reopened_audit.organization_id).to eq(other_org.id)
+      expect(reopened_audit.organization_id).not_to eq(organization.id)
     end
   end
 end
