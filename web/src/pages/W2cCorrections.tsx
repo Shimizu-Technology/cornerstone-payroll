@@ -574,7 +574,7 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
         <div className="flex items-center justify-between gap-3">
           <h3 id="w2c-items-heading" className="text-sm font-semibold text-neutral-900">Employee corrections</h3>
           {editable && (
-            <Button variant="outline" size="sm" onClick={() => setEditing('new')}>
+            <Button variant="outline" size="sm" className="min-h-11 sm:min-h-9" onClick={() => setEditing('new')}>
               <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
               Add employee
             </Button>
@@ -637,7 +637,7 @@ function ReasonEditor({ batch, editable, busy, onSave }: { batch: W2cBatchDetail
     <div className="space-y-2">
       <Label htmlFor="w2c-reason-summary">Reason for the corrections</Label>
       <Textarea id="w2c-reason-summary" rows={2} value={reason} onChange={(event) => setReason(event.target.value)} />
-      <Button variant="secondary" size="sm" onClick={() => onSave(reason)} disabled={busy !== null || reason === (batch.reason_summary ?? '')} loading={busy === 'reason'}>Save reason</Button>
+      <Button variant="secondary" size="sm" className="min-h-11 sm:min-h-9" onClick={() => onSave(reason)} disabled={busy !== null || reason === (batch.reason_summary ?? '')} loading={busy === 'reason'}>Save reason</Button>
     </div>
   );
 }
@@ -654,6 +654,7 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
   download: (key: string, action: () => Promise<{ blob: Blob; filename?: string }>, fallbackName: string) => Promise<void>;
 }) {
   const original = batch.originals[agency];
+  const originalRefKey = JSON.stringify(original?.external_reference ?? null);
   const [mode, setMode] = useState<'in_app' | 'external'>(original?.source === 'in_app' ? 'in_app' : 'external');
   const [records, setRecords] = useState<W2cFilingRecordSummary[]>([]);
   const [recordId, setRecordId] = useState(original?.filing_record ? String(original.filing_record.id) : '');
@@ -662,6 +663,18 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
   const [documents, setDocuments] = useState<{ id: number; title: string; file_name: string }[]>([]);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const label = AGENCY_LABELS[agency];
+
+  useEffect(() => {
+    if (original?.source === 'in_app') {
+      setMode('in_app');
+      setRecordId(original.filing_record ? String(original.filing_record.id) : '');
+    } else if (original?.source === 'external') {
+      setMode('external');
+      setReference(original.external_reference ?? {});
+    }
+    // Sync when server-saved original values update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [original?.source, original?.filing_record?.id, originalRefKey]);
 
   useEffect(() => {
     if (!editable) return;
@@ -708,6 +721,10 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
       {original?.source === 'external' && original.external_reference && (
         <p className="text-sm text-neutral-800">
           External original · {original.external_reference.provider_label || 'provider not entered'} · confirmation {original.external_reference.confirmation_number || '—'} · filed {formatDate(original.external_reference.original_filed_on)}
+          {original.external_reference.original_medium ? ` · ${original.external_reference.original_medium === 'electronic' ? 'Electronic' : 'Paper'}` : ''}
+          {agency === 'ssa' && typeof original.external_reference.efile_required_for_original === 'boolean'
+            ? ` · ${original.external_reference.efile_required_for_original ? 'e-filing required' : 'e-filing not required'}`
+            : ''}
         </p>
       )}
       {!original?.source && <p className="text-sm text-neutral-600">Not linked yet.</p>}
@@ -774,7 +791,7 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
               )}
             </div>
           )}
-          <Button variant="secondary" size="sm" onClick={saveOriginal} disabled={busy !== null} loading={busy === `original:${agency}`}>Save {label} original</Button>
+          <Button variant="secondary" size="sm" className="min-h-11 sm:min-h-9" onClick={saveOriginal} disabled={busy !== null} loading={busy === `original:${agency}`}>Save {label} original</Button>
         </div>
       )}
 
@@ -790,7 +807,7 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
           {editable && original?.source === 'external' && (
             <div className="flex flex-wrap items-end gap-2">
               <input ref={fileInput} type="file" className="sr-only" id={`proof-file-${agency}`} onChange={(event) => void upload(event.target.files?.[0])} />
-              <Button variant="outline" size="sm" onClick={() => fileInput.current?.click()} disabled={busy !== null}>
+              <Button variant="outline" size="sm" className="min-h-11 sm:min-h-9" onClick={() => fileInput.current?.click()} disabled={busy !== null}>
                 <Upload className="mr-1 h-4 w-4" aria-hidden="true" />
                 {original.external_document ? 'Replace with upload' : 'Upload proof'}
               </Button>
@@ -801,7 +818,7 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
                   {documents.map((document) => <option key={document.id} value={document.id}>{redactSsnText(document.title)}</option>)}
                 </Select>
               </div>
-              <Button variant="outline" size="sm" disabled={!linkDocumentId || busy !== null} loading={busy === `link:${agency}`}
+              <Button variant="outline" size="sm" className="min-h-11 sm:min-h-9" disabled={!linkDocumentId || busy !== null} loading={busy === `link:${agency}`}
                 onClick={() => void run(`link:${agency}`, () => w2cCorrectionsApi.linkEvidence(companyId, batch.id, agency, Number(linkDocumentId), batch.lock_version), 'Could not link the proof file.')}>
                 <Link2 className="mr-1 h-4 w-4" aria-hidden="true" />
                 Link file
@@ -916,7 +933,7 @@ function SsaCompletePanel({ batch, writable, busy, onConfirm }: { batch: W2cBatc
             <Input id="ssa-complete-note" value={note} onChange={(event) => setNote(event.target.value)} />
           </div>
           <div>
-            <Button size="sm" onClick={() => onConfirm(verifiedOn, note)} disabled={!verifiedOn || !note.trim() || busy !== null} loading={busy === 'ssa'}>Confirm SSA Complete</Button>
+            <Button size="sm" className="min-h-11 sm:min-h-9" onClick={() => onConfirm(verifiedOn, note)} disabled={!verifiedOn || !note.trim() || busy !== null} loading={busy === 'ssa'}>Confirm SSA Complete</Button>
           </div>
         </div>
       ) : (
@@ -965,11 +982,15 @@ function SsaChannelPanel({
 
   const canEditWaiver = writable && ['draft', 'reviewed'].includes(batch.status);
   const canAttestManual = Boolean(batch.permissions.can_attest_manual_ssa_review) && ['draft', 'reviewed'].includes(batch.status);
+  const activeBlockers = batch.status === 'draft' ? batch.readiness.review_blockers : batch.readiness.ready_blockers;
+  const efw2cProblems = batch.readiness.efw2c_problems ?? [];
+  const visibleEfw2cProblems = efw2cProblems.filter((problem) => !activeBlockers.includes(problem));
   const efw2cReady =
     ['ready_to_file', 'filed'].includes(batch.status) &&
     eligibility.effective_channel === 'efw2c_upload' &&
     eligibility.eligible &&
-    batch.ssa_complete.verified;
+    batch.ssa_complete.verified &&
+    efw2cProblems.length === 0;
   const blockedEntries = Object.entries(eligibility.blocked_channels) as [W2cSsaChannel, string][];
 
   return (
@@ -1019,6 +1040,7 @@ function SsaChannelPanel({
           <Button
             variant="secondary"
             size="sm"
+            className="min-h-11 sm:min-h-9"
             disabled={busy !== null || !eligibility.allowed_channels.includes(channel)}
             loading={busy === 'channel'}
             onClick={() => onSaveChannel(channel)}
@@ -1056,7 +1078,7 @@ function SsaChannelPanel({
               {eligibility.form_8508_waiver.notes ? ` — ${eligibility.form_8508_waiver.notes}` : ''}
             </span>
             {canEditWaiver && (
-              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => onSaveWaiver({ clear: true })}>
+              <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => onSaveWaiver({ clear: true })}>
                 Remove waiver
               </Button>
             )}
@@ -1085,6 +1107,7 @@ function SsaChannelPanel({
               <Button
                 variant="secondary"
                 size="sm"
+                className="min-h-11 sm:min-h-9"
                 disabled={!waiverRef.trim() || !waiverDate || busy !== null}
                 loading={busy === 'waiver'}
                 onClick={() => onSaveWaiver({ reference: waiverRef, approved_on: waiverDate, notes: waiverNotes || undefined, select_paper_ssa: selectPaper })}
@@ -1127,6 +1150,7 @@ function SsaChannelPanel({
               <div>
                 <Button
                   size="sm"
+                  className="min-h-11 sm:min-h-9"
                   disabled={!reviewDate || !reviewProof.trim() || busy !== null}
                   loading={busy === 'manual_review'}
                   onClick={() => onAttestManualReview({ reviewed_on: reviewDate, exception_proof_reference: reviewProof, notes: reviewNotes || undefined })}
@@ -1163,6 +1187,7 @@ function SsaChannelPanel({
             <Button
               variant="outline"
               size="sm"
+              className="min-h-11 sm:min-h-9"
               disabled={busy !== null || !efw2cReady}
               loading={busy === 'efw2c'}
               onClick={onDownloadEfw2c}
@@ -1180,6 +1205,14 @@ function SsaChannelPanel({
             </span>
           )}
         </div>
+        {eligibility.effective_channel === 'efw2c_upload' && !batch.permissions.demo_efw2c_blocked && visibleEfw2cProblems.length > 0 && (
+          <Alert tone="warning" data-testid="efw2c-preflight-problems">
+            <p className="font-semibold text-neutral-950">Fix before exporting SSA EFW2C</p>
+            <ul className="mt-1 list-disc pl-5 text-xs">
+              {visibleEfw2cProblems.map((problem) => <li key={problem}>{problem}</li>)}
+            </ul>
+          </Alert>
+        )}
       </div>
     </div>
   );
@@ -1392,6 +1425,7 @@ function AgencyFilingForm({
           <Button
             type="submit"
             size="sm"
+            className="min-h-11 sm:min-h-9"
             loading={busy === `filing:${agency}`}
             disabled={busy !== null || !referenceNumber.trim() || !preparerName.trim() || !occurredAt || !notes.trim() || !file}
           >
@@ -1504,7 +1538,7 @@ function DrtSiblingPanel({ batch, writable, busy, onSave }: {
         <Textarea id="drt-notes" rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} disabled={!writable} />
       </div>
       {writable && (
-        <Button variant="secondary" size="sm" disabled={busy !== null} loading={busy === 'drt'}
+        <Button variant="secondary" size="sm" className="min-h-11 sm:min-h-9" disabled={busy !== null} loading={busy === 'drt'}
           onClick={() => {
             setReloaded(false);
             onSave({ lock_version: draftBase.lockVersion, status, channel: channel || undefined, reference: reference || undefined, submitted_on: submittedOn || undefined, notes: notes || undefined });
@@ -1548,11 +1582,11 @@ function ItemCard({ item, editable, canFurnish, busy, onEdit, onRemove, onFurnis
         </div>
         {editable && (
           <div className="flex gap-1">
-            <Button variant="ghost" size="sm" onClick={onEdit} disabled={busy !== null}>
+            <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={onEdit} disabled={busy !== null}>
               <Pencil className="mr-1 h-4 w-4" aria-hidden="true" />
               Edit
             </Button>
-            <Button variant="ghost" size="sm" onClick={onRemove} disabled={busy !== null} aria-label={`Remove correction for ${item.employee_name ?? 'employee'}`}>
+            <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={onRemove} disabled={busy !== null} aria-label={`Remove correction for ${item.employee_name ?? 'employee'}`}>
               <Trash2 className="h-4 w-4" aria-hidden="true" />
             </Button>
           </div>
@@ -1617,7 +1651,7 @@ function ItemCard({ item, editable, canFurnish, busy, onEdit, onRemove, onFurnis
           </div>
         )}
         {canFurnish && (
-          <Button variant="secondary" size="sm" disabled={busy !== null || (method === item.furnishing_method && !furnishedOn)} loading={busy === `furnish:${item.id}`} onClick={() => onFurnish(method, furnishedOn || undefined)}>
+          <Button variant="secondary" size="sm" className="min-h-11 sm:min-h-9" disabled={busy !== null || (method === item.furnishing_method && !furnishedOn)} loading={busy === `furnish:${item.id}`} onClick={() => onFurnish(method, furnishedOn || undefined)}>
             Save copy status
           </Button>
         )}

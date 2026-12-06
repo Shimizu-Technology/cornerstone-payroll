@@ -5,6 +5,7 @@ module Api
     module Admin
       class OrganizationsController < BaseController
         include InvitationDeliveryOutcome
+        include PlatformEntitlements::Locking
         include RecentVerification
         include StaffSeatLimitHandling
 
@@ -108,7 +109,35 @@ module Api
 
         # PATCH /api/v1/admin/organizations/:id
         def update
-          if @organization.update(update_params)
+          org_params = params.require(:organization)
+          permitted = update_params
+
+          updated = false
+          managed_by_entitlements = false
+          ActiveRecord::Base.transaction do
+            locked = lock_organization(@organization.id, mode: :for_no_key_update)
+            if OrganizationEntitlement.exists?(organization_id: locked.id)
+              if client_limit_change_requested?(org_params, current_limit: locked.client_limit)
+                managed_by_entitlements = true
+                next
+              end
+
+              permitted.delete(:client_limit)
+            end
+
+            updated = locked.update(permitted)
+            @organization = locked
+          end
+
+          if managed_by_entitlements
+            return render json: {
+              error: "Client limits for this organization are managed through organization entitlements. " \
+                "Update limits via organization entitlements instead.",
+              code: "client_limit_managed_by_entitlements"
+            }, status: :unprocessable_entity
+          end
+
+          if updated
             render json: { data: serialize_organizations([ @organization.reload ], detailed: true).first }
           else
             render json: { error: @organization.errors.full_messages }, status: :unprocessable_entity
@@ -231,6 +260,30 @@ module Api
             permitted.delete(:client_limit)
           end
           permitted
+        end
+
+        def client_limit_change_requested?(org_params, current_limit:)
+          has_unlimited = org_params.key?(:unlimited_clients)
+          has_limit = org_params.key?(:client_limit)
+          return false unless has_unlimited || has_limit
+
+          unlimited = has_unlimited ? ActiveModel::Type::Boolean.new.cast(org_params[:unlimited_clients]) : nil
+          return !current_limit.nil? if unlimited == true
+          return true if unlimited == false && current_limit.nil?
+          return false unless has_limit
+
+          raw_limit = org_params[:client_limit]
+          return false if raw_limit.nil?
+
+          parsed = parse_strict_integer(raw_limit)
+          parsed == :invalid || parsed != current_limit
+        end
+
+        def parse_strict_integer(value)
+          return value if value.is_a?(Integer)
+          return Integer(value.strip, 10) if value.is_a?(String) && value.strip.match?(/\A[+-]?\d+\z/)
+
+          :invalid
         end
 
         def admin_user_params

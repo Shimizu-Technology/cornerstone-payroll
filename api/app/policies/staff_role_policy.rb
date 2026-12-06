@@ -121,6 +121,9 @@ class StaffRolePolicy
     "api/v1/admin/organizations/entitlements" => :manage_organization,
     "api/v1/admin/organizations/module_switches" => :manage_organization_modules,
     "api/v1/admin/companies/entitlements" => :manage_client_administration,
+    "api/v1/admin/organizations/checklist_defaults" => :manage_organization_modules,
+    "api/v1/admin/companies/checklist_items" => :manage_client_configuration,
+    "api/v1/admin/pay_periods/custom_checklist_items" => :payroll_operations,
     "api/v1/admin/platform/catalog" => :staff_workspace,
     "api/v1/admin/employee_app_switches" => :manage_employee_app_switch,
     "api/v1/admin/users" => :manage_organization,
@@ -431,6 +434,8 @@ class StaffRolePolicy
     "api/v1/admin/employee_contact_hygiene#unmark_placeholder_email" => :manage_organization,
     "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization,
     "api/v1/admin/tax_staff_access_grants#update_settings" => :manage_organization_modules,
+    "api/v1/admin/organizations/entitlements#update" => :manage_platform,
+    "api/v1/admin/companies/entitlements#update" => :manage_platform,
     "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness
   }.freeze
 

@@ -7,6 +7,7 @@ class OrganizationEntitlement < ApplicationRecord
   include EntitlementVersioning
 
   LIMIT_KEYS = %w[client_limit staff_seat_limit seasonal_seat_limit custom_domain_limit].freeze
+  MAX_CLIENT_LIMIT = 2_147_483_647
   DEFAULT_SEASONAL_SEAT_LIMIT = 0
   DEFAULT_CUSTOM_DOMAIN_LIMIT = 1
 
@@ -53,7 +54,7 @@ class OrganizationEntitlement < ApplicationRecord
 
     unknown = limits.keys - LIMIT_KEYS
     errors.add(:limits, "includes unknown limits: #{unknown.join(', ')}") if unknown.any?
-    validate_limit("client_limit", minimum: 1, allow_nil: true)
+    validate_limit("client_limit", minimum: 1, maximum: MAX_CLIENT_LIMIT, allow_nil: true)
     validate_limit("staff_seat_limit", minimum: 1, allow_nil: true)
     validate_limit("seasonal_seat_limit", minimum: 0, allow_nil: false)
     validate_limit("custom_domain_limit", minimum: 0, allow_nil: true)

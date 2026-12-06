@@ -2841,11 +2841,14 @@ export function QuarterlyCompliancePacketPanel() {
                         )}
                       </div>
                       <div className="mt-4 grid gap-3">
-                        <label className="text-xs font-semibold text-neutral-600">
-                          Status
+                        <div>
+                          <label htmlFor={`quarterly-task-status-${task.id}`} className="block text-xs font-semibold text-neutral-600">
+                            Status
+                          </label>
                           <select
+                            id={`quarterly-task-status-${task.id}`}
                             value={task.status}
-                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)}
+                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || liveFilingStatus === 'accepted'}
                             onChange={(e) => updateTask(task, { status: e.target.value })}
                             className={controlClassName('mt-1')}
                           >
@@ -2858,10 +2861,15 @@ export function QuarterlyCompliancePacketPanel() {
                               </option>
                             ))}
                           </select>
-                        </label>
+                          {liveFilingStatus === 'accepted' && (
+                            <p className="mt-1 text-xs text-neutral-600">
+                              Agency acceptance recorded — preparation is complete.
+                            </p>
+                          )}
+                        </div>
                         {task.task_type === 'federal_941' && (
                           <Federal941WorksheetFields key={task.id} task={task} q4={quarter === 4}
-                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)}
+                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || liveFilingStatus === 'accepted'}
                             onSave={(updates) => updateTask(task, updates)} />
                         )}
                       </div>

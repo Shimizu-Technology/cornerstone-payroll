@@ -548,7 +548,7 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
             <div className="flex items-start gap-3">
               <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <p>
-                Corrected filings is turned off for this client. Recorded Form 941-X corrections and their proof stay
+                Corrected filings, notices &amp; commit receipts is turned off for this client. Recorded Form 941-X corrections and their proof stay
                 readable, and IRS outcomes can still be recorded on filed corrections.
               </p>
             </div>
@@ -661,8 +661,13 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }
   const suggestionRequestRef = useRef(0);
   // Column 1 values applied from the payroll suggestion that staff have not edited since.
   const suggestedLinesRef = useRef<Partial<Record<Form941xLineKey, string>>>({});
+  const hasDefaultInAppOriginal = !existing && meta.original_filing_records.some(
+    record => record.tax_year === today.getFullYear() && record.quarter === defaultQuarter,
+  );
   const [sourceMode, setSourceMode] = useState<'in_app' | 'external'>(
-    existing?.original_filing_record_id ? 'in_app' : 'external',
+    existing
+      ? (existing.original_filing_record_id ? 'in_app' : 'external')
+      : (hasDefaultInAppOriginal ? 'in_app' : 'external'),
   );
 
   const taxYear = existing?.tax_year ?? input.tax_year ?? today.getFullYear();

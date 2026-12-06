@@ -83,6 +83,9 @@ module Api
               {
                 id: employee.id,
                 name: employee.full_name,
+                first_name: employee.first_name,
+                middle_name: employee.middle_name,
+                last_name: employee.last_name,
                 ssn_masked: W2c::Ssn.mask(employee.ssn_encrypted),
                 active: employee.try(:active?),
                 employment_type: employee.employment_type

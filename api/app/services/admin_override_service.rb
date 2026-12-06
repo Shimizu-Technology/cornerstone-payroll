@@ -64,6 +64,7 @@ class AdminOverrideService
         end,
         self_override: [ period.created_by_id, period.approved_by_id, period.committed_by_id ].include?(actor.id)
       ) do
+        CloseoutChecklists::RunGenerator.cancel_pending!(pay_period: period, actor: actor)
         if reopen
           PayPeriodCorrectionService.reopen_unpaid!(authorization: ROLLBACK_AUTHORIZATION, pay_period: period, actor: actor, reason: reason, scope_attributes: scope_attributes)
         else
@@ -116,7 +117,7 @@ class AdminOverrideService
 
   def self.perform!(company:, subject:, actor:, action:, reason:, capability:, impersonated:, snapshot:,
     preflight: {}, fresh_required: false, verified: false, organization_wide: false, client_managers: false, skip_record: nil,
-    after_record: nil)
+    after_record: nil, organization_lock: nil)
     verify_session!(verified: !fresh_required || verified, impersonated: impersonated)
     reason = reason!(reason)
 
@@ -127,6 +128,9 @@ class AdminOverrideService
         companies.where(id: company.id).or(companies.demo).order(:id).lock.load
         company.reload
       else
+        # A block that re-reads entitlements locks the organization first
+        # (canonical order: Organization -> Company), never after the company.
+        OrganizationLock.acquire!(company.organization_id, mode: organization_lock) if organization_lock
         company.lock!
       end
       actor = authorize!(actor: actor, company: company, capability: capability)
