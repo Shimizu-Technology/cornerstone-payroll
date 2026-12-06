@@ -94,7 +94,9 @@ module Form941x
         verified_by_name: correction.baseline_verified_by&.name,
         stale: BaselineResolver.new(correction).stale?,
         previously_reported: frozen&.previously_reported || {},
-        applied_correction_ids: frozen&.applied&.keys || []
+        applied_correction_ids: frozen&.applied&.keys || [],
+        # Sent back as expected_baseline_fingerprint on Verify Column 2.
+        fingerprint: CorrectionService.baseline_fingerprint(correction)
       }
     end
 

@@ -22,6 +22,10 @@ module Form941x
     STALE_BASELINE_MESSAGE = "Another Form 941-X for this quarter settled with the IRS after Column 2 was verified. " \
       "Verify Column 2 again against the updated IRS baseline."
     SOURCE_CHANGED_MESSAGE = "Column 2 was verified against a different original return. Verify Column 2 again."
+    BASELINE_CHANGED_MESSAGE = "The quarter's Column 2 baseline changed after you loaded this Form 941-X. Reload it, " \
+      "check Column 2, then verify again."
+    LINKED_ORIGINAL_MESSAGE = "The linked Form 941 original is no longer this quarter's current accepted original " \
+      "(it was replaced or its status changed). Link the replacement original and verify Column 2 again."
     EDITABLE_ATTRIBUTES = %i[
       process_type includes_us_fit_withholding irc_3509_applicable overreporting_recovery_kind
       unpaid_assessment_reference prior_claim_for_same_overpayment prior_claim_reference overpayment_category_key
@@ -61,8 +65,27 @@ module Form941x
         includes_us_fit_withholding: correction.includes_us_fit_withholding,
         irc_3509_applicable: correction.irc_3509_applicable,
         overreporting_recovery_kind: correction.overreporting_recovery_kind,
-        unpaid_assessment_reference: correction.unpaid_assessment_reference
+        unpaid_assessment_reference: correction.unpaid_assessment_reference,
+        original_form_variant: original_form_variant(correction)
       )
+    end
+
+    def self.original_form_variant(correction)
+      correction.external_original_reference.to_h["original_form_variant"]
+    end
+
+    # The Column 2 baseline Verify Column 2 would freeze right now.
+    def self.baseline_fingerprint(correction)
+      BaselineResolver.new(correction).call(include_own_entries: true).fingerprint
+    end
+
+    # Bars that rule a process out before staff pick it, keyed by process.
+    def self.process_bars(correction, result)
+      current = correction.process_type
+      correction.process_type = "overreported_adjustment"
+      { "overreported_adjustment" => adjustment_bar_errors(correction), "overreported_claim" => result.claim_bar_errors }
+    ensure
+      correction.process_type = current
     end
 
     # Adjustment bars from 26 CFR 31.6413(a)-2(d)(3)-(4). A Claim already
@@ -123,6 +146,7 @@ module Form941x
         distinct_overpayment_blockers(correction)
       blockers << "Verify Column 2 against the filed return before review." if correction.baseline_verified_at.blank?
       blockers << SOURCE_CHANGED_MESSAGE if baseline_source_changed?(correction)
+      blockers << LINKED_ORIGINAL_MESSAGE unless correction.linked_original_current?
       blockers << "Link the accepted Form 941 original or attach the external original return." unless original_source_present?(correction)
       blockers << "Explain each correction in Part 4." if correction.part4_explanation.blank?
       { result: result, blockers: blockers.uniq }
@@ -190,18 +214,33 @@ module Form941x
       @today = today
     end
 
-    def preview(company:, attributes:)
+    # With correction_id, previews an edit under the same Column 2 rules as
+    # update!: the draft's frozen baseline while its source and verified
+    # lines are unchanged, otherwise the live quarter baseline. Nothing is
+    # saved.
+    def preview(company:, attributes:, correction_id: nil)
       ensure_company_eligible!(company)
-      correction = Form941xCorrection.new(company: company)
-      assign_identity!(correction, attributes)
-      assign_attributes!(correction, attributes)
-      baseline = BaselineResolver.new(correction).call
-      lines = apply_baseline(normalize_line_inputs(attributes[:line_values]), baseline)
+      attrs = attributes.to_h.symbolize_keys
+      correction = if correction_id.present?
+        raw_id = correction_id.to_s
+        found = Form941xCorrection.find_by(id: raw_id.to_i, company_id: company.id) if raw_id.match?(/\A[1-9]\d{0,18}\z/)
+        found || raise(NotFound, "Form 941-X correction not found")
+      else
+        Form941xCorrection.new(company: company).tap { |draft| assign_identity!(draft, attrs) }
+      end
+      assign_attributes!(correction, attrs)
+      if correction.persisted?
+        switch_to_in_app_original!(correction)
+        invalidate_baseline_if_source_changed!(correction)
+      end
+      lines, baseline = resolve_lines(correction, attrs.key?(:line_values) ? attrs[:line_values] : correction.line_values)
       result = self.class.calculator_for(correction, line_inputs: lines).call
       {
         result: result,
         adjustment_bar_errors: self.class.adjustment_bar_errors(correction),
-        baseline: baseline
+        process_bars: self.class.process_bars(correction, result),
+        baseline: baseline,
+        baseline_verified: correction.baseline_verified_at.present?
       }
     end
 
@@ -259,7 +298,13 @@ module Form941x
       end
     end
 
-    def verify_baseline!(correction:, lock_version:, &revalidate)
+    # expected_baseline_fingerprint is the baseline_fingerprint staff loaded;
+    # if another correction settled since, the verification is refused
+    # instead of freezing a Column 2 staff never saw.
+    def verify_baseline!(correction:, lock_version:, expected_baseline_fingerprint:, &revalidate)
+      expected = expected_baseline_fingerprint.is_a?(String) ? expected_baseline_fingerprint.strip : ""
+      raise ValidationError, "expected_baseline_fingerprint is required. Reload the correction and try again." if expected.empty?
+
       with_locked_correction(correction, lock_version, revalidate) do |fresh|
         raise ValidationError, "Only unfiled Form 941-X corrections can be verified." unless fresh.editable?
         if fresh.line_values.to_h.slice(*Calculator::LINE_KEYS).empty?
@@ -268,8 +313,10 @@ module Form941x
         unless self.class.original_source_present?(fresh)
           raise ValidationError, "Link the accepted Form 941 original or attach the external original return before verifying Column 2."
         end
+        raise ValidationError, LINKED_ORIGINAL_MESSAGE unless fresh.linked_original_current?
 
         baseline = BaselineResolver.new(fresh).call(include_own_entries: true)
+        raise StaleBaseline, BASELINE_CHANGED_MESSAGE unless baseline.fingerprint == expected
         fresh.baseline_verified_at = Time.current
         fresh.baseline_verified_by = @actor
         apply_calculation!(fresh, fresh.line_values, baseline: baseline)
@@ -346,18 +393,21 @@ module Form941x
     # so a filed correction can still release its quarter hold.
     # Every outcome needs proof: the IRS (or MeF) reference plus the notice
     # date or a note on how staff verified it.
+    # Proof fields must be strings; abandoned_unfiled needs an explicit true
+    # confirmation (true or "true"), never a loosely cast value.
     def record_disposition!(correction:, lock_version:, disposition:, verified_applied_deltas: nil, reference: nil,
       note: nil, disposition_date: nil, unfiled_confirmation: false, &revalidate)
+      reference_text = proof_text!(reference, 255, "reference")
+      note_text = proof_text!(note, 2_000, "verification note")
+      confirmed = unfiled_confirmation == true || unfiled_confirmation.to_s == "true"
+
       with_locked_correction(correction, lock_version, revalidate, require_switch: false) do |fresh|
         unless fresh.disposition_recordable?
           raise ValidationError, "Record an IRS disposition only for a filed Form 941-X that is still pending."
         end
 
-        reference_text = reference.to_s.strip.first(255).presence
-        note_text = note.to_s.strip.first(2_000).presence
         date = verify_disposition_proof!(disposition.to_s, reference_text, note_text, disposition_date)
-        deltas = disposition_deltas!(fresh, disposition.to_s, verified_applied_deltas, note_text,
-          ActiveModel::Type::Boolean.new.cast(unfiled_confirmation) == true)
+        deltas = disposition_deltas!(fresh, disposition.to_s, verified_applied_deltas, note_text, confirmed)
 
         fresh.irs_disposition = disposition.to_s
         fresh.verified_applied_deltas = deltas
@@ -366,7 +416,7 @@ module Form941x
         fresh.irs_disposition_metadata = {
           "reference" => reference_text,
           "note" => note_text,
-          "disposition_date" => date&.iso8601,
+          "notice_date" => date&.iso8601,
           "unfiled_confirmation" => disposition.to_s == "abandoned_unfiled" ? true : nil
         }.compact
         fresh.save!
@@ -415,6 +465,10 @@ module Form941x
           previous_id = fresh.public_send(column)
           fresh.public_send(:"#{column}=", document.id)
           if field == "external_original"
+            if reference["original_form_variant"] == "941_ss" && fresh.includes_us_fit_withholding
+              raise ValidationError, Calculator::FORM_941SS_FIT_MESSAGE
+            end
+
             # One source at a time: external proof replaces an in-app link.
             fresh.external_original_reference = reference
             fresh.original_filing_record_id = nil
@@ -522,9 +576,10 @@ module Form941x
 
     # A verified Column 2 stays frozen (so a later IRS settlement surfaces as
     # a stale baseline at review); adding a line the frozen baseline never
-    # verified sends the form back for verification.
-    def apply_calculation!(correction, raw_line_inputs, baseline: nil)
-      inputs = normalize_line_inputs(raw_line_inputs)
+    # verified sends the form back for verification. Edit previews share
+    # this rule through resolve_lines.
+    def resolve_lines(correction, raw_line_inputs, baseline: nil)
+      inputs = normalize_line_inputs(raw_line_inputs, correction)
       baseline ||= BaselineResolver.frozen(correction)
       if baseline && correction.baseline_verified_at.present? && !(inputs.keys - baseline.known_keys).empty?
         correction.baseline_verified_at = nil
@@ -532,13 +587,20 @@ module Form941x
         baseline = nil
       end
       baseline ||= BaselineResolver.new(correction).call
-      lines = apply_baseline(inputs, baseline)
+      [ apply_baseline(inputs, baseline), baseline ]
+    end
+
+    def apply_calculation!(correction, raw_line_inputs, baseline: nil)
+      lines, baseline = resolve_lines(correction, raw_line_inputs, baseline: baseline)
       result = self.class.calculator_for(correction, line_inputs: lines).call
       raise ValidationError, result.errors.join(" ") unless result.valid?
 
       bars = self.class.adjustment_bar_errors(correction)
       raise ValidationError, bars.join(" ") if bars.any?
 
+      if Calculator.recovery_not_applicable?(correction.process_type, result.total_tax_correction)
+        correction.overreporting_recovery_kind = nil
+      end
       line_values = result.line_values
       if correction.baseline_verified_at.present?
         line_values["baseline"] = baseline.snapshot.merge("source" => correction.original_source_fingerprint)
@@ -562,14 +624,15 @@ module Form941x
       end
     end
 
-    def normalize_line_inputs(raw)
+    def normalize_line_inputs(raw, correction)
       hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h
-      hash.stringify_keys.slice(*Calculator::LINE_KEYS).each_with_object({}) do |(key, line), acc|
+      lines = hash.stringify_keys.slice(*Calculator::LINE_KEYS).each_with_object({}) do |(key, line), acc|
         line_hash = line.respond_to?(:to_unsafe_h) ? line.to_unsafe_h : line
         raise ValidationError, "Line values must be objects." unless line_hash.is_a?(Hash)
 
         acc[key] = line_hash.stringify_keys.slice(*LINE_INPUT_KEYS)
       end
+      Calculator.without_fit_placeholders(lines, correction.includes_us_fit_withholding)
     end
 
     def ensure_ready_inputs!(correction)
@@ -637,9 +700,17 @@ module Form941x
         .maximum(:sequence_number).to_i + 1
     end
 
+    def proof_text!(value, limit, label)
+      return nil if value.nil?
+      raise ValidationError, "The IRS outcome #{label} must be text." unless value.is_a?(String)
+
+      value.strip.first(limit).presence
+    end
+
     def verify_disposition_proof!(disposition, reference, note, raw_date)
       raise ValidationError, "Choose a verified IRS disposition." unless Form941xCorrection::TERMINAL_IRS_DISPOSITIONS.include?(disposition)
       raise ValidationError, DISPOSITION_REFERENCE_MESSAGES.fetch(disposition, DEFAULT_DISPOSITION_REFERENCE_MESSAGE) unless reference
+      raise ValidationError, "Enter the IRS notice date as a valid date." unless raw_date.nil? || raw_date.is_a?(String)
 
       date = nil
       if raw_date.present?
@@ -686,7 +757,7 @@ module Form941x
         raise ValidationError, "Unknown Form 941-X line #{key}." unless Calculator::LINE_KEYS.include?(key) && lines.key?(key)
 
         amount = begin
-          Calculator.money(value)
+          Calculator.money(value, strict: true)
         rescue ArgumentError, TypeError
           raise ValidationError, "Verified deltas #{Calculator::MONEY_FORMAT_MESSAGE}."
         end

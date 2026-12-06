@@ -64,8 +64,20 @@ RSpec.describe Form941xCorrection, type: :model do
       expect { raw_update(filed, "irs_disposition = 'denied', verified_applied_deltas = '{}', irs_disposition_metadata = '{}'") }
         .to raise_error(ActiveRecord::StatementInvalid, /need verified IRS disposition proof/)
 
+      [
+        '{"source": "local_void"}',
+        '{"reference": "Letter 105C"}',
+        '{"reference": {}, "note": "Checked the transcript"}',
+        '{"reference": "  ", "note": "Checked the transcript"}',
+        '{"reference": "Letter 105C", "note": ["Checked"]}',
+        '{"reference": "Letter 105C", "notice_date": " "}'
+      ].each do |metadata|
+        expect { raw_update(filed, "irs_disposition = 'denied', verified_applied_deltas = '{}', irs_disposition_metadata = '#{metadata}'") }
+          .to raise_error(ActiveRecord::CheckViolation, /need verified IRS disposition proof/), metadata
+      end
+
       raw_update(filed, "irs_disposition = 'denied', verified_applied_deltas = '{}', " \
-        "irs_disposition_metadata = '{\"reference\": \"Letter 105C\"}'")
+        "irs_disposition_metadata = '{\"reference\": \"Letter 105C\", \"notice_date\": \"2026-12-01\"}'")
       expect(filed.reload.irs_disposition).to eq("denied")
     end
 

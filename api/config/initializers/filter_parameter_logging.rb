@@ -21,8 +21,9 @@
 # payload's `data` (Resend's webhook; that endpoint also masks its whole body).
 #
 # Personal details, compensation figures, emergency contacts, Form 500/941 and
-# Form 941-X tax figures (worksheet lines, IRS-applied deltas, notice
-# references), and tax IDs use exact leaf names (plus bracketed/URL-encoded
+# Form 941-X tax figures and proof (worksheet lines, IRS-applied deltas, notice
+# references, original-return confirmation numbers, statute-extension
+# authority), and tax IDs use exact leaf names (plus bracketed/URL-encoded
 # query-string forms). Generic `name`, `rate`, and `amount` are path-scoped to
 # PII/compensation containers so non-PII debugging values (`department.name`,
 # `company.name`, `tax_config.rate`, `invoice.amount`, `company_name`,
@@ -70,6 +71,8 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   compliance
   line_values verified_applied_deltas irs_disposition_metadata part4_explanation
   unpaid_assessment_reference prior_claim_reference irs_impermissible_notice_reference distinct_overpayment_note
+  confirmation_number statute_extension_authority external_original_reference
+  irs_disposition_reference disposition_reference
 ].freeze
 
 SENSITIVE_NAME_PARENTS = %w[

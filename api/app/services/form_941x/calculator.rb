@@ -10,7 +10,8 @@ module Form941x
   #
   # The calculator is pure: it never reads the database. Errors block saving,
   # readiness blockers block review and ready-to-file, and CPA review reasons
-  # route the form to manual handling.
+  # route the form to manual handling. Tax years outside the built-in FICA
+  # rate and wage-base table always route to manual CPA review.
   class Calculator
     SHARE_SPLITS = %w[both_shares employer_only mixed].freeze
     WITHHOLDING_ERROR_KINDS = %w[actually_withheld administrative_error].freeze
@@ -37,8 +38,11 @@ module Form941x
       "withholding. Correct Guam territorial income tax withholding on the Guam W-1 / Form 500 track instead."
     MIXED_ERRORS_GUIDANCE = "Mixed underreported and overreported errors must be split into a paired Adjustment and Claim " \
       "(paired corrections are not available yet)."
+    FORM_941SS_FIT_MESSAGE = "Form 941-X Lines 6-7 do not apply to a Form 941-SS original. Turn off U.S. income tax " \
+      "withholding for this correction."
 
-    Result = Struct.new(:lines, :totals, :errors, :readiness_blockers, :warnings, :cpa_review_reasons, keyword_init: true) do
+    Result = Struct.new(:lines, :totals, :errors, :readiness_blockers, :warnings, :cpa_review_reasons, :claim_bar_errors,
+      keyword_init: true) do
       def valid?
         errors.empty?
       end
@@ -54,7 +58,9 @@ module Form941x
 
     # Staff-entered strings must use valid comma grouping and at most two
     # decimals; numbers from payroll totals are rounded half-up to cents.
-    def self.money(value)
+    # strict: staff-entered numbers must already be whole cents within
+    # decimal(14,2), checked before any rounding.
+    def self.money(value, strict: false)
       return BigDecimal("0") if value.nil? || (value.is_a?(String) && value.strip.empty?)
 
       decimal = case value
@@ -70,11 +76,37 @@ module Form941x
         raise ArgumentError, "invalid money value"
       end
       raise ArgumentError, "not finite" unless decimal.finite?
+      if strict
+        raise ArgumentError, "more than two decimal places" unless decimal == decimal.round(2)
+        raise ArgumentError, "out of range" if decimal.abs > MAX_MONEY
+      end
 
       rounded = decimal.round(2, BigDecimal::ROUND_HALF_UP)
       raise ArgumentError, "out of range" if rounded.abs > MAX_MONEY
 
       rounded
+    end
+
+    # Before the Lines 6-7 opt-in, all-zero U.S. income tax lines are empty
+    # placeholders, so they are dropped rather than frozen as $0.00.
+    def self.without_fit_placeholders(lines, includes_us_fit_withholding)
+      return lines if includes_us_fit_withholding
+
+      lines.reject do |key, line|
+        values = line.respond_to?(:to_h) ? line.to_h.stringify_keys : {}
+        FIT_LINE_KEYS.include?(key.to_s) && %w[corrected previously_reported].all? { |column| zero_or_blank?(values[column]) }
+      end
+    end
+
+    def self.zero_or_blank?(value)
+      money(value, strict: true).zero?
+    rescue ArgumentError, TypeError
+      false
+    end
+
+    # A $0.00 Adjustment recovers nothing, so no recovery kind applies.
+    def self.recovery_not_applicable?(process_type, line_27_total)
+      process_type.to_s == "overreported_adjustment" && line_27_total.zero?
     end
 
     # Formats from integer cents so large amounts never pass through a Float.
@@ -85,11 +117,13 @@ module Form941x
     end
 
     def initialize(tax_year:, process_type:, line_values:, includes_us_fit_withholding: false, irc_3509_applicable: false,
-      overreporting_recovery_kind: nil, unpaid_assessment_reference: nil, today: PayrollBusinessClock.today)
+      overreporting_recovery_kind: nil, unpaid_assessment_reference: nil, original_form_variant: nil, today: PayrollBusinessClock.today)
       @tax_year = tax_year.to_i
       @process_type = process_type.to_s
-      @raw_lines = (line_values || {}).to_h.stringify_keys.slice(*LINE_KEYS)
       @includes_us_fit_withholding = ActiveModel::Type::Boolean.new.cast(includes_us_fit_withholding) == true
+      @raw_lines = self.class.without_fit_placeholders((line_values || {}).to_h.stringify_keys.slice(*LINE_KEYS),
+        @includes_us_fit_withholding)
+      @form_941ss = original_form_variant.to_s == "941_ss"
       @irc_3509_applicable = ActiveModel::Type::Boolean.new.cast(irc_3509_applicable) == true
       @overreporting_recovery_kind = overreporting_recovery_kind.presence
       @unpaid_assessment_reference = unpaid_assessment_reference.to_s.strip.presence
@@ -118,7 +152,8 @@ module Form941x
         errors: @errors.uniq,
         readiness_blockers: @readiness_blockers.uniq,
         warnings: @warnings.uniq,
-        cpa_review_reasons: @cpa_review_reasons.uniq
+        cpa_review_reasons: @cpa_review_reasons.uniq,
+        claim_bar_errors: claim_bar_errors(lines)
       )
     end
 
@@ -177,9 +212,14 @@ module Form941x
       line[:tax_correction] = line[:difference]
     end
 
+    # IRS Form 941-X instructions: Lines 6-7 are excluded for Form 941-SS.
     def require_fit_opt_in!(line)
-      return if @includes_us_fit_withholding
-      return if line[:corrected].zero? && line[:previously_reported].zero?
+      blank = line[:corrected].zero? && line[:previously_reported].zero?
+      if @form_941ss
+        @errors << "Line #{line[:definition][:number]}: #{FORM_941SS_FIT_MESSAGE}" unless blank
+        return
+      end
+      return if @includes_us_fit_withholding || blank
 
       @errors << "Line #{line[:definition][:number]}: U.S. income tax withholding lines must stay blank unless you opt in. #{GUAM_W1_GUIDANCE}"
     end
@@ -189,6 +229,16 @@ module Form941x
       split = input["share_split"].to_s.presence || "both_shares"
       unless SHARE_SPLITS.include?(split)
         @errors << "Line #{definition[:number]}: choose Both shares, Employer only, or Mixed"
+        return
+      end
+
+      # IRS Form 941-X instructions: an underreported wage increase corrects
+      # both shares; one-share corrections apply only to overreported
+      # decreases. IRC 3509 rates go to manual CPA review instead.
+      if split != "both_shares" && line[:difference].positive? && !@irc_3509_applicable
+        rate_percent = (BigDecimal(definition[:rate]) * 100).to_s("F")
+        @errors << "Line #{definition[:number]}: Employer only and Mixed apply only to overreported decreases. An " \
+          "underreported increase corrects both shares (#{rate_percent}%); choose Both shares."
         return
       end
 
@@ -289,12 +339,17 @@ module Form941x
       end
 
       validate_direction!(lines)
-      validate_wage_only_route!(lines, totals)
+      validate_zero_tax_route!(lines, totals)
       validate_claim_eligibility!(lines, totals)
       validate_prior_year_withholding!(lines)
-      validate_recovery_kind!
+      validate_recovery_kind!(totals)
+      @errors << FORM_941SS_FIT_MESSAGE if @form_941ss && @includes_us_fit_withholding
       if @irc_3509_applicable
         @cpa_review_reasons << "IRC section 3509 reduced rates apply; route this correction to manual CPA review"
+      end
+      unless W2GuAggregator::SS_WAGE_BASE_BY_YEAR.key?(@tax_year)
+        @cpa_review_reasons << "Tax year #{@tax_year} is outside the built-in FICA rate/wage-base table and requires " \
+          "manual CPA review"
       end
       @warnings << GUAM_W1_GUIDANCE unless @includes_us_fit_withholding
       validate_ss_wage_base!(lines)
@@ -313,16 +368,22 @@ module Form941x
 
     # IRS Form 941-X Part 1: a $0.00 Line 27 belongs on the Adjustment route
     # and only when every changed line carries no tax of its own (Line 6
-    # wages, or a prior-year Line 13 Additional Medicare wage-only change).
-    # Wage-only increases file as underreported; decreases as overreported.
-    def validate_wage_only_route!(lines, totals)
-      lines.each_value do |line|
-        next unless line[:additional_medicare_wage_only] && line[:difference].nonzero?
+    # wages, a prior-year Line 13 Additional Medicare wage-only change, or a
+    # wage change whose tax rounds to $0.00). With no tax-bearing line, an
+    # untaxed increase files as underreported and a decrease as overreported;
+    # beside tax-bearing lines the tax direction sets the process.
+    def validate_zero_tax_route!(lines, totals)
+      if lines.values.none? { |line| line[:tax_correction].nonzero? }
+        lines.each_value do |line|
+          next unless untaxed_change?(line)
 
-        if @process_type == "underreported" && line[:difference].negative?
-          @errors << "Line 13: a wage-only decrease files as Overreported (Adjustment), not Underreported."
-        elsif @process_type == "overreported_adjustment" && line[:difference].positive?
-          @errors << "Line 13: a wage-only increase files as Underreported (Adjustment), not Overreported."
+          number = line[:definition][:number]
+          change = line[:additional_medicare_wage_only] ? "a wage-only" : "a wage change with $0.00 tax"
+          if @process_type == "underreported" && line[:difference].negative?
+            @errors << "Line #{number}: #{change} decrease files as Overreported (Adjustment), not Underreported."
+          elsif @process_type == "overreported_adjustment" && line[:difference].positive?
+            @errors << "Line #{number}: #{change} increase files as Underreported (Adjustment), not Overreported."
+          end
         end
       end
 
@@ -330,11 +391,15 @@ module Form941x
       return unless totals.fetch("line_23_total_tax_correction").zero?
 
       changed = lines.values.select { |line| line[:difference].nonzero? }
-      untaxed = changed.all? { |line| line[:key] == "line_6_fit_wages" || (line[:additional_medicare_wage_only] && line[:tax_correction].zero?) }
+      untaxed = changed.all? { |line| line[:key] == "line_6_fit_wages" || untaxed_change?(line) }
       return if changed.empty? || untaxed
 
-      @errors << "Line 27 is $0.00. Only Line 6 wages or a prior-year Line 13 Additional Medicare wage-only change " \
-        "may file with no tax correction; check Lines #{line_numbers(changed)}."
+      @errors << "Line 27 is $0.00. Only Line 6 wages, a prior-year Line 13 Additional Medicare wage-only change, or a " \
+        "wage change whose tax rounds to $0.00 may file with no tax correction; check Lines #{line_numbers(changed)}."
+    end
+
+    def untaxed_change?(line)
+      line[:key] != "line_6_fit_wages" && line[:difference].nonzero? && line[:tax_correction].zero?
     end
 
     # IRS Form 941-X Part 1 Line 2: a Claim asks for a refund or abatement,
@@ -348,12 +413,18 @@ module Form941x
           "with a $0.00 Line 27 as an Adjustment instead."
       end
 
-      WITHHOLDING_LINE_KEYS.each do |key|
+      @errors.concat(claim_bar_errors(lines))
+    end
+
+    # Computed for every process so the workspace can disable the Claim
+    # process before staff pick it.
+    def claim_bar_errors(lines)
+      WITHHOLDING_LINE_KEYS.filter_map do |key|
         line = lines[key]
         next unless line && line[:tax_correction].negative? && line[:withholding_error_kind] != "administrative_error"
 
         tax_name = key == "line_7_fit_withheld" ? "federal income tax" : "Additional Medicare Tax"
-        @errors << "Line #{line[:definition][:number]}: a Claim (Part 1 Line 2) cannot recover #{tax_name} actually withheld " \
+        "Line #{line[:definition][:number]}: a Claim (Part 1 Line 2) cannot recover #{tax_name} actually withheld " \
           "from employees. Use an Adjustment after repaying employees in the same year, or mark it an administrative error " \
           "if the amount was reported but never withheld."
       end
@@ -373,8 +444,9 @@ module Form941x
       end
     end
 
-    def validate_recovery_kind!
+    def validate_recovery_kind!(totals)
       return if @process_type == "underreported"
+      return if self.class.recovery_not_applicable?(@process_type, totals.fetch("line_27_total_tax_correction"))
 
       case @overreporting_recovery_kind
       when nil
@@ -408,7 +480,7 @@ module Form941x
     end
 
     def parse_money(value, key, column)
-      self.class.money(value)
+      self.class.money(value, strict: true)
     rescue ArgumentError, TypeError
       @errors << "Line #{LINE_DEFINITIONS.fetch(key)[:number]}: #{column} #{MONEY_FORMAT_MESSAGE}"
       nil

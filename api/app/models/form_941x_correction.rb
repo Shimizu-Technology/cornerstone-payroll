@@ -148,6 +148,20 @@ class Form941xCorrection < ApplicationRecord
     "Form 941-X Q#{quarter} #{tax_year} ##{sequence_number}"
   end
 
+  # The linked in-app original must still be the quarter's current accepted
+  # Form 941 original: not superseded by a replacement, rejected, or still
+  # awaiting acceptance.
+  def linked_original_current?
+    return true if original_filing_record_id.blank?
+
+    record = original_filing_record
+    return false unless record && record.superseded_at.nil? && PayrollFilingRecord::AMENDABLE_STATUSES.include?(record.status)
+
+    originals = PayrollFilingRecord.originals.where(company_id: company_id, filing_type: "federal_941", tax_year: tax_year,
+      quarter: quarter)
+    PayrollFilingRecord.preferred_original_from(originals.to_a)&.id == record.id
+  end
+
   private
 
   def company_eligible
@@ -173,14 +187,20 @@ class Form941xCorrection < ApplicationRecord
     errors.add(:status, "cannot be ready to file while manual CPA review is required")
   end
 
+  # Rechecked on link, on Column 2 verification, and on review or ready to
+  # file, so a replaced original cannot carry a correction forward.
   def original_filing_record_matches_quarter
     return if original_filing_record_id.blank?
-    return unless will_save_change_to_original_filing_record_id? || new_record?
+    return unless new_record? || will_save_change_to_original_filing_record_id? || advancing_on_original?
 
     record = original_filing_record
     valid = record && record.company_id == company_id && record.filing_type == "federal_941" &&
-      record.filing_kind == "original" && record.superseded_at.nil? && record.tax_year == tax_year && record.quarter == quarter &&
-      PayrollFilingRecord::AMENDABLE_STATUSES.include?(record.status)
+      record.filing_kind == "original" && record.tax_year == tax_year && record.quarter == quarter && linked_original_current?
     errors.add(:original_filing_record_id, "must be this quarter's accepted Form 941 original") unless valid
+  end
+
+  def advancing_on_original?
+    (will_save_change_to_baseline_verified_at? && baseline_verified_at.present?) ||
+      (will_save_change_to_status? && %w[reviewed ready_to_file].include?(status))
   end
 end

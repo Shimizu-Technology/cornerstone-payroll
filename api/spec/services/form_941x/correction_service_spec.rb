@@ -39,14 +39,36 @@ RSpec.describe Form941x::CorrectionService do
       reference: reference, note: note, **options)
   end
 
-  def accepted_original(quarter: 3)
+  def accepted_original(quarter: 3, status: "accepted")
     PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2026, quarter: quarter,
-      status: "accepted", submitted_at: Time.current, confirmation_number: "MEF-Q#{quarter}", source_fingerprint: "a" * 64)
+      status: status, submitted_at: Time.current, confirmation_number: "MEF-Q#{quarter}", source_fingerprint: "a" * 64)
+  end
+
+  def replace_original!(prior)
+    prior.update!(superseded_at: Time.current, lineage_preserved: true)
+    PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: prior.tax_year, quarter: prior.quarter,
+      status: "accepted", submitted_at: Time.current, confirmation_number: "MEF-REPLACEMENT", source_fingerprint: "c" * 64,
+      sequence_number: 2, supersedes_filing_record: prior, lineage_preserved: true)
+  end
+
+  # Paired groups get their own orchestration later; the quarter-hold
+  # trigger already admits one sibling per track, so stage the Claim directly.
+  def staged_claim(beside, lines:, sequence_number: 2)
+    group = SecureRandom.uuid
+    beside.update_columns(correction_group_id: group)
+    staged = Form941xCorrection.create!(company: company, tax_year: 2026, quarter: 3, sequence_number: sequence_number,
+      process_type: "overreported_claim", amendment_track: "claim", correction_group_id: group,
+      overreporting_recovery_kind: "paid_refund_or_credit", part4_explanation: "Wages were overreported")
+    service.update!(correction: staged, attributes: { lock_version: staged.lock_version, line_values: lines })
+  end
+
+  def verify!(correction)
+    service.verify_baseline!(correction: correction, lock_version: correction.lock_version,
+      expected_baseline_fingerprint: described_class.baseline_fingerprint(correction))
   end
 
   def prepare_for_review(correction)
-    correction = attach_original(correction)
-    service.verify_baseline!(correction: correction, lock_version: correction.lock_version)
+    verify!(attach_original(correction))
   end
 
   def file!(correction)
@@ -147,8 +169,7 @@ RSpec.describe Form941x::CorrectionService do
       correction = create_correction
       expect { service.review!(correction: correction, lock_version: correction.lock_version) }
         .to raise_error(described_class::ValidationError, /Verify Column 2/)
-      expect { service.verify_baseline!(correction: correction, lock_version: correction.lock_version) }
-        .to raise_error(described_class::ValidationError, /external original/)
+      expect { verify!(correction) }.to raise_error(described_class::ValidationError, /external original/)
     end
 
     it "blocks ready to file while manual CPA review is required" do
@@ -293,7 +314,7 @@ RSpec.describe Form941x::CorrectionService do
       expect(correction.reload.irs_disposition).to eq("pending")
 
       settled = settle!(correction, "denied", reference: "Letter 105C", note: nil, disposition_date: "2026-12-01")
-      expect(settled.irs_disposition_metadata).to eq("reference" => "Letter 105C", "disposition_date" => "2026-12-01")
+      expect(settled.irs_disposition_metadata).to eq("reference" => "Letter 105C", "notice_date" => "2026-12-01")
     end
   end
 
@@ -311,7 +332,7 @@ RSpec.describe Form941x::CorrectionService do
       expect(second.line_values["line_8_ss_wages"]).to include("previously_reported" => "11000.00", "difference" => "500.00")
       expect(second.line_values["line_12_medicare_wages_tips"]).to include("previously_reported" => "10000.00")
 
-      verified = service.verify_baseline!(correction: second, lock_version: second.lock_version)
+      verified = verify!(second)
       expect(verified.line_values["baseline"]).to eq(
         "original" => { "line_8_ss_wages" => "10000.00", "line_12_medicare_wages_tips" => "10000.00" },
         "applied" => { first.id.to_s => { "line_8_ss_wages" => "1000.00" } },
@@ -341,7 +362,7 @@ RSpec.describe Form941x::CorrectionService do
       expect { service.review!(correction: claim, lock_version: claim.lock_version) }
         .to raise_error(described_class::StaleBaseline)
 
-      reverified = service.verify_baseline!(correction: claim, lock_version: claim.lock_version)
+      reverified = verify!(claim)
       expect(Form941x::BaselineResolver.new(reverified).stale?).to be(false)
       file!(reverified)
       settle!(reverified.reload, "applied_as_filed")
@@ -396,7 +417,7 @@ RSpec.describe Form941x::CorrectionService do
         "previous_document_id" => external_id, "new_document_id" => nil)
       expect(described_class.downloadable_document_for(correction: switched, document_id: external_id)&.id).to eq(external_id)
 
-      reverified = service.verify_baseline!(correction: switched, lock_version: switched.lock_version)
+      reverified = verify!(switched)
       expect(reverified.line_values.dig("baseline", "source")).to eq("filing_record:#{original.id}")
       expect(described_class.eligible_original_filing_records(company).map(&:id)).to eq([ original.id ])
     end
@@ -439,6 +460,216 @@ RSpec.describe Form941x::CorrectionService do
         "line_8_ss_wages" => "1200.50", "line_11_ss_tips" => "0.00", "line_12_medicare_wages_tips" => "1300.00",
         "line_13_additional_medicare_wages" => "0.00"
       )
+    end
+  end
+
+  describe "IRS outcome proof" do
+    it "accepts only string proof fields and an explicit affirmative unfiled confirmation" do
+      correction = file!(create_correction)
+
+      expect { settle!(correction, "denied", reference: {}) }.to raise_error(described_class::ValidationError, /reference must be text/)
+      expect { settle!(correction, "denied", reference: [ "Letter 105C" ]) }
+        .to raise_error(described_class::ValidationError, /reference must be text/)
+      expect { settle!(correction, "denied", note: {}) }.to raise_error(described_class::ValidationError, /verification note must be text/)
+      expect { settle!(correction, "denied", note: nil, disposition_date: { "date" => "2026-12-01" }) }
+        .to raise_error(described_class::ValidationError, /valid date/)
+      [ "false ", "no", "1", false, nil ].each do |confirmation|
+        expect {
+          settle!(correction, "abandoned_unfiled", reference: "MeF rejection", note: "MeF rejected it", unfiled_confirmation: confirmation)
+        }.to raise_error(described_class::ValidationError, /Confirm the form was never filed/), confirmation.inspect
+      end
+      expect(correction.reload.irs_disposition).to eq("pending")
+
+      settled = settle!(correction, "abandoned_unfiled", reference: "MeF rejection", note: "MeF rejected it", unfiled_confirmation: true)
+      expect(settled.irs_disposition_metadata).to include("unfiled_confirmation" => true)
+    end
+
+    it "checks numeric IRS-allowed deltas for whole cents and range before rounding" do
+      correction = file!(create_correction)
+
+      [ 765.432, 999_999_999_999.994 ].each do |amount|
+        expect { settle!(correction, "partially_allowed", verified_applied_deltas: { "line_8_ss_wages" => amount }) }
+          .to raise_error(described_class::ValidationError, /dollar amount such as 1,000.00/), amount.to_s
+      end
+      settled = settle!(correction, "partially_allowed", verified_applied_deltas: { "line_8_ss_wages" => 600.5 })
+      expect(settled.verified_applied_deltas).to eq("line_8_ss_wages" => "600.50")
+    end
+  end
+
+  describe "Column 2 seeding and staleness" do
+    it "lets the earliest submitted same-source seed govern and marks a later differing verification stale" do
+      document = proof_document
+      first = verify!(attach_original(create_correction, document)) # Column 2 verified at 10,000
+      second = staged_claim(first, lines: { "line_8_ss_wages" => ss_line("8500", "9000") })
+      second = verify!(attach_original(second, document)) # same source, verified at 9,000
+      expect(second.original_source_fingerprint).to eq(first.original_source_fingerprint)
+      expect(Form941x::BaselineResolver.new(second).stale?).to be(false)
+
+      file!(first)
+      expect(Form941x::BaselineResolver.new(second.reload).stale?).to be(true)
+      expect { service.review!(correction: second, lock_version: second.lock_version) }
+        .to raise_error(described_class::StaleBaseline)
+      expect(Form941x::BaselineResolver.new(first.reload).stale?).to be(false)
+
+      second.update_columns(status: "filed")
+      expect(Form941x::BaselineResolver.new(first.reload).stale?).to be(false)
+    end
+
+    it "verifies a different original source on its own after a prior correction settled with no IRS change" do
+      prior = file!(prepare_for_review(create_correction)) # Column 2 verified at 10,000
+      settle!(prior, "denied", reference: "Letter 105C")
+
+      correction = create_correction(lines: { "line_8_ss_wages" => ss_line("13000", "12000") })
+      correction = attach_original(correction) # corrected proof: a different file and source
+      expect(correction.original_source_fingerprint).not_to eq(prior.reload.original_source_fingerprint)
+
+      preview = service.preview(company: company, attributes: { line_values: { "line_8_ss_wages" => ss_line("13000", "12000") } },
+        correction_id: correction.id)
+      expect(preview[:baseline].previously_reported).to eq({})
+      expect(preview[:result].lines["line_8_ss_wages"]).to include("previously_reported" => "12000.00")
+
+      updated = service.update!(correction: correction, attributes: { lock_version: correction.lock_version,
+        line_values: { "line_8_ss_wages" => ss_line("13000", "12000") } })
+      verified = verify!(updated)
+      expect(verified.line_values["line_8_ss_wages"]).to include("previously_reported" => "12000.00", "difference" => "1000.00")
+      expect(verified.line_values.dig("baseline", "original")).to eq("line_8_ss_wages" => "12000.00")
+      expect(Form941x::BaselineResolver.new(verified).stale?).to be(false)
+    end
+
+    it "refuses to verify Column 2 against a baseline that changed after it was loaded" do
+      prior = file!(prepare_for_review(create_correction(lines: { "line_8_ss_wages" => ss_line("1100", "1000") })))
+      claim = staged_claim(prior, lines: { "line_8_ss_wages" => ss_line("900", "1") })
+      expect(claim.line_values["line_8_ss_wages"]).to include("previously_reported" => "1000.00")
+      loaded = described_class.baseline_fingerprint(claim)
+
+      settle!(prior, "applied_as_filed") # the IRS applied +100, so Column 2 is now 1,100
+      expect {
+        service.verify_baseline!(correction: claim, lock_version: claim.lock_version, expected_baseline_fingerprint: loaded)
+      }.to raise_error(described_class::StaleBaseline, /baseline changed after you loaded/)
+      expect {
+        service.verify_baseline!(correction: claim, lock_version: claim.lock_version, expected_baseline_fingerprint: nil)
+      }.to raise_error(described_class::ValidationError, /expected_baseline_fingerprint is required/)
+      expect(claim.reload.baseline_verified_at).to be_nil
+
+      verified = verify!(claim)
+      expect(verified.line_values["line_8_ss_wages"]).to include("previously_reported" => "1100.00", "difference" => "-200.00")
+    end
+
+    it "previews an edit under the same Column 2 rules as saving it" do
+      verified = prepare_for_review(create_correction) # Column 2 frozen at 10,000
+      edits = [
+        { line_values: { "line_8_ss_wages" => ss_line("11500", "9999") } },
+        { line_values: { "line_8_ss_wages" => ss_line("11500", "9999"), "line_12_medicare_wages_tips" => ss_line("11500", "10000") } },
+        { original_filing_record_id: accepted_original.id }
+      ]
+
+      edits.each do |attributes|
+        current = verified.reload
+        preview = service.preview(company: company, attributes: attributes, correction_id: current.id)
+        saved = service.update!(correction: current, attributes: attributes.merge(lock_version: current.lock_version))
+
+        expect(preview[:result].line_values).to eq(saved.line_values.except("baseline")), attributes.inspect
+        expect(preview[:baseline_verified]).to eq(saved.baseline_verified_at.present?), attributes.inspect
+        saved.update_columns(baseline_verified_at: verified.baseline_verified_at, line_values: verified.line_values,
+          original_filing_record_id: nil, external_original_document_id: verified.external_original_document_id,
+          external_original_reference: verified.external_original_reference)
+      end
+      expect(service.preview(company: company, attributes: edits.first, correction_id: verified.id)[:result]
+        .lines["line_8_ss_wages"]).to include("previously_reported" => "10000.00")
+      expect { service.preview(company: company, attributes: {}, correction_id: 0) }.to raise_error(described_class::NotFound)
+    end
+  end
+
+  describe "linked in-app original" do
+    it "refuses verify, review, and ready to file once the linked original was replaced" do
+      original = accepted_original(status: "accepted_with_errors")
+      correction = verify!(create_correction(original_filing_record_id: original.id))
+      reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
+
+      replace_original!(original)
+      expect { service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version) }
+        .to raise_error(described_class::ValidationError, /Link the replacement original/)
+      expect(described_class.readiness(reviewed.reload)[:blockers]).to include(described_class::LINKED_ORIGINAL_MESSAGE)
+
+      draft = service.update!(correction: reviewed, attributes: { lock_version: reviewed.lock_version, part4_explanation: "Edited" })
+      expect { service.review!(correction: draft, lock_version: draft.lock_version) }
+        .to raise_error(described_class::ValidationError, /Link the replacement original/)
+      expect { verify!(draft) }.to raise_error(described_class::ValidationError, /Link the replacement original/)
+      expect { draft.update!(status: "reviewed") }.to raise_error(ActiveRecord::RecordInvalid, /accepted Form 941 original/)
+    end
+  end
+
+  describe "Form 941-SS originals" do
+    it "refuses U.S. income tax withholding lines for a Form 941-SS original" do
+      opted_in = create_correction(includes_us_fit_withholding: true, lines: {
+        "line_7_fit_withheld" => ss_line("100", "0"), "line_8_ss_wages" => ss_line("11000", "10000")
+      })
+      expect {
+        service.attach_evidence!(correction: opted_in, field: "external_original", lock_version: opted_in.lock_version,
+          client_document_id: proof_document.id, external_original_reference: { original_filed_on: "2026-10-30", original_form_variant: "941_ss" })
+      }.to raise_error(described_class::ValidationError, /do not apply to a Form 941-SS original/)
+
+      service.void!(correction: opted_in, lock_version: opted_in.reload.lock_version, reason: "Wrong form")
+      correction = create_correction
+      correction = service.attach_evidence!(correction: correction, field: "external_original", lock_version: correction.lock_version,
+        client_document_id: proof_document.id, external_original_reference: { original_filed_on: "2026-10-30", original_form_variant: "941_ss" })
+      expect {
+        service.update!(correction: correction, attributes: { lock_version: correction.lock_version, includes_us_fit_withholding: true,
+          line_values: { "line_7_fit_withheld" => ss_line("100", "0"), "line_8_ss_wages" => ss_line("11000", "10000") } })
+      }.to raise_error(described_class::ValidationError, /do not apply to a Form 941-SS original/)
+      preview = service.preview(company: company, attributes: { includes_us_fit_withholding: true }, correction_id: correction.id)
+      expect(preview[:result].errors).to include(Form941x::Calculator::FORM_941SS_FIT_MESSAGE)
+    end
+  end
+
+  describe "Part 1 line rules" do
+    it "never stores or freezes all-zero Lines 6-7 placeholders before the opt-in" do
+      correction = prepare_for_review(create_correction(lines: {
+        "line_6_fit_wages" => ss_line("0", "0.00"), "line_7_fit_withheld" => ss_line("", ""),
+        "line_8_ss_wages" => ss_line("11000", "10000")
+      }))
+
+      expect(correction.line_values.keys).to contain_exactly("line_8_ss_wages", "totals", "baseline")
+      expect(correction.line_values.dig("baseline", "original").keys).to eq(%w[line_8_ss_wages])
+      kept = service.update!(correction: correction, attributes: { lock_version: correction.lock_version,
+        line_values: { "line_6_fit_wages" => ss_line("0", "0"), "line_8_ss_wages" => ss_line("11000", "10000") } })
+      expect(kept.baseline_verified_at).to be_present
+    end
+
+    it "files a prior-year wage-only decrease beside an underreported increase and a 1-cent rounding change" do
+      mixed = service.create!(company: company, attributes: { tax_year: 2025, quarter: 4, process_type: "underreported",
+        line_values: { "line_8_ss_wages" => ss_line("1100", "1000"),
+                       "line_13_additional_medicare_wages" => ss_line("20000", "20100", additional_medicare_wage_only: true) } })
+      expect(mixed.total_tax_correction).to eq(BigDecimal("12.40"))
+
+      rounding = create_correction(quarter: 2, lines: { "line_8_ss_wages" => ss_line("1000.01", "1000.00") })
+      expect(rounding).to have_attributes(process_type: "underreported", total_tax_correction: BigDecimal("0"))
+    end
+
+    it "clears the recovery kind on a $0.00 Adjustment and does not ask for one before review" do
+      correction = service.create!(company: company, attributes: { tax_year: 2025, quarter: 4, process_type: "overreported_adjustment",
+        overreporting_recovery_kind: "paid_refund_or_credit", part4_explanation: "Additional Medicare wages were overstated.",
+        line_values: { "line_13_additional_medicare_wages" => ss_line("20000", "21000", additional_medicare_wage_only: true) } })
+
+      expect(correction.overreporting_recovery_kind).to be_nil
+      expect(described_class.readiness(correction)[:blockers].join).not_to include("recovers paid tax")
+      expect(service.review!(correction: verify!(attach_original(correction)), lock_version: correction.reload.lock_version).status)
+        .to eq("reviewed")
+    end
+
+    it "routes a 2012 correction to manual CPA review and refuses ready to file" do
+      correction = service.create!(company: company, attributes: { tax_year: 2012, quarter: 2, process_type: "underreported",
+        part4_explanation: "Wages were left off.", line_values: { "line_8_ss_wages" => ss_line("1100", "1000") } })
+      expect(correction).to have_attributes(manual_cpa_review_required: true)
+      expect(correction.manual_cpa_review_reasons).to include(
+        "Tax year 2012 is outside the built-in FICA rate/wage-base table and requires manual CPA review"
+      )
+
+      correction = prepare_for_review(correction)
+      reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
+      expect { service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version) }
+        .to raise_error(described_class::ValidationError, /Manual CPA review is required: Tax year 2012/)
+      expect(reviewed.reload.status).to eq("reviewed")
     end
   end
 end

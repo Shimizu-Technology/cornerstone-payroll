@@ -13,6 +13,11 @@ module Api
           "api/v1/admin/form_941x_corrections"
         end
 
+        # IRS outcome proof IDs: the nested irs_disposition_metadata is
+        # filtered globally; the top-level reference is filtered here only, so
+        # unrelated `reference` params elsewhere stay readable.
+        DISPOSITION_LOG_FILTERS = [ /\Areference\z/i, /\Adisposition_date\z/i ].freeze
+
         rescue_from ModuleSwitch::Off do |error|
           render json: { error: error.message, code: "module_switch_off" }, status: :forbidden
         end
@@ -27,12 +32,13 @@ module Api
             status: :conflict
         end
 
-        rescue_from Form941x::CorrectionService::StaleBaseline do |error|
-          render json: { error: error.message, code: "stale_baseline" }, status: :conflict
-        end
-
         rescue_from Form941x::CorrectionService::Conflict do |error|
           render json: { error: error.message, code: "quarter_hold" }, status: :conflict
+        end
+
+        # Declared after its Conflict superclass: later handlers match first.
+        rescue_from Form941x::CorrectionService::StaleBaseline do |error|
+          render json: { error: error.message, code: "stale_baseline" }, status: :conflict
         end
 
         rescue_from Form941x::CorrectionService::NotFound do |error|
@@ -69,8 +75,11 @@ module Api
           render json: { data: detail(@correction), meta: meta_payload }
         end
 
+        # With correction_id, previews an edit of that correction under the
+        # same Column 2 rules as saving it.
         def preview
-          payload = service.preview(company: current_company, attributes: correction_params(include_identity: true))
+          payload = service.preview(company: current_company, attributes: correction_params(include_identity: true),
+            correction_id: params[:correction_id])
           result = payload.fetch(:result)
           baseline = payload.fetch(:baseline)
           render json: {
@@ -81,7 +90,10 @@ module Api
               readiness_blockers: result.readiness_blockers,
               warnings: result.warnings,
               cpa_review_reasons: result.cpa_review_reasons,
-              baseline_previously_reported: baseline.previously_reported
+              process_bars: payload.fetch(:process_bars),
+              baseline_previously_reported: baseline.previously_reported,
+              baseline_fingerprint: baseline.fingerprint,
+              baseline_verified: payload.fetch(:baseline_verified)
             }
           }
         end
@@ -118,7 +130,12 @@ module Api
         end
 
         def verify_baseline
-          transition(:verify_baseline!)
+          correction = service.verify_baseline!(correction: @correction, lock_version: params[:lock_version],
+            expected_baseline_fingerprint: params[:expected_baseline_fingerprint]) do |locked|
+            revalidate_current_company_write_access!(company: locked)
+          end
+          skip_default_audit_log!
+          render json: { data: detail(correction.reload) }
         end
 
         def review
@@ -137,15 +154,19 @@ module Api
           render json: { data: detail(correction.reload) }
         end
 
+        # Outcome proof arrives nested in irs_disposition_metadata (reference,
+        # note, notice_date); top-level reference, note, and disposition_date
+        # stay accepted for older clients.
         def record_disposition
+          proof = disposition_proof_params
           correction = service.record_disposition!(
             correction: @correction,
             lock_version: params[:lock_version],
             disposition: params[:irs_disposition],
             verified_applied_deltas: params[:verified_applied_deltas],
-            reference: params[:reference],
-            note: params[:note],
-            disposition_date: params[:disposition_date],
+            reference: proof.fetch(:reference),
+            note: proof.fetch(:note),
+            disposition_date: proof.fetch(:notice_date),
             unfiled_confirmation: params[:unfiled_confirmation]
           ) { |locked| revalidate_current_company_write_access!(company: locked) }
           skip_default_audit_log!
@@ -188,6 +209,26 @@ module Api
         end
 
         private
+
+        # The request-start log reads filtered parameters before any
+        # before_action runs, so the record_disposition filter goes in here.
+        def process_action(*)
+          if action_name == "record_disposition"
+            filters = Array(request.get_header("action_dispatch.parameter_filter")) + DISPOSITION_LOG_FILTERS
+            request.set_header("action_dispatch.parameter_filter", filters)
+          end
+          super
+        end
+
+        def disposition_proof_params
+          nested = params[:irs_disposition_metadata]
+          if nested.nil?
+            return { reference: params[:reference], note: params[:note], notice_date: params[:disposition_date] }
+          end
+          raise Form941x::CorrectionService::ValidationError, "irs_disposition_metadata must be an object." unless nested.is_a?(ActionController::Parameters)
+
+          { reference: nested[:reference], note: nested[:note], notice_date: nested[:notice_date] }
+        end
 
         def require_eligible_company!
           response.headers["Cache-Control"] = "private, no-store"

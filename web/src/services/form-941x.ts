@@ -99,6 +99,8 @@ export interface Form941xDetail extends Form941xSummary {
     stale: boolean;
     previously_reported: Partial<Record<Form941xLineKey, string>>;
     applied_correction_ids: string[];
+    /** Sent back as expected_baseline_fingerprint when verifying Column 2. */
+    fingerprint: string;
   };
   overreporting_recovery_kind: Form941xRecoveryKind | null;
   unpaid_assessment_reference: string | null;
@@ -189,15 +191,18 @@ export interface Form941xPreview {
   readiness_blockers: string[];
   warnings: string[];
   cpa_review_reasons: string[];
+  /** Bars that rule out a process before staff pick it. */
+  process_bars: Partial<Record<Form941xProcessType, string[]>>;
   baseline_previously_reported: Partial<Record<Form941xLineKey, string>>;
+  baseline_fingerprint: string;
+  baseline_verified: boolean;
 }
 
 export interface Form941xDispositionInput {
   lock_version: number;
   irs_disposition: Exclude<Form941xDisposition, 'pending'>;
-  reference?: string;
-  note?: string;
-  disposition_date?: string;
+  /** Outcome proof travels nested so request logs filter it. */
+  irs_disposition_metadata: { reference?: string; note?: string; notice_date?: string };
   unfiled_confirmation?: boolean;
   verified_applied_deltas?: Partial<Record<Form941xLineKey, string>>;
 }
@@ -220,8 +225,10 @@ export const form941xApi = {
     return api.get<{ data: Form941xDetail; meta: Form941xMeta }>(`${base}/${id}`, undefined, { signal });
   },
 
-  preview(input: Form941xInput, signal?: AbortSignal) {
-    return api.post<{ data: Form941xPreview }>(`${base}/preview`, input, { signal });
+  /** With correctionId, previews an edit under the same Column 2 rules as saving it. */
+  preview(input: Form941xInput, signal?: AbortSignal, correctionId?: number) {
+    const body = correctionId ? { ...input, correction_id: correctionId } : input;
+    return api.post<{ data: Form941xPreview }>(`${base}/preview`, body, { signal });
   },
 
   suggestCorrected(taxYear: number, quarter: number) {
@@ -239,8 +246,16 @@ export const form941xApi = {
     return api.patch<{ data: Form941xDetail }>(`${base}/${id}`, input);
   },
 
-  transition(id: number, action: 'verify_baseline' | 'review' | 'mark_ready', lockVersion: number) {
+  transition(id: number, action: 'review' | 'mark_ready', lockVersion: number) {
     return api.post<{ data: Form941xDetail }>(`${base}/${id}/${action}`, { lock_version: lockVersion });
+  },
+
+  /** The server answers 409 if the quarter baseline changed since this fingerprint was loaded. */
+  verifyBaseline(id: number, lockVersion: number, expectedBaselineFingerprint: string) {
+    return api.post<{ data: Form941xDetail }>(`${base}/${id}/verify_baseline`, {
+      lock_version: lockVersion,
+      expected_baseline_fingerprint: expectedBaselineFingerprint,
+    });
   },
 
   void(id: number, lockVersion: number, reason: string) {

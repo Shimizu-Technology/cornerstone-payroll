@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "digest"
+
 module Form941x
   # Column 2 ("Previously reported") for a quarter is one shared cumulative IRS
   # baseline: the filed Form 941 / 941-SS values staff verified against the
@@ -9,6 +11,12 @@ module Form941x
   # abandoned corrections contribute $0, so the result does not depend on the
   # order in which corrections settled. Only submitted, non-voided
   # corrections seed the verified filed values.
+  #
+  # The earliest submitted seed for a line governs while it shares this
+  # correction's original source, while this correction has no source of its
+  # own, or once any settled correction changed the IRS account. A different
+  # original return with no IRS change since (for example, corrected proof
+  # after a denied correction) is verified on its own.
   class BaselineResolver
     Baseline = Struct.new(:original, :applied, keyword_init: true) do
       # Only lines with a verified filed value are governed by the baseline;
@@ -27,6 +35,11 @@ module Form941x
 
       def snapshot
         { "original" => original, "applied" => applied }
+      end
+
+      # Binds a Column 2 verification to the baseline staff saw.
+      def fingerprint
+        Digest::SHA256.hexdigest({ "previously_reported" => previously_reported.sort.to_h, "applied" => applied.sort.to_h }.to_json)
       end
     end
 
@@ -51,11 +64,8 @@ module Form941x
     # correction's own Column 2 entries (staff verify them against the filed
     # return before freezing).
     def call(include_own_entries: false)
-      original = {}
-      verified_others.each do |other|
-        (self.class.snapshot_of(other)&.fetch("original", nil) || {}).each { |key, value| original[key] ||= value }
-      end
       applied = applied_deltas
+      original = governing_original(applied)
       if include_own_entries
         # Staff verify the cumulative Column 2; back out deltas the IRS already
         # applied so the frozen original stays the filed-return value.
@@ -71,12 +81,20 @@ module Form941x
     end
 
     # A frozen Column 2 is stale once another correction for the quarter
-    # settled with nonzero IRS-applied deltas after it was verified.
+    # settled with nonzero IRS-applied deltas after it was verified, or once
+    # an earlier submitted seed governs a covered line with a different
+    # filed value.
     def stale?
       frozen = self.class.frozen(@correction)
       return false unless frozen
 
-      frozen.applied != applied_deltas
+      applied = applied_deltas
+      return true if frozen.applied != applied
+
+      governing = governing_original(applied)
+      frozen.original.any? do |key, value|
+        governing.key?(key) && Calculator.money(governing[key]) != Calculator.money(value)
+      end
     end
 
     private
@@ -87,9 +105,24 @@ module Form941x
     end
 
     # Voided or never-filed corrections never seed the quarter baseline: their
-    # Column 2 was never confirmed by a submitted return.
+    # Column 2 was never confirmed by a submitted return. A submitted
+    # correction is governed only by submitted seeds earlier in sequence.
     def verified_others
-      quarter_scope.baseline_seeding.order(:sequence_number, :id)
+      scope = quarter_scope.baseline_seeding.order(:sequence_number, :id)
+      return scope unless @correction.persisted? && @correction.submitted_to_irs?
+
+      scope.where(sequence_number: ...@correction.sequence_number)
+    end
+
+    def governing_original(applied)
+      own_source = @correction.original_source_fingerprint
+      verified_others.each_with_object({}) do |other, original|
+        snapshot = self.class.snapshot_of(other)
+        next unless snapshot
+        next unless own_source.nil? || applied.any? || snapshot["source"] == own_source
+
+        snapshot.fetch("original", {}).to_h.each { |key, value| original[key] ||= value }
+      end
     end
 
     def own_lines

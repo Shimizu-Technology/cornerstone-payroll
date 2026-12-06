@@ -3319,9 +3319,21 @@ BEGIN
       RAISE EXCEPTION 'Filed Form 941-X corrections cannot be voided locally'
         USING ERRCODE = 'check_violation';
     END IF;
+    -- Release needs a nonblank string reference plus a nonblank string
+    -- notice date or verification note; unrelated metadata is not proof.
     IF OLD.irs_disposition = 'pending'
       AND NEW.irs_disposition IS DISTINCT FROM 'pending'
-      AND (NEW.irs_disposition_metadata IS NULL OR NEW.irs_disposition_metadata = '{}'::jsonb) THEN
+      AND NOT COALESCE((
+        NEW.irs_disposition_metadata IS NOT NULL
+        AND jsonb_typeof(NEW.irs_disposition_metadata -> 'reference') = 'string'
+        AND btrim(NEW.irs_disposition_metadata ->> 'reference') <> ''
+        AND (
+          (jsonb_typeof(NEW.irs_disposition_metadata -> 'notice_date') = 'string'
+            AND btrim(NEW.irs_disposition_metadata ->> 'notice_date') <> '')
+          OR (jsonb_typeof(NEW.irs_disposition_metadata -> 'note') = 'string'
+            AND btrim(NEW.irs_disposition_metadata ->> 'note') <> '')
+        )
+      ), false) THEN
       RAISE EXCEPTION 'Filed Form 941-X corrections need verified IRS disposition proof before release'
         USING ERRCODE = 'check_violation';
     END IF;
