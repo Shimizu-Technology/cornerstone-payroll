@@ -8,7 +8,8 @@ class EncryptedDataReadiness
     TimeTrackingSource => %i[shared_secret],
     EmployeeChangeRequest => %i[sensitive_payload_encrypted],
     HistoricalWorker => %i[private_snapshot],
-    TimeTrackingDelegation => %i[token]
+    TimeTrackingDelegation => %i[token],
+    W2cCorrectionItem => %i[before_ssn after_ssn]
   }.freeze
 
   def self.verify!

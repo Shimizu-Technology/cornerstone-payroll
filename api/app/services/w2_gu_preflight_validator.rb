@@ -16,7 +16,7 @@ class W2GuPreflightValidator
   def run
     findings = []
 
-    unless AnnualTaxConfig.for_year(year) || W2GuAggregator::SS_WAGE_BASE_BY_YEAR.key?(year)
+    unless AnnualTaxConfig.historical_ss_wage_base(year) || W2GuAggregator::SS_WAGE_BASE_BY_YEAR.key?(year)
       findings << Finding.new(severity: "blocking", code: "W2_RULE_YEAR_UNCONFIGURED", message: "W-2 filing rules are not configured for #{year}.")
     end
     findings.concat(employer_findings)

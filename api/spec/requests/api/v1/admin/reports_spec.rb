@@ -445,9 +445,11 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "returns 422 when SS wage base is not configured for the requested year" do
-      get "/api/v1/admin/reports/form_941_gu", params: { year: 2027, quarter: 1 }
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to match(/SS wage base not configured/)
+      travel_to(Time.utc(2098, 6, 1, 12)) do
+        get "/api/v1/admin/reports/form_941_gu", params: { year: 2099, quarter: 1 }
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to match(/SS wage base not configured/)
+      end
     end
 
     it "returns 422 when quarter param is missing" do
@@ -1324,9 +1326,11 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "returns 422 when SS wage base is not configured for year" do
-      get "/api/v1/admin/reports/w2_gu", params: { year: 2027 }
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to match(/SS wage base not configured/)
+      travel_to(Time.utc(2098, 6, 1, 12)) do
+        get "/api/v1/admin/reports/w2_gu", params: { year: 2099 }
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to match(/SS wage base not configured/)
+      end
     end
   end
 
@@ -1404,10 +1408,12 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "returns 422 when SS wage base is not configured" do
-      get "/api/v1/admin/reports/w2_gu_csv", params: { year: 2027 }
+      travel_to(Time.utc(2098, 6, 1, 12)) do
+        get "/api/v1/admin/reports/w2_gu_csv", params: { year: 2099 }
 
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to match(/SS wage base not configured/)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to match(/SS wage base not configured/)
+      end
     end
 
     it "defaults to current year when year param is omitted" do
@@ -1477,10 +1483,12 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "returns 422 when SS wage base is not configured" do
-      get "/api/v1/admin/reports/w2_gu_pdf", params: { year: 2027 }
+      travel_to(Time.utc(2098, 6, 1, 12)) do
+        get "/api/v1/admin/reports/w2_gu_pdf", params: { year: 2099 }
 
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to match(/SS wage base not configured/)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to match(/SS wage base not configured/)
+      end
     end
 
     it "defaults to current year when year param is omitted" do

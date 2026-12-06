@@ -42,7 +42,7 @@ RSpec.describe IndexModuleNotificationAuthorizations do
       connection.execute("INSERT INTO portal_notification_deliveries VALUES ('shared-key', 'pending')")
     ensure
       connection.schema_search_path = original_search_path
-      connection.execute("DROP SCHEMA IF EXISTS #{schema} CASCADE")
+      SpecSchemaCleanup.drop_schema_cascade!(connection, schema)
     end
   end
 end

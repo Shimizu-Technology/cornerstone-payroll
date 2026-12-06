@@ -125,6 +125,28 @@ RSpec.describe AnnualTaxConfig, type: :model do
     end
   end
 
+  describe ".historical_ss_wage_base" do
+    it "returns $192,300 for 2027 while keeping native 2027 withholding gated" do
+      expect(described_class.for_year(2027)).to be_nil
+      expect(described_class.historical_ss_wage_base(2027)).to eq(BigDecimal("192300"))
+      expect(described_class.supported_withholding_year?(2027)).to be(false)
+      expect(described_class.verified_for_year?(2027)).to be(false)
+      expect(described_class.current(2027)).to be_nil
+    end
+
+    it "prefers an explicit AnnualTaxConfig row over HISTORICAL_SS_WAGE_BASES" do
+      create(:annual_tax_config, tax_year: 2027, ss_wage_base: 195_000, verification_status: "draft")
+
+      expect(described_class.historical_ss_wage_base(2027)).to eq(BigDecimal("195000"))
+      expect(described_class.verified_for_year?(2027)).to be(false)
+      expect(described_class.current(2027)).to be_nil
+    end
+
+    it "returns nil for an unconfigured year" do
+      expect(described_class.historical_ss_wage_base(2099)).to be_nil
+    end
+  end
+
   describe "#activate!" do
     it "activates the config and deactivates others" do
       old_active = create(:annual_tax_config, tax_year: 2401, is_active: true)

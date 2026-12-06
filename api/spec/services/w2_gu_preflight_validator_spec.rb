@@ -22,4 +22,19 @@ RSpec.describe W2GuPreflightValidator do
     expect(result[:findings].map { |finding| finding[:code] }).not_to include(a_string_matching(/OCCUPATION/))
     expect(result[:findings].select { |finding| finding[:employee_id] == employee.id && finding[:severity] == "blocking" }).to be_empty
   end
+
+  it "treats 2027 and historical-only years as configured without an AnnualTaxConfig row and blocks unknown years" do
+    result_2027 = described_class.new(company: company, year: 2027).run
+    expect(result_2027[:findings].map { |finding| finding[:code] }).not_to include("W2_RULE_YEAR_UNCONFIGURED")
+
+    result_2019 = described_class.new(company: company, year: 2019).run
+    expect(result_2019[:findings].map { |finding| finding[:code] }).not_to include("W2_RULE_YEAR_UNCONFIGURED")
+
+    result_2099 = described_class.new(company: company, year: 2099).run
+    expect(result_2099[:findings]).to include(a_hash_including(severity: "blocking", code: "W2_RULE_YEAR_UNCONFIGURED"))
+
+    create(:annual_tax_config, tax_year: 2099, ss_wage_base: 250_000, verification_status: "draft")
+    configured_2099 = described_class.new(company: company, year: 2099).run
+    expect(configured_2099[:findings].map { |finding| finding[:code] }).not_to include("W2_RULE_YEAR_UNCONFIGURED")
+  end
 end

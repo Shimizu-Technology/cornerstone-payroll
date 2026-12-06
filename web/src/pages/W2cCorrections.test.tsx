@@ -1,0 +1,523 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { emptyValues, type W2cValues } from '@/lib/w2c-corrections';
+import type { W2cAccessMeta, W2cBatchDetail, W2cBatchSummary, W2cItem } from '@/services/w2c-corrections';
+import { W2cCorrections } from './W2cCorrections';
+
+const apiMocks = vi.hoisted(() => ({
+  list: vi.fn(),
+  show: vi.fn(),
+  create: vi.fn(),
+  update: vi.fn(),
+  originalFilingRecords: vi.fn(),
+  employeeOptions: vi.fn(),
+  linkableDocuments: vi.fn(),
+  suggestions: vi.fn(),
+  employeeBaseline: vi.fn(),
+  attestSharedBaseline: vi.fn(),
+  upsertItem: vi.fn(),
+  removeItem: vi.fn(),
+  updateFurnishing: vi.fn(),
+  step: vi.fn(),
+  void: vi.fn(),
+  confirmSsaComplete: vi.fn(),
+  updateDrtSibling: vi.fn(),
+  uploadEvidence: vi.fn(),
+  linkEvidence: vi.fn(),
+  downloadEvidence: vi.fn(),
+  summaryPdf: vi.fn(),
+}));
+
+vi.mock('@/services/w2c-corrections', () => ({ w2cCorrectionsApi: apiMocks }));
+
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({ activeCompanyId: 7, activeCompany: { id: 7, name: 'Harbor Supply Co' } }),
+}));
+
+vi.mock('@/components/layout/Header', () => ({
+  Header: ({ title, actions }: { title: string; actions?: React.ReactNode }) => (
+    <header>
+      <h1>{title}</h1>
+      {actions}
+    </header>
+  ),
+}));
+
+const values = (overrides: Partial<W2cValues> = {}): W2cValues => ({
+  ...emptyValues(),
+  first_name: 'Ana',
+  last_name: 'Reyes',
+  wages_tips_other_comp: '50000.00',
+  social_security_wages: '50000.00',
+  box12: { D: '1500.00' },
+  ...overrides,
+});
+
+const meta = (overrides: Partial<W2cAccessMeta> = {}): W2cAccessMeta => ({
+  switch_on: true,
+  practice_copy: false,
+  writable: true,
+  batch_count: 1,
+  guam_today: '2026-12-10',
+  ...overrides,
+});
+
+const summary: W2cBatchSummary = {
+  id: 41,
+  tax_year: 2025,
+  sequence_number: 1,
+  display_name: 'W-2c batch 2025-1',
+  status: 'draft',
+  target_agencies: ['ssa', 'drt'],
+  reason_summary: 'Box 3 understated',
+  item_count: 1,
+  furnished_count: 0,
+  ssa_original_complete_verified: false,
+  baseline_verified: false,
+  prepared_by_name: 'Admin Operator',
+  lock_version: 3,
+  created_at: '2026-12-09T00:00:00Z',
+  updated_at: '2026-12-09T00:00:00Z',
+};
+
+const item: W2cItem = {
+  id: 501,
+  employee_id: 9,
+  employee_name: 'Ana Reyes',
+  before_ssn_masked: 'XXX-XX-6789',
+  after_ssn_masked: 'XXX-XX-6789',
+  ssn_changed: false,
+  before_values: values(),
+  after_values: values({ social_security_wages: '51000.00' }),
+  delta_values: { social_security_wages: '1000.00' },
+  changed_fields: ['social_security_wages'],
+  correction_reason: 'Missed bonus',
+  touches_federal_fica: true,
+  touches_guam_withholding: false,
+  furnishing_method: 'pending',
+  furnished_at: null,
+  furnished_by_name: null,
+  cumulative_baselines: { ssa: null, drt: null },
+  divergent_shared_fields: [],
+};
+
+const detail = (overrides: Partial<W2cBatchDetail> = {}): W2cBatchDetail => ({
+  ...summary,
+  company_id: 7,
+  company_name: 'Harbor Supply Co',
+  demo: false,
+  originals: {
+    ssa: { source: null, filing_record: null, external_reference: null, external_document: null, evidence_history: [] },
+    drt: { source: null, filing_record: null, external_reference: null, external_document: null, evidence_history: [] },
+  },
+  ssa_complete: { verified: false, verified_on: null, reference_or_note: null, verified_by_name: null, original_source: null },
+  drt_sibling_tracking: { channel: null, status: 'not_started', reference: null, submitted_on: null, notes: null, updated_at: null, updated_by_name: null },
+  baseline: { verified_at: null, verified_by_name: null },
+  shared_baseline: { required: false, attested: false, verified_on: null, reference_or_note: null, verified_by_name: null },
+  reviewed_at: null,
+  reviewed_by_name: null,
+  inputs_fingerprint: null,
+  evidence_history: [],
+  items: [item],
+  w3c_totals: {
+    employee_count: 1,
+    federal_fica_count: 1,
+    guam_withholding_count: 0,
+    boxes: { social_security_wages: { before: '50000.00', after: '51000.00', difference: '1000.00' } },
+    box12: {},
+  },
+  readiness: { review_blockers: ['Verify the Previously Reported values.'], ready_blockers: [] },
+  permissions: { writable: true, switch_on: true, editable: true, can_mark_ready: true },
+  ...overrides,
+});
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <W2cCorrections />
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  Object.values(apiMocks).forEach((mock) => mock.mockReset());
+  apiMocks.list.mockResolvedValue({ data: [summary], meta: meta() });
+  apiMocks.show.mockResolvedValue({ data: detail(), meta: meta() });
+  apiMocks.employeeOptions.mockResolvedValue({ data: [{ id: 9, name: 'Ana Reyes', ssn_masked: 'XXX-XX-3456', active: true }] });
+  apiMocks.originalFilingRecords.mockResolvedValue({ data: [] });
+  apiMocks.linkableDocuments.mockResolvedValue({ data: [] });
+  apiMocks.employeeBaseline.mockResolvedValue({ data: { employee_id: 9, baselines: { ssa: null, drt: null } } });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+async function openEditor() {
+  renderPage();
+  fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /Add employee/ }));
+  const dialog = await screen.findByRole('dialog');
+  await waitFor(() => expect(within(dialog).getAllByRole('option').length).toBeGreaterThan(1));
+  return dialog;
+}
+
+afterEach(() => cleanup());
+
+describe('W2cCorrections', () => {
+  it('lists batches and shows masked SSNs, blockers, deltas, and W-3c totals in the detail', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+
+    expect((await screen.findByTestId('item-ssn-501')).textContent).toContain('XXX-XX-6789');
+    expect(screen.getByText('Verify the Previously Reported values.')).toBeTruthy();
+    const card = screen.getByRole('article', { name: 'Correction for Ana Reyes' });
+    expect(within(card).getByText('Box 3 Social security wages')).toBeTruthy();
+    expect(within(card).getByText('+$1,000.00')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Company W-3c totals' })).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Mark reviewed' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(document.body.textContent).not.toMatch(/\d{3}-?\d{2}-?\d{4}/);
+  });
+
+  it('shows a read-only banner and hides writes when the switch is off', async () => {
+    apiMocks.list.mockResolvedValue({ data: [summary], meta: meta({ switch_on: false, writable: false }) });
+    apiMocks.show.mockResolvedValue({ data: detail({ permissions: { writable: false, switch_on: false, editable: false, can_mark_ready: false } }), meta: meta({ switch_on: false, writable: false }) });
+    renderPage();
+
+    expect(await screen.findByTestId('w2c-read-only-banner')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /New W-2c batch/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /W-2c batch 2025-1/ }));
+    expect(((await screen.findByRole('button', { name: /Summary PDF/ })) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: /Add employee/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Verify Previously Reported' })).toBeNull();
+  });
+
+  it('suggests Correct Information only and saves the item with a live difference', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    apiMocks.suggestions.mockResolvedValue({
+      data: { after_values: values({ social_security_wages: '52000.00' }), employee_ssn_on_file: true, employee_ssn_masked: 'XXX-XX-3456', note: '' },
+    });
+    apiMocks.upsertItem.mockResolvedValue({ data: detail(), meta: meta() });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Add employee/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('option', { name: /Ana Reyes/ })).toBeTruthy());
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    fireEvent.change(within(dialog).getByLabelText('Box 3 Social security wages previously reported'), { target: { value: '50000.00' } });
+    fireEvent.change(within(dialog).getByLabelText('First name previously reported'), { target: { value: 'Ana' } });
+    fireEvent.change(within(dialog).getByLabelText('Last name previously reported'), { target: { value: 'Reyes' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Suggest Correct values from payroll/ }));
+
+    await waitFor(() => expect((within(dialog).getByLabelText('Box 3 Social security wages correct information') as HTMLInputElement).value).toBe('52000.00'));
+    expect((within(dialog).getByLabelText('Box 3 Social security wages previously reported') as HTMLInputElement).value).toBe('50000.00');
+    expect(within(dialog).getByTestId('difference-social_security_wages').textContent).toBe('+$2,000.00');
+    expect(within(dialog).getByText(/Previously Reported was not changed/)).toBeTruthy();
+
+    fireEvent.change(within(dialog).getByLabelText('Previously Reported SSN'), { target: { value: '123-45-6789' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save correction' }));
+
+    await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalled());
+    const [, batchId, input] = apiMocks.upsertItem.mock.calls[0];
+    expect(batchId).toBe(41);
+    expect(input).toMatchObject({ lock_version: 3, employee_id: 9, before_ssn: '123-45-6789', clear_after_ssn: true });
+    expect(input.before_values.social_security_wages).toBe('50000.00');
+    expect(input.after_values.social_security_wages).toBe('52000.00');
+  });
+
+  it('records how the employee copy was furnished', async () => {
+    apiMocks.updateFurnishing.mockResolvedValue({ data: detail({ items: [{ ...item, furnishing_method: 'paper_mailed', furnished_at: '2026-12-09T02:00:00Z', furnished_by_name: 'Admin Operator' }] }), meta: meta() });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    fireEvent.change(await screen.findByLabelText('Employee copy'), { target: { value: 'paper_mailed' } });
+    fireEvent.change(screen.getByLabelText('Furnished on'), { target: { value: '2026-12-09' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save copy status' }));
+
+    await waitFor(() => expect(apiMocks.updateFurnishing).toHaveBeenCalledWith(7, 41, 501, 'paper_mailed', '2026-12-09'));
+    expect(await screen.findByText(/by Admin Operator/)).toBeTruthy();
+  });
+
+  it('downloads the summary PDF', async () => {
+    const createObjectURL = vi.fn(() => 'blob:summary');
+    const revokeObjectURL = vi.fn();
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    apiMocks.summaryPdf.mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'w2c_summary.pdf' });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Summary PDF/ }));
+    await waitFor(() => expect(apiMocks.summaryPdf).toHaveBeenCalledWith(7, 41));
+    expect(createObjectURL).toHaveBeenCalled();
+  });
+
+  it('hides Mark ready to file from staff without client administration', async () => {
+    const reviewed = { status: 'reviewed' as const, readiness: { review_blockers: [], ready_blockers: [] } };
+    apiMocks.show.mockResolvedValue({ data: detail({ ...reviewed, permissions: { writable: true, switch_on: true, editable: false, can_mark_ready: false } }), meta: meta() });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    expect(await screen.findByTestId('w2c-ready-permission-note')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Mark ready to file' })).toBeNull();
+    cleanup();
+
+    apiMocks.show.mockResolvedValue({ data: detail({ ...reviewed, permissions: { writable: true, switch_on: true, editable: false, can_mark_ready: true } }), meta: meta() });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    expect(await screen.findByRole('button', { name: 'Mark ready to file' })).toBeTruthy();
+    expect(screen.queryByTestId('w2c-ready-permission-note')).toBeNull();
+  });
+
+  it('loads the masked accepted baseline before save and previews exactly what save stores', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    const pending = deferred<{ data: unknown }>();
+    apiMocks.employeeBaseline.mockReturnValue(pending.promise);
+    apiMocks.upsertItem.mockResolvedValue({ data: detail(), meta: meta() });
+    const dialog = await openEditor();
+
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    const save = within(dialog).getByRole('button', { name: 'Save correction' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(within(dialog).getByText(/Loading accepted W-2c history/)).toBeTruthy();
+
+    pending.resolve({
+      data: { employee_id: 9, baselines: { ssa: { ssn_masked: 'XXX-XX-6780', baseline_fingerprint: 'a'.repeat(64), values: values({ social_security_wages: '50500.00' }), source_batch_ids: [3], adjustment_count: 0 }, drt: null } },
+    });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect((within(dialog).getByLabelText('Box 3 Social security wages previously reported') as HTMLInputElement).value).toBe('50500.00');
+    expect(within(dialog).getByTestId('w2c-baseline-source').textContent).toContain('XXX-XX-6780');
+    expect((within(dialog).getByLabelText(/Use accepted Guam DRT W-2c history/) as HTMLInputElement).disabled).toBe(true);
+
+    fireEvent.change(within(dialog).getByLabelText('Box 3 Social security wages correct information'), { target: { value: '51000.00' } });
+    expect(within(dialog).getByTestId('difference-social_security_wages').textContent).toBe('+$500.00');
+    fireEvent.click(save);
+    await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalled());
+    const [, , input] = apiMocks.upsertItem.mock.calls[0];
+    expect(input).toMatchObject({ use_cumulative_baseline: 'ssa', employee_id: 9, expected_baseline_fingerprint: 'a'.repeat(64) });
+    expect(input.before_values).toBeUndefined();
+    expect(input.after_values.social_security_wages).toBe('51000.00');
+  });
+
+  it('sends the previewed baseline fingerprint and keeps the editor open with reload guidance on a 409', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    apiMocks.employeeBaseline.mockResolvedValue({
+      data: { employee_id: 9, baselines: { ssa: { ssn_masked: 'XXX-XX-6780', baseline_fingerprint: 'f'.repeat(64), values: values({ social_security_wages: '52000.00' }), source_batch_ids: [3], adjustment_count: 0 }, drt: null } },
+    });
+    apiMocks.upsertItem.mockRejectedValue(new Error(
+      'Accepted Social Security Administration history for this employee changed after this correction was opened. Reload it to see the updated Previously Reported values, check Correct Information, and save again.',
+    ));
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    await waitFor(() => expect((within(dialog).getByLabelText('Box 3 Social security wages previously reported') as HTMLInputElement).value).toBe('52000.00'));
+
+    fireEvent.change(within(dialog).getByLabelText('First name correct information'), { target: { value: 'Anna' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save correction' }));
+
+    await waitFor(() => expect(within(dialog).getByText(/history for this employee changed after this correction was opened/)).toBeTruthy());
+    const [, , input] = apiMocks.upsertItem.mock.calls[0];
+    expect(input).toMatchObject({ use_cumulative_baseline: 'ssa', expected_baseline_fingerprint: 'f'.repeat(64) });
+    expect(input.after_values.first_name).toBe('Anna');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('keeps an accepted-baseline Box 12 code on the Before side and previews clearing it as Correct $0.00', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    apiMocks.employeeBaseline.mockResolvedValue({
+      data: { employee_id: 9, baselines: { ssa: { ssn_masked: 'XXX-XX-6780', baseline_fingerprint: 'c'.repeat(64), values: values({ box12: { D: '500.00' } }), source_batch_ids: [3], adjustment_count: 0 }, drt: null } },
+    });
+    apiMocks.upsertItem.mockResolvedValue({ data: detail(), meta: meta() });
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    await waitFor(() => expect(within(dialog).getAllByLabelText('Box 12 code')).toHaveLength(1));
+
+    const code = within(dialog).getByLabelText('Box 12 code') as HTMLInputElement;
+    expect(code.readOnly).toBe(true);
+    fireEvent.change(code, { target: { value: 'E' } });
+    expect((within(dialog).getByLabelText('Box 12 code') as HTMLInputElement).value).toBe('D');
+    expect(within(dialog).queryByRole('button', { name: 'Remove Box 12 code D' })).toBeNull();
+    expect((within(dialog).getByLabelText('Box 12 D previously reported') as HTMLInputElement).disabled).toBe(true);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Set Correct to $0.00' }));
+    expect((within(dialog).getByLabelText('Box 12 D previously reported') as HTMLInputElement).value).toBe('500.00');
+    expect((within(dialog).getByLabelText('Box 12 D correct information') as HTMLInputElement).value).toBe('0.00');
+    expect(within(dialog).getByTestId('difference-box12-D').textContent).toBe('-$500.00');
+
+    // A code added here is not on the agency's baseline, so it can still be removed.
+    fireEvent.click(within(dialog).getByRole('button', { name: /Add Box 12 code/ }));
+    const codes = within(dialog).getAllByLabelText('Box 12 code') as HTMLInputElement[];
+    expect(codes[1].readOnly).toBe(false);
+    fireEvent.change(codes[1], { target: { value: 'w' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove Box 12 code W' }));
+    expect(within(dialog).getAllByLabelText('Box 12 code')).toHaveLength(1);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalled());
+    const [, , input] = apiMocks.upsertItem.mock.calls[0];
+    expect(input.before_values).toBeUndefined();
+    expect(input.after_values.box12).toEqual({ D: '0.00' });
+  });
+
+  it('keeps an accepted-baseline Box 12 code locked after suggesting Correct values from payroll', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    apiMocks.employeeBaseline.mockResolvedValue({
+      data: { employee_id: 9, baselines: { ssa: { ssn_masked: 'XXX-XX-6780', baseline_fingerprint: 'c'.repeat(64), values: values({ box12: { D: '100.00' } }), source_batch_ids: [3], adjustment_count: 0 }, drt: null } },
+    });
+    apiMocks.suggestions.mockResolvedValue({
+      data: { after_values: values({ box12: { W: '300.00' } }), employee_ssn_on_file: true, employee_ssn_masked: 'XXX-XX-3456', note: '' },
+    });
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    await waitFor(() => expect(within(dialog).getAllByLabelText('Box 12 code')).toHaveLength(1));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Suggest Correct values from payroll/ }));
+    await waitFor(() => expect(within(dialog).getAllByLabelText('Box 12 code')).toHaveLength(2));
+
+    const [code, suggested] = within(dialog).getAllByLabelText('Box 12 code') as HTMLInputElement[];
+    expect(code.value).toBe('D');
+    expect(code.readOnly).toBe(true);
+    expect(within(dialog).queryByRole('button', { name: 'Remove Box 12 code D' })).toBeNull();
+    expect((within(dialog).getByLabelText('Box 12 D previously reported') as HTMLInputElement).value).toBe('100.00');
+    expect((within(dialog).getByLabelText('Box 12 D previously reported') as HTMLInputElement).disabled).toBe(true);
+    expect((within(dialog).getByLabelText('Box 12 D correct information') as HTMLInputElement).value).toBe('0.00');
+    expect(within(dialog).getByRole('button', { name: 'Set Correct to $0.00' })).toBeTruthy();
+    // A code only payroll suggested is not on the agency's baseline.
+    expect(suggested.value).toBe('W');
+    expect(suggested.readOnly).toBe(false);
+    expect(within(dialog).getByRole('button', { name: 'Remove Box 12 code W' })).toBeTruthy();
+  });
+
+  it('blocks save when a Box 12 code is listed twice, even with a zero row', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Save correction' }) as HTMLButtonElement).disabled).toBe(false));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Add Box 12 code/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Add Box 12 code/ }));
+    const codes = within(dialog).getAllByLabelText('Box 12 code');
+    fireEvent.change(codes[0], { target: { value: 'd' } });
+    fireEvent.change(codes[1], { target: { value: 'D ' } });
+
+    expect(within(dialog).getByTestId('w2c-box12-duplicates').textContent).toContain('Box 12 code D is listed more than once');
+    expect((within(dialog).getByRole('button', { name: 'Save correction' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(within(dialog).getByRole('button', { name: 'Save correction' }).closest('form')!);
+    expect(apiMocks.upsertItem).not.toHaveBeenCalled();
+  });
+
+  it('resets the form on employee change and ignores a late suggestion for the previous employee', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    apiMocks.employeeOptions.mockResolvedValue({
+      data: [{ id: 9, name: 'Ana Reyes', ssn_masked: 'XXX-XX-3456', active: true }, { id: 10, name: 'Ben Cruz', ssn_masked: 'XXX-XX-1111', active: true }],
+    });
+    const late = deferred<{ data: unknown }>();
+    apiMocks.suggestions.mockReturnValue(late.promise);
+    const dialog = await openEditor();
+
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    fireEvent.change(within(dialog).getByLabelText('First name previously reported'), { target: { value: 'Ana' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Suggest Correct values from payroll/ }));
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '10' } });
+
+    expect((within(dialog).getByLabelText('First name previously reported') as HTMLInputElement).value).toBe('');
+    late.resolve({ data: { after_values: values({ social_security_wages: '99999.00' }), employee_ssn_on_file: true, employee_ssn_masked: 'XXX-XX-3456', note: '' } });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /Suggest Correct values/ })).toBeTruthy());
+    await new Promise((done) => setTimeout(done, 0));
+    expect((within(dialog).getByLabelText('Box 3 Social security wages correct information') as HTMLInputElement).value).toBe('0.00');
+    expect(within(dialog).queryByText(/Previously Reported was not changed/)).toBeNull();
+  });
+
+  it('pairs the Guam DRT W-2cGU draft with its lock_version and reloads it when the status changes elsewhere', async () => {
+    const tracking = (status: 'prepared' | 'accepted', updatedAt: string) => ({
+      channel: 'guamtax_upload' as const, status, reference: null, submitted_on: status === 'accepted' ? '2026-12-01' : null, notes: null, updated_at: updatedAt, updated_by_name: 'Admin Operator',
+    });
+    apiMocks.show.mockResolvedValue({ data: detail({ drt_sibling_tracking: tracking('prepared', '2026-12-09T00:00:00Z') }), meta: meta() });
+    apiMocks.updateFurnishing.mockResolvedValue({ data: detail({ lock_version: 5, drt_sibling_tracking: tracking('accepted', '2026-12-10T00:00:00Z') }), meta: meta() });
+    apiMocks.updateDrtSibling.mockResolvedValue({ data: detail({ lock_version: 6, drt_sibling_tracking: tracking('accepted', '2026-12-10T00:00:00Z') }), meta: meta() });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+
+    fireEvent.change(await screen.findByLabelText('Status'), { target: { value: 'submitted' } });
+    fireEvent.change(screen.getByLabelText('Employee copy'), { target: { value: 'portal' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save copy status' }));
+
+    expect(await screen.findByTestId('drt-sibling-reloaded')).toBeTruthy();
+    expect((screen.getByLabelText('Status') as HTMLSelectElement).value).toBe('accepted');
+    fireEvent.click(screen.getByRole('button', { name: 'Save W-2cGU status' }));
+    await waitFor(() => expect(apiMocks.updateDrtSibling).toHaveBeenCalled());
+    expect(apiMocks.updateDrtSibling.mock.calls[0][2]).toMatchObject({ lock_version: 5, status: 'accepted' });
+  });
+
+  it('keeps earlier proof listed and downloadable after switching to the in-app original', async () => {
+    const entry = { agency: 'ssa' as const, document_id: 77, title: 'Proof', file_name: 'proof.pdf', previous_document_id: null, linked_at: '2026-12-08T00:00:00Z', linked_by_name: 'Admin Operator', source: 'upload' as const, active: false };
+    apiMocks.show.mockResolvedValue({
+      data: detail({
+        originals: {
+          ssa: {
+            source: 'in_app', external_reference: null, external_document: null, evidence_history: [entry],
+            filing_record: { id: 3, filing_type: 'w2_gu_w3_ss', tax_year: 2025, agency: 'ssa', status: 'accepted', confirmation_number: 'ORIG-1', submitted_at: null, sequence_number: 1 },
+          },
+          drt: { source: null, filing_record: null, external_reference: null, external_document: null, evidence_history: [] },
+        },
+      }),
+      meta: meta(),
+    });
+    apiMocks.downloadEvidence.mockResolvedValue({ blob: new Blob(['x']), filename: 'proof.pdf' });
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:proof'), revokeObjectURL: vi.fn() });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+
+    const history = await screen.findByRole('list', { name: 'SSA proof history' });
+    expect(within(history).getByText(/proof.pdf · replaced/)).toBeTruthy();
+    fireEvent.click(within(history).getByRole('button', { name: /Download/ }));
+    await waitFor(() => expect(apiMocks.downloadEvidence).toHaveBeenCalledWith(7, 41, 77));
+  });
+
+  it('never shows SSN-shaped digits from a proof file name or in-app confirmation number', async () => {
+    const entry = { agency: 'ssa' as const, document_id: 78, title: 'Proof', file_name: '123-45-6789.pdf', previous_document_id: null, linked_at: '2026-12-08T00:00:00Z', linked_by_name: 'Admin Operator', source: 'linked' as const, active: false };
+    apiMocks.show.mockResolvedValue({
+      data: detail({
+        originals: {
+          ssa: {
+            source: 'in_app', external_reference: null, external_document: null, evidence_history: [entry],
+            filing_record: { id: 3, filing_type: 'w2_gu_w3_ss', tax_year: 2025, agency: 'ssa', status: 'accepted', confirmation_number: '123 45 6789', submitted_at: null, sequence_number: 1 },
+          },
+          drt: { source: null, filing_record: null, external_reference: null, external_document: null, evidence_history: [] },
+        },
+      }),
+      meta: meta(),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+
+    const history = await screen.findByRole('list', { name: 'SSA proof history' });
+    expect(within(history).getByText(/\[REDACTED\]\.pdf · replaced/)).toBeTruthy();
+    expect(screen.getByText(/In-app filing · confirmation \[REDACTED\]/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/45.6789/);
+  });
+
+  it('asks staff to confirm both originals on a first combined correction', async () => {
+    apiMocks.show.mockResolvedValue({
+      data: detail({ shared_baseline: { required: true, attested: false, verified_on: null, reference_or_note: null, verified_by_name: null } }),
+      meta: meta(),
+    });
+    apiMocks.attestSharedBaseline.mockResolvedValue({
+      data: detail({ shared_baseline: { required: true, attested: true, verified_on: '2026-12-09', reference_or_note: 'Checked both', verified_by_name: 'Admin Operator' } }),
+      meta: meta(),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    const confirm = await screen.findByRole('button', { name: 'Confirm both originals' }) as HTMLButtonElement;
+    fireEvent.click(screen.getByLabelText(/checked the SSA original/));
+    fireEvent.change(screen.getByLabelText('Checked on'), { target: { value: '2026-12-09' } });
+    fireEvent.change(screen.getByLabelText('How each original was checked'), { target: { value: 'Checked both' } });
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText(/checked the Guam DRT original/));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(apiMocks.attestSharedBaseline).toHaveBeenCalledWith(7, 41, {
+      lock_version: 3, ssa_baseline_verified: true, drt_baseline_verified: true, verified_on: '2026-12-09', reference_or_note: 'Checked both',
+    }));
+    expect(await screen.findByText(/Both originals confirmed/)).toBeTruthy();
+  });
+});
