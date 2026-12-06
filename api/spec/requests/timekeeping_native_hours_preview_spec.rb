@@ -1,0 +1,618 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)", type: :request do
+  include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:organization) { create(:organization) }
+  let(:other_organization) { create(:organization) }
+  let(:home_company) { create(:company, organization: organization, name: "Home Live Co", payroll_environment: "live") }
+  let(:company) do
+    create(:company,
+      organization: organization,
+      name: "Harbor Preview Demo Co",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "harbor-preview-demo",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "harbor-preview-demo" })
+  end
+  let(:other_demo_company) do
+    create(:company,
+      organization: other_organization,
+      name: "Other Preview Demo Co",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "other-preview-demo",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "other-preview-demo" })
+  end
+
+  let(:org_admin) do
+    create(:user, role: :org_admin, organization: organization, company: company, name: "Rosa Admin", clerk_id: "user_p106_org_admin")
+  end
+  let(:manager_north) do
+    create(:user, role: :manager, organization: organization, company: home_company, explicit_company_assignments: true, name: "Marco North", clerk_id: "user_p106_mgr_north")
+  end
+  let(:manager_south) do
+    create(:user, role: :manager, organization: organization, company: home_company, explicit_company_assignments: true, name: "Sofia South", clerk_id: "user_p106_mgr_south")
+  end
+  let(:unassigned_manager) do
+    create(:user, role: :manager, organization: organization, company: home_company, explicit_company_assignments: true, name: "Uma Unassigned", clerk_id: "user_p106_mgr_unassigned")
+  end
+  let(:cross_org_admin) do
+    create(:user, role: :org_admin, organization: other_organization, company: other_demo_company, name: "Cross Org", clerk_id: "user_p106_cross_org")
+  end
+
+  let(:employee_a) do
+    create(:employee, company: company, department: nil, first_name: "Ana", last_name: "Cruz", employment_type: "hourly", pay_rate: 20.00)
+  end
+  let(:employee_b) do
+    create(:employee, company: company, department: nil, first_name: "Ben", last_name: "Santos", employment_type: "hourly", pay_rate: 22.00)
+  end
+  let(:employee_mixed) do
+    emp = create(:employee, company: company, department: nil, first_name: "Mina", last_name: "Reyes", employment_type: "hourly", pay_rate: 18.00)
+    EmployeeWageRate.create!(employee: emp, label: "Barista", rate: 18.00, is_primary: true, active: true)
+    EmployeeWageRate.create!(employee: emp, label: "Shift Lead", rate: 24.00, is_primary: false, active: true)
+    emp
+  end
+
+  let!(:pay_period) do
+    TenantScope.with_company(company.id) do
+      create(:pay_period,
+        company: company,
+        start_date: Date.new(2026, 12, 6),
+        end_date: Date.new(2026, 12, 19),
+        pay_date: Date.new(2026, 12, 24),
+        status: "draft")
+    end
+  end
+
+  let(:guam_zone) { Time.find_zone!("Pacific/Guam") }
+
+  around do |example|
+    travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 19, 18, 0))
+    example.run
+  ensure
+    travel_back
+  end
+
+  before do
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    EmployeeAppSwitch::Enforcement.reset_cache!
+
+    CompanyAssignment.create!(user: manager_north, company: company, granted_by: org_admin)
+    CompanyAssignment.create!(user: manager_south, company: company, granted_by: org_admin)
+    CompanyAssignment.create!(user: unassigned_manager, company: company, granted_by: org_admin)
+
+    TenantScope.with_company(company.id) do
+      @activation = ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: nil)
+      @workweek = CompanyWorkweek.create!(
+        company: company,
+        starts_on_weekday: 0, # Sunday 00:00 Guam
+        starts_at_minutes: 0,
+        timezone: "Pacific/Guam",
+        effective_on: Date.new(2026, 1, 1),
+        source: "operator_confirmed",
+        confirmation_status: "confirmed",
+        confirmed_by: org_admin,
+        confirmed_at: Time.current,
+        notes: "Confirmed Sunday Guam workweek"
+      )
+      [ employee_a, employee_b, employee_mixed ].each do |emp|
+        EmployeeWorkProfile.create!(
+          company: company,
+          employee: emp,
+          effective_on: Date.new(2026, 1, 1),
+          pay_basis: "hourly",
+          overtime_status: "nonexempt",
+          timekeeping_mode: "manual",
+          source: "operator_confirmed",
+          confirmation_status: "confirmed",
+          confirmed_by: org_admin,
+          confirmed_at: Time.current
+        )
+      end
+
+      @north_group = TimekeepingReviewGroup.create!(company: company, name: "North Group", code: "NORTH", status: "active", created_by_user: org_admin)
+      @south_group = TimekeepingReviewGroup.create!(company: company, name: "South Group", code: "SOUTH", status: "active", created_by_user: org_admin)
+      TimekeepingReviewGroupReviewer.create!(company: company, review_group: @north_group, user: manager_north, assigned_by_user: org_admin, assigned_at: Time.current, status: "active")
+      TimekeepingReviewGroupReviewer.create!(company: company, review_group: @south_group, user: manager_south, assigned_by_user: org_admin, assigned_at: Time.current, status: "active")
+
+      @subject_a = TimekeepingClockSubject.create!(company: company, employee: employee_a)
+      @subject_b = TimekeepingClockSubject.create!(company: company, employee: employee_b)
+      @subject_mixed = TimekeepingClockSubject.create!(company: company, employee: employee_mixed)
+
+      TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: @subject_a, employee: employee_a,
+        review_group: @north_group, version: 1, assigned_at: guam_zone.local(2026, 12, 1, 0, 0),
+        assigned_by_user: org_admin, status: "active"
+      )
+      TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: @subject_b, employee: employee_b,
+        review_group: @south_group, version: 1, assigned_at: guam_zone.local(2026, 12, 1, 0, 0),
+        assigned_by_user: org_admin, status: "active"
+      )
+      TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: @subject_mixed, employee: employee_mixed,
+        review_group: @north_group, version: 1, assigned_at: guam_zone.local(2026, 12, 1, 0, 0),
+        assigned_by_user: org_admin, status: "active"
+      )
+    end
+
+    TenantScope.with_company(other_demo_company.id) do
+      ModuleSwitch.turn_on_for_demo!(other_demo_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: cross_org_admin, expected_id: nil)
+    end
+  end
+
+  def staff_headers(user, target_company: company)
+    {
+      "X-Company-Id" => target_company.id.to_s,
+      "X-Organization-Id" => target_company.organization_id.to_s,
+      "CONTENT_TYPE" => "application/json"
+    }.merge(bearer(user.clerk_id))
+  end
+
+  def guam_ts(date_str, time_str)
+    Time.find_zone!("Pacific/Guam").parse("#{date_str} #{time_str}").utc
+  end
+
+  def create_completed_shift!(subject:, in_at:, out_at:, breaks: [], exceptions: [])
+    TenantScope.with_company(company.id) do
+      in_date = PayrollBusinessClock.date_for(in_at)
+      out_date = PayrollBusinessClock.date_for(out_at)
+      ww_start = in_date - ((in_date.wday - 0) % 7).days
+
+      paid_break_sec = 0
+      unpaid_break_sec = 0
+      breaks.each do |b|
+        dur = (b[:ended_at].to_r - b[:started_at].to_r).round
+        if b[:paid]
+          paid_break_sec += dur
+        else
+          unpaid_break_sec += dur
+        end
+      end
+      worked_sec = [ (out_at.to_r - in_at.to_r).round - unpaid_break_sec, 0 ].max
+
+      shift = TimekeepingShift.create!(
+        company: company,
+        clock_subject: subject,
+        module_switch: @activation,
+        status: "completed",
+        entry_source: "phone",
+        timezone: "Pacific/Guam",
+        clocked_in_at: in_at,
+        clocked_out_at: out_at,
+        clock_in_work_date: in_date,
+        clock_out_work_date: out_date,
+        workweek_started_on: ww_start,
+        paid_break_seconds: paid_break_sec,
+        unpaid_break_seconds: unpaid_break_sec,
+        worked_seconds: worked_sec
+      )
+
+      breaks.each_with_index do |b, idx|
+        dur = (b[:ended_at].to_r - b[:started_at].to_r).round
+        b_start_date = PayrollBusinessClock.date_for(b[:started_at])
+        b_end_date = PayrollBusinessClock.date_for(b[:ended_at])
+        b_ww_start = b_start_date - ((b_start_date.wday - 0) % 7).days
+        link = EmployeeAccountLink.find_by(company_id: company.id, employee_id: subject.employee_id)
+        TimekeepingBreak.create!(
+          company: company,
+          clock_subject: subject,
+          employee_id: subject.employee_id,
+          shift: shift,
+          module_switch: @activation,
+          actor_user: link ? link.user : manager_north,
+          employee_account_link: link,
+          capture_channel: link ? "phone" : "manual_recovery",
+          break_type: b[:break_type],
+          status: "completed",
+          paid: b[:paid],
+          qualifying_unpaid_meal: b.fetch(:qualifying_unpaid_meal, false),
+          started_at: b[:started_at],
+          ended_at: b[:ended_at],
+          start_work_date: b_start_date,
+          end_work_date: b_end_date,
+          workweek_started_on: b_ww_start,
+          timezone: "Pacific/Guam",
+          start_action_key: "brk-start-#{shift.id}-#{idx}-#{SecureRandom.hex(4)}",
+          end_action_key: "brk-end-#{shift.id}-#{idx}-#{SecureRandom.hex(4)}",
+          duration_seconds: dur
+        )
+      end
+
+      exceptions.each do |exc|
+        exc_work_date = exc.fetch(:work_date, in_date)
+        exc_ww_start = exc_work_date - ((exc_work_date.wday - 0) % 7).days
+        link = EmployeeAccountLink.find_by(company_id: company.id, employee_id: subject.employee_id)
+        channel = exc.fetch(:capture_channel, exc[:authority_kind] == "employer_attestation" ? "employer_review" : (link ? "phone" : "manual_recovery"))
+        TimekeepingShiftException.create!(
+          company: company,
+          clock_subject: subject,
+          employee_id: subject.employee_id,
+          shift: shift,
+          related_shift: exc[:related_shift],
+          module_switch: @activation,
+          actor_user: exc.fetch(:actor_user, channel == "phone" && link ? link.user : manager_north),
+          employee_account_link: channel == "phone" ? link : nil,
+          exception_type: exc[:exception_type],
+          authority_kind: exc[:authority_kind],
+          capture_channel: channel,
+          work_date: exc_work_date,
+          workweek_started_on: exc_ww_start,
+          timezone: "Pacific/Guam",
+          worker_consented: exc.fetch(:worker_consented, false),
+          employer_consented: exc.fetch(:employer_consented, false),
+          extraordinary_emergency: exc.fetch(:extraordinary_emergency, false),
+          reason: exc.fetch(:reason, "Fixture exception"),
+          evidence_summary: exc.fetch(:evidence_summary, "Fixture evidence"),
+          recorded_at: exc.fetch(:recorded_at, out_at),
+          client_action_key: exc.fetch(:client_action_key, "exc-#{shift.id}-#{SecureRandom.hex(4)}"),
+          metadata: exc.fetch(:metadata, {})
+        )
+      end
+
+      shift
+    end
+  end
+
+  def approve_shift!(shift, actor: manager_north, overtime_authorization_status: nil, action_key: nil)
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}", headers: staff_headers(actor)
+    expect(response).to have_http_status(:ok), "Failed to read shift #{shift.id}: #{response.body}"
+    source_rev = response.parsed_body.dig("shift", "source_revision")
+
+    payload = {
+      review_status: "approved",
+      reason: "Verified shift for native hours preview",
+      expected_correction_revision: source_rev["correction_revision"],
+      expected_decision_number: source_rev["decision_number"],
+      expected_revision_token: source_rev["revision_token"],
+      action_key: action_key || "approve-shift-#{shift.id}-#{SecureRandom.hex(4)}"
+    }
+    payload[:overtime_authorization_status] = overtime_authorization_status if overtime_authorization_status.present?
+
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}/decisions",
+      params: payload.to_json,
+      headers: staff_headers(actor)
+    expect(response).to have_http_status(:created), "Failed to approve shift #{shift.id}: #{response.body}"
+    response.parsed_body
+  end
+
+  describe "J3 representative traces, revision/replay, stale review guard, and pay-profile suppression" do
+    it "traces paid rests, on-duty meals, qualifying & ineligible waivers, overnight split shifts, pending OT over Guam workweek boundary, and suppresses mixed-rate pay preview" do
+      # 1. Paid rest + On-duty meal on 2026-12-07 (Mon, 8h total elapsed, both breaks paid -> 8.0h worked)
+      s_paid_breaks = create_completed_shift!(
+        subject: @subject_a,
+        in_at: guam_ts("2026-12-07", "08:00:00"),
+        out_at: guam_ts("2026-12-07", "16:00:00"),
+        breaks: [
+          { break_type: "paid_rest", paid: true, started_at: guam_ts("2026-12-07", "10:00:00"), ended_at: guam_ts("2026-12-07", "10:15:00") },
+          { break_type: "on_duty_meal", paid: true, started_at: guam_ts("2026-12-07", "12:00:00"), ended_at: guam_ts("2026-12-07", "12:30:00") }
+        ]
+      )
+
+      # 2. Qualifying meal waiver on 2026-12-08 (Tue, 5.5h <= 6h, worker consented + employer attested)
+      s_qual_waiver = create_completed_shift!(
+        subject: @subject_a,
+        in_at: guam_ts("2026-12-08", "08:00:00"),
+        out_at: guam_ts("2026-12-08", "13:30:00"),
+        exceptions: [
+          { exception_type: "meal_waiver", authority_kind: "worker_report", work_date: Date.new(2026, 12, 8), worker_consented: true, employer_consented: false },
+          { exception_type: "meal_waiver", authority_kind: "employer_attestation", work_date: Date.new(2026, 12, 8), worker_consented: false, employer_consented: true }
+        ]
+      )
+
+      # 3. Ineligible meal waiver on 2026-12-09 (Wed, 7h > 6h, waiver recorded but ineligible)
+      s_inelig_waiver = create_completed_shift!(
+        subject: @subject_a,
+        in_at: guam_ts("2026-12-09", "08:00:00"),
+        out_at: guam_ts("2026-12-09", "15:00:00"),
+        exceptions: [
+          { exception_type: "meal_waiver", authority_kind: "worker_report", work_date: Date.new(2026, 12, 9), worker_consented: true, employer_consented: false },
+          { exception_type: "meal_waiver", authority_kind: "employer_attestation", work_date: Date.new(2026, 12, 9), worker_consented: false, employer_consented: true }
+        ]
+      )
+
+      # 4. Regular full days Thu (10h) and Fri (10h) to reach 40.5h before Sat overnight split
+      s_thu = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-10", "08:00:00"), out_at: guam_ts("2026-12-10", "18:00:00"))
+      s_fri = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-11", "08:00:00"), out_at: guam_ts("2026-12-11", "18:00:00"))
+
+      # 5. Overnight split shift spanning Guam workweek boundary (Sat 2026-12-12 08:00-12:00 [4h] + Sat 22:00 to Sun 2026-12-13 02:00 [2h Sat + 2h Sun], span 18h > 14h)
+      # Week 1 (Sun 2026-12-06..Sat 2026-12-12): 8 + 5.5 + 7 + 10 + 10 + 6 = 46.5h -> 40.0h regular + 6.5h OT (OT auth PENDING!)
+      # Week 2 (Sun 2026-12-13..Sat 2026-12-19): 2.0h regular + 0h OT
+      s_split_1 = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-12", "08:00:00"), out_at: guam_ts("2026-12-12", "12:00:00"))
+      s_split_2 = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-12", "22:00:00"), out_at: guam_ts("2026-12-13", "02:00:00"))
+      TenantScope.with_company(company.id) do
+        split_meta = {
+          "related_shift_id" => s_split_1.id.to_s,
+          "originating_shift_id" => s_split_1.id.to_s,
+          "originating_shift_clocked_in_at" => s_split_1.clocked_in_at.utc.iso8601(6),
+          "originating_shift_clocked_out_at" => s_split_1.clocked_out_at.utc.iso8601(6),
+          "paired_shift_id" => s_split_2.id.to_s,
+          "paired_shift_clocked_in_at" => s_split_2.clocked_in_at.utc.iso8601(6),
+          "paired_shift_clocked_out_at" => s_split_2.clocked_out_at.utc.iso8601(6),
+          "split_shift_span_seconds" => 18 * 3600,
+          "overnight_split_shift" => true
+        }
+        TimekeepingShiftException.create!(
+          company: company, clock_subject: @subject_a, employee_id: employee_a.id, shift: s_split_2, related_shift: s_split_1,
+          module_switch: @activation, actor_user: manager_north,
+          exception_type: "split_shift_emergency", authority_kind: "employer_attestation",
+          capture_channel: "employer_review", work_date: Date.new(2026, 12, 12),
+          workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam",
+          employer_consented: true, extraordinary_emergency: true,
+          reason: "Typhoon recovery coverage", evidence_summary: "Manager attested >14h split span",
+          recorded_at: guam_ts("2026-12-13", "02:30:00"),
+          client_action_key: "split-attest-#{s_split_2.id}-#{SecureRandom.hex(4)}",
+          metadata: split_meta
+        )
+      end
+
+      # 6. Mixed-rate worker shift on 2026-12-07 (8h worked)
+      s_mixed = create_completed_shift!(subject: @subject_mixed, in_at: guam_ts("2026-12-07", "09:00:00"), out_at: guam_ts("2026-12-07", "17:00:00"))
+
+      # Approve all shifts (leaving OT authorization PENDING on the OT-crossing shifts!)
+      [ s_paid_breaks, s_qual_waiver, s_inelig_waiver, s_thu, s_fri, s_split_1, s_split_2, s_mixed ].each do |shift|
+        approve_shift!(shift, actor: manager_north)
+      end
+
+      # First preview call
+      expect {
+        get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      }.not_to change(PayrollItem, :count)
+
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+
+      expect(body["adapter_key"]).to eq("native_clock_preview")
+      expect(body["preview_only"]).to eq(true)
+      expect(body["payable"]).to eq(false)
+      expect(body["demo_only"]).to eq(true)
+      expect(PayrollTimeAllocation.count).to eq(0)
+
+      ana = body["employees"].find { |e| e["employee_id"] == employee_a.id }
+      expect(ana).to be_present
+
+      # Total: Week 1 = 40h reg + 6.5h OT; Week 2 = 2.0h reg + 0h OT -> 42.0h reg, 6.5h OT, 48.5h total
+      expect(ana.dig("compensable_hours", "regular_hours")).to eq(42.0)
+      expect(ana.dig("compensable_hours", "overtime_hours")).to eq(6.5)
+      expect(ana.dig("compensable_hours", "total_hours")).to eq(48.5)
+
+      # Known compensable OT is included in pay preview AND review disposition separately shows OT pending!
+      expect(ana.dig("pay_preview", "supported")).to eq(true)
+      expect(ana.dig("pay_preview", "estimated_regular_pay")).to eq(840.0) # 42 * 20
+      expect(ana.dig("pay_preview", "estimated_overtime_pay")).to eq(195.0) # 6.5 * 30
+      expect(ana.dig("pay_preview", "estimated_gross_pay")).to eq(1035.0)
+      expect(ana.dig("review_disposition", "has_pending_overtime_authorization")).to eq(true)
+      expect(ana.dig("review_disposition", "all_days_approved")).to eq(true)
+
+      # Verify Guam workweek boundary breakdown
+      ww1 = ana["workweeks"].find { |w| w["workweek_started_on"] == "2026-12-06" }
+      ww2 = ana["workweeks"].find { |w| w["workweek_started_on"] == "2026-12-13" }
+      expect(ww1["worked_hours"]).to eq(46.5)
+      expect(ww1["overtime_hours"]).to eq(6.5)
+      expect(ww2["worked_hours"]).to eq(2.0)
+      expect(ww2["overtime_hours"]).to eq(0.0)
+
+      # Verify J3 day-level traces
+      day_mon = ana["days"].find { |d| d["work_date"] == "2026-12-07" }
+      expect(day_mon["revision"]).to eq(1)
+      expect(day_mon["ledger_key"]).to eq("native_clock")
+      expect(day_mon["source"]).to eq("native_clock")
+      expect(day_mon.dig("break_summary", "paid_rest_seconds")).to eq(900)
+      expect(day_mon.dig("break_summary", "on_duty_meal_seconds")).to eq(1800)
+
+      day_tue = ana["days"].find { |d| d["work_date"] == "2026-12-08" }
+      expect(day_tue.dig("meal_waiver", "status")).to eq("qualifying_effective")
+      expect(day_tue.dig("meal_waiver", "effective")).to eq(true)
+
+      day_wed = ana["days"].find { |d| d["work_date"] == "2026-12-09" }
+      expect(day_wed.dig("meal_waiver", "status")).to eq("ineligible_over_6h")
+      expect(day_wed.dig("meal_waiver", "effective")).to eq(false)
+
+      day_sat = ana["days"].find { |d| d["work_date"] == "2026-12-12" }
+      expect(day_sat["worked_hours"]).to eq(6.0) # 4h morning + 2h before midnight
+      expect(day_sat.dig("split_shift", "detected")).to eq(true)
+      expect(day_sat.dig("split_shift", "overnight")).to eq(true)
+      expect(day_sat.dig("split_shift", "exceeds_14_hours")).to eq(true)
+      expect(day_sat.dig("split_shift", "emergency_approved")).to eq(true)
+
+      day_sun = ana["days"].find { |d| d["work_date"] == "2026-12-13" }
+      expect(day_sun["worked_hours"]).to eq(2.0) # 2h after midnight into new Guam workweek
+
+      # Verify mixed-rate profile is suppressed without introducing new legal rates
+      mina = body["employees"].find { |e| e["employee_id"] == employee_mixed.id }
+      expect(mina).to be_present
+      expect(mina.dig("compensable_hours", "total_hours")).to eq(8.0)
+      expect(mina.dig("pay_preview", "supported")).to eq(false)
+      expect(mina.dig("pay_preview", "rate_profile_status")).to eq("unsupported_mixed_rate")
+      expect(mina.dig("pay_preview", "estimated_gross_pay")).to be_nil
+
+      # Replay produces the EXACT same result, DTR IDs, revisions, and manifest_digest
+      first_digest = body.dig("manifest", "manifest_digest")
+      first_mon_dtr_id = day_mon["daily_time_record_id"]
+      initial_dtr_count = TenantScope.with_company(company.id) { DailyTimeRecord.native_clock.count }
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      replay_body = response.parsed_body
+      expect(replay_body.dig("manifest", "manifest_digest")).to eq(first_digest)
+      expect(TenantScope.with_company(company.id) { DailyTimeRecord.native_clock.count }).to eq(initial_dtr_count)
+      replay_mon = replay_body["employees"].find { |e| e["employee_id"] == employee_a.id }["days"].find { |d| d["work_date"] == "2026-12-07" }
+      expect(replay_mon["daily_time_record_id"]).to eq(first_mon_dtr_id)
+      expect(replay_mon["revision"]).to eq(1)
+      expect(replay_mon["replayed"]).to eq(true)
+
+      # Now revise Monday's shift via manager correction (8h -> 7.5h)
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{s_paid_breaks.id}", headers: staff_headers(manager_north)
+      rev_info = response.parsed_body.dig("shift", "source_revision")
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s_paid_breaks.id}/corrections",
+        params: {
+          corrected_clocked_in_at: "2026-12-07T08:00:00+10:00",
+          corrected_clocked_out_at: "2026-12-07T15:30:00+10:00",
+          corrected_paid_break_seconds: 2700,
+          corrected_unpaid_break_seconds: 0,
+          reason: "Corrected end time by 30 minutes",
+          expected_correction_revision: rev_info["correction_revision"],
+          expected_decision_number: rev_info["decision_number"],
+          expected_revision_token: rev_info["revision_token"],
+          action_key: "correct-mon-shift-1"
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:created)
+
+      # Before re-approval: preview MUST NOT serve stale review evidence as fresh!
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      stale_mon = response.parsed_body["employees"].find { |e| e["employee_id"] == employee_a.id }["days"].find { |d| d["work_date"] == "2026-12-07" }
+      expect(stale_mon["status"]).to eq("held_stale_review")
+      expect(stale_mon["hold_reasons"]).to include("stale_review_evidence")
+
+      # Re-approve the corrected Monday shift -> preview changes ONCE (rev 1 -> rev 2)
+      approve_shift!(s_paid_breaks, actor: manager_north, action_key: "reapprove-mon-shift")
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      revised_body = response.parsed_body
+      revised_digest = revised_body.dig("manifest", "manifest_digest")
+      expect(revised_digest).not_to eq(first_digest)
+
+      revised_mon = revised_body["employees"].find { |e| e["employee_id"] == employee_a.id }["days"].find { |d| d["work_date"] == "2026-12-07" }
+      expect(revised_mon["revision"]).to eq(2)
+      expect(revised_mon["supersedes_id"]).to eq(first_mon_dtr_id)
+      expect(revised_mon["worked_hours"]).to eq(7.5)
+      expect(revised_mon["replayed"]).to eq(false)
+
+      # Replay after revision produces the EXACT same rev 2 and manifest_digest!
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("manifest", "manifest_digest")).to eq(revised_digest)
+      replayed_rev2 = response.parsed_body["employees"].find { |e| e["employee_id"] == employee_a.id }["days"].find { |d| d["work_date"] == "2026-12-07" }
+      expect(replayed_rev2["revision"]).to eq(2)
+      expect(replayed_rev2["daily_time_record_id"]).to eq(revised_mon["daily_time_record_id"])
+      expect(replayed_rev2["replayed"]).to eq(true)
+    end
+  end
+
+  describe "Tenant scope, reviewer scope, switch off (J4), and zero mutation of payable paths" do
+    it "enforces review group scoping, company tenant isolation, and demo-only switch gating" do
+      s_south = create_completed_shift!(subject: @subject_b, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "16:00:00"))
+      approve_shift!(s_south, actor: manager_south)
+
+      # North manager cannot see South worker's hours
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["employees"].map { |e| e["employee_id"] }).not_to include(employee_b.id)
+
+      # Unassigned manager gets 403
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(unassigned_manager)
+      expect(response).to have_http_status(:forbidden)
+
+      # Cross-org admin gets 403
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(cross_org_admin, target_company: company)
+      expect(response).to have_http_status(:forbidden)
+
+      # Real (non-demo) company has switch off and returns 404
+      real_period = TenantScope.with_company(home_company.id) do
+        create(:pay_period, company: home_company, start_date: Date.new(2026, 12, 6), end_date: Date.new(2026, 12, 19), pay_date: Date.new(2026, 12, 24), status: "draft")
+      end
+      get "/api/v1/admin/pay_periods/#{real_period.id}/native_hours_preview", headers: staff_headers(org_admin, target_company: home_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+    end
+
+    it "preserves external, manual, OCR, and schedule workflows when timekeeping is switched off (J4) and blocks crafted payable writes" do
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: @activation.id, reason: "Testing switch-off J4")
+      end
+
+      # Preview returns 404 and pay period flag is false
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("pay_period", "native_hours_preview_available")).to eq(false)
+
+      # HoursSources::Configuration preserves manual/OCR/external keys and never exposes native_clock as a primary source
+      config_payload = HoursSources::Configuration.new(company).payload
+      expect(config_payload[:available_primary_keys]).not_to include("native_clock", "native_clock_preview")
+
+      # Manual payroll item creation works normally when switch is off, while crafted native_clock source is rejected
+      TenantScope.with_company(company.id) do
+        item = PayrollItem.create!(
+          company: company,
+          pay_period: pay_period,
+          employee: employee_a,
+          employment_type: "hourly",
+          pay_rate: 20.00,
+          hours_worked: 40,
+          overtime_hours: 0,
+          hours_source_key: "manual"
+        )
+        expect(item).to be_persisted
+
+        # Crafted native_clock source on HoursSources::Write is rejected
+        writer = HoursSources::Write.new(actor: manager_north)
+        expect { writer.accept?(item, source: "native_clock") }.to raise_error(ArgumentError, /Preview-only native clock/)
+        expect { writer.accept?(item, source: "native_clock_preview") }.to raise_error(ArgumentError, /Preview-only native clock/)
+
+        # Crafted native_clock source on PayrollItem validation is rejected
+        item.hours_source_key = "native_clock"
+        expect(item).not_to be_valid
+        expect(item.errors[:hours_source_key]).to be_present
+
+        # Existing authoritative DailyTimeRecord (schedule/manual) coexists distinctly from native_clock
+        auth_dtr = DailyTimeRecord.create!(
+          company: company,
+          employee: employee_a,
+          work_date: Date.new(2026, 12, 7),
+          workweek_started_on: Date.new(2026, 12, 6),
+          scheduled_hours: 8,
+          actual_worked_hours: 8,
+          source: "manual",
+          ledger_key: "authoritative"
+        )
+        expect(auth_dtr).to be_persisted
+      end
+    end
+
+    it "keeps native_clock DailyTimeRecords distinct from manual EmployeeTimeRecordsController and DailyTimeRecordRevisionService" do
+      s = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "16:00:00"))
+      approve_shift!(s, actor: manager_north)
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+
+      native_dtr = TenantScope.with_company(company.id) { DailyTimeRecord.current.native_clock.find_by!(employee_id: employee_a.id, work_date: Date.new(2026, 12, 7)) }
+
+      # Authoritative schedule/manual record on same employee + date coexists cleanly
+      TenantScope.with_company(company.id) do
+        auth_dtr = DailyTimeRecord.create!(
+          company: company,
+          employee: employee_a,
+          work_date: Date.new(2026, 12, 7),
+          workweek_started_on: Date.new(2026, 12, 6),
+          scheduled_hours: 8,
+          actual_worked_hours: 8,
+          source: "schedule",
+          ledger_key: "authoritative"
+        )
+        expect(auth_dtr.id).not_to eq(native_dtr.id)
+
+        # DailyTimeRecordRevisionService refuses native_clock records
+        expect {
+          DailyTimeRecordRevisionService.call!(record: native_dtr, attributes: { actual_worked_hours: 9, override_reason: "Attempted manual override" })
+        }.to raise_error(DailyTimeRecordRevisionService::Error, /Native clock projections/)
+      end
+
+      # EmployeeTimeRecordsController excludes native_clock records
+      get "/api/v1/admin/employees/#{employee_a.id}/time_records", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      returned_ids = response.parsed_body.fetch("data").map { |r| r["id"] }
+      expect(returned_ids).not_to include(native_dtr.id)
+    end
+  end
+end

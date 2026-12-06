@@ -1,8 +1,13 @@
 # frozen_string_literal: true
 
 class DailyTimeRecord < ApplicationRecord
-  SOURCES = %w[schedule import manual correction_reference production_backfill].freeze
-  LEDGER_KEYS = %w[authoritative parallel test historical].freeze
+  NATIVE_CLOCK_SOURCE = "native_clock"
+  NATIVE_CLOCK_LEDGER_KEY = "native_clock"
+  PAYABLE_SOURCES = %w[schedule import manual correction_reference production_backfill].freeze
+  PAYABLE_LEDGER_KEYS = %w[authoritative parallel test historical].freeze
+  SOURCES = (PAYABLE_SOURCES + [ NATIVE_CLOCK_SOURCE ]).freeze
+  LEDGER_KEYS = (PAYABLE_LEDGER_KEYS + [ NATIVE_CLOCK_LEDGER_KEY ]).freeze
+  DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
 
   belongs_to :company
   belongs_to :employee
@@ -22,12 +27,19 @@ class DailyTimeRecord < ApplicationRecord
   validate :company_matches_relations
   validate :supersession_is_valid
   validate :compensated_hours_fit_in_day
+  validate :native_clock_contract
 
   before_update :prevent_in_place_mutation
   before_destroy :prevent_destroy
 
   scope :current, -> { where(superseded_at: nil) }
   scope :authoritative, -> { where(ledger_key: "authoritative") }
+  scope :native_clock, -> { where(ledger_key: NATIVE_CLOCK_LEDGER_KEY) }
+  scope :excluding_native_clock, -> { where.not(ledger_key: NATIVE_CLOCK_LEDGER_KEY) }
+
+  def native_clock?
+    ledger_key == NATIVE_CLOCK_LEDGER_KEY
+  end
 
   def hours_for_overtime
     worked_hours
@@ -62,6 +74,18 @@ class DailyTimeRecord < ApplicationRecord
 
     total = worked_hours + pto_hours.to_d + holiday_hours.to_d
     errors.add(:base, "Worked, PTO, and holiday hours cannot exceed 24 in one day") if total > 24
+  end
+
+  def native_clock_contract
+    if ledger_key == NATIVE_CLOCK_LEDGER_KEY
+      errors.add(:source, "must be native_clock for native_clock ledger records") unless source == NATIVE_CLOCK_SOURCE
+      errors.add(:actual_worked_hours, "must be present for native_clock projections") if actual_worked_hours.nil?
+      unless projection_fingerprint.is_a?(String) && projection_fingerprint.match?(DIGEST_PATTERN)
+        errors.add(:projection_fingerprint, "must be a 64-character hex digest for native_clock projections")
+      end
+    elsif source == NATIVE_CLOCK_SOURCE
+      errors.add(:ledger_key, "must be native_clock when source is native_clock")
+    end
   end
 
   def prevent_in_place_mutation

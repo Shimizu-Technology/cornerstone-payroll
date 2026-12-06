@@ -15,6 +15,7 @@ class DailyTimeRecordRevisionService
   def call!
     ApplicationRecord.transaction do
       @record.lock!
+      raise Error, "Native clock projections cannot be manually revised here" if @record.native_clock?
       raise Error, "Only the current time record can be corrected" if @record.superseded_at?
       raise Error, "A correction reason is required" if @attributes[:override_reason].to_s.strip.length < 5
 

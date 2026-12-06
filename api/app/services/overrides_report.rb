@@ -443,7 +443,7 @@ class OverridesReport
   end
 
   def daily_time
-    records = source(DailyTimeRecord)
+    records = source(DailyTimeRecord).excluding_native_clock
     scope = records.where.not(override_reason: [ nil, "" ]).or(records.where.not(exception_reason: [ nil, "" ])).preload(:employee)
     status = "CASE WHEN superseded_at IS NOT NULL THEN 'superseded' ELSE 'recorded' END"
     actor = <<~SQL.squish

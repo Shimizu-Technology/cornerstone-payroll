@@ -997,6 +997,69 @@ module Timekeeping
       )
     end
 
+    # Public seam for Phase 1 native-hours projection/preview to reuse the exact
+    # #914 effective material snapshot and decision-freshness verification.
+    def effective_review_snapshot_for_shift(company:, shift:, now:, breaks: nil)
+      latest_correction = shift.corrections.where(company_id: company.id).latest_first.first
+      latest_decision = shift.review_decisions.where(company_id: company.id).latest_first.first
+      break_rows = breaks || shift.breaks.where(company_id: company.id).chronological.to_a
+      punches = shift.punches.where(company_id: company.id).order(:occurred_at, :id).to_a
+      recovery_events = shift.recovery_events.where(company_id: company.id).order(:occurred_at, :id).to_a
+      exceptions = shift.shift_exceptions.where(company_id: company.id).order(:recorded_at, :id).to_a
+      subject_shifts = load_effective_context_shifts_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now,
+        latest_correction_by_shift_id: { shift.id => latest_correction }
+      )[shift.clock_subject_id] || [ shift ]
+      dated_meal_waivers = load_dated_meal_waivers_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now,
+        latest_correction_by_shift_id: { shift.id => latest_correction }
+      )[shift.clock_subject_id] || []
+
+      snapshot = build_material_snapshot(
+        company: company,
+        shift: shift,
+        latest_correction: latest_correction,
+        latest_decision: latest_decision,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        breaks: break_rows,
+        punches: punches,
+        recovery_events: recovery_events,
+        exceptions: exceptions,
+        now: now
+      )
+      decision_current = decision_covers_current_material?(
+        decision: latest_decision,
+        latest_correction: latest_correction,
+        current_material_fingerprint: snapshot[:material_evidence_fingerprint]
+      )
+      policy_summary = Timekeeping::PolicyEvaluator.shift_policy_summary(
+        shift: snapshot[:effective_proxy],
+        breaks: break_rows,
+        exceptions: exceptions,
+        related_shifts: snapshot[:all_subject_proxies],
+        now: now,
+        extra_exceptions: dated_meal_waivers
+      )
+      break_totals = Timekeeping::PolicyEvaluator.break_totals(break_rows)
+
+      snapshot.merge(
+        latest_correction: latest_correction,
+        latest_decision: latest_decision,
+        decision_current: decision_current,
+        breaks: break_rows,
+        break_totals: break_totals,
+        exceptions: exceptions,
+        policy_summary: policy_summary,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers
+      )
+    end
+
     private
 
     def require_module_on!(company)

@@ -1488,6 +1488,20 @@ module Api
           HoursSources::Configuration.new(pay_period.company).payload(primary: source) if source.present?
         end
 
+        def native_hours_preview_available?(pay_period)
+          company = pay_period.company
+          return false unless ModuleSwitch.on?(company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
+          return false unless Timekeeping::ShiftReview.can_review_company?(
+            user: current_user,
+            company: company,
+            request_method: "GET",
+            action_name: "show",
+            controller_path: "api/v1/admin/timekeeping_native_hours_previews"
+          ) && StaffRolePolicy.allowed?(current_user, :payroll_operations)
+
+          Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: current_user).any?
+        end
+
         def pay_period_json(pay_period, include_items: false, list: false)
           agg = pay_period_aggregates(pay_period)
           lifecycle = pay_period_lifecycle_summary(pay_period)
@@ -1534,6 +1548,7 @@ module Api
             prior_provider_history_available: PriorProviderHistory::Discovery.available?(pay_period.company, period: pay_period),
             period_description: pay_period.period_description,
             hours_sources: (hours_sources_json(pay_period) unless list),
+            native_hours_preview_available: (native_hours_preview_available?(pay_period) unless list),
             payroll_intake_source_types: pay_period.company.payroll_intake_source_types,
             payroll_intake_adapters: pay_period.company.payroll_intake_descriptors.map do |descriptor|
               effective = PayrollIntake::EffectiveSettings.for(
