@@ -2,12 +2,92 @@
 
 require "digest"
 require "json"
+require "time"
 
 # Shared full-target request normalizer and idempotency comparator used by both
 # PayrollFilingRecordsController (fast-path & duplicate-key rescue) and
 # PayrollFilingEvidenceRecorder (in-lock replay detection).
 class PayrollFilingEventRequestMatcher
+  MEF_REJECTION_KEYS = %w[mef_processing_rejection mef_submission_id rejected_at reject_codes].freeze
+  ISO_TIMESTAMP_PATTERN = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[zZ]|[+-]\d{2}:\d{2})\z/
+  STRICT_TRUE_VALUES = [ true, "true", "1" ].freeze
+  STRICT_FALSE_VALUES = [ false, "false", "0" ].freeze
+
   class << self
+    def normalize_mef_rejection(attributes, strict: true, fallback_rejected_at: nil)
+      attrs = attributes.to_h.with_indifferent_access
+      nested = attrs[:mef_rejection]
+      source = if nested.present?
+        parsed_nested = parse_mef_rejection_hash(nested, strict: strict)
+        return :invalid if parsed_nested == :invalid
+
+        unknown = parsed_nested.keys.map(&:to_s) - MEF_REJECTION_KEYS
+        if unknown.any?
+          return invalid_or_raise!("MeF rejection contains unsupported fields: #{unknown.sort.join(', ')}", strict: strict)
+        end
+        parsed_nested.with_indifferent_access
+      else
+        {}.with_indifferent_access
+      end
+
+      MEF_REJECTION_KEYS.each do |key|
+        source[key] = attrs[key] if attrs.key?(key) && !attrs[key].nil? && attrs[key] != ""
+      end
+      return nil if source.empty?
+
+      raw_flag = source[:mef_processing_rejection]
+      flag = parse_strict_boolean(raw_flag, strict: strict)
+      return :invalid if flag == :invalid
+
+      raw_sub_id = source[:mef_submission_id]
+      submission_id = nil
+      if !raw_sub_id.nil? && raw_sub_id != ""
+        return invalid_or_raise!("MeF submission ID must be a string", strict: strict) unless raw_sub_id.is_a?(String)
+
+        submission_id = raw_sub_id.strip.presence
+        if submission_id && submission_id.length > 100
+          return invalid_or_raise!("MeF submission ID must be 100 characters or fewer", strict: strict)
+        end
+      end
+
+      raw_codes = source[:reject_codes]
+      reject_codes = []
+      if !raw_codes.nil? && raw_codes != ""
+        reject_codes = parse_reject_codes(raw_codes, strict: strict)
+        return :invalid if reject_codes == :invalid
+      end
+
+      raw_rejected_at = source[:rejected_at]
+      rejected_at = nil
+      if !raw_rejected_at.nil? && raw_rejected_at != ""
+        rejected_at = parse_iso_timestamp(raw_rejected_at, strict: strict)
+        return :invalid if rejected_at == :invalid
+      elsif flag == true && fallback_rejected_at.present?
+        rejected_at = fallback_rejected_at.utc.iso8601
+      end
+
+      if flag == true
+        if submission_id.blank?
+          return invalid_or_raise!("MeF submission ID is required when confirming an unfiled MeF processing rejection", strict: strict)
+        end
+        if reject_codes.empty?
+          return invalid_or_raise!("At least one MeF reject code is required when confirming an unfiled MeF processing rejection", strict: strict)
+        end
+        if rejected_at.blank?
+          return invalid_or_raise!("MeF rejected_at must be a valid ISO-8601 timestamp", strict: strict)
+        end
+      end
+
+      return nil if !flag && submission_id.blank? && reject_codes.empty? && rejected_at.blank?
+
+      {
+        "mef_processing_rejection" => flag == true,
+        "mef_submission_id" => submission_id,
+        "rejected_at" => rejected_at,
+        "reject_codes" => reject_codes
+      }.compact
+    end
+
     def normalize_external_original_reference(raw, strict: true)
       return nil if raw.blank?
 
@@ -124,6 +204,7 @@ class PayrollFilingEventRequestMatcher
       return false unless same_external_original_reference?(event.request_external_original_reference, attrs[:external_original_reference])
       return false unless same_optional_integer?(event.request_external_original_document_id, attrs[:external_original_document_id])
       return false unless same_correction_group_id?(event, attrs[:correction_group_id])
+      return false unless same_mef_rejection?(event, attrs)
 
       same_evidence_digest?(event, uploaded_file_digest)
     end
@@ -234,6 +315,99 @@ class PayrollFilingEventRequestMatcher
     def same_correction_group_id?(event, raw_group_id)
       requested = raw_group_id.to_s.strip.presence
       event.request_correction_group_id == requested
+    end
+
+    def same_mef_rejection?(event, attrs)
+      stored = event.mef_rejection_metadata
+      normalized = normalize_mef_rejection(attrs, strict: false, fallback_rejected_at: event.occurred_at)
+      return false if normalized == :invalid
+      return normalized.nil? if stored.nil?
+      return false if normalized.nil?
+
+      stored.slice("mef_processing_rejection", "mef_submission_id", "reject_codes") ==
+        normalized.slice("mef_processing_rejection", "mef_submission_id", "reject_codes") &&
+        same_iso_timestamp?(stored["rejected_at"], normalized["rejected_at"])
+    end
+
+    def same_iso_timestamp?(left, right)
+      return true if left.blank? && right.blank?
+      return false if left.blank? || right.blank?
+
+      microsecond_epoch(Time.iso8601(left.to_s)) == microsecond_epoch(Time.iso8601(right.to_s))
+    rescue ArgumentError
+      left.to_s == right.to_s
+    end
+
+    def parse_mef_rejection_hash(raw, strict:)
+      if raw.is_a?(String)
+        parsed = JSON.parse(raw)
+        return parsed if parsed.is_a?(Hash)
+
+        return invalid_or_raise!("MeF rejection details must be a JSON object", strict: strict)
+      end
+      return raw.to_unsafe_h if defined?(ActionController::Parameters) && raw.is_a?(ActionController::Parameters)
+      return raw if raw.is_a?(Hash)
+
+      invalid_or_raise!("MeF rejection details must be a JSON object", strict: strict)
+    rescue JSON::ParserError
+      invalid_or_raise!("MeF rejection details must be a valid JSON object", strict: strict)
+    end
+
+    def parse_strict_boolean(raw, strict:)
+      return false if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+
+      candidate = raw.is_a?(String) ? raw.strip.downcase : raw
+      return true if STRICT_TRUE_VALUES.include?(candidate)
+      return false if STRICT_FALSE_VALUES.include?(candidate)
+
+      invalid_or_raise!("mef_processing_rejection must be true or false", strict: strict)
+    end
+
+    def parse_reject_codes(raw, strict:)
+      list = if raw.is_a?(String)
+        parsed = JSON.parse(raw)
+        return invalid_or_raise!("MeF reject codes must be an array of strings", strict: strict) unless parsed.is_a?(Array)
+
+        parsed
+      elsif raw.is_a?(Array)
+        raw
+      else
+        return invalid_or_raise!("MeF reject codes must be an array of strings", strict: strict)
+      end
+
+      if list.size > 25
+        return invalid_or_raise!("MeF reject codes cannot exceed 25 entries", strict: strict)
+      end
+
+      list.map do |entry|
+        return invalid_or_raise!("MeF reject codes must be an array of strings", strict: strict) unless entry.is_a?(String)
+
+        code = entry.strip
+        return invalid_or_raise!("MeF reject codes cannot contain blank entries", strict: strict) if code.empty?
+        return invalid_or_raise!("Each MeF reject code must be 64 characters or fewer", strict: strict) if code.length > 64
+
+        code
+      end.uniq
+    rescue JSON::ParserError
+      invalid_or_raise!("MeF reject codes must be an array of strings", strict: strict)
+    end
+
+    def parse_iso_timestamp(raw, strict:)
+      return invalid_or_raise!("MeF rejected_at must be a valid ISO-8601 timestamp", strict: strict) unless raw.is_a?(String)
+
+      text = raw.strip
+      unless text.match?(ISO_TIMESTAMP_PATTERN)
+        return invalid_or_raise!("MeF rejected_at must be a valid ISO-8601 timestamp", strict: strict)
+      end
+
+      parsed = DateTime.iso8601(text).to_time.utc
+      if parsed > Time.current + 5.minutes
+        return invalid_or_raise!("MeF rejected_at cannot be in the future", strict: strict)
+      end
+
+      parsed.iso8601
+    rescue Date::Error, ArgumentError
+      invalid_or_raise!("MeF rejected_at must be a valid ISO-8601 timestamp", strict: strict)
     end
 
     def same_occurred_at?(event, raw_occurred_at)

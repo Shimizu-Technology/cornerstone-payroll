@@ -85,6 +85,9 @@ class Form941xCorrection < ApplicationRecord
   validate :original_filing_record_matches_quarter
   validate :original_form_variant_available
   validate :linked_w2c_batch_matches_company_and_year
+  validate :paired_correction_consistency
+
+  attr_writer :paired_with_claim_override
 
   scope :pending_irs_disposition, -> { where(irs_disposition: "pending") }
   scope :for_quarter, ->(tax_year, quarter) { where(tax_year: tax_year, quarter: quarter) }
@@ -218,6 +221,23 @@ class Form941xCorrection < ApplicationRecord
     OVERREPORTED_PROCESS_TYPES.include?(process_type)
   end
 
+  def paired?
+    paired_941x_correction_id.present?
+  end
+
+  def paired_with_claim?
+    return false unless process_type == "underreported"
+    return true if @paired_with_claim_override == true
+    return false if paired_941x_correction_id.blank?
+
+    partner = if association(:paired_941x_correction).loaded?
+      paired_941x_correction
+    else
+      self.class.find_by(id: paired_941x_correction_id, company_id: company_id)
+    end
+    partner&.process_type == "overreported_claim"
+  end
+
   def pending_irs_disposition?
     irs_disposition == "pending"
   end
@@ -345,5 +365,28 @@ class Form941xCorrection < ApplicationRecord
   def advancing_on_original?
     (will_save_change_to_baseline_verified_at? && baseline_verified_at.present?) ||
       (will_save_change_to_status? && %w[reviewed ready_to_file].include?(status))
+  end
+
+  def paired_correction_consistency
+    return if paired_941x_correction_id.blank?
+    return unless new_record? || will_save_change_to_paired_941x_correction_id?
+
+    if persisted? && paired_941x_correction_id == id
+      errors.add(:paired_941x_correction_id, "cannot reference itself")
+      return
+    end
+    if correction_group_id.blank?
+      errors.add(:correction_group_id, "must be present when paired with another Form 941-X correction")
+      return
+    end
+
+    partner = self.class.find_by(id: paired_941x_correction_id, company_id: company_id)
+    unless partner &&
+        partner.tax_year == tax_year &&
+        partner.quarter == quarter &&
+        partner.correction_group_id == correction_group_id &&
+        partner.amendment_track != amendment_track
+      errors.add(:paired_941x_correction_id, "must reference an opposite-track sibling in the same quarter and correction group")
+    end
   end
 end

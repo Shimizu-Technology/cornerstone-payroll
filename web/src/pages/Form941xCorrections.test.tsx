@@ -11,6 +11,8 @@ const apiMocks = vi.hoisted(() => ({
   preview: vi.fn(),
   suggestCorrected: vi.fn(),
   create: vi.fn(),
+  createPairedGroup: vi.fn(),
+  splitIntoPairedGroup: vi.fn(),
   update: vi.fn(),
   transition: vi.fn(),
   reopenAfterRejection: vi.fn(),
@@ -1521,6 +1523,391 @@ describe('Form941xCorrections', () => {
         URL.createObjectURL = originalCreateUrl;
         URL.revokeObjectURL = originalRevokeUrl;
       }
+    });
+  });
+
+  describe('paired mixed-error groups, submission attempts & verified IRS disposition', () => {
+    const groupId = '11111111-2222-4333-8444-555555555555';
+
+    const pairedAdjustmentDetail = () => detail({
+      id: 41,
+      label: 'Form 941-X Q3 2026 #1',
+      sequence_number: 1,
+      process_type: 'underreported',
+      amendment_track: 'adjustment',
+      status: 'filed',
+      irs_disposition: 'pending',
+      holds_quarter: true,
+      total_tax_correction: '1240.00',
+      correction_group_id: groupId,
+      paired_941x_correction_id: 42,
+      paired_claim_credit_prohibited: true,
+      paired_claim_credit_notice:
+        'IRS rules prohibit applying a paired Form 941-X Claim credit to pay the Adjustment balance due; remit full payment independently by the filing date for interest-free treatment.',
+      paired_sibling: {
+        id: 42,
+        label: 'Form 941-X Q3 2026 #2',
+        sequence_number: 2,
+        process_type: 'overreported_claim',
+        amendment_track: 'claim',
+        status: 'filed',
+        irs_disposition: 'pending',
+        holds_quarter: true,
+        total_tax_correction: '-145.00',
+        amendment_filing_record_id: 602,
+      },
+      quarter_hold_status: {
+        held: true,
+        pending_correction_ids: [41, 42],
+        pending_count: 2,
+        paired_group_active: true,
+      },
+      submission_attempts: [
+        {
+          id: 601,
+          attempt_id: 601,
+          sequence_number: 1,
+          amendment_track: 'adjustment',
+          correction_group_id: groupId,
+          status: 'rejected',
+          confirmation_number: 'MEF-ATT-1',
+          submitted_at: '2026-12-01T00:00:00Z',
+          resolved_at: '2026-12-01T00:10:00Z',
+          supersedes_filing_record_id: 501,
+          mef_processing_rejection_confirmed: false,
+          mef_rejection: null,
+        },
+        {
+          id: 603,
+          attempt_id: 603,
+          sequence_number: 2,
+          amendment_track: 'adjustment',
+          correction_group_id: groupId,
+          status: 'rejected',
+          confirmation_number: 'MEF-ATT-2',
+          submitted_at: '2026-12-02T00:00:00Z',
+          resolved_at: '2026-12-02T00:10:00Z',
+          supersedes_filing_record_id: 601,
+          mef_processing_rejection_confirmed: true,
+          mef_rejection: {
+            mef_processing_rejection: true,
+            mef_submission_id: 'MEF-DUP-002',
+            rejected_at: '2026-12-02T00:10:00Z',
+            reject_codes: ['R0000-902'],
+          },
+        },
+      ],
+      abandoned_unfiled_eligibility: {
+        eligible: false,
+        attempt_count: 2,
+        unconfirmed_attempt_ids: [601],
+        reason:
+          'Cannot record abandoned_unfiled: submission attempt(s) #1 (rejected) lack a confirmed unfiled MeF processing rejection. Release the quarter hold using withdrawn_or_resolved instead.',
+      },
+      manual_cpa_review_required: false,
+      manual_cpa_review_reasons: [],
+      permissions: {
+        can_edit: false,
+        can_verify_baseline: false,
+        can_review: false,
+        can_mark_ready: false,
+        can_void: false,
+        can_record_disposition: true,
+        can_attach_evidence: false,
+        can_split_into_paired_group: false,
+      },
+    });
+
+    const pairedClaimDetail = () => detail({
+      id: 42,
+      label: 'Form 941-X Q3 2026 #2',
+      sequence_number: 2,
+      process_type: 'overreported_claim',
+      amendment_track: 'claim',
+      status: 'filed',
+      irs_disposition: 'pending',
+      holds_quarter: true,
+      total_tax_correction: '-145.00',
+      correction_group_id: groupId,
+      paired_941x_correction_id: 41,
+      paired_claim_credit_prohibited: false,
+      paired_claim_credit_notice: null,
+      paired_sibling: {
+        id: 41,
+        label: 'Form 941-X Q3 2026 #1',
+        sequence_number: 1,
+        process_type: 'underreported',
+        amendment_track: 'adjustment',
+        status: 'filed',
+        irs_disposition: 'pending',
+        holds_quarter: true,
+        total_tax_correction: '1240.00',
+        amendment_filing_record_id: 603,
+      },
+      manual_cpa_review_required: false,
+      manual_cpa_review_reasons: [],
+      permissions: {
+        can_edit: false,
+        can_verify_baseline: false,
+        can_review: false,
+        can_mark_ready: false,
+        can_void: false,
+        can_record_disposition: true,
+        can_attach_evidence: false,
+      },
+    });
+
+    it('renders paired group banner, Claim credit prohibition warning, one-click sibling switcher, submission attempts, and blocks ineligible abandoned_unfiled', async () => {
+      const adj = pairedAdjustmentDetail();
+      const claim = pairedClaimDetail();
+      apiMocks.list.mockResolvedValue({
+        data: [
+          { ...summary, id: 41, correction_group_id: groupId, paired_941x_correction_id: 42 },
+          {
+            ...summary,
+            id: 42,
+            label: 'Form 941-X Q3 2026 #2',
+            sequence_number: 2,
+            process_type: 'overreported_claim',
+            amendment_track: 'claim',
+            total_tax_correction: '-145.00',
+            correction_group_id: groupId,
+            paired_941x_correction_id: 41,
+          },
+        ],
+        meta,
+      });
+      apiMocks.show.mockImplementation(async (id: number) => ({
+        data: id === 42 ? claim : adj,
+        meta,
+      }));
+      apiMocks.recordDisposition.mockResolvedValue({
+        data: { ...adj, irs_disposition: 'partially_allowed', verified_applied_deltas: { line_8_ss_wages: '600.00' } },
+      });
+
+      renderPage();
+      await screen.findByText(/Q3 2026 · #1/);
+      fireEvent.click(screen.getByText(/Q3 2026 · #1/));
+
+      const banner = await screen.findByTestId('paired-group-banner');
+      expect(within(banner).getByTestId('paired-group-id-badge').textContent).toContain('11111111');
+      expect(within(banner).getByTestId('paired-quarter-hold-status').textContent).toContain('Quarter hold active');
+      expect(within(banner).getByTestId('paired-sibling-card').textContent).toContain('Form 941-X Q3 2026 #2');
+      expect(within(banner).getByTestId('paired-claim-credit-warning').textContent).toContain(
+        'prohibit applying a paired Form 941-X Claim credit',
+      );
+
+      // Submission attempts list shows both attempts and their MeF rejection confirmation status
+      const attemptsBox = screen.getByTestId('submission-attempts-history');
+      expect(within(attemptsBox).getByTestId('submission-attempt-601').textContent).toContain('No confirmed unfiled MeF rejection');
+      expect(within(attemptsBox).getByTestId('submission-attempt-603').textContent).toContain('Confirmed unfiled MeF rejection');
+      expect(within(attemptsBox).getByTestId('submission-attempt-603').textContent).toContain('MEF-DUP-002');
+
+      // Choosing abandoned_unfiled displays blocked warning and disables submit
+      const dispForm = screen.getByRole('form', { name: 'Record IRS disposition' });
+      fireEvent.change(within(dispForm).getByLabelText('Outcome'), { target: { value: 'abandoned_unfiled' } });
+      expect(within(dispForm).getByTestId('abandoned-unfiled-blocked-warning').textContent).toContain('withdrawn_or_resolved');
+      const recordButton = within(dispForm).getByRole('button', { name: 'Record outcome' }) as HTMLButtonElement;
+      expect(recordButton.disabled).toBe(true);
+
+      // Recording partially_allowed sends per-line verified_applied_deltas
+      fireEvent.change(within(dispForm).getByLabelText('Outcome'), { target: { value: 'partially_allowed' } });
+      fireEvent.change(within(dispForm).getByLabelText('IRS notice, transcript, or proof reference'), {
+        target: { value: 'IRS-PARTIAL-01' },
+      });
+      fireEvent.change(within(dispForm).getByLabelText('How you verified it'), {
+        target: { value: 'Verified IRS transcript partial allowance.' },
+      });
+      fireEvent.change(within(dispForm).getByLabelText(/Line 8: IRS-allowed change/), { target: { value: '600.00' } });
+      fireEvent.click(recordButton);
+
+      await waitFor(() => {
+        expect(apiMocks.recordDisposition).toHaveBeenCalledWith(41, {
+          lock_version: 3,
+          irs_disposition: 'partially_allowed',
+          irs_disposition_metadata: {
+            reference: 'IRS-PARTIAL-01',
+            note: 'Verified IRS transcript partial allowance.',
+            notice_date: undefined,
+          },
+          unfiled_confirmation: undefined,
+          verified_applied_deltas: { line_8_ss_wages: '600.00' },
+        });
+      });
+
+      // One-click sibling switcher opens paired Claim #42
+      fireEvent.click(screen.getByTestId('open-paired-sibling-button'));
+      await waitFor(() => expect(apiMocks.show).toHaveBeenCalledWith(42, expect.any(AbortSignal)));
+      expect(await screen.findByRole('button', { name: 'Open paired Adjustment' })).toBeTruthy();
+    });
+
+    it('splits an unfiled draft into a paired Adjustment + Claim group', async () => {
+      const draftDetail = detail({
+        id: 41,
+        status: 'draft',
+        irs_disposition: 'pending',
+        manual_cpa_review_required: false,
+        manual_cpa_review_reasons: [],
+        permissions: {
+          can_edit: true,
+          can_verify_baseline: true,
+          can_review: true,
+          can_mark_ready: false,
+          can_void: true,
+          can_record_disposition: false,
+          can_attach_evidence: true,
+          can_split_into_paired_group: true,
+        },
+      });
+      const splitAdj = pairedAdjustmentDetail();
+      const splitClaim = pairedClaimDetail();
+      apiMocks.list.mockResolvedValue({ data: [{ ...summary, status: 'draft' }], meta });
+      apiMocks.show.mockResolvedValue({ data: draftDetail, meta });
+      apiMocks.splitIntoPairedGroup.mockResolvedValue({
+        data: { correction_group_id: groupId, adjustment: splitAdj, claim: splitClaim },
+      });
+
+      renderPage();
+      fireEvent.click(await screen.findByText(/Q3 2026 · #1/));
+
+      const splitToggle = await screen.findByTestId('toggle-split-paired-group-button');
+      fireEvent.click(splitToggle);
+      const splitForm = screen.getByRole('form', { name: 'Split draft into paired group' });
+      fireEvent.change(within(splitForm).getByLabelText('Partner Column 1 · Corrected'), { target: { value: '9000.00' } });
+      fireEvent.change(within(splitForm).getByLabelText('Partner Column 2 · Previously reported'), { target: { value: '10000.00' } });
+      fireEvent.click(within(splitForm).getByTestId('confirm-split-paired-group-button'));
+
+      await waitFor(() => {
+        expect(apiMocks.splitIntoPairedGroup).toHaveBeenCalledWith(41, expect.objectContaining({
+          lock_version: 3,
+          claim_attributes: expect.objectContaining({
+            overreporting_recovery_kind: 'paid_refund_or_credit',
+            line_values: {
+              line_12_medicare_wages_tips: { corrected: '9000.00', previously_reported: '10000.00' },
+            },
+          }),
+        }));
+      });
+      expect(await screen.findByTestId('paired-group-banner')).toBeTruthy();
+    });
+
+    it('sends correction_group_id and optional MeF rejection details when recording a rejected agency receipt outcome', async () => {
+      const submittedPairedDetail = detail({
+        ...pairedAdjustmentDetail(),
+        filing_submission: {
+          amendment_filing_record: {
+            id: 701,
+            sequence_number: 1,
+            amendment_track: 'adjustment',
+            correction_group_id: groupId,
+            status: 'submitted',
+            confirmation_number: 'MEF-701',
+            submitted_at: '2026-12-10T00:00:00Z',
+            resolved_at: null,
+          },
+          chain_head_id: 701,
+          effective_baseline_id: 501,
+          next_sequence_number: 2,
+          in_flight_amendment_id: 701,
+          can_submit: false,
+          can_resubmit: false,
+          can_reopen_after_rejection: false,
+          can_record_outcome: true,
+        },
+      });
+      apiMocks.list.mockResolvedValue({
+        data: [{ ...summary, status: 'filed', correction_group_id: groupId, paired_941x_correction_id: 42 }],
+        meta,
+      });
+      apiMocks.show.mockResolvedValue({ data: submittedPairedDetail, meta });
+      apiMocks.recordFilingEvent.mockResolvedValue({ recorded_filing: null });
+
+      renderPage();
+      fireEvent.click(await screen.findByText(/Q3 2026 · #1/));
+
+      const outcomeForm = await screen.findByRole('form', { name: 'Record agency receipt outcome' });
+      fireEvent.change(within(outcomeForm).getByLabelText('Agency receipt outcome'), { target: { value: 'rejected' } });
+      const mefFieldset = within(outcomeForm).getByTestId('mef-rejection-fields');
+      fireEvent.click(within(mefFieldset).getByLabelText(/Confirmed unfiled MeF processing rejection/));
+      fireEvent.change(within(mefFieldset).getByLabelText('MeF submission ID'), { target: { value: 'MEF-SUB-441' } });
+      fireEvent.change(within(mefFieldset).getByLabelText(/MeF reject codes/), { target: { value: 'F941X-001, R0000-500' } });
+      fireEvent.change(within(outcomeForm).getByLabelText('Response reference number'), { target: { value: 'REJ-441' } });
+      fireEvent.change(within(outcomeForm).getByLabelText('Recorded by (preparer)'), { target: { value: 'Staff Preparer' } });
+      fireEvent.change(within(outcomeForm).getByLabelText(/Agency response notes/), { target: { value: 'MeF schema reject' } });
+      fireEvent.change(within(outcomeForm).getByLabelText(/Agency response file/), {
+        target: { files: [new File(['mef'], 'mef-ack.xml', { type: 'text/xml' })] },
+      });
+      fireEvent.click(within(outcomeForm).getByRole('button', { name: 'Record agency receipt outcome' }));
+
+      await waitFor(() => expect(apiMocks.recordFilingEvent).toHaveBeenCalledTimes(1));
+      const sent = apiMocks.recordFilingEvent.mock.calls[0][0] as FormData;
+      expect(sent.get('correction_group_id')).toBe(groupId);
+      expect(sent.get('mef_processing_rejection')).toBe('true');
+      expect(sent.get('mef_submission_id')).toBe('MEF-SUB-441');
+      expect(sent.getAll('reject_codes[]')).toEqual(['F941X-001', 'R0000-500']);
+    });
+
+    it('offers one-click paired Adjustment + Claim creation from the editor when mixed-sign errors are detected', async () => {
+      const adj = pairedAdjustmentDetail();
+      const claim = pairedClaimDetail();
+      apiMocks.list.mockResolvedValue({ data: [], meta });
+      apiMocks.show.mockResolvedValue({ data: adj, meta });
+      apiMocks.preview.mockResolvedValue({
+        data: {
+          line_values: {
+            line_8_ss_wages: {
+              line_number: 8,
+              label: 'Taxable social security wages',
+              corrected: '11000.00',
+              previously_reported: '10000.00',
+              difference: '1000.00',
+              tax_correction: '124.00',
+            },
+            line_12_medicare_wages_tips: {
+              line_number: 12,
+              label: 'Taxable Medicare wages and tips',
+              corrected: '9000.00',
+              previously_reported: '10000.00',
+              difference: '-1000.00',
+              tax_correction: '-29.00',
+            },
+          },
+          total_tax_correction: '95.00',
+          errors: ['Underreported corrections cannot include tax decreases (Lines 12). Mixed underreported and overreported errors must be split into a paired Adjustment and Claim correction group.'],
+          readiness_blockers: [],
+          warnings: [guidance],
+          cpa_review_reasons: [],
+          statute_evaluation: statuteEvaluation(),
+          process_bars: { overreported_adjustment: [], overreported_claim: [] },
+          mixed_errors_detected: true,
+          baseline_previously_reported: {},
+          baseline_fingerprint: 'b'.repeat(64),
+          baseline_verified: false,
+        },
+      });
+      apiMocks.createPairedGroup.mockResolvedValue({
+        data: { correction_group_id: groupId, adjustment: adj, claim },
+      });
+
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/i }));
+      fireEvent.change(document.getElementById('line-line_8_ss_wages-corrected')!, { target: { value: '11000.00' } });
+      fireEvent.change(document.getElementById('line-line_8_ss_wages-previous')!, { target: { value: '10000.00' } });
+      fireEvent.change(document.getElementById('line-line_12_medicare_wages_tips-corrected')!, { target: { value: '9000.00' } });
+      fireEvent.change(document.getElementById('line-line_12_medicare_wages_tips-previous')!, { target: { value: '10000.00' } });
+
+      const splitCallout = await screen.findByTestId('mixed-errors-split-callout');
+      fireEvent.click(within(splitCallout).getByTestId('create-paired-group-button'));
+
+      await waitFor(() => {
+        expect(apiMocks.createPairedGroup).toHaveBeenCalledWith(expect.objectContaining({
+          claim_attributes: { overreporting_recovery_kind: 'paid_refund_or_credit' },
+          line_values: expect.objectContaining({
+            line_8_ss_wages: expect.objectContaining({ corrected: '11000.00', previously_reported: '10000.00' }),
+            line_12_medicare_wages_tips: expect.objectContaining({ corrected: '9000.00', previously_reported: '10000.00' }),
+          }),
+        }));
+      });
     });
   });
 });

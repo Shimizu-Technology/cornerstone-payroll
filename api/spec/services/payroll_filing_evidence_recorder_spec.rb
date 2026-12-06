@@ -1060,5 +1060,201 @@ RSpec.describe PayrollFilingEvidenceRecorder do
         irs_disposition: "pending"
       )
     end
+
+    it "binds correction_group_id for paired Form 941-X siblings, refuses mismatches, runs adjustment & claim tracks concurrently, and validates MeF rejection metadata" do
+      original = PayrollFilingRecord.create!(
+        company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3,
+        status: "accepted", submitted_at: Time.utc(2026, 10, 30, 2, 0, 0),
+        confirmation_number: "MEF-Q3-PAIRED", source_fingerprint: "a" * 64
+      )
+      paired_service = Form941x::PairedGroupService.new(actor: org_admin)
+      group = paired_service.create_paired_group!(
+        company: company,
+        attributes: {
+          tax_year: 2026,
+          quarter: 3,
+          original_filing_record_id: original.id,
+          discovery_date: "2026-11-15",
+          amended_schedule_b: { "depositor_schedule" => "monthly" },
+          cawr_w2_certification: {
+            "line_3_certified" => true,
+            "w2_status" => "w2_not_yet_filed",
+            "w2c_required" => false,
+            "explanation" => "Current-year 2026 Forms W-2 not yet filed."
+          },
+          part4_explanation: "Mixed SS increase and Medicare decrease.",
+          line_values: {
+            "line_8_ss_wages" => { "corrected" => "11000.00", "previously_reported" => "10000.00" },
+            "line_12_medicare_wages_tips" => { "corrected" => "9000.00", "previously_reported" => "10000.00" }
+          },
+          claim_attributes: {
+            overreporting_recovery_kind: "paid_refund_or_credit",
+            overpayment_paid_on: "2026-10-30",
+            lookback_eligible_payment_total: "5000.00",
+            part2_certifications: { "line_5a_repaid_or_reimbursed" => true }
+          }
+        }
+      )
+
+      ready_pair = [ group[:adjustment], group[:claim] ].map do |item|
+        verified = f941x_service.verify_baseline!(
+          correction: item.reload,
+          lock_version: item.lock_version,
+          expected_baseline_fingerprint: Form941x::CorrectionService.baseline_fingerprint(item)
+        )
+        reviewed = f941x_service.review!(correction: verified, lock_version: verified.lock_version)
+        f941x_service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
+      end
+      adjustment, claim = ready_pair
+
+      # Mismatched caller-supplied correction_group_id is refused with Error (422)
+      expect do
+        record_event(
+          event_type: "submitted",
+          filing_type: "federal_941",
+          quarter: 3,
+          filing_kind: "amendment",
+          amendment_track: "adjustment",
+          expected_head_id: original.id,
+          expected_effective_baseline_id: original.id,
+          correction_group_id: SecureRandom.uuid,
+          correction_record_type: "Form941xCorrection",
+          correction_record_id: adjustment.id,
+          notes: "Wrong correction group ID"
+        )
+      end.to raise_error(described_class::Error, /correction_group_id does not match/)
+
+      # Omitting correction_group_id binds directly from @locked_form_941x_correction.correction_group_id
+      adj_submit = record_event(
+        event_type: "submitted",
+        filing_type: "federal_941",
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        expected_head_id: original.id,
+        expected_effective_baseline_id: original.id,
+        correction_record_type: "Form941xCorrection",
+        correction_record_id: adjustment.id,
+        notes: "Submit paired Adjustment"
+      )
+      expect(adj_submit.payroll_filing_record.correction_group_id).to eq(group[:correction_group_id])
+
+      # Concurrent Claim submission on "claim" track succeeds while Adjustment is still in-flight!
+      claim_submit = record_event(
+        event_type: "submitted",
+        filing_type: "federal_941",
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "claim",
+        expected_head_id: original.id,
+        expected_effective_baseline_id: original.id,
+        correction_group_id: group[:correction_group_id],
+        correction_record_type: "Form941xCorrection",
+        correction_record_id: claim.id,
+        notes: "Submit paired Claim concurrently"
+      )
+      expect(claim_submit.payroll_filing_record.correction_group_id).to eq(group[:correction_group_id])
+
+      # Invalid MeF rejection payloads are rejected cleanly
+      expect do
+        record_event(
+          event_type: "rejected",
+          filing_type: "federal_941",
+          quarter: 3,
+          filing_kind: "amendment",
+          amendment_track: "adjustment",
+          filing_record_id: adj_submit.payroll_filing_record_id,
+          expected_head_id: adj_submit.payroll_filing_record_id,
+          expected_effective_baseline_id: original.id,
+          occurred_at: (Time.current + 1.minute).iso8601,
+          notes: "MeF rejected",
+          mef_processing_rejection: true,
+          mef_submission_id: "",
+          reject_codes: [ "F941X-001" ]
+        )
+      end.to raise_error(described_class::Error, /MeF submission ID is required/)
+
+      expect do
+        record_event(
+          event_type: "rejected",
+          filing_type: "federal_941",
+          quarter: 3,
+          filing_kind: "amendment",
+          amendment_track: "adjustment",
+          filing_record_id: adj_submit.payroll_filing_record_id,
+          expected_head_id: adj_submit.payroll_filing_record_id,
+          expected_effective_baseline_id: original.id,
+          occurred_at: (Time.current + 1.minute).iso8601,
+          notes: "MeF rejected",
+          mef_processing_rejection: true,
+          mef_submission_id: "MEF-001",
+          rejected_at: "not-an-iso-timestamp",
+          reject_codes: [ "F941X-001" ]
+        )
+      end.to raise_error(described_class::Error, /valid ISO-8601 timestamp/)
+
+      expect do
+        record_event(
+          event_type: "rejected",
+          filing_type: "federal_941",
+          quarter: 3,
+          filing_kind: "amendment",
+          amendment_track: "adjustment",
+          filing_record_id: adj_submit.payroll_filing_record_id,
+          expected_head_id: adj_submit.payroll_filing_record_id,
+          expected_effective_baseline_id: original.id,
+          occurred_at: (Time.current + 1.minute).iso8601,
+          notes: "MeF rejected",
+          mef_processing_rejection: true,
+          mef_submission_id: "MEF-001",
+          reject_codes: [ 123 ]
+        )
+      end.to raise_error(described_class::Error, /array of strings/)
+
+      # Valid confirmed MeF processing rejection persists structured metadata & honors idempotency
+      idem_key = SecureRandom.uuid
+      rej_time = (Time.current + 1.minute).utc.iso8601
+      rej_doc = create(:client_document, company: company, uploaded_by: org_admin, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+      rej_attrs = {
+        event_type: "rejected",
+        filing_type: "federal_941",
+        tax_year: 2026,
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        filing_record_id: adj_submit.payroll_filing_record_id,
+        expected_head_id: adj_submit.payroll_filing_record_id,
+        expected_effective_baseline_id: original.id,
+        occurred_at: rej_time,
+        reference_number: "MEF-REJ-77",
+        preparer_name: "Staff Preparer",
+        notes: "MeF schema reject",
+        idempotency_key: idem_key,
+        mef_processing_rejection: true,
+        mef_submission_id: "MEF-SUB-77",
+        rejected_at: rej_time,
+        reject_codes: [ "F941X-001", "R0000-500" ]
+      }
+      rej_event = described_class.new(company: company, actor: org_admin, evidence_document: rej_doc, attributes: rej_attrs).call
+      expect(rej_event.confirmed_mef_processing_rejection?).to be(true)
+      expect(rej_event.mef_rejection_metadata).to include(
+        "mef_processing_rejection" => true,
+        "mef_submission_id" => "MEF-SUB-77",
+        "reject_codes" => %w[F941X-001 R0000-500],
+        "filing_record_id" => adj_submit.payroll_filing_record_id
+      )
+
+      # Exact idempotent replay returns same event; different mef_submission_id under same key conflicts (409)
+      replay = described_class.new(company: company, actor: org_admin, evidence_document: rej_doc, attributes: rej_attrs)
+      expect(replay.call.id).to eq(rej_event.id)
+      expect(replay.replayed?).to be(true)
+
+      expect do
+        described_class.new(
+          company: company, actor: org_admin, evidence_document: rej_doc,
+          attributes: rej_attrs.merge(mef_submission_id: "MEF-SUB-DIFFERENT")
+        ).call
+      end.to raise_error(described_class::Conflict, /idempotency key/)
+    end
   end
 end

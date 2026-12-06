@@ -207,5 +207,11 @@ RSpec.describe StaffRolePolicy do
       end
       expect(described_class.capability_for(controller_path: "api/v1/admin/employee_notes", action_name: "original")).to eq(:reveal_hidden_employee_notes)
     end
+
+    it "gates Form 941-X paired group creation and splitting on manage_filing_review" do
+      %w[create_paired_group split_into_paired_group].each do |action|
+        expect(described_class.capability_for(controller_path: "api/v1/admin/form_941x_corrections", action_name: action)).to eq(:manage_filing_review)
+      end
+    end
   end
 end

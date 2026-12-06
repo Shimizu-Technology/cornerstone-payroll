@@ -20,6 +20,8 @@ module Form941x
         total_tax_correction: Calculator.format_money(correction.total_tax_correction),
         manual_cpa_review_required: correction.manual_cpa_review_required,
         holds_quarter: correction.pending_irs_disposition?,
+        correction_group_id: correction.correction_group_id,
+        paired_941x_correction_id: correction.paired_941x_correction_id,
         linked_agency_notices: linked_agency_notices(correction),
         lock_version: correction.lock_version,
         updated_at: correction.updated_at&.iso8601
@@ -37,8 +39,16 @@ module Form941x
         history.flat_map { |entry| [ entry["previous_document_id"], entry["new_document_id"] ] }).compact.uniq
       documents = ClientDocument.where(company_id: correction.company_id, id: document_ids).index_by(&:id)
       writable = switch_on && can_write
+      attempts = SubmissionAttempts.for(correction)
+      partner = paired_sibling_record(correction)
 
       summary(correction).merge(
+        paired_sibling: partner && paired_sibling_payload(partner),
+        quarter_hold_status: quarter_hold_status_payload(correction),
+        paired_claim_credit_prohibited: statute.paired_claim_credit_prohibited == true,
+        paired_claim_credit_notice: statute.paired_claim_credit_notice,
+        submission_attempts: attempts.map(&:payload),
+        abandoned_unfiled_eligibility: SubmissionAttempts.abandoned_unfiled_eligibility(correction, attempts: attempts),
         includes_us_fit_withholding: correction.includes_us_fit_withholding,
         irc_3509_applicable: correction.irc_3509_applicable,
         line_values: correction.line_values.to_h.except("baseline"),
@@ -118,6 +128,9 @@ module Form941x
           can_void: writable && correction.locally_voidable?,
           can_record_disposition: can_write && correction.disposition_recordable?,
           can_attach_evidence: writable && correction.editable?,
+          can_split_into_paired_group: writable && correction.status == "draft" && !correction.submitted_to_irs? &&
+            correction.pending_irs_disposition? && correction.paired_941x_correction_id.nil? &&
+            correction.correction_group_id.nil?,
           can_download_worksheet_pdf: true
         }
       )
@@ -209,10 +222,48 @@ module Form941x
         id: record.id,
         sequence_number: record.sequence_number,
         amendment_track: record.amendment_track,
+        correction_group_id: record.correction_group_id,
         status: record.status,
         confirmation_number: W2c::Fields.redact_ssn_text(record.confirmation_number),
         submitted_at: record.submitted_at&.iso8601,
         resolved_at: record.resolved_at&.iso8601
+      }
+    end
+
+    def paired_sibling_record(correction)
+      return nil if correction.paired_941x_correction_id.blank?
+
+      Form941xCorrection.find_by(id: correction.paired_941x_correction_id, company_id: correction.company_id)
+    end
+
+    def paired_sibling_payload(partner)
+      {
+        id: partner.id,
+        label: partner.label,
+        sequence_number: partner.sequence_number,
+        process_type: partner.process_type,
+        amendment_track: partner.amendment_track,
+        status: partner.status,
+        irs_disposition: partner.irs_disposition,
+        holds_quarter: partner.pending_irs_disposition?,
+        total_tax_correction: Calculator.format_money(partner.total_tax_correction),
+        amendment_filing_record_id: partner.amendment_filing_record_id
+      }
+    end
+
+    def quarter_hold_status_payload(correction)
+      pending = Form941xCorrection.where(
+        company_id: correction.company_id,
+        tax_year: correction.tax_year,
+        quarter: correction.quarter,
+        irs_disposition: "pending"
+      ).order(:sequence_number, :id).to_a
+
+      {
+        held: pending.any?,
+        pending_correction_ids: pending.map(&:id),
+        pending_count: pending.size,
+        paired_group_active: correction.paired_941x_correction_id.present?
       }
     end
 

@@ -88,12 +88,18 @@ module Form941x
     # settled with nonzero IRS-applied deltas after it was verified, or once
     # an earlier submitted seed governs a covered line with a different
     # filed value.
+    #
+    # Paired siblings in the same correction_group_id do not falsely
+    # invalidate each other when they settle disjoint lines, or when this
+    # sibling was already actively submitted (not awaiting repair/resubmission).
+    # If a paired sibling settles an overlapping line before this sibling is
+    # filed (or while this sibling is rejected/reopened), this sibling IS stale.
     def stale?
       frozen = self.class.frozen(@correction)
       return false unless frozen
 
       applied = applied_deltas
-      return true if frozen.applied != applied
+      return true if applied_deltas_stale?(frozen, applied)
 
       governing = governing_original(applied)
       frozen.original.any? do |key, value|
@@ -118,13 +124,51 @@ module Form941x
     end
 
     # Voided or never-filed corrections never seed the quarter baseline: their
-    # Column 2 was never confirmed by a submitted return. A submitted
-    # correction is governed only by submitted seeds earlier in sequence.
+    # Column 2 was never confirmed by a submitted return. An actively submitted
+    # or settled correction is governed only by submitted seeds earlier in
+    # sequence; an editable or rejected correction awaiting resubmission sees
+    # all settled/submitted baseline seeds in the quarter (including a paired
+    # sibling with a higher sequence number that settled first).
     def verified_others
       scope = quarter_scope.baseline_seeding.order(:sequence_number, :id)
-      return scope unless @correction.persisted? && @correction.submitted_to_irs?
+      return scope unless actively_submitted_or_settled?
 
       scope.where(sequence_number: ...@correction.sequence_number)
+    end
+
+    def actively_submitted_or_settled?
+      @correction.persisted? && @correction.submitted_to_irs? &&
+        !@correction.editable? && !@correction.reopenable_after_rejection?
+    end
+
+    def applied_deltas_stale?(frozen, applied)
+      return false if frozen.applied == applied
+
+      changed_ids = (frozen.applied.keys | applied.keys).select { |id| frozen.applied[id] != applied[id] }
+      return false if changed_ids.empty?
+
+      group_id = @correction.correction_group_id
+      return true if group_id.blank?
+
+      sibling_ids = quarter_scope.where(correction_group_id: group_id, id: changed_ids.map(&:to_i))
+        .pluck(:id)
+        .map(&:to_s)
+        .to_set
+      # Any unrelated correction outside this paired group settling invalidates.
+      return true if (changed_ids - sibling_ids.to_a).any?
+
+      # Paired sibling settled while this sibling is already actively submitted
+      # (not editable or awaiting rejection repair): keep this sibling's verified
+      # Column 2 intact.
+      return false if actively_submitted_or_settled?
+
+      relevant_keys = own_lines.keys | frozen.original.keys
+      changed_ids.any? do |sibling_id|
+        old_deltas = frozen.applied[sibling_id].to_h
+        new_deltas = applied[sibling_id].to_h
+        changed_lines = (old_deltas.keys | new_deltas.keys).select { |line_key| old_deltas[line_key] != new_deltas[line_key] }
+        (changed_lines & relevant_keys).any?
+      end
     end
 
     def governing_original(applied)

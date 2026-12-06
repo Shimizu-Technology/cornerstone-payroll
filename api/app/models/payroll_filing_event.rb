@@ -35,6 +35,21 @@ class PayrollFilingEvent < ApplicationRecord
   before_update :prevent_mutation
   before_destroy :prevent_mutation
 
+  def mef_rejection_metadata
+    raw = source_snapshot.to_h["mef_rejection"]
+    raw.is_a?(Hash) ? raw : nil
+  end
+
+  def confirmed_mef_processing_rejection?
+    meta = mef_rejection_metadata
+    return false unless event_type == "rejected" && meta.present?
+
+    meta["mef_processing_rejection"] == true &&
+      meta["mef_submission_id"].to_s.strip.present? &&
+      meta["rejected_at"].to_s.strip.present? &&
+      Array(meta["reject_codes"]).any? { |code| code.to_s.strip.present? }
+  end
+
   private
 
   def tenant_consistency

@@ -126,12 +126,15 @@ RSpec.describe "W-2c request log filtering" do
     expect(filtered).to include("reference" => "[FILTERED]", "uuid" => uuid, "digest" => digest, "tail" => "x123456789y")
   end
 
-  it "masks Form 941-X Schedule B, Part 2 certifications, CAWR certification, and Part 4 explanation parameters" do
+  it "masks Form 941-X Schedule B, Part 2 certifications, CAWR certification, Part 4 explanation, and MeF rejection parameters" do
     filtered = filter.filter(
       "amended_schedule_b" => { "depositor_schedule" => "semiweekly", "target_total_liability" => "10124.00" },
       "part2_certifications" => { "near_expiration_protective_claim" => true, "line_43_protective_claim_explanation" => "Pending consent" },
       "cawr_w2_certification" => { "line_3_certified" => true, "explanation" => "Current year W-2s not filed" },
       "part4_explanation" => "Omitted bonus wages",
+      "mef_submission_id" => "MEF-SUB-9901",
+      "reject_codes" => [ "F941X-001" ],
+      "mef_rejection" => { "mef_submission_id" => "MEF-SUB-9901", "reject_codes" => [ "F941X-001" ] },
       "schedule_b_mode" => "reconciled_amended_schedule_b"
     )
 
@@ -140,6 +143,9 @@ RSpec.describe "W-2c request log filtering" do
       "part2_certifications" => "[FILTERED]",
       "cawr_w2_certification" => "[FILTERED]",
       "part4_explanation" => "[FILTERED]",
+      "mef_submission_id" => "[FILTERED]",
+      "reject_codes" => "[FILTERED]",
+      "mef_rejection" => "[FILTERED]",
       "schedule_b_mode" => "reconciled_amended_schedule_b"
     )
   end

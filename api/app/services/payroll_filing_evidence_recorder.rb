@@ -316,6 +316,12 @@ class PayrollFilingEvidenceRecorder
     )
     source = PayrollFilingSourceSnapshot.new(company: locked_company, tax_year: tax_year, quarter: quarter).call
 
+    effective_group_id = if @locked_form_941x_correction.present?
+      @locked_form_941x_correction.correction_group_id
+    else
+      normalized_optional_text(:correction_group_id)
+    end
+
     record = PayrollFilingRecord.create!(
       **identity,
       filing_kind: "amendment",
@@ -325,7 +331,7 @@ class PayrollFilingEvidenceRecorder
       superseded_at: nil,
       supersedes_filing_record_id: head&.id,
       effective_baseline_filing_record_id: baseline&.id,
-      correction_group_id: normalized_optional_text(:correction_group_id),
+      correction_group_id: effective_group_id,
       external_original_reference: ext_ref,
       external_original_document_id: retained_ext_doc&.id,
       status: "submitted",
@@ -470,11 +476,17 @@ class PayrollFilingEvidenceRecorder
     end
 
     validate_chronology!(record, occurred_at)
+    mef_rejection = normalized_mef_rejection!(occurred_at: occurred_at, record: record)
     retained_evidence, = retain_documents!(
       locked_company: locked_company,
       external_original_document_id: nil
     )
-    source = PayrollFilingSourceSnapshot::Result.new(snapshot: record.source_snapshot, fingerprint: record.source_fingerprint)
+    event_snapshot = if mef_rejection.present?
+      record.source_snapshot.to_h.merge("mef_rejection" => mef_rejection)
+    else
+      record.source_snapshot
+    end
+    source = PayrollFilingSourceSnapshot::Result.new(snapshot: event_snapshot, fingerprint: record.source_fingerprint)
 
     event = record_preserved_outcome!(
       locked_company: locked_company,
@@ -824,6 +836,7 @@ class PayrollFilingEvidenceRecorder
     requested_expected_effective_baseline_id
     requested_sequence_number
     validate_correction_group_id!
+    validate_mef_rejection_scope!
     validate_external_original_inputs!
 
     return if original? && evidence_document.nil? && evidence_document_builder.nil? && quarter.nil? && tax_year >= YearEnd::Checklist::FIRST_TAX_YEAR
@@ -939,6 +952,15 @@ class PayrollFilingEvidenceRecorder
 
     unless correction.pending_irs_disposition?
       raise Conflict, "This Form 941-X correction already has a recorded IRS disposition and cannot be filed."
+    end
+
+    requested_group_id = normalized_optional_text(:correction_group_id)
+    if correction.correction_group_id.present?
+      if requested_group_id.present? && requested_group_id != correction.correction_group_id
+        raise Error, "correction_group_id does not match the Form 941-X correction's correction group"
+      end
+    elsif requested_group_id.present?
+      raise Error, "correction_group_id cannot be supplied for an unpaired Form 941-X correction"
     end
 
     linked_filing = if correction.amendment_filing_record_id.present?
@@ -1200,6 +1222,33 @@ class PayrollFilingEvidenceRecorder
 
     raise Error, "correction_group_id is only valid for amendments" unless amendment?
     raise Error, "correction_group_id must be 36 characters or fewer" if group_id.length > 36
+  end
+
+  def mef_rejection_supplied?
+    attributes[:mef_rejection].present? ||
+      PayrollFilingEventRequestMatcher::MEF_REJECTION_KEYS.any? do |key|
+        attributes.key?(key) && !attributes[key].nil? && attributes[key] != ""
+      end
+  end
+
+  def validate_mef_rejection_scope!
+    return unless mef_rejection_supplied?
+    return if amendment? && filing_type == "federal_941" && event_type == "rejected"
+
+    raise Error, "MeF processing rejection details can only be recorded on a rejected Federal Form 941 amendment outcome"
+  end
+
+  def normalized_mef_rejection!(occurred_at:, record:)
+    return nil unless mef_rejection_supplied?
+
+    normalized = PayrollFilingEventRequestMatcher.normalize_mef_rejection(
+      attributes,
+      strict: true,
+      fallback_rejected_at: occurred_at
+    )
+    return nil if normalized.nil?
+
+    normalized.merge("filing_record_id" => record.id)
   end
 
   def validate_external_original_inputs!

@@ -275,6 +275,8 @@ class StaffRolePolicy
     "api/v1/admin/form_941x_corrections#download_document" => :payroll_operations,
     "api/v1/admin/form_941x_corrections#worksheet_pdf" => :payroll_operations,
     "api/v1/admin/form_941x_corrections#create" => :manage_filing_review,
+    "api/v1/admin/form_941x_corrections#create_paired_group" => :manage_filing_review,
+    "api/v1/admin/form_941x_corrections#split_into_paired_group" => :manage_filing_review,
     "api/v1/admin/form_941x_corrections#update" => :manage_filing_review,
     "api/v1/admin/form_941x_corrections#verify_baseline" => :manage_filing_review,
     "api/v1/admin/form_941x_corrections#review" => :manage_filing_review,

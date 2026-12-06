@@ -165,6 +165,11 @@ class Form941xWorksheetPdfGenerator
       [ "Original Return", original_return_label, "Original Form Variant", variant_label ],
       [ "Column 2 Baseline", baseline_text, "Line 27 Tax Correction", signed_money(correction.total_tax_correction) ]
     ]
+    if correction.correction_group_id.present?
+      partner = correction.paired_941x_correction_id.present? ? Form941xCorrection.find_by(id: correction.paired_941x_correction_id, company_id: correction.company_id) : nil
+      partner_text = partner ? "#{partner.label} (#{partner.amendment_track.humanize}, #{partner.status.humanize})" : "Unpaired (partner voided)"
+      rows << [ "Paired Group ID", correction.correction_group_id, "Paired Sibling", partner_text ]
+    end
     pdf.table(rows, width: pdf.bounds.width, column_widths: [ 105, 165, 110, pdf.bounds.width - 380 ],
       cell_style: { size: 8, padding: [ 3.5, 5 ], border_color: BORDER_COLOR, text_color: TEXT_DARK }) do |t|
       t.columns(0).font_style = :bold
@@ -250,6 +255,9 @@ class Form941xWorksheetPdfGenerator
     if correction.process_type == "underreported"
       if_text = statute.interest_free_eligible ? "Eligible (26 CFR §31.6205-1)" : "Not interest-free"
       rows << [ "Discovery Due Date", statute.discovery_due_date&.iso8601 || "Not set", "Interest-Free Status", if_text ]
+      if statute.paired_claim_credit_prohibited
+        rows << [ "Paired Claim Credit Rule", { content: statute.paired_claim_credit_notice, colspan: 3 } ]
+      end
     end
 
     pdf.table(rows, width: pdf.bounds.width, column_widths: [ 115, 155, 125, pdf.bounds.width - 395 ],
