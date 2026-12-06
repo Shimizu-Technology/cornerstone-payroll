@@ -20,6 +20,8 @@ module Api
         before_action :authenticate_token!
         before_action :require_explicit_scope!
         include CompanyRlsScoped
+        include FirmOperationsWriteGuard
+        before_action :enforce_firm_ops_entitlement!
 
         def context
           render_scoped(book: @book.as_json(only: %i[id organization_id company_id name legal_name kind active]),
@@ -151,6 +153,10 @@ module Api
 
         def rls_system_reason
           "Finance book token can write organization-scoped audit events"
+        end
+
+        def firm_ops_organization
+          @token.organization
         end
 
         def require_draft_write!

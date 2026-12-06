@@ -7,8 +7,14 @@
 # If the worker running an import dies, the import stays "running" until its
 # lease ends. When Solid Queue runs this job again, it waits out the lease and
 # then takes the import over (WorkHourImport#claim! lets exactly one worker in).
+#
+# An import for an organization enforced without Firm Operations is marked
+# failed without calling Tax, and stored hours stay unchanged. Runs as system:
+# that check reads organization_entitlements, an RLS-protected table.
 class TaxWorkHoursImportJob < ApplicationJob
-  self.rls_mode = :exempt_tables_only
+  self.rls_mode = :system
+
+  NOT_ENTITLED_MESSAGE = "Firm Operations is not in this organization's plan, so hours were not refreshed. Nothing was changed."
 
   class LeaseHeld < StandardError; end
 
@@ -21,8 +27,22 @@ class TaxWorkHoursImportJob < ApplicationJob
   def perform(import_id)
     import = WorkHourImport.find_by(id: import_id)
     return unless import && import.status.in?(WorkHourImport::ACTIVE_STATUSES)
+    return skip_not_entitled!(import) unless PlatformEntitlements::FirmOperations.permits?(import.organization)
     raise LeaseHeld, "import #{import.id} is held by another worker" if import.lease_remaining
 
     TaxWorkHours::Importer.call(import)
+  end
+
+  private
+
+  # A worker still holding the import can't commit once it is no longer
+  # running under its claim token (see TaxWorkHours::Importer).
+  def skip_not_entitled!(import)
+    now = Time.current
+    WorkHourImport.where(id: import.id, status: WorkHourImport::ACTIVE_STATUSES)
+                  .update_all(status: "failed", finished_at: now, claim_token: nil, lease_expires_at: nil,
+                              error_code: PlatformEntitlements::FirmOperations::ERROR_CODE, error_message: NOT_ENTITLED_MESSAGE,
+                              updated_at: now)
+    Rails.logger.info("[TaxWorkHours] import #{import.id} skipped: Firm Operations is not entitled")
   end
 end
