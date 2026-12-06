@@ -48,6 +48,7 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
         DELETE FROM timekeeping_review_groups WHERE company_id = #{company.id};
         DELETE FROM timekeeping_clock_actions WHERE company_id = #{company.id};
         DELETE FROM timekeeping_punches WHERE company_id = #{company.id};
+        DELETE FROM timekeeping_shift_attendances WHERE company_id = #{company.id};
         DELETE FROM timekeeping_shifts WHERE company_id = #{company.id};
         DELETE FROM timekeeping_clock_subjects WHERE company_id = #{company.id};
         DELETE FROM company_module_switches WHERE company_id = #{company.id};
