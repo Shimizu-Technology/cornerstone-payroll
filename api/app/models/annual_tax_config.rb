@@ -99,8 +99,10 @@ class AnnualTaxConfig < ApplicationRecord
   end
 
   # Enable a later year here only after its final rules and release are approved.
+  # A supported year still calculates only from a verified, final Worksheet 1A
+  # config (`usable_withholding?`), so this switch alone never enables payroll.
   def self.supported_withholding_year?(year)
-    year.to_i <= 2026
+    year.to_i <= 2027
   end
 
   def self.unverified_message(year)
