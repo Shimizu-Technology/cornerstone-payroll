@@ -42,6 +42,7 @@ import {
   PieChart,
   Smartphone,
   ToggleRight,
+  Timer,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -574,6 +575,25 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
                 Account &amp; security
               </NavLink>
+              {/* View switch for a login with more than one role (p2.01). Each destination checks its own access. */}
+              {user?.employee_app_url && (
+                <a
+                  href={user.employee_app_url}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                >
+                  <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  My employee app
+                </a>
+              )}
+              {user?.time_entry_url && (
+                <a
+                  href={user.time_entry_url}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                >
+                  <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  Time for costing
+                </a>
+              )}
               {user?.role !== 'employee' && (
                 <NavLink
                   to="/app/notifications"

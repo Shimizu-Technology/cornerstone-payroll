@@ -15,12 +15,15 @@ const actor = vi.hoisted(() => ({
   otherOpen: false,
   logoDigest: null as string | null,
   displayName: null as string | null,
+  employeeAppUrl: null as string | null,
+  timeEntryUrl: null as string | null,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  user: { role: actor.role, organization_id: 1, client_access_level: actor.access, name: 'Assigned accountant', email: 'accountant@example.test' },
+  user: { role: actor.role, organization_id: 1, client_access_level: actor.access, name: 'Assigned accountant', email: 'accountant@example.test',
+    employee_app_url: actor.employeeAppUrl, time_entry_url: actor.timeEntryUrl },
   isAccountant: true, signOut: vi.fn(),
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
 }) }));
@@ -54,6 +57,8 @@ beforeEach(() => {
   actor.otherOpen = false;
   actor.logoDigest = null;
   actor.displayName = null;
+  actor.employeeAppUrl = null;
+  actor.timeEntryUrl = null;
 });
 afterEach(() => {
   cleanup();
@@ -84,6 +89,19 @@ describe('Accountant personal connection navigation', () => {
 });
 
 describe('Account menu', () => {
+  it('switches a dual-role login to its employee app and time entry only when the server names them', () => {
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: 'My employee app' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time for costing' })).toBeNull();
+
+    actor.employeeAppUrl = 'https://employees.example.test';
+    actor.timeEntryUrl = 'https://employees.example.test/time';
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'My employee app' }).getAttribute('href')).toBe('https://employees.example.test');
+    expect(screen.getByRole('link', { name: 'Time for costing' }).getAttribute('href')).toBe('https://employees.example.test/time');
+  });
+
   it('links to account & security and personal notification settings for staff and clients', () => {
     const onNavigate = vi.fn();
     const view = render(<MemoryRouter><Sidebar onNavigate={onNavigate} /></MemoryRouter>);

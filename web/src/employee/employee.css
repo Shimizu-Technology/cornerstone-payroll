@@ -246,6 +246,42 @@ body {
   background: #f1f5f9;
 }
 
+/* View switch (p2.01): beside Sign out from 1200px, in the Account menu below that. */
+.emp-header-switches {
+  display: none;
+}
+
+/* Time for costing: a frame outside the link session, so Sign out shows at every width. */
+.emp-time-signout {
+  flex: none;
+  margin-left: auto;
+}
+
+.emp-time-textarea {
+  min-height: 96px;
+  padding: 12px 14px;
+  resize: vertical;
+}
+
+.emp-time-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.emp-time-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-time-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
 .emp-brand-text {
   display: flex;
   flex-direction: column;
@@ -488,6 +524,17 @@ body {
     flex: none;
   }
 
+  .emp-header-switches {
+    display: flex;
+    flex: none;
+    gap: 4px;
+    margin-left: auto;
+  }
+
+  .emp-header-switches + .emp-header-signout {
+    margin-left: 0;
+  }
+
   /* The tabs join the top bar, as text with an underline on the current one. */
   .emp-nav {
     position: static;
@@ -534,6 +581,20 @@ body {
   .emp-narrow-button {
     width: auto;
     align-self: flex-start;
+  }
+}
+
+/* Brand, tabs, both switch links and Sign out need about 1100px. Below that the
+   Account menu, which already lists the switch links and Sign out, stays in the bar. */
+@media (min-width: 600px) and (max-width: 1199px) {
+  .emp-shell[data-switch="true"] .emp-header-account-wrap {
+    display: block;
+    margin-left: auto;
+  }
+
+  .emp-shell[data-switch="true"] .emp-header-switches,
+  .emp-shell[data-switch="true"] .emp-header .emp-header-signout {
+    display: none;
   }
 }
 

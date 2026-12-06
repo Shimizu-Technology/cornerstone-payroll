@@ -115,6 +115,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :account, access: :write, feature: :portal },
     [ "POST",   "/api/v1/employee/links/reactivate" ] =>
       { kind: :account, access: :write, feature: :portal },
+    [ "GET",    "/api/v1/employee/workspaces" ] =>
+      { kind: :account, access: :read, feature: :portal },
+    [ "GET",    "/api/v1/employee/time_only" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
+    [ "POST",   "/api/v1/employee/time_only/entries" ] =>
+      { kind: :account, access: :write, feature: :phone_clock, demo_only: true },
     [ "POST",   "/api/v1/employee/activation" ] =>
       { kind: :public, access: :write, feature: :portal }
   }.freeze
@@ -139,6 +145,26 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     missing = (expected - exercised).to_a.sort
     expect(missing).to be_empty,
       "Non-link employee route(s) not actually exercised in #{dimension} dimension: #{missing.inspect}"
+  end
+
+  # p2.01 destinations. The dimension's login holds no time-only grant, so the
+  # workspace list names none, and another login's real grant opens nothing.
+  def exercise_time_only_destinations!(dimension, headers)
+    get "/api/v1/employee/workspaces", headers: headers
+    if response.status == 200
+      expect(response.parsed_body).to include("staff_console_url" => nil, "time_only_grants" => []),
+        "#{dimension}: workspaces offered a destination: #{response.body}"
+    else
+      expect(response).to have_http_status(:not_found), "#{dimension}: workspaces returned #{response.status}"
+    end
+
+    grant_headers = headers.merge("X-Time-Only-Grant-Id" => foreign_time_only_grant.id.to_s)
+    get "/api/v1/employee/time_only", headers: grant_headers
+    expect(response).to have_http_status(:not_found), "#{dimension}: time_only read returned #{response.status}"
+    post "/api/v1/employee/time_only/entries", as: :json, headers: grant_headers,
+      params: { action_key: "iso-#{dimension}", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
+    expect(response).to have_http_status(:not_found), "#{dimension}: time_only write returned #{response.status}"
+    TenantScope.with_company(alpha.id) { expect(TimekeepingTimeOnlyEntry.count).to eq(0) }
   end
 
   def self.mounted_employee_routes
@@ -171,6 +197,17 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   let(:worker_b) do
     create(:user, company: alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_b",
       name: "Casey Cruz", email: "casey.b@example.net")
+  end
+
+  let(:time_only_contributor) do
+    create(:user, company: alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_time_only",
+      name: "Robin Time", email: "robin.time@example.net")
+  end
+  let(:foreign_time_only_grant) do
+    TenantScope.with_company(alpha.id) do
+      TimekeepingTimeOnlyGrant.create!(company: alpha, user: time_only_contributor, status: "active",
+        grant_reason: "Isolation matrix", granted_by_user: staff, granted_at: Time.current)
+    end
   end
 
   let(:emp_a) do
@@ -740,6 +777,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
 
     # GET /api/v1/employee/links on alpha subdomain hides bravo link.
+    exercise_time_only_destinations!(:cross_company, bearer("user_iso_a", azp: alpha_origin))
     get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links").pluck("id")).to eq([ link_a.id ])
@@ -882,6 +920,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
 
     # GET /api/v1/employee/links never returns another employee's links.
+    exercise_time_only_destinations!(:cross_employee, bearer("user_iso_a", azp: alpha_origin))
     get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links").pluck("id")).to eq([ link_a.id ])
@@ -1086,6 +1125,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
 
     # Account routes ignore spoofed X-Employee-Link-Id and refuse claiming a link routed to another user.
+    exercise_time_only_destinations!(:cross_link, bearer("user_iso_a").merge("X-Employee-Link-Id" => link_b.id.to_s))
     get "/api/v1/employee/links", headers: bearer("user_iso_a").merge("X-Employee-Link-Id" => link_b.id.to_s)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links").pluck("id")).not_to include(link_b.id)
@@ -1199,6 +1239,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect_empty_not_found("expired former #{route.join(' ')}")
       end
 
+      exercise_time_only_destinations!(:former, bearer("user_iso_a", azp: alpha_origin))
       get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("links")).to be_empty
@@ -1247,6 +1288,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect_empty_not_found("revoked #{route.join(' ')}")
     end
 
+    exercise_time_only_destinations!(:revoked, bearer("user_iso_a", azp: alpha_origin))
     get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty
@@ -1294,6 +1336,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect_empty_not_found("locked #{route.join(' ')}")
     end
 
+    exercise_time_only_destinations!(:locked, bearer("user_iso_a", azp: alpha_origin))
     get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty
@@ -1433,6 +1476,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect_empty_not_found("portal off #{route.join(' ')}")
     end
 
+    exercise_time_only_destinations!(:feature_off, bearer("user_iso_a"))
     get "/api/v1/employee/links", headers: bearer("user_iso_a")
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty
@@ -1472,6 +1516,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect_empty_not_found("demo-to-live #{route.join(' ')}")
     end
 
+    exercise_time_only_destinations!(:demo_boundary, bearer(demo_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true))
     get "/api/v1/employee/links", headers: bearer(demo_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty

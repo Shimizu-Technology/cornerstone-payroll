@@ -48,9 +48,13 @@ module Api
           },
           features: current_company ? CompanyFeatures.for(current_company).summary : nil
         }
-        if current_user.portal_employee? && !Current.view_as_grant
-          url = employee_app_url
+        # Menu switch for a login with more than one role (p2.01). Each
+        # destination still checks its own permission on every request.
+        unless Current.view_as_grant || current_user.tax_only?
+          url = WorkspaceDestinations.employee_app_url(current_user)
           payload[:user][:employee_app_url] = url if url
+          time_entry_url = WorkspaceDestinations.time_entry_url(current_user)
+          payload[:user][:time_entry_url] = time_entry_url if time_entry_url
         end
         if @clerk_token_payload && MfaPolicy.required_for?(user: current_user)
           payload[:mfa_required] = true
@@ -64,15 +68,6 @@ module Api
       def openable_employee_links
         EmployeeLinks.openable_links(current_user, azp: @clerk_token_payload&.fetch("azp", nil),
           origin: request.headers["Origin"])
-      end
-
-      def employee_app_url
-        # The destination may be the only origin where the link opens (for a
-        # demo). Keep the count above scoped to the current request's origin.
-        companies = current_user.employee_account_links.portal_eligible.active.includes(company: :organization).filter_map do |link|
-          link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(current_user, link.company)
-        end.uniq
-        EmployeeLinks::AppUrl.origin_for(companies.first) if companies.one?
       end
 
       def rls_system_reason

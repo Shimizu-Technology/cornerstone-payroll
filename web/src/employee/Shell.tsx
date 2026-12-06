@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
-import { Banknote, Building2, CircleHelp, FileText, House, LogOut, ShieldCheck, UserRound, WifiOff, type LucideIcon } from 'lucide-react';
+import { Banknote, Briefcase, Building2, CircleHelp, FileText, House, LogOut, ShieldCheck, Timer, UserRound, WifiOff, type LucideIcon } from 'lucide-react';
 import { useBrand, useEmployeeSession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { useSignOut } from './hooks';
 import { SECURITY_PATH } from './security';
+import { NO_DESTINATIONS, type WorkspaceDestinations } from './time-only-contracts';
+import { TIME_ONLY_PATH } from './time-only';
 import { useOnline } from './useOnline';
 import { BrandMark, DemoPill } from './ui';
 import { ViewOnlyBanner, type ViewOnlyGrant } from './ViewOnlyBanner';
@@ -30,8 +32,49 @@ function MainNav(): ReactElement {
   );
 }
 
+/**
+ * The other views this login may open (p2.01): the staff console and time
+ * for costing. Only menu entries: each destination checks its own access.
+ * A failed lookup shows none and never stops the employee app.
+ */
+function useWorkspaceDestinations(): WorkspaceDestinations {
+  const { state, api, isViewOnly } = useEmployeeSession();
+  const ready = state.status === 'ready';
+  const [destinations, setDestinations] = useState<WorkspaceDestinations>(NO_DESTINATIONS);
+
+  useEffect(() => {
+    if (!ready || isViewOnly) return undefined;
+    const controller = new AbortController();
+    api.workspaces(controller.signal).then((value) => {
+      if (!controller.signal.aborted) setDestinations(value);
+    }, () => undefined);
+    return () => controller.abort();
+  }, [api, ready, isViewOnly]);
+
+  return isViewOnly ? NO_DESTINATIONS : destinations;
+}
+
+function SwitchLinks({ destinations, className, onNavigate }: { destinations: WorkspaceDestinations; className: string; onNavigate?: () => void }): ReactElement {
+  return (
+    <>
+      {destinations.timeOnlyGrants.length > 0 && (
+        <Link to={TIME_ONLY_PATH} className={className} onClick={onNavigate}>
+          <Timer aria-hidden="true" className="size-5 shrink-0 text-neutral-600" />
+          Time for costing
+        </Link>
+      )}
+      {destinations.staffConsoleUrl && (
+        <a href={destinations.staffConsoleUrl} className={className} onClick={onNavigate}>
+          <Briefcase aria-hidden="true" className="size-5 shrink-0 text-neutral-600" />
+          Staff console
+        </a>
+      )}
+    </>
+  );
+}
+
 /** Compact phone header menu so Sign out and Switch employer are reachable from any screen. */
-function PhoneAccountMenu(): ReactElement {
+function PhoneAccountMenu({ destinations }: { destinations: WorkspaceDestinations }): ReactElement {
   const { state, chooseLink, isViewOnly } = useEmployeeSession();
   const signOut = useSignOut();
   const location = useLocation();
@@ -107,6 +150,7 @@ function PhoneAccountMenu(): ReactElement {
               Switch employer
             </button>
           )}
+          <SwitchLinks destinations={destinations} className="emp-account-item" onNavigate={() => setOpen(false)} />
           {showSecurityLink && (
             <Link
               to={SECURITY_PATH}
@@ -150,8 +194,10 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
   const online = useOnline();
   const { switchFailure } = useEmployeeSession();
   const signOut = useSignOut();
+  const destinations = useWorkspaceDestinations();
+  const hasSwitch = destinations.timeOnlyGrants.length > 0 || Boolean(destinations.staffConsoleUrl);
   return (
-    <div className="emp-shell" data-banner={viewAs ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'}>
+    <div className="emp-shell" data-banner={viewAs ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'} data-switch={hasSwitch ? 'true' : undefined}>
       {viewAs && <ViewOnlyBanner {...viewAs} />}
       <header className="emp-header">
         <div className="emp-header-inner">
@@ -166,7 +212,12 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
             </span>
           </span>
           {showNav && <MainNav />}
-          <PhoneAccountMenu />
+          <PhoneAccountMenu destinations={destinations} />
+          {hasSwitch && (
+            <nav className="emp-header-switches" aria-label="Switch view">
+              <SwitchLinks destinations={destinations} className="emp-btn emp-btn-quiet" />
+            </nav>
+          )}
           <button type="button" className="emp-btn emp-btn-quiet emp-header-signout" onClick={() => { void signOut(); }}>
             Sign out
           </button>
