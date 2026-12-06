@@ -3,7 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261130142000_create_hr_compliance_records")
 require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
-require Rails.root.join("db/migrate/20261206200000_create_employee_signed_form_upload_scans")
+require Rails.root.join("db/migrate/20261206220000_create_employee_signed_form_upload_scans")
 require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
 

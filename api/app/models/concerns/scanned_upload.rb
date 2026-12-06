@@ -20,6 +20,7 @@ module ScannedUpload
       self.upload_scan_status_column = status_column.to_s
       self.upload_scan_key_column = key_column&.to_s
       define_method(:scan_storage_keys) { Array(instance_exec(&storage_keys)).compact_blank }
+      validates status_column, inclusion: { in: ClientDocument::SCAN_STATUSES }
       after_commit :enqueue_upload_scan, on: %i[create update], if: :upload_scan_requested?
     end
 
@@ -48,8 +49,12 @@ module ScannedUpload
 
   private
 
+  # A replacement file that keeps the row pending (a logo replaced mid-scan)
+  # changes only the key, and still needs its own scan.
   def upload_scan_requested?
-    saved_change_to_attribute?(upload_scan_status_column) && upload_scan_status == "pending"
+    changed = saved_change_to_attribute?(upload_scan_status_column) ||
+      (upload_scan_key_column && saved_change_to_attribute?(upload_scan_key_column))
+    changed && upload_scan_status == "pending" && scan_storage_keys.any?
   end
 
   def enqueue_upload_scan

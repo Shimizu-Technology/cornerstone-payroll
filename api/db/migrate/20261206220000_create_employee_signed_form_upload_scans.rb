@@ -71,6 +71,9 @@ class CreateEmployeeSignedFormUploadScans < ActiveRecord::Migration[8.1]
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    # Under forced RLS the check below would otherwise see no rows and drop
+    # recorded results. With row_security off it sees them all or errors.
+    execute "SET LOCAL row_security = off"
     execute "LOCK TABLE #{TABLE} IN ACCESS EXCLUSIVE MODE"
     # Dropping the table would erase recorded scanner results.
     if select_value("SELECT EXISTS (SELECT 1 FROM #{TABLE})")

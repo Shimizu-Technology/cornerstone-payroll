@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_200100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_220200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -805,6 +805,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200100) do
     t.index "lower((subdomain_slug)::text)", name: "index_live_companies_on_lower_subdomain_slug", unique: true, where: "(((payroll_environment)::text = 'live'::text) AND (subdomain_slug IS NOT NULL))"
     t.index "organization_id, ((test_workspace_manifest ->> 'demo_fixture_key'::text))", name: "index_demo_companies_on_organization_fixture_key", unique: true, where: "(((demo = true) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)) AND (COALESCE((test_workspace_manifest ->> 'demo_fixture_key'::text), ''::text) <> ''::text))"
     t.index ["active_printer_profile_id"], name: "index_companies_on_active_printer_profile_id"
+    t.index ["brand_logo_scan_status", "updated_at"], name: "idx_companies_pending_scans", where: "((brand_logo_scan_status)::text = 'pending'::text)"
     t.index ["created_by_id"], name: "index_companies_on_created_by_id"
     t.index ["ein"], name: "index_live_companies_on_ein", unique: true, where: "(((payroll_environment)::text = 'live'::text) AND (NOT demo))"
     t.index ["employee_intake_enabled_by_id"], name: "index_companies_on_employee_intake_enabled_by_id"
@@ -2718,6 +2719,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200100) do
     t.index ["created_by_id"], name: "index_expense_artifacts_on_created_by_id"
     t.index ["expense_id"], name: "index_expense_artifacts_on_expense_id"
     t.index ["organization_id"], name: "index_expense_artifacts_on_organization_id"
+    t.index ["scan_status", "updated_at"], name: "idx_expense_artifacts_pending_scans", where: "((scan_status)::text = 'pending'::text)"
     t.index ["storage_key"], name: "index_expense_artifacts_on_storage_key", unique: true
     t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "expense_artifacts_scan_status_check"
   end
@@ -3301,6 +3303,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200100) do
     t.index ["company_id"], name: "index_historical_import_source_files_on_company_id"
     t.index ["historical_import_batch_id", "position"], name: "idx_historical_source_files_batch_position", unique: true
     t.index ["historical_import_batch_id"], name: "idx_on_historical_import_batch_id_77cd828a3a"
+    t.index ["scan_status", "updated_at"], name: "idx_historical_import_source_files_pending_scans", where: "((scan_status)::text = 'pending'::text)"
     t.index ["storage_key"], name: "index_historical_import_source_files_on_storage_key", unique: true
     t.index ["uploaded_by_id"], name: "index_historical_import_source_files_on_uploaded_by_id"
     t.check_constraint "byte_size > 0", name: "historical_source_files_positive_size"
@@ -3621,6 +3624,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200100) do
     t.index ["finance_book_id", "name"], name: "index_invoice_billing_profiles_on_finance_book_id_and_name", unique: true
     t.index ["finance_book_id"], name: "index_invoice_billing_profiles_on_finance_book_id"
     t.index ["id", "finance_book_id"], name: "index_invoice_billing_profiles_on_id_and_finance_book_id", unique: true
+    t.index ["logo_scan_status", "updated_at"], name: "idx_invoice_billing_profiles_pending_scans", where: "((logo_scan_status)::text = 'pending'::text)"
     t.index ["logo_storage_key"], name: "index_invoice_billing_profiles_on_logo_storage_key", unique: true
     t.index ["organization_id"], name: "index_invoice_billing_profiles_on_organization_id"
     t.check_constraint "(numbering_style::text = ANY (ARRAY['yearly'::character varying::text, 'continuing'::character varying::text])) AND next_invoice_number > 0", name: "invoice_numbering_valid"
@@ -3644,6 +3648,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200100) do
     t.string "scan_status", default: "not_scanned", null: false
     t.index ["invoice_chat_session_id", "created_at"], name: "idx_invoice_chat_messages_on_session_created"
     t.index ["invoice_chat_session_id"], name: "index_invoice_chat_messages_on_invoice_chat_session_id"
+    t.index ["scan_status", "updated_at"], name: "idx_invoice_chat_messages_pending_scans", where: "((scan_status)::text = 'pending'::text)"
     t.check_constraint "role::text = ANY (ARRAY['user'::character varying::text, 'assistant'::character varying::text])", name: "check_invoice_chat_messages_role"
     t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "invoice_chat_messages_scan_status_check"
   end
@@ -4647,6 +4652,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200100) do
     t.index ["payroll_intake_session_id", "position"], name: "idx_payroll_intake_documents_session_position", unique: true
     t.index ["payroll_intake_session_id"], name: "idx_payroll_intake_documents_session"
     t.index ["payroll_submission_document_id"], name: "idx_intake_document_portal_source"
+    t.index ["scan_status", "updated_at"], name: "idx_payroll_intake_documents_pending_scans", where: "((scan_status)::text = 'pending'::text)"
     t.index ["storage_reference"], name: "idx_payroll_intake_documents_storage_reference", unique: true, where: "(storage_reference IS NOT NULL)"
     t.check_constraint "\"position\" >= 0", name: "payroll_intake_documents_position_nonnegative"
     t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "payroll_intake_documents_scan_status_check"
@@ -6402,6 +6408,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_200100) do
     t.index ["company_id"], name: "index_timecards_on_company_id"
     t.index ["id", "company_id"], name: "index_timecards_on_id_and_company_id", unique: true
     t.index ["pay_period_id"], name: "index_timecards_on_pay_period_id"
+    t.index ["scan_status", "updated_at"], name: "idx_timecards_pending_scans", where: "((scan_status)::text = 'pending'::text)"
     t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "timecards_scan_status_check"
   end
 

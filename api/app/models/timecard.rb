@@ -2,7 +2,7 @@ class Timecard < ApplicationRecord
   include ScannedUpload
 
   # The preprocessed image is generated from this original, so one status covers both.
-  scans_uploads { image_url }
+  scans_uploads { TimecardOcr::StorageService.storage_key(image_url) if image_url.present? }
 
   belongs_to :company
   belongs_to :pay_period, optional: true

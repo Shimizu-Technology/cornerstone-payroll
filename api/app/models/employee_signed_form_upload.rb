@@ -75,7 +75,7 @@ class EmployeeSignedFormUpload < ApplicationRecord
   # A real scanner starts uploads pending. The no-op scanner starts them
   # not_scanned and never creates scan state, so nothing here runs today.
   after_create :create_scan_state!, if: -> { scan_status != "not_scanned" }
-  after_create_commit :enqueue_upload_scan, if: -> { upload_scan_status == "pending" }
+  after_create_commit :enqueue_upload_scan, if: -> { scan_status == "pending" }
 
   scope :recent_first, -> { order(created_at: :desc, id: :desc) }
   scope :for_form_kind, ->(kind) { where(form_kind: kind) }

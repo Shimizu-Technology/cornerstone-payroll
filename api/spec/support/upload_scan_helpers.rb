@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
 # A scanner that starts uploads pending and returns a set result, for specs
-# that turn scanner enforcement on.
+# that turn scanner enforcement on. With require_stored, it refuses a key that
+# names no object where R2StorageService would read it.
 module UploadScanHelpers
   class FakeScanner
-    attr_accessor :result
+    attr_accessor :result, :require_stored
     attr_reader :scanned_keys
 
     def initialize(result: "clean")
@@ -15,7 +16,11 @@ module UploadScanHelpers
     def initial_status = "pending"
 
     def scan(document:, storage:)
-      @scanned_keys.concat(document.scan_storage_keys)
+      keys = document.scan_storage_keys
+      missing = keys.reject { |key| storage.exists?(key) } if require_stored
+      raise ArgumentError, "No stored object for #{missing.join(', ')}" if missing.present?
+
+      @scanned_keys.concat(keys)
       raise result if result.is_a?(Exception)
 
       result

@@ -47,6 +47,20 @@ RSpec.describe "Upload scan enforcement" do
       logo_scan_status: scan_status }
   end
 
+  # The scan-status errors from the filing evidence, agency notice proof and
+  # W-2c (or other amendment) external original validations.
+  def filing_validation_errors(document)
+    event = PayrollFilingEvent.new(company: company, evidence_document: document)
+    record = PayrollFilingRecord.new(company: company, filing_kind: "amendment", external_original_document: document)
+    notice = AgencyNoticeDocument.new(company: company, client_document: document)
+    [ event, record, notice ].each(&:valid?)
+    [
+      event.errors[:evidence_document].grep(/safety scan status/),
+      record.errors[:external_original_document].grep(/safety scan status/),
+      notice.errors[:client_document].grep(/blocked scan status/)
+    ]
+  end
+
   def refused(message, &statement)
     expect { ApplicationRecord.transaction(requires_new: true, &statement) }.to raise_error(ActiveRecord::StatementInvalid, message)
   end
@@ -82,16 +96,25 @@ RSpec.describe "Upload scan enforcement" do
       expect { ClientDocumentScanner.ensure_allowed!(docs["pending"], purpose: :download) }.to raise_error(ClientDocumentScanner::Blocked)
     end
 
+    it "accepts a not_scanned file as filing evidence, agency notice proof or a W-2c original, as today" do
+      unscanned = create(:client_document, company: company, scan_status: "not_scanned")
+      expect(filing_validation_errors(unscanned)).to all(be_empty)
+      blocked = create(:client_document, company: company, scan_status: "pending")
+      expect(filing_validation_errors(blocked)).to all(be_present)
+    end
+
     it "records signed forms and staff uploads not_scanned, creates no scan state and queues no scan" do
       upload = signed_w9
       uploads = staff_uploads(ClientDocumentScanner.adapter.initial_status)
       company.update!(company_logo("tenant-brand/logo.png", scan_status: ClientDocumentScanner.adapter.initial_status))
+      company.update!(company_logo("tenant-brand/replacement.png", scan_status: ClientDocumentScanner.adapter.initial_status))
 
       expect(upload.scan_state).to be_nil
       expect(upload.upload_scan_status).to eq("not_scanned")
       expect { upload.ensure_usable_for!(:download) }.not_to raise_error
       expect(uploads.values.map(&:upload_scan_status).uniq).to eq([ "not_scanned" ])
       expect(uploads.values).to all(be_upload_scan_usable)
+      expect(company.reload.brand_logo_scan_status).to eq("not_scanned")
       expect(EmployeeSignedFormUploadScan.count).to eq(0)
       expect(enqueued_jobs.map { |job| job[:job] }).not_to include(ScanUploadJob, ScanClientDocumentJob)
     end
@@ -112,10 +135,12 @@ RSpec.describe "Upload scan enforcement" do
     end
 
     it "refuses an unscanned file as filing evidence, agency notice proof or a W-2c original" do
-      unscanned = create(:client_document, company: company, scan_status: "not_scanned")
-      notice_doc = AgencyNoticeDocument.new(company: company, client_document: unscanned)
-      notice_doc.valid?
-      expect(notice_doc.errors[:client_document]).to include("cannot use a file with blocked scan status")
+      (statuses - [ "clean" ]).each do |status|
+        document = create(:client_document, company: company, scan_status: status)
+        expect(filing_validation_errors(document)).to all(be_present), "expected #{status} to be refused"
+      end
+      clean = create(:client_document, company: company, scan_status: "clean")
+      expect(filing_validation_errors(clean)).to all(be_empty)
     end
 
     {
@@ -194,7 +219,43 @@ RSpec.describe "Upload scan enforcement" do
 
       uploads.each_value { |upload| ScanUploadJob.perform_now(upload.class.name, upload.id) }
       expect(uploads.values.map { |upload| upload.reload.upload_scan_status }.uniq).to eq([ "clean" ])
-      expect(scanner.scanned_keys).to include("invoice-assistant/a.png", uploads[:timecard].image_url, uploads[:source].storage_key)
+      expect(scanner.scanned_keys).to include("invoice-assistant/a.png", "timecards/#{uploads[:timecard].image_url}",
+        uploads[:source].storage_key)
+    end
+
+    it "scans timecard images where R2 stores them, including legacy URL and staging references" do
+      scanner.require_stored = true
+      key = "#{company.id}/#{SecureRandom.uuid}/original.jpg"
+      stored = Tempfile.create([ "timecard", ".jpg" ]) do |file|
+        file.write("timecard image")
+        file.flush
+        production = TimecardOcr::StorageService.upload(file.path, key, content_type: "image/jpeg")
+        # Shared staging credentials write under staging/ and keep that prefix in the reference.
+        allow(StagingStoragePolicy).to receive_messages(shared?: true, write_prefix: "staging/")
+        [ production, TimecardOcr::StorageService.upload(file.path, key, content_type: "image/jpeg") ]
+      end
+      expect(stored).to eq([ key, "staging/timecards/#{key}" ])
+
+      {
+        stored.first => "timecards/#{key}",
+        "r2://cornerstone/timecards/#{key}" => "timecards/#{key}",
+        "https://files.example.test/timecards/#{key}" => "timecards/#{key}",
+        stored.last => "staging/timecards/#{key}"
+      }.each do |reference, object_key|
+        card = Timecard.create!(company: company, image_url: reference, image_hash: SecureRandom.hex(32),
+          ocr_status: "pending", scan_status: ClientDocumentScanner.adapter.initial_status)
+        expect(card.scan_storage_keys).to eq([ object_key ])
+        ScanUploadJob.perform_now("Timecard", card.id)
+        expect(card.reload.upload_scan_status).to eq("clean")
+      end
+
+      missing = timecard
+      expect { ScanUploadJob.perform_now("Timecard", missing.id) }.to raise_error(ArgumentError, /No stored object/)
+      expect(missing.reload.upload_scan_status).to eq("error")
+    ensure
+      R2StorageService.new.then do |storage|
+        [ "timecards/#{key}", "staging/timecards/#{key}" ].each { |object_key| storage.delete(object_key) if storage.exists?(object_key) }
+      end
     end
 
     it "tracks logos and drops a result for a logo replaced during its scan" do
@@ -214,6 +275,29 @@ RSpec.describe "Upload scan enforcement" do
       expect(company.reload.brand_logo_scan_status).to eq("clean")
       expect(profile.reload.logo_scan_status).to eq("clean")
       expect(scanner.scanned_keys).to include("tenant-brand/second.png", "invoice-brand/first.png")
+    end
+
+    it "queues a scan for a logo replaced while the previous one is still pending" do
+      company.update!(company_logo("tenant-brand/first.png", scan_status: "pending"))
+      profile = create(:invoice_billing_profile, organization: organization)
+      profile.update!(invoice_logo("invoice-brand/first.png", scan_status: "pending"))
+      clear_enqueued_jobs
+
+      company.update!(company_logo("tenant-brand/second.png", scan_status: "pending"))
+      profile.update!(invoice_logo("invoice-brand/second.png", scan_status: "pending"))
+      jobs = enqueued_jobs.select { |job| job[:job] == ScanUploadJob }.map { |job| job[:args] }
+      expect(jobs).to contain_exactly([ "Company", company.id ], [ "InvoiceBillingProfile", profile.id ])
+
+      clear_enqueued_jobs
+      company.update!(name: "Renamed #{SecureRandom.hex(3)}")
+      expect(enqueued_jobs).to be_empty
+    end
+
+    it "refuses a scan status outside the known set" do
+      upload = timecard
+      upload.scan_status = "unknown"
+      expect(upload).not_to be_valid
+      expect(upload.errors[:scan_status]).to be_present
     end
 
     it "refuses an unknown upload type" do
