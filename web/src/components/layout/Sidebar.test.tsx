@@ -7,6 +7,7 @@ import { Sidebar } from './Sidebar';
 const actor = vi.hoisted(() => ({
   allowed: true,
   delegated: false,
+  demo: false,
   selectedId: 7,
   role: 'accountant',
   access: 'manager',
@@ -30,6 +31,7 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompany: {
     id: 7,
     active: true,
+    demo: actor.demo,
     client_managed_employee_lifecycle: actor.queue,
     name: 'Assigned client',
     brand_display_name: actor.displayName,
@@ -46,6 +48,7 @@ beforeEach(() => {
   getBlobMock.mockReset();
   actor.allowed = true;
   actor.delegated = false;
+  actor.demo = false;
   actor.selectedId = 7;
   actor.role = 'accountant';
   actor.access = 'manager';
@@ -81,6 +84,20 @@ describe('Accountant personal connection navigation', () => {
     expect(screen.queryByRole('link', { name: 'Pay Schedule' })).toBeNull();
   });
 
+});
+
+describe('Similar timekeeping choice pages', () => {
+  it('tells Schedules & work choices apart from Client & task choices with a short hint under each', () => {
+    actor.delegated = true;
+    actor.demo = true;
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const schedules = screen.getByRole('link', { name: 'Schedules & work choices' });
+    const clients = screen.getByRole('link', { name: 'Client & task choices' });
+    expect(schedules.getAttribute('href')).toBe('/companies/7/timekeeping-assignments');
+    expect(clients.getAttribute('href')).toBe('/companies/7/timekeeping-practice-choices');
+    expect(schedules.textContent).toContain('Sites and work categories for hourly staff');
+    expect(clients.textContent).toContain('The practice’s clients, categories and tasks');
+  });
 });
 
 describe('Account menu', () => {

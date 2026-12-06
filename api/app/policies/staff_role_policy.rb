@@ -125,6 +125,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_app_settings" => :manage_client_administration,
     "api/v1/admin/timekeeping_assignments" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosks" => :manage_client_administration,
+    "api/v1/admin/timekeeping_practice_choices" => :manage_client_administration,
     "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
