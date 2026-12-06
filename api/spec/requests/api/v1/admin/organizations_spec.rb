@@ -252,6 +252,13 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       expect(response).to have_http_status(:ok), response.body
 
       expect(original_audit.reload.organization_id).to eq(destination.id)
+      rehomed_audit = AuditLog.find_by!(organization_id: destination.id, company_id: payroll_company.id, action: "audit_logs#rehomed")
+      expect(rehomed_audit.metadata).to include(
+        "company_id" => payroll_company.id,
+        "source_organization_id" => platform_org.id,
+        "destination_organization_id" => destination.id,
+        "rehomed_count" => 1
+      )
       expect(AuditLog.where(organization_id: platform_org.id, action: "organizations#company_transferred_out")).to exist
     end
 
