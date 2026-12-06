@@ -20,6 +20,7 @@ module Form941x
         total_tax_correction: Calculator.format_money(correction.total_tax_correction),
         manual_cpa_review_required: correction.manual_cpa_review_required,
         holds_quarter: correction.pending_irs_disposition?,
+        linked_agency_notices: linked_agency_notices(correction),
         lock_version: correction.lock_version,
         updated_at: correction.updated_at&.iso8601
       }
@@ -155,6 +156,25 @@ module Form941x
         archived: document.archived?,
         created_at: document.created_at&.iso8601
       }
+    end
+
+    def linked_agency_notices(correction)
+      notices = if correction.association(:agency_notices).loaded?
+        correction.agency_notices.select { |notice| notice.company_id == correction.company_id }
+      else
+        correction.agency_notices.where(company_id: correction.company_id).to_a
+      end
+      notices.sort_by { |notice| [ notice.response_due_on || Date.new(9999, 12, 31), -notice.id ] }.map do |notice|
+        {
+          id: notice.id,
+          agency: notice.agency,
+          agency_label: notice.agency_label,
+          notice_code: W2c::Fields.redact_ssn_text(notice.notice_code),
+          title: W2c::Fields.redact_ssn_text(notice.title),
+          status: notice.status,
+          response_due_on: notice.response_due_on&.iso8601
+        }
+      end
     end
   end
 end

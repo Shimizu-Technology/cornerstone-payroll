@@ -1137,4 +1137,293 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(notice.reload.assigned_to_id).to be_nil
     end
   end
+
+  describe "W-2c batch and Form 941-X correction linkage (p1.11 / #848)" do
+    let!(:w2c_a) { W2cCorrectionBatch.create!(company: company_a, tax_year: 2025, sequence_number: 1, target_agencies: %w[ssa drt]) }
+    let!(:w2c_a_second) { W2cCorrectionBatch.create!(company: company_a, tax_year: 2025, sequence_number: 2, target_agencies: %w[ssa]) }
+    let!(:w2c_b) { W2cCorrectionBatch.create!(company: company_b, tax_year: 2025, sequence_number: 1, target_agencies: %w[ssa drt]) }
+    let!(:f941x_a) do
+      Form941xCorrection.create!(
+        company: company_a, tax_year: 2026, quarter: 2, sequence_number: 1,
+        process_type: "underreported", amendment_track: "adjustment"
+      )
+    end
+    let!(:f941x_b) do
+      Form941xCorrection.create!(
+        company: company_b, tax_year: 2026, quarter: 2, sequence_number: 1,
+        process_type: "underreported", amendment_track: "adjustment"
+      )
+    end
+
+    it "lists only same-company linkable amendments and enforces client/company isolation" do
+      get "/api/v1/admin/agency_notices/linkable_amendments", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body.fetch("data")
+      expect(body.fetch("w2c_batches").map { |b| b["id"] }).to eq([ w2c_a_second.id, w2c_a.id ])
+      expect(body.fetch("w2c_batches").first).to include(
+        "tax_year" => 2025,
+        "sequence_number" => 2,
+        "target_agencies" => %w[ssa],
+        "status" => "draft",
+        "label" => "W-2c batch 2025-2"
+      )
+      expect(body.fetch("form_941x_corrections").map { |c| c["id"] }).to eq([ f941x_a.id ])
+      expect(body.fetch("form_941x_corrections").first).to include(
+        "tax_year" => 2026,
+        "quarter" => 2,
+        "sequence_number" => 1,
+        "process_type" => "underreported",
+        "amendment_track" => "adjustment",
+        "status" => "draft",
+        "irs_disposition" => "pending",
+        "label" => "Form 941-X Q2 2026 #1"
+      )
+
+      # Accountant assigned only to company_a cannot enumerate company_b amendments
+      act_as(accountant, company_id: company_a.id)
+      get "/api/v1/admin/agency_notices/linkable_amendments", params: { company_id: company_b.id }
+      expect(response).to have_http_status(:not_found)
+
+      # Client user is forbidden
+      act_as(client_user, company_id: company_a.id)
+      get "/api/v1/admin/agency_notices/linkable_amendments", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "links same-company amendments on create/update, records timeline events, unlinks cleanly, and stays readable after switch-off" do
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Form 941 Q2 & W-2 wage mismatch",
+        tax_year: 2026,
+        quarter: 2,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        response_due_on: "2026-12-20",
+        linked_w2c_batch_id: w2c_a.id,
+        linked_form_941x_id: f941x_a.id
+      }, as: :json
+      expect(response).to have_http_status(:created), response.body
+
+      created = response.parsed_body.fetch("data")
+      expect(created["linked_w2c_batch_id"]).to eq(w2c_a.id)
+      expect(created["linked_w2c_batch"]).to include(
+        "id" => w2c_a.id,
+        "tax_year" => 2025,
+        "sequence_number" => 1,
+        "target_agencies" => %w[ssa drt],
+        "status" => "draft",
+        "label" => "W-2c batch 2025-1"
+      )
+      expect(created["linked_form_941x_id"]).to eq(f941x_a.id)
+      expect(created["linked_form_941x"]).to include(
+        "id" => f941x_a.id,
+        "tax_year" => 2026,
+        "quarter" => 2,
+        "sequence_number" => 1,
+        "process_type" => "underreported",
+        "amendment_track" => "adjustment",
+        "status" => "draft",
+        "irs_disposition" => "pending",
+        "label" => "Form 941-X Q2 2026 #1"
+      )
+      created_event = created.fetch("events").find { |e| e["event_type"] == "created" }
+      expect(created_event.fetch("metadata")).to include(
+        "linked_w2c_batch_id" => w2c_a.id,
+        "linked_w2c_batch_label" => "W-2c batch 2025-1",
+        "linked_form_941x_id" => f941x_a.id,
+        "linked_form_941x_label" => "Form 941-X Q2 2026 #1"
+      )
+
+      # Queue index includes both linked amendment summaries
+      get "/api/v1/admin/agency_notices", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok)
+      row = response.parsed_body.fetch("data").find { |r| r["id"] == created["id"] }
+      expect(row["linked_w2c_batch"]).to include("id" => w2c_a.id, "label" => "W-2c batch 2025-1")
+      expect(row["linked_form_941x"]).to include("id" => f941x_a.id, "label" => "Form 941-X Q2 2026 #1")
+
+      # Update to swap W-2c batch and unlink Form 941-X
+      patch "/api/v1/admin/agency_notices/#{created['id']}", params: {
+        linked_w2c_batch_id: w2c_a_second.id,
+        linked_form_941x_id: nil,
+        lock_version: created["lock_version"]
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      updated = response.parsed_body.fetch("data")
+      expect(updated["linked_w2c_batch_id"]).to eq(w2c_a_second.id)
+      expect(updated.dig("linked_w2c_batch", "label")).to eq("W-2c batch 2025-2")
+      expect(updated["linked_form_941x_id"]).to be_nil
+      expect(updated["linked_form_941x"]).to be_nil
+
+      link_event = updated.fetch("events").last
+      expect(link_event["event_type"]).to eq("note_added")
+      expect(link_event["note"]).to include("Linked W-2c batch 2025-2", "Unlinked Form 941-X correction")
+      expect(link_event["metadata"]).to include(
+        "from_linked_w2c_batch_id" => w2c_a.id,
+        "to_linked_w2c_batch_id" => w2c_a_second.id,
+        "from_linked_form_941x_id" => f941x_a.id,
+        "to_linked_form_941x_id" => nil
+      )
+
+      # Re-link Form 941-X while changing status to confirm non-note events preserve link metadata
+      patch "/api/v1/admin/agency_notices/#{created['id']}", params: {
+        status: "in_progress",
+        linked_form_941x_id: f941x_a.id,
+        lock_version: updated["lock_version"]
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+      relocked = response.parsed_body.fetch("data")
+      status_event = relocked.fetch("events").last
+      expect(status_event["event_type"]).to eq("status_changed")
+      expect(status_event.fetch("metadata")).to include(
+        "from_linked_form_941x_id" => nil,
+        "to_linked_form_941x_id" => f941x_a.id,
+        "to_linked_form_941x_label" => "Form 941-X Q2 2026 #1"
+      )
+
+      # Turn off Phase 1 switch -> reads keep linked summaries, writes are blocked
+      activation = CompanyModuleSwitch.open.find_by!(company: company_a, key: AgencyNotice::SWITCH_KEY)
+      ModuleSwitch.turn_off!(company_a, AgencyNotice::SWITCH_KEY, actor: org_admin, expected_id: activation.id, reason: "Testing switch-off readability")
+
+      get "/api/v1/admin/agency_notices/#{created['id']}"
+      expect(response).to have_http_status(:ok), response.body
+      read_only = response.parsed_body.fetch("data")
+      expect(read_only["module_enabled"]).to be(false)
+      expect(read_only.dig("linked_w2c_batch", "id")).to eq(w2c_a_second.id)
+      expect(read_only.dig("linked_form_941x", "id")).to eq(f941x_a.id)
+
+      get "/api/v1/admin/agency_notices", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok)
+      read_only_row = response.parsed_body.fetch("data").find { |r| r["id"] == created["id"] }
+      expect(read_only_row.dig("linked_w2c_batch", "id")).to eq(w2c_a_second.id)
+      expect(read_only_row.dig("linked_form_941x", "id")).to eq(f941x_a.id)
+
+      patch "/api/v1/admin/agency_notices/#{created['id']}", params: {
+        linked_w2c_batch_id: nil,
+        lock_version: relocked["lock_version"]
+      }, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("module_switch_off")
+    end
+
+    it "rejects forged cross-company and nonexistent amendment IDs identically with 422 and rejects non-scalar JSON payloads" do
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "ssa",
+        notice_code: "CAWR-2025",
+        title: "Forged cross-company W-2c link",
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        linked_w2c_batch_id: w2c_b.id
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      cross_w2c_error = response.parsed_body["error"]
+
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "ssa",
+        notice_code: "CAWR-2025",
+        title: "Nonexistent W-2c link",
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        linked_w2c_batch_id: 999_999_999
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(cross_w2c_error)
+
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Forged cross-company 941-X link",
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        linked_form_941x_id: f941x_b.id
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      cross_941x_error = response.parsed_body["error"]
+
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Nonexistent 941-X link",
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        linked_form_941x_id: 999_999_999
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(cross_941x_error)
+
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Non-scalar amendment link",
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        linked_w2c_batch_id: [ w2c_a.id ]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq("Invalid W-2c batch ID")
+
+      # PATCH forged cross-company and nonexistent IDs on an existing company-A notice
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Existing notice for PATCH forged-ID check",
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        linked_w2c_batch_id: w2c_a.id,
+        linked_form_941x_id: f941x_a.id
+      }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      notice = AgencyNotice.find(response.parsed_body.dig("data", "id"))
+      original_lock_version = notice.lock_version
+
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        linked_w2c_batch_id: w2c_b.id,
+        lock_version: original_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      patch_cross_w2c_error = response.parsed_body["error"]
+      expect(patch_cross_w2c_error).to eq(cross_w2c_error)
+      notice.reload
+      expect(notice.lock_version).to eq(original_lock_version)
+      expect(notice.linked_w2c_batch_id).to eq(w2c_a.id)
+
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        linked_w2c_batch_id: 999_999_999,
+        lock_version: original_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(patch_cross_w2c_error)
+      notice.reload
+      expect(notice.lock_version).to eq(original_lock_version)
+      expect(notice.linked_w2c_batch_id).to eq(w2c_a.id)
+
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        linked_form_941x_id: f941x_b.id,
+        lock_version: original_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      patch_cross_941x_error = response.parsed_body["error"]
+      expect(patch_cross_941x_error).to eq(cross_941x_error)
+      notice.reload
+      expect(notice.lock_version).to eq(original_lock_version)
+      expect(notice.linked_form_941x_id).to eq(f941x_a.id)
+
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        linked_form_941x_id: 999_999_999,
+        lock_version: original_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(patch_cross_941x_error)
+      notice.reload
+      expect(notice.lock_version).to eq(original_lock_version)
+      expect(notice.linked_form_941x_id).to eq(f941x_a.id)
+    end
+  end
 end

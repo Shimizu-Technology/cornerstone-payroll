@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, FileText, Link2, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router';
+import { ArrowUpRight, Download, FileText, Link2, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -73,8 +74,79 @@ function formatDate(value: string | null | undefined): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: value.length === 10 ? 'UTC' : 'Pacific/Guam' });
 }
 
+function parsePositiveIntParam(raw: string | null): number | null {
+  if (!raw || !/^[1-9]\d{0,18}$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 export function W2cCorrections() {
-  const { activeCompanyId, activeCompany } = useCompany();
+  const { activeCompanyId, activeCompany, companies, loading: companiesLoading, switchCompany } = useCompany();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const hasCompanyParam = searchParams.has('company_id');
+  const hasBatchParam = searchParams.has('batch_id');
+  const requestedCompanyId = parsePositiveIntParam(searchParams.get('company_id'));
+  const requestedBatchId = parsePositiveIntParam(searchParams.get('batch_id'));
+  const [pendingDeepLink, setPendingDeepLink] = useState<{ companyId: number; batchId: number } | null>(null);
+  const handledDeepLinkRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!hasCompanyParam && !hasBatchParam) {
+      handledDeepLinkRef.current = null;
+      return;
+    }
+
+    const deepLinkKey = `${searchParams.get('company_id') ?? ''}:${searchParams.get('batch_id') ?? ''}`;
+    if (handledDeepLinkRef.current === deepLinkKey) return;
+
+    const clearDeepLinkParams = () => {
+      const next = new URLSearchParams(searchParams);
+      next.delete('company_id');
+      next.delete('batch_id');
+      setSearchParams(next, { replace: true });
+    };
+
+    if (requestedCompanyId) {
+      if (requestedCompanyId === activeCompanyId) {
+        handledDeepLinkRef.current = deepLinkKey;
+        clearDeepLinkParams();
+        return;
+      }
+      if (companiesLoading) return;
+      handledDeepLinkRef.current = deepLinkKey;
+      if (companies?.some((company) => company.id === requestedCompanyId)) {
+        const switched = switchCompany?.(requestedCompanyId);
+        if (switched !== false && requestedBatchId !== null) {
+          setPendingDeepLink({ companyId: requestedCompanyId, batchId: requestedBatchId });
+        }
+      }
+      clearDeepLinkParams();
+      return;
+    }
+
+    if (hasCompanyParam || activeCompanyId !== null) {
+      handledDeepLinkRef.current = deepLinkKey;
+      clearDeepLinkParams();
+    }
+  }, [
+    activeCompanyId,
+    companies,
+    companiesLoading,
+    hasBatchParam,
+    hasCompanyParam,
+    requestedBatchId,
+    requestedCompanyId,
+    searchParams,
+    setSearchParams,
+    switchCompany,
+  ]);
+
+  useEffect(() => {
+    if (pendingDeepLink && pendingDeepLink.companyId === activeCompanyId) {
+      setPendingDeepLink(null);
+    }
+  }, [activeCompanyId, pendingDeepLink]);
+
   if (!activeCompanyId) {
     return (
       <>
@@ -85,16 +157,36 @@ export function W2cCorrections() {
       </>
     );
   }
-  return <W2cWorkspace key={activeCompanyId} companyId={activeCompanyId} companyName={activeCompany?.name ?? 'this client'} />;
+  const initialBatchId =
+    (!requestedCompanyId || requestedCompanyId === activeCompanyId ? requestedBatchId : null) ??
+    (pendingDeepLink && pendingDeepLink.companyId === activeCompanyId ? pendingDeepLink.batchId : null);
+  return (
+    <W2cWorkspace
+      key={activeCompanyId}
+      companyId={activeCompanyId}
+      companyName={activeCompany?.name ?? 'this client'}
+      initialBatchId={initialBatchId}
+    />
+  );
 }
 
-function W2cWorkspace({ companyId, companyName }: { companyId: number; companyName: string }) {
+function W2cWorkspace({ companyId, companyName, initialBatchId }: {
+  companyId: number;
+  companyName: string;
+  initialBatchId: number | null;
+}) {
   const [batches, setBatches] = useState<W2cBatchSummary[]>([]);
   const [meta, setMeta] = useState<W2cAccessMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(initialBatchId);
   const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    if (initialBatchId !== null) {
+      setSelectedId(initialBatchId);
+    }
+  }, [initialBatchId]);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -352,6 +444,22 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
             {batch.target_agencies.map((agency) => <Badge key={agency} variant="outline">{AGENCY_LABELS[agency]}</Badge>)}
             {batch.demo && <DemoBadge />}
           </div>
+          {batch.linked_agency_notices && batch.linked_agency_notices.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="w2c-linked-agency-notices">
+              <span className="text-xs font-medium text-neutral-600">Linked agency notices:</span>
+              {batch.linked_agency_notices.map((notice) => (
+                <Link
+                  key={notice.id}
+                  to={`/app/agency-notices?notice_id=${notice.id}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                >
+                  <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {notice.agency_label ?? notice.agency.toUpperCase()} {notice.notice_code} — {notice.title}
+                  <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </Link>
+              ))}
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
           <Button
