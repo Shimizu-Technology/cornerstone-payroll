@@ -39,53 +39,56 @@ class ErrorAlertSubscriber
   def report(error, handled:, severity:, context:, source: nil)
     return nil if Thread.current[REENTRANCY_KEY]
 
+    # Only the call that sets the flag clears it, so a nested report that
+    # returns early can't reopen dispatch for the outer delivery.
     Thread.current[REENTRANCY_KEY] = true
+    begin
+      return nil if error.nil?
+      return nil if severity.to_sym == :info
+      return nil if IGNORED_SOURCES.include?(source.to_s)
 
-    return nil if error.nil?
-    return nil if severity.to_sym == :info
-    return nil if IGNORED_SOURCES.include?(source.to_s)
+      recipients = parse_recipients
+      return nil if recipients.empty?
 
-    recipients = parse_recipients
-    return nil if recipients.empty?
+      sender = from_email
+      return nil if sender.empty? || !transport_available?
+      return nil unless mark_alerted(error)
 
-    sender = from_email
-    return nil if sender.empty? || !transport_available?
-    return nil unless mark_alerted(error)
+      exception_class = sanitize_token(error.class.name.to_s, fallback: "StandardError")
+      location = extract_location(context, source, error)
+      fingerprint = "#{exception_class}|#{location}"
+      return nil unless @throttle.allow?(fingerprint)
 
-    exception_class = sanitize_token(error.class.name.to_s, fallback: "StandardError")
-    location = extract_location(context, source, error)
-    fingerprint = "#{exception_class}|#{location}"
-    return nil unless @throttle.allow?(fingerprint)
+      environment = extract_environment
+      release_sha = extract_release_sha
+      request_id = extract_request_id(context)
+      scrubbed_message = ErrorAlertScrubber.scrub(error.message)
+      occurred_at = @now.call.utc.iso8601
 
-    environment = extract_environment
-    release_sha = extract_release_sha
-    request_id = extract_request_id(context)
-    scrubbed_message = ErrorAlertScrubber.scrub(error.message)
-    occurred_at = @now.call.utc.iso8601
+      payload = {
+        from: sender,
+        to: recipients,
+        subject: build_subject(environment: environment, exception_class: exception_class, location: location),
+        text: build_body(
+          exception_class: exception_class,
+          scrubbed_message: scrubbed_message,
+          location: location,
+          request_id: request_id,
+          release_sha: release_sha,
+          environment: environment,
+          handled: handled,
+          severity: severity,
+          occurred_at: occurred_at
+        )
+      }
 
-    payload = {
-      from: sender,
-      to: recipients,
-      subject: build_subject(environment: environment, exception_class: exception_class, location: location),
-      text: build_body(
-        exception_class: exception_class,
-        scrubbed_message: scrubbed_message,
-        location: location,
-        request_id: request_id,
-        release_sha: release_sha,
-        environment: environment,
-        handled: handled,
-        severity: severity,
-        occurred_at: occurred_at
-      )
-    }
-
-    @transport.deliver(payload)
-  rescue StandardError => e
-    Rails.logger.error("[ErrorAlert] Failed to dispatch alert: #{e.class}")
-    nil
-  ensure
-    Thread.current[REENTRANCY_KEY] = nil
+      @transport.deliver(payload)
+    rescue StandardError => e
+      Rails.logger.error("[ErrorAlert] Failed to dispatch alert: #{e.class}")
+      nil
+    ensure
+      Thread.current[REENTRANCY_KEY] = nil
+    end
   end
 
   private

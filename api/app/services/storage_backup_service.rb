@@ -175,13 +175,13 @@ class StorageBackupService
             next
           end
 
-          if counts[:copied].positive? && (counts[:bytes_copied] + object_size) > @max_bytes
+          if (counts[:bytes_copied] + object_size) > @max_bytes
             truncated = true
             halt_reason = "max_bytes_reached"
             break
           end
 
-          copied_bytes = stream_copy_object(object)
+          copied_bytes = stream_copy_object(object, byte_limit: [ @max_object_bytes, @max_bytes - counts[:bytes_copied] ].min)
           counts[:copied] += 1
           counts[:bytes_copied] += copied_bytes
           backup_index[object.key] = { size: copied_bytes, etag: normalize_etag(object.etag) }
@@ -286,18 +286,23 @@ class StorageBackupService
     false
   end
 
-  def stream_copy_object(source_object)
+  def stream_copy_object(source_object, byte_limit: @max_object_bytes)
     source_etag = normalize_etag(source_object.etag)
+    get_params = { bucket: primary_bucket, key: source_object.key }
+    # Bind the download to the listed version, so a replacement between LIST
+    # and GET fails (and retries next run) instead of storing new bytes under
+    # the old source-etag.
+    get_params[:if_match] = source_object.etag if source_object.etag.present?
 
     Tempfile.create([ "storage-backup-", ".bin" ], binmode: true) do |tempfile|
       written = 0
       chunked = false
 
-      response = primary_client.get_object(bucket: primary_bucket, key: source_object.key) do |chunk|
+      response = primary_client.get_object(**get_params) do |chunk|
         chunked = true
         written += chunk.bytesize
-        if written > @max_object_bytes
-          raise ObjectTooLargeError, "Streamed object exceeds #{@max_object_bytes} byte limit"
+        if written > byte_limit
+          raise ObjectTooLargeError, "Streamed object exceeds #{byte_limit} byte limit"
         end
         tempfile.write(chunk)
       end
@@ -305,8 +310,8 @@ class StorageBackupService
       if !chunked && response.respond_to?(:body) && response.body.respond_to?(:read)
         while (chunk = response.body.read(65_536))
           written += chunk.bytesize
-          if written > @max_object_bytes
-            raise ObjectTooLargeError, "Streamed object exceeds #{@max_object_bytes} byte limit"
+          if written > byte_limit
+            raise ObjectTooLargeError, "Streamed object exceeds #{byte_limit} byte limit"
           end
           tempfile.write(chunk)
         end

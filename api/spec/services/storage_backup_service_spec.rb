@@ -35,9 +35,10 @@ RSpec.describe StorageBackupService do
       list_page.new(contents: contents, is_truncated: false, next_continuation_token: nil)
     end
 
-    allow(primary_client).to receive(:get_object) do |bucket:, key:, &block|
+    allow(primary_client).to receive(:get_object) do |bucket:, key:, if_match: nil, &block|
       expect(bucket).to eq("primary-payroll-bucket")
       entry = primary_store.fetch(key)
+      expect(if_match).to eq(entry[:etag])
       if block
         entry[:data].bytes.each_slice(4) { |slice| block.call(slice.pack("C*")) }
         get_response.new(content_type: entry[:content_type] || "application/pdf", body: nil)
@@ -342,7 +343,7 @@ RSpec.describe StorageBackupService do
       backup = {}
       primary_client, backup_client = make_in_memory_clients(primary_store: primary, backup_store: backup)
 
-      allow(primary_client).to receive(:get_object).with(bucket: "primary-payroll-bucket", key: "docs/bad.pdf")
+      allow(primary_client).to receive(:get_object).with(bucket: "primary-payroll-bucket", key: "docs/bad.pdf", if_match: primary["docs/bad.pdf"][:etag])
         .and_raise(StandardError, "failed for jane@example.test SSN 123-45-6789")
 
       result = described_class.new(env: base_env, primary_client: primary_client, backup_client: backup_client).call
@@ -353,6 +354,29 @@ RSpec.describe StorageBackupService do
       expect(result.error_summary).to include("[REDACTED_EMAIL]", "[REDACTED_SSN]")
       expect(result.error_summary).not_to include("jane@example.test", "123-45-6789")
       expect(backup["docs/good.pdf"][:data]).to eq("good")
+    end
+
+    it "applies the byte budget to the first object too" do
+      primary = { "docs/eleven.pdf" => { data: "eleven-byte", etag: %("#{Digest::MD5.hexdigest('eleven-byte')}") } }
+      backup = {}
+      primary_client, backup_client = make_in_memory_clients(primary_store: primary, backup_store: backup)
+
+      result = described_class.new(env: base_env, primary_client: primary_client, backup_client: backup_client, max_bytes: 10, max_object_bytes: 100).call
+
+      expect(result.copied_count).to eq(0)
+      expect(result.status).to eq("partial")
+      expect(backup).to be_empty
+    end
+
+    it "copies an object that exactly fits the remaining byte budget" do
+      primary = { "docs/ten.pdf" => { data: "ten-bytes!", etag: %("#{Digest::MD5.hexdigest('ten-bytes!')}") } }
+      backup = {}
+      primary_client, backup_client = make_in_memory_clients(primary_store: primary, backup_store: backup)
+
+      result = described_class.new(env: base_env, primary_client: primary_client, backup_client: backup_client, max_bytes: 10, max_object_bytes: 100).call
+
+      expect(result.copied_count).to eq(1)
+      expect(backup["docs/ten.pdf"][:data]).to eq("ten-bytes!")
     end
   end
 end

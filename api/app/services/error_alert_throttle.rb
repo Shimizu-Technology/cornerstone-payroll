@@ -46,6 +46,9 @@ class ErrorAlertThrottle
 
       last_sent = @memory_fingerprints[fingerprint]
       return false if last_sent && (now - last_sent) < @fingerprint_window_seconds
+      # At capacity with only live reservations: refuse new fingerprints rather
+      # than evicting one that is still inside its window.
+      return false if last_sent.nil? && @memory_fingerprints.size >= MAX_IN_MEMORY_FINGERPRINTS
 
       return false unless allow_in_shared_cache?(fingerprint, day)
 
@@ -74,7 +77,6 @@ class ErrorAlertThrottle
 
   def prune_expired_fingerprints(now)
     @memory_fingerprints.delete_if { |_key, sent_at| (now - sent_at) >= @fingerprint_window_seconds }
-    @memory_fingerprints.shift while @memory_fingerprints.size >= MAX_IN_MEMORY_FINGERPRINTS
   end
 
   def active_cache
@@ -89,28 +91,33 @@ class ErrorAlertThrottle
     return true unless store
 
     daily_key = "error_alert:daily:#{day}"
-    current_daily = store.read(daily_key).to_i
-    return false if current_daily >= @daily_cap
+    return false if store.read(daily_key).to_i >= @daily_cap
 
     fp_key = "error_alert:fp:#{Digest::SHA256.hexdigest(fingerprint.to_s)}"
     reserved = store.write(fp_key, 1, unless_exist: true, expires_in: @fingerprint_window_seconds)
     return false if reserved == false
 
-    increment_shared_daily_count(store, daily_key, current_daily)
-    true
+    # Admission is the atomic increment itself: concurrent processes that both
+    # passed the read above can't both land under the cap.
+    claim_shared_daily_slot(store, daily_key)
   rescue StandardError
     # Fall back to the in-process guard so a DB/cache outage still sends the
     # first alert and still throttles repeats.
     true
   end
 
-  def increment_shared_daily_count(store, daily_key, current_daily)
+  def claim_shared_daily_slot(store, daily_key)
     if store.respond_to?(:increment)
       incremented = store.increment(daily_key, 1, expires_in: 25.hours)
-      return unless incremented.nil?
+      return incremented.to_i <= @daily_cap unless incremented.nil?
     end
 
-    store.write(daily_key, current_daily + 1, expires_in: 25.hours)
+    # Store without atomic increment: best effort read-then-write.
+    current = store.read(daily_key).to_i
+    return false if current >= @daily_cap
+
+    store.write(daily_key, current + 1, expires_in: 25.hours)
+    true
   end
 
   def positive_integer(value, fallback)

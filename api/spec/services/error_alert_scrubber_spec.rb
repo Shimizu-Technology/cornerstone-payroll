@@ -20,7 +20,10 @@ RSpec.describe ErrorAlertScrubber do
       [ "key-value secrets", "Config error password=hunter2 token=abc123xyz ssn=123-45-6789", "[REDACTED_SECRET]", [ "hunter2", "abc123xyz", "123-45-6789" ] ],
       [ "URI credentials and query", "Failed connecting to postgres://admin:s3cr3t@db.example.test/app and https://api.example.test/hook?token=abc&sig=123", "[REDACTED_AUTH]", [ "admin:s3cr3t", "token=abc" ] ],
       [ "long hex token", "Digest deadbeef0123456789abcdef1234 failed", "[REDACTED_TOKEN]", [ "deadbeef0123456789abcdef1234" ] ],
-      [ "6+ digit run", "Reference 123456 and 987654321012 failed", "[REDACTED_NUMBER]", [ "123456", "987654321012" ] ]
+      [ "6+ digit run", "Reference 123456 and 987654321012 failed", "[REDACTED_NUMBER]", [ "123456", "987654321012" ] ],
+      [ "JSON-style quoted secrets", %(Payload {"password":"hunter2 pass","token":"tok-abc"} rejected), "[REDACTED_SECRET]", [ "hunter2", "pass", "tok-abc" ] ],
+      [ "single-quoted secret value", "Config password='two words' failed", "[REDACTED_SECRET]", [ "two words" ] ],
+      [ "Authorization header with Bearer", "Header Authorization: Bearer abcdefghijklmnop sent", "[REDACTED_TOKEN]", [ "abcdefghijklmnop" ] ]
     ].each do |label, input, expected_marker, forbidden_values|
       it "scrubs #{label}" do
         scrubbed = described_class.scrub(input)

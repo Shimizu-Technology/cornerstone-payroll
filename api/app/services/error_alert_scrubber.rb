@@ -8,7 +8,7 @@ module ErrorAlertScrubber
   URI_CREDENTIALS_PATTERN = %r{\b([a-z][a-z0-9+.\-]*://)[^\s/@]+@}i
   URI_QUERY_PATTERN = %r{(\bhttps?://[^\s?#"'<>]+)\?[^\s"'<>#]*}i
   EMAIL_PATTERN = /[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i
-  KEY_VALUE_SECRET_PATTERN = /\b(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|password|passwd|pwd|token|auth(?:orization)?|cookie|session[_-]?id|ssn|ein|tin|routing(?:[_-]?number)?|account(?:[_-]?number)?)\s*[:=]\s*["']?[^\s"',;}\]]+["']?/i
+  KEY_VALUE_SECRET_PATTERN = /["']?\b(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|password|passwd|pwd|token|auth(?:orization)?|cookie|session[_-]?id|ssn|ein|tin|routing(?:[_-]?number)?|account(?:[_-]?number)?)["']?\s*[:=]\s*(?!\[REDACTED_)(?:"[^"]*"|'[^']*'|[^\s"',;}\]]+)/i
   AUTH_SCHEME_PATTERN = /\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9_\-.~+\/=]{8,}/i
   JWT_PATTERN = /\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b/
   TOKEN_PREFIX_PATTERN = /\b(?:(?:sk|pk|re|whsec|ghp|gho|ghu|ghs|ghr|xox[baprs]|sess|inv|user)_[A-Za-z0-9_\-]{6,}|(?:AKIA|ASIA)[A-Z0-9]{12,})\b/
@@ -29,8 +29,10 @@ module ErrorAlertScrubber
     text = text.gsub(URI_CREDENTIALS_PATTERN, '\1[REDACTED_AUTH]@')
     text = text.gsub(URI_QUERY_PATTERN, '\1?[REDACTED_QUERY]')
     text = text.gsub(EMAIL_PATTERN, "[REDACTED_EMAIL]")
-    text = text.gsub(KEY_VALUE_SECRET_PATTERN, "[REDACTED_SECRET]")
+    # Auth schemes first, so "Authorization: Bearer <token>" loses the token
+    # rather than just the "Authorization: Bearer" prefix.
     text = text.gsub(AUTH_SCHEME_PATTERN, "[REDACTED_TOKEN]")
+    text = text.gsub(KEY_VALUE_SECRET_PATTERN, "[REDACTED_SECRET]")
     text = text.gsub(JWT_PATTERN, "[REDACTED_TOKEN]")
     text = text.gsub(TOKEN_PREFIX_PATTERN, "[REDACTED_TOKEN]")
     text = text.gsub(HEX_TOKEN_PATTERN, "[REDACTED_TOKEN]")

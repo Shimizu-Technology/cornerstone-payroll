@@ -213,6 +213,21 @@ RSpec.describe ErrorAlertSubscriber do
       end.not_to raise_error
     end
 
+    it "keeps blocking when delivery makes two nested reports from different locations" do
+      subscriber = nil
+      reentrant_transport = double("Transport", available?: true)
+      allow(reentrant_transport).to receive(:deliver) do |_payload|
+        subscriber.report(RuntimeError.new("nested one"), handled: false, severity: :error, context: { job_class: "JobB" })
+        subscriber.report(RuntimeError.new("nested two"), handled: false, severity: :error, context: { job_class: "JobC" })
+        { "id" => "outer" }
+      end
+
+      subscriber = described_class.new(env: prod_env, transport: reentrant_transport)
+      expect(reentrant_transport).to receive(:deliver).once
+
+      subscriber.report(RuntimeError.new("outer"), handled: false, severity: :error, context: { job_class: "JobA" })
+    end
+
     it "prevents recursive alert dispatch if a nested report fires during delivery" do
       subscriber = nil
       reentrant_transport = double("Transport", available?: true)
