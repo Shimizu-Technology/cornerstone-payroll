@@ -26,7 +26,8 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
     importer.apply!(approved_manifest_sha256: importer.dry_run.fetch(:manifest_sha256), imported_by:, **options)
   end
 
-  def simulate_year_activation(year = 2027)
+  # 2027 is supported natively. Later years stay unsupported until their own activation.
+  def simulate_year_activation(year)
     allow(AnnualTaxConfig).to receive(:supported_withholding_year?).and_call_original
     allow(AnnualTaxConfig).to receive(:supported_withholding_year?).with(year).and_return(true)
   end
@@ -51,8 +52,10 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
     config = apply(importer, imported_by: operator.email.upcase)
     expect(config).to be_final_worksheet_1a
     expect(config).not_to be_verified
-    expect(AnnualTaxConfig.supported_withholding_year?(2027)).to be(false)
-    expect { verify(config) }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError)
+    expect(AnnualTaxConfig.supported_withholding_year?(2027)).to be(true)
+    expect(AnnualTaxConfig.supported_withholding_year?(2028)).to be(false)
+    expect(AnnualTaxConfig.current(2027)).to be_nil
+    expect { calculator }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError, /2027 tax tables have not been verified/)
 
     config.worksheet_dataset.fetch("filings").each do |filing|
       fixture = manifest.fetch("filings").find { |inputs| inputs.fetch("filing_status") == filing.fetch("filing_status") }
@@ -77,7 +80,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
     importer = importer_for
     expect(importer.dry_run.fetch(:action)).to eq("populate")
     config = apply(importer)
-    simulate_year_activation
     verify(config)
 
     expect { apply(importer) }.not_to change { [ config.reload.verified_at, config.review_digest, config.audit_logs.count ] }
@@ -86,7 +88,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "rejects stale or unapproved replacement and resets verification on an explicitly reviewed replacement" do
     config = apply
-    simulate_year_activation
     verify(config)
     data = manifest.deep_dup
     data["source"]["revision"] = "Synthetic corrected 2027 revision"
@@ -140,7 +141,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "compares standard bands against the latest previously verified year, even across a gap" do
     config = apply
-    simulate_year_activation
     verify(config)
     later = manifest.deep_dup
     later["tax_year"] = later["source"]["tax_year"] = 2029
@@ -196,7 +196,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "fails verification and live lookup with missing Step 2 even after the supported-year switch" do
     config = apply
-    simulate_year_activation
     config.config_for("married").step2_tax_brackets.destroy_all
 
     expect { verify(config) }.to raise_error(ArgumentError, /standard and Step 2/)
@@ -208,7 +207,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "detects rule tampering in any schedule and replays a frozen snapshot independently" do
     config = apply
-    simulate_year_activation
     verify(config)
     live = calculator(w4_step2_multiple_jobs: true)
     snapshot = JSON.parse(live.rule_snapshot.to_json)
@@ -232,7 +230,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "matches 30 independent golden cases and both Single/MFS aliases" do
     config = apply
-    simulate_year_activation
     verify(config)
     vectors = JSON.parse(Rails.root.join("spec/fixtures/worksheet_1a/projected_2027_golden.json").read)
     vectors.each do |vector|
@@ -255,7 +252,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "uses the independently transcribed Single base tax at the $20,800 boundary" do
     config = apply
-    simulate_year_activation
     verify(config)
     rows = calculator.rule_snapshot.dig("worksheet_inputs", "filings", 0, "schedules", "standard")
     { "20799.99" => "1279.999", "20800.00" => "1280", "20800.01" => "1280.0012" }.each do |wages, tax|
@@ -265,7 +261,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "covers zero wages and $1 million of adjusted wages for each filing status" do
     config = apply
-    simulate_year_activation
     verify(config)
     # Independent annual top-band totals for standard and Step 2(c), respectively.
     {
@@ -288,7 +283,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "matches tentative tax one cent below, at and above every band and each frequency in both schedules" do
     config = apply
-    simulate_year_activation
     verify(config)
     manifest.fetch("filings").each do |filing|
       filing.fetch("schedules").each do |schedule, rows|
@@ -357,7 +351,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
     before do
       config = apply
-      simulate_year_activation
       verify(config)
       AnnualRetirementLimit.create!(tax_year: 2027, elective_deferral_limit: 25_500, catch_up_limit: 8_500,
         enhanced_catch_up_limit: 11_750, roth_catch_up_wage_threshold: 155_000, annual_additions_limit: 75_000,
@@ -410,7 +403,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "uses imported Social Security and Medicare caps at and across the thresholds" do
     config = apply
-    simulate_year_activation
     verify(config)
     calc = calculator
     wages = calc.calculate(gross_pay: 70, reported_tips: 30, ytd_ss_taxable_wages: 192_250)
@@ -459,7 +451,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
     expect(EmployeeYearFicaContext.new(employee: employee, year: 2027).cumulative_wages).to eq(0)
 
     config_2026.activate!
-    simulate_year_activation
     verify(config_2027)
     expect { jan_item.update!(check_date: Date.new(2026, 12, 31)) }.to raise_error(ActiveRecord::RecordInvalid, /Check date must be in 2027/)
     jan_item.reload.update!(check_date: Date.new(2027, 1, 2))
@@ -511,7 +502,6 @@ RSpec.describe "Worksheet 1A for 2027 and later" do
 
   it "finalizes a 2027 contractor paycheck without wage withholding or FICA" do
     config = apply
-    simulate_year_activation
     verify(config)
     company = create(:company, next_check_number: 6000, auto_create_fit_check: false)
     admin = create(:user, company:, role: "admin")

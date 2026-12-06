@@ -31,35 +31,76 @@ RSpec.describe AnnualTaxConfig, type: :model do
   end
 
   describe "verification" do
-    let(:config) { create(:annual_tax_config, tax_year: 2027) }
+    let(:admin) { create(:user, role: "admin") }
 
-    it "refuses to verify 2027 with complete standard-only schedules" do
+    def standard_only_config(year)
+      config = create(:annual_tax_config, tax_year: year)
       FilingStatusConfig::FILING_STATUSES.each do |status|
         filing = create(:filing_status_config, annual_tax_config: config, filing_status: status)
         create(:tax_bracket, filing_status_config: filing, bracket_order: 1, max_income: nil)
       end
-
-      expect {
-        config.verify!(actor: create(:user, role: "admin"), source_note: "Reviewed standard schedules", reviewed_digest: config.review_digest)
-      }.to raise_error(ArgumentError, /2027 withholding can't be verified yet.*Worksheet 1A/)
-      expect(config.reload).not_to be_verified
-      expect(config.verified_at).to be_nil
+      config.reload
     end
 
-    it "refuses to create a 2027 row as verified" do
-      attributes = attributes_for(:annual_tax_config, tax_year: 2027, verification_status: "verified")
+    context "with a year that is not supported yet" do
+      it "refuses to verify 2028 with complete standard-only schedules" do
+        config = standard_only_config(2028)
 
-      expect {
-        described_class.create!(attributes)
-      }.to raise_error(ActiveRecord::RecordInvalid, /2027 withholding can't be verified yet.*Worksheet 1A/)
-      expect(described_class.for_year(2027)).to be_nil
+        expect {
+          config.verify!(actor: admin, source_note: "Reviewed standard schedules", reviewed_digest: config.review_digest)
+        }.to raise_error(ArgumentError, /2028 withholding can't be verified yet.*Worksheet 1A/)
+        expect(config.reload).not_to be_verified
+        expect(config.verified_at).to be_nil
+      end
+
+      it "refuses to create a 2028 row as verified" do
+        attributes = attributes_for(:annual_tax_config, tax_year: 2028, verification_status: "verified")
+
+        expect {
+          described_class.create!(attributes)
+        }.to raise_error(ActiveRecord::RecordInvalid, /2028 withholding can't be verified yet.*Worksheet 1A/)
+        expect(described_class.for_year(2028)).to be_nil
+      end
+
+      it "refuses to mark a later year verified through a direct model write" do
+        config = create(:annual_tax_config, tax_year: 2028)
+
+        expect {
+          config.update!(verification_status: "verified", verified_at: Time.current, verified_by: "seed")
+        }.to raise_error(ActiveRecord::RecordInvalid, /2028 withholding can't be verified yet/)
+        expect(config.reload).not_to be_verified
+      end
     end
 
-    it "refuses to mark a later year verified through a direct model write" do
-      expect {
-        config.update!(verification_status: "verified", verified_at: Time.current, verified_by: "seed")
-      }.to raise_error(ActiveRecord::RecordInvalid, /2027 withholding can't be verified yet/)
-      expect(config.reload).not_to be_verified
+    # 2027 is a supported year, but only final, reviewed Worksheet 1A rules can be verified.
+    context "with supported 2027 rules that are not final Worksheet 1A" do
+      it "refuses to verify 2027 with complete standard-only schedules" do
+        config = standard_only_config(2027)
+
+        expect {
+          config.verify!(actor: admin, source_note: "Reviewed standard schedules", reviewed_digest: config.review_digest)
+        }.to raise_error(ArgumentError, /final Worksheet 1A manifest before verification/)
+        expect(config.reload).not_to be_verified
+        expect(config.verified_at).to be_nil
+      end
+
+      it "refuses to create a 2027 row as verified" do
+        attributes = attributes_for(:annual_tax_config, tax_year: 2027, verification_status: "verified")
+
+        expect {
+          described_class.create!(attributes)
+        }.to raise_error(ActiveRecord::RecordInvalid, /Complete final Worksheet 1A schedules are required/)
+        expect(described_class.for_year(2027)).to be_nil
+      end
+
+      it "refuses to mark 2027 verified through a direct model write" do
+        config = standard_only_config(2027)
+
+        expect {
+          config.update!(verification_status: "verified", verified_at: Time.current, verified_by: "seed")
+        }.to raise_error(ActiveRecord::RecordInvalid, /Complete final Worksheet 1A schedules are required/)
+        expect(config.reload).not_to be_verified
+      end
     end
   end
 
@@ -126,12 +167,18 @@ RSpec.describe AnnualTaxConfig, type: :model do
   end
 
   describe ".historical_ss_wage_base" do
-    it "returns $192,300 for 2027 while keeping native 2027 withholding gated" do
+    it "returns $192,300 for 2027 while native 2027 withholding still needs a verified config" do
       expect(described_class.for_year(2027)).to be_nil
       expect(described_class.historical_ss_wage_base(2027)).to eq(BigDecimal("192300"))
-      expect(described_class.supported_withholding_year?(2027)).to be(false)
+      expect(described_class.supported_withholding_year?(2027)).to be(true)
       expect(described_class.verified_for_year?(2027)).to be(false)
       expect(described_class.current(2027)).to be_nil
+    end
+
+    it "keeps 2028 unsupported" do
+      expect(described_class.supported_withholding_year?(2028)).to be(false)
+      expect(described_class.verified_for_year?(2028)).to be(false)
+      expect(described_class.current(2028)).to be_nil
     end
 
     it "prefers an explicit AnnualTaxConfig row over HISTORICAL_SS_WAGE_BASES" do
