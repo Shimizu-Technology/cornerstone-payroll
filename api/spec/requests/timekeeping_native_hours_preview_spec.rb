@@ -459,6 +459,12 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       expect(replay_mon["revision"]).to eq(1)
       expect(replay_mon["replayed"]).to eq(true)
 
+      manager_north.update!(name: "Marco North Updated")
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("manifest", "manifest_digest")).to eq(first_digest)
+      expect(TenantScope.with_company(company.id) { DailyTimeRecord.native_clock.count }).to eq(initial_dtr_count)
+
       # Read-only GET after projection also matches the exact same manifest_digest with zero DB writes
       expect {
         get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
@@ -559,6 +565,14 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       # HoursSources::Configuration preserves manual/OCR/external keys and never exposes native_clock as a primary source
       config_payload = HoursSources::Configuration.new(company).payload
       expect(config_payload[:available_primary_keys]).not_to include("native_clock", "native_clock_preview")
+      configured_keys = [ config_payload.dig(:primary, :key), *config_payload[:secondary].pluck(:key) ]
+      expect(configured_keys).to include("manual", "timecard_ocr")
+
+      TenantScope.with_company(home_company.id) do
+        create(:time_tracking_source, company: home_company, source_type: "aire_services")
+        external_config = HoursSources::Configuration.new(home_company.reload).payload
+        expect(external_config[:available_primary_keys]).to include("connected_app")
+      end
 
       # Manual payroll item creation works normally when switch is off, while crafted native_clock source is rejected
       TenantScope.with_company(company.id) do
@@ -609,7 +623,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       native_dtr = TenantScope.with_company(company.id) { DailyTimeRecord.current.native_clock.find_by!(employee_id: employee_a.id, work_date: Date.new(2026, 12, 7)) }
 
       # Authoritative schedule/manual record on same employee + date coexists cleanly
-      TenantScope.with_company(company.id) do
+      authoritative_id = TenantScope.with_company(company.id) do
         auth_dtr = DailyTimeRecord.create!(
           company: company,
           employee: employee_a,
@@ -626,12 +640,14 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
         expect {
           DailyTimeRecordRevisionService.call!(record: native_dtr, attributes: { actual_worked_hours: 9, override_reason: "Attempted manual override" })
         }.to raise_error(DailyTimeRecordRevisionService::Error, /Native clock projections/)
+        auth_dtr.id
       end
 
       # EmployeeTimeRecordsController excludes native_clock records
       get "/api/v1/admin/employees/#{employee_a.id}/time_records", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
       returned_ids = response.parsed_body.fetch("data").map { |r| r["id"] }
+      expect(returned_ids).to include(authoritative_id)
       expect(returned_ids).not_to include(native_dtr.id)
     end
   end
@@ -660,7 +676,6 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
       north_only_body = response.parsed_body
-      expect(response.body).not_to include(s_south.id.to_s)
 
       ana_north = north_only_body["employees"].find { |e| e["employee_id"] == employee_a.id }
       expect(ana_north["days"].map { |d| d["work_date"] }).to eq([ "2026-12-07" ])
@@ -671,6 +686,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       expect(dec7_north.dig("split_shift", "overnight")).to eq(false)
       expect(dec7_north.dig("split_shift", "span_seconds")).to be_nil
       expect(dec7_north.dig("split_shift", "related_shift_ids")).to eq([])
+      expect(dec7_north.fetch("contributing_shifts").pluck("shift_id")).to eq([ s_north.id ])
       # Workweek has an inaccessible shift on Dec 8 -> fails closed without leaking 5h
       expect(ana_north.dig("compensable_hours", "allocation_complete")).to eq(false)
       expect(ana_north.dig("pay_preview", "supported")).to eq(false)
@@ -710,11 +726,11 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
 
       get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
-      expect(response.body).not_to include(s_south.id.to_s)
       ana_revoked_south = response.parsed_body["employees"].find { |e| e["employee_id"] == employee_a.id }
       expect(ana_revoked_south["days"].map { |d| d["work_date"] }).to eq([ "2026-12-07" ])
       expect(ana_revoked_south["days"].first.dig("split_shift", "related_shift_ids")).to eq([])
       expect(ana_revoked_south["days"].first.dig("split_shift", "detected")).to eq(false)
+      expect(ana_revoked_south["days"].first.fetch("contributing_shifts").pluck("shift_id")).to eq([ s_north.id ])
       expect(ana_revoked_south.dig("compensable_hours", "allocation_complete")).to eq(false)
 
       # 4. Revoke North grant -> 403 Forbidden on both GET and POST

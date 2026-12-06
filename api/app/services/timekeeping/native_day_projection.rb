@@ -387,7 +387,10 @@ module Timekeeping
       }
 
       actor_evidence = evidence.merge("split_shift" => actor_split_shift)
-      fingerprint = Digest::SHA256.hexdigest(JSON.generate(evidence))
+      revision_evidence = evidence.merge(
+        "contributing_shifts" => contributing_shifts.map { |trace| trace.except("reviewer_name") }
+      )
+      fingerprint = Digest::SHA256.hexdigest(JSON.generate(revision_evidence))
 
       current = DailyTimeRecord.current.find_by(
         company_id: company.id,

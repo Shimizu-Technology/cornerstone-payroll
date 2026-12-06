@@ -201,14 +201,14 @@ export const nativeHoursPreviewApi = {
   async getPreview(payPeriodId: number, employeeId?: number): Promise<NativeHoursWorksheetPreviewResponse> {
     const query = employeeId ? `?employee_id=${encodeURIComponent(String(employeeId))}` : '';
     return api.get<NativeHoursWorksheetPreviewResponse>(
-      `/api/v1/admin/pay_periods/${payPeriodId}/native_hours_preview${query}`
+      `/admin/pay_periods/${payPeriodId}/native_hours_preview${query}`
     );
   },
 
   async generatePreview(payPeriodId: number, employeeId?: number): Promise<NativeHoursWorksheetPreviewResponse> {
     const query = employeeId ? `?employee_id=${encodeURIComponent(String(employeeId))}` : '';
     return api.post<NativeHoursWorksheetPreviewResponse>(
-      `/api/v1/admin/pay_periods/${payPeriodId}/native_hours_preview${query}`,
+      `/admin/pay_periods/${payPeriodId}/native_hours_preview${query}`,
       {}
     );
   },
