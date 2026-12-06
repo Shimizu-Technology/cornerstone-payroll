@@ -417,6 +417,7 @@ module Api
 
         def upload_evidence(identity)
           label = PayrollFilingRecord.new(identity.except(:company_id).merge(
+            filing_kind: amendment_request? ? "amendment" : "original",
             status: "submitted",
             submitted_at: Time.current,
             confirmation_number: "pending",

@@ -94,7 +94,8 @@ module W2c
         w3c_totals: W2c::W3cTotals.call(items),
         readiness: {
           review_blockers: batch.status == "draft" ? W2c::Readiness.review_blockers(batch) : [],
-          ready_blockers: batch.status == "reviewed" ? W2c::Readiness.ready_blockers(batch) : []
+          ready_blockers: batch.status == "reviewed" ? W2c::Readiness.ready_blockers(batch) : [],
+          efw2c_problems: batch.status == "voided" ? [] : W2c::Readiness.efw2c_problems(batch, eligibility: eligibility)
         },
         permissions: {
           writable: writable,

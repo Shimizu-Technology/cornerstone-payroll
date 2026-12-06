@@ -1179,7 +1179,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
                 <option value="">None</option>
                 {w2cBatches.map(batch => (
                   <option key={batch.id} value={String(batch.id)}>
-                    {batch.label} ({batch.status.replace(/_/g, ' ')})
+                    {batch.label} ({batch.status_label ?? batch.status.replace(/_/g, ' ')})
                   </option>
                 ))}
               </Select>
@@ -1760,7 +1760,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                     <option value="">None</option>
                     {displayedW2cBatches.map(batch => (
                       <option key={batch.id} value={String(batch.id)}>
-                        {batch.label} ({batch.status.replace(/_/g, ' ')})
+                        {batch.label} ({batch.status_label ?? batch.status.replace(/_/g, ' ')})
                       </option>
                     ))}
                   </Select>

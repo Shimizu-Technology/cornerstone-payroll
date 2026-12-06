@@ -19,6 +19,7 @@ module W2c
         # record manual review sign-off before mark_ready.
         channel_blockers = eligibility.blockers.reject { |msg| msg.start_with?("Manual SSA/CPA review sign-off") }
         blockers.concat(channel_blockers)
+        blockers.concat(efw2c_item_problems(batch, eligibility: eligibility))
       end
       blockers.uniq
     end
@@ -27,10 +28,34 @@ module W2c
       blockers = review_blockers(batch)
       blockers.concat(drt_original_blockers(batch)) if batch.targets?("drt")
       if batch.targets?("ssa")
+        eligibility = W2c::ChannelEligibility.evaluate(batch)
         blockers.concat(ssa_complete_blockers(batch))
-        blockers.concat(W2c::ChannelEligibility.evaluate(batch).blockers)
+        blockers.concat(eligibility.blockers)
+        blockers.concat(efw2c_problems(batch, eligibility: eligibility))
       end
       blockers.uniq
+    end
+
+    def efw2c_applicable?(batch, eligibility: nil)
+      return false unless batch.targets?("ssa") && batch.items.any?
+      return false if batch.company.practice_copy?
+      return false if batch.company.demo? && !LocalDeployment.local?
+
+      resolved = eligibility || W2c::ChannelEligibility.evaluate(batch)
+      resolved.effective_channel == "efw2c_upload"
+    end
+
+    def efw2c_item_problems(batch, eligibility: nil)
+      return [] unless efw2c_applicable?(batch, eligibility: eligibility)
+
+      Efw2cW2GuGenerator.new(batch: batch, submitter: nil).item_problems
+    end
+
+    def efw2c_problems(batch, eligibility: nil)
+      return [] unless efw2c_applicable?(batch, eligibility: eligibility)
+
+      submitter = FilingSubmitter.find_by(organization_id: batch.company.organization_id)
+      Efw2cW2GuGenerator.new(batch: batch, submitter: submitter).problems
     end
 
     # The linked in-app Guam DRT original must still be the agency's active,

@@ -1481,4 +1481,25 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
     get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
     expect(response.parsed_body.fetch("data").map { |doc| doc["id"] }).to eq([ docs["clean"].id ])
   end
+
+  it "labels partially filed combined W-2c batches clearly in linkable_amendments" do
+    drt_orig = w2c_original_record(company_a, agency: "drt", tax_year: 2025, status: "accepted")
+    drt_amendment = w2c_amendment_record(company_a, parent: drt_orig, status: "submitted")
+    employee_a = create(:employee, company: company_a, first_name: "Ana", last_name: "Reyes")
+    partial_batch = w2c_filed_batch!(
+      company_a,
+      employee: employee_a,
+      before: w2c_values,
+      after: w2c_values("social_security_wages" => "51000.00"),
+      before_ssn: "123456789",
+      agencies: %w[ssa drt],
+      filing_records: { "drt" => drt_amendment }
+    )
+
+    get "/api/v1/admin/agency_notices/linkable_amendments", params: { company_id: company_a.id }
+    expect(response).to have_http_status(:ok), response.body
+    row = response.parsed_body.dig("data", "w2c_batches").find { |b| b["id"] == partial_batch.id }
+    expect(row["status"]).to eq("filed")
+    expect(row["status_label"]).to eq("Guam DRT filed · SSA pending")
+  end
 end

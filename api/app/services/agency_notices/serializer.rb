@@ -102,8 +102,20 @@ module AgencyNotices
           sequence_number: batch.sequence_number,
           target_agencies: batch.target_agencies,
           status: batch.status,
+          status_label: w2c_batch_status_label(batch),
           label: batch.display_name
         }
+      end
+
+      def w2c_batch_status_label(batch)
+        if batch.status == "filed" && batch.combined?
+          ssa_filed = batch.ssa_filing_record_id.present? && batch.ssa_filing_record&.status != "rejected"
+          drt_filed = batch.drt_filing_record_id.present? && batch.drt_filing_record&.status != "rejected"
+          return "SSA filed · Guam DRT pending" if ssa_filed && !drt_filed
+          return "Guam DRT filed · SSA pending" if drt_filed && !ssa_filed
+        end
+
+        batch.status.to_s.tr("_", " ")
       end
 
       def serialize_form_941x(correction)

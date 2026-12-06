@@ -902,4 +902,92 @@ describe('W2cCorrections', () => {
     const refreshBtn = screen.getByRole('button', { name: /Refresh/i });
     expect(refreshBtn.className).toContain('min-h-11');
   });
+
+  it('prefills employee first and last name in W2cItemEditor, surfaces efw2c_problems inline, and displays saved external original medium/e-file metadata', async () => {
+    apiMocks.list.mockResolvedValue({ data: [summary], meta: meta() });
+    apiMocks.employeeOptions.mockResolvedValue({
+      data: [
+        { id: 11, name: 'Ana Reyes', first_name: 'Ana', middle_name: 'M', last_name: 'Reyes', ssn_masked: 'XXX-XX-1234', active: true, employment_type: 'hourly' },
+      ],
+    });
+    apiMocks.employeeBaseline.mockResolvedValue({ data: { employee_id: 11, baselines: { ssa: null, drt: null } } });
+    apiMocks.show.mockResolvedValue({
+      data: detail({
+        originals: {
+          ssa: {
+            source: 'external',
+            filing_record: null,
+            external_reference: {
+              provider_label: 'Prior Payroll',
+              confirmation_number: 'SSA-EXT-9',
+              original_filed_on: '2026-01-25',
+              original_medium: 'electronic',
+              efile_required_for_original: true,
+            },
+            external_document: null,
+            evidence_history: [],
+          },
+          drt: { source: null, filing_record: null, external_reference: null, external_document: null, evidence_history: [] },
+        },
+        channel_eligibility: {
+          targets_ssa: true,
+          required_filing_year: 2026,
+          threshold_applied: 10,
+          threshold_rule: '2024_plus_10_aggregate',
+          original_medium: 'electronic',
+          efile_required_for_original: true,
+          original_return_count: null,
+          ssa_reportable_count: 1,
+          guam_only_excluded_count: 0,
+          recommended_channel: 'efw2c_upload',
+          selected_channel: 'efw2c_upload',
+          effective_channel: 'efw2c_upload',
+          allowed_channels: ['efw2c_upload', 'bso_direct_entry'],
+          blocked_channels: {},
+          form_8508_waiver_documented: false,
+          form_8508_waiver: null,
+          wage_reduction_cutoff_date: '2029-04-15',
+          wage_reduction_item_ids: [],
+          wage_reduction_outside_window: false,
+          manual_ssa_review_required: false,
+          manual_ssa_review_reasons: [],
+          manual_ssa_review_attested: false,
+          manual_ssa_review: null,
+          eligible: true,
+          blockers: [],
+        },
+        readiness: {
+          review_blockers: [],
+          ready_blockers: [],
+          efw2c_problems: ['Add the practice submitter profile before exporting an SSA EFW2C file'],
+        },
+        permissions: {
+          writable: true,
+          switch_on: true,
+          editable: true,
+          can_mark_ready: true,
+          can_download_efw2c: true,
+          demo_efw2c_blocked: false,
+        },
+      }),
+      meta: meta(),
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+
+    expect(await screen.findByText(/Prior Payroll.*Electronic.*e-filing required/)).toBeTruthy();
+    expect(screen.getByTestId('efw2c-preflight-problems').textContent).toContain('Add the practice submitter profile');
+    const efw2cBtn = screen.getByRole('button', { name: /Download SSA EFW2C/i });
+    expect((efw2cBtn as HTMLButtonElement).disabled).toBe(true);
+    expect(efw2cBtn.className).toContain('min-h-11');
+
+    fireEvent.click(screen.getByRole('button', { name: /Add employee/i }));
+    const employeeSelect = await screen.findByLabelText('Employee');
+    fireEvent.change(employeeSelect, { target: { value: '11' } });
+    expect((screen.getByLabelText('First name previously reported') as HTMLInputElement).value).toBe('Ana');
+    expect((screen.getByLabelText('Last name previously reported') as HTMLInputElement).value).toBe('Reyes');
+    expect((screen.getByLabelText('First name correct information') as HTMLInputElement).value).toBe('Ana');
+    expect((screen.getByLabelText('Last name correct information') as HTMLInputElement).value).toBe('Reyes');
+  });
 });
