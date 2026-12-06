@@ -122,6 +122,9 @@ Rails.application.routes.draw do
         post "clock/breaks/end", to: "clock#end_break", format: false
         post "clock/exceptions", to: "clock#record_exception", format: false
         post "clock/recoveries", to: "clock#recover", format: false
+        get :workspaces, to: "workspaces#show", format: false
+        get :time_only, to: "time_only#show", format: false
+        post "time_only/entries", to: "time_only#create_entry", format: false
         get :schedule, to: "schedule#show", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
@@ -759,6 +762,9 @@ Rails.application.routes.draw do
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
         put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
+        get "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#index"
+        post "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#create"
+        post "timekeeping_time_only_grants/:id/revoke", to: "timekeeping_time_only_grants#revoke"
 
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
