@@ -245,16 +245,8 @@ RSpec.describe "Api::V1::Internal::TaxStaffAccess", type: :request do
     expect(response.parsed_body["code"]).to eq("session_revoked")
   end
 
-  it "is not mounted when APP_PROCESS_ROLE=employee_web" do
-    routes = ActionDispatch::Routing::RouteSet.new
-    saved_role = ENV["APP_PROCESS_ROLE"]
-    ENV["APP_PROCESS_ROLE"] = ProcessRole::EMPLOYEE_WEB
-    routes.draw { instance_eval(File.read(Rails.root.join("config/routes.rb"))) }
-
-    paths = routes.routes.map { |r| r.path.spec.to_s }
-    expect(paths.none? { |p| p.include?("internal/tax_staff_access") }).to be(true)
-    expect(paths.none? { |p| p.include?("admin/tax_staff_access_grants") }).to be(true)
-  ensure
-    ENV["APP_PROCESS_ROLE"] = saved_role
+  it "is excluded from the employee_web route allowlist" do
+    expect(ProcessRole::EMPLOYEE_WEB_ROUTE_PATTERN).not_to match("/api/v1/internal/tax_staff_access/verify")
+    expect(ProcessRole::EMPLOYEE_WEB_ROUTE_PATTERN).not_to match("/api/v1/admin/tax_staff_access_grants")
   end
 end
