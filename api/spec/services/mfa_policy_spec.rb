@@ -4,15 +4,35 @@ require "rails_helper"
 
 RSpec.describe MfaPolicy do
   describe ".required_for?" do
-    it "requires MFA for every role, employees included, only when enabled" do
+    it "requires MFA for every role when enabled, and always for tax_only even when REQUIRE_MFA is off" do
       enabled = { "REQUIRE_MFA" => "on" }
-      expect(User.roles.keys).to match_array(%w[super_admin admin org_admin manager accountant client employee portal_employee])
+      expect(User.roles.keys).to match_array(%w[super_admin admin org_admin manager accountant client employee portal_employee tax_only])
       User.roles.each_key do |role|
         user = User.new(role: role)
         expect(described_class.required_for?(user: user, env: enabled)).to be(true), role
-        expect(described_class.required_for?(user: user, env: {})).to be(false), role
-        expect(described_class.required_for?(user: user, env: { "REQUIRE_MFA" => "false" })).to be(false), role
+        expected_when_off = (role == "tax_only")
+        expect(described_class.required_for?(user: user, env: {})).to be(expected_when_off), role
+        expect(described_class.required_for?(user: user, env: { "REQUIRE_MFA" => "false" })).to be(expected_when_off), role
       end
+    end
+
+    it "does not force Payroll console MFA on staff solely from an active TaxStaffAccessGrant while REQUIRE_MFA is off" do
+      company = create(:company)
+      staff = create(:user, company: company, organization: company.organization, role: :accountant)
+      expect(described_class.required_for?(user: staff, env: { "REQUIRE_MFA" => "false" })).to be(false)
+
+      TenantScope.as_system(reason: "Create active Tax grant for MFA policy spec") do
+        TaxStaffAccessGrant.create!(
+          organization: company.organization,
+          user: staff,
+          tax_role: "employee",
+          status: "active",
+          granted_at: Time.current
+        )
+      end
+
+      expect(described_class.required_for?(user: staff, env: { "REQUIRE_MFA" => "false" })).to be(false)
+      expect(described_class.required_for?(user: staff, env: { "REQUIRE_MFA" => "true" })).to be(true)
     end
 
     it "never requires MFA for a missing user" do

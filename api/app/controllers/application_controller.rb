@@ -231,7 +231,7 @@ class ApplicationController < ActionController::API
   def resolve_company_id
     return current_user&.company_id unless current_user
 
-    return if current_user.employee? || current_user.portal_employee?
+    return if current_user.employee? || current_user.portal_employee? || current_user.tax_only?
 
     requested_company = request.headers["X-Company-Id"]
     return authorized_explicit_company_id(requested_company) unless requested_company.nil?

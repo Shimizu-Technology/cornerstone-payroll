@@ -27,6 +27,7 @@ class User < ApplicationRecord
   # unused logins with no audit rows can still be removed cleanly.
   has_many :audit_logs, dependent: :restrict_with_error
   has_many :employee_account_links, dependent: :restrict_with_error
+  has_many :tax_staff_access_grants, dependent: :restrict_with_error
   has_many :company_assignments, dependent: :destroy
   has_many :assigned_companies, through: :company_assignments, source: :company
   has_many :time_tracking_delegations, dependent: :destroy
@@ -44,7 +45,7 @@ class User < ApplicationRecord
   has_many :created_invoice_chat_sessions, class_name: "InvoiceChatSession", foreign_key: :created_by_id, dependent: :nullify
   has_many :updated_invoice_chat_sessions, class_name: "InvoiceChatSession", foreign_key: :updated_by_id, dependent: :nullify
 
-  enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7 }
+  enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8 }
 
   validates :email, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
   validates :name, presence: true
@@ -236,6 +237,10 @@ class User < ApplicationRecord
     super_admin? || admin? || org_admin?
   end
 
+  def active_tax_staff_access_grant?
+    TaxStaffAccessGrant.active_for_user?(self)
+  end
+
   def staff_member?
     organization_admin? || manager? || accountant?
   end
@@ -258,7 +263,7 @@ class User < ApplicationRecord
   # - employee-only identities: no staff/client company access
   def accessible_company_ids
     @accessible_company_ids ||= begin
-      if employee? || portal_employee?
+      if employee? || portal_employee? || tax_only?
         []
       elsif practice_company_id?
         practice_portal_open? ? [ practice_company_id ] : []

@@ -18,9 +18,12 @@ RSpec.describe "Clerk MFA route coverage" do
       api/v1/integrations/aire/cutoff_changes
       api/v1/integrations/aire/worker_statements
       api/v1/integrations/email_events
+      api/v1/internal/tax_staff_access
     ]
     # The shared tablet kiosk authenticates with its own paired-device token
     # and short worker session (PIN), never a Clerk user, so it has no MFA hook.
+    # api/v1/internal/tax_staff_access authenticates via X-Shared-Secret and
+    # enforces MfaPolicy.verified_second_factor? directly in TaxStaffAccess::Verifier.
     clerk_routes = []
 
     Rails.application.routes.routes.each do |route|

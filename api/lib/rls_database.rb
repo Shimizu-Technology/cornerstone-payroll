@@ -96,7 +96,8 @@ module RlsDatabase
   def self.install_policy_sql(connection, schema, table, policy_schema: nil)
     parent, foreign_key = RlsTables::RLS_PARENT_PROTECTED_TABLES[table]
     shared_read = RlsTables::RLS_SHARED_READ_TABLES.include?(table)
-    args = [ schema, table, parent, foreign_key, shared_read, policy_schema ].map { |value| connection.quote(value) }.join(", ")
+    org_scoped = RlsTables::RLS_ORG_PROTECTED_TABLES.include?(table)
+    args = [ schema, table, parent, foreign_key, shared_read, policy_schema, org_scoped ].map { |value| connection.quote(value) }.join(", ")
     "SELECT pg_temp.install_company_policy(#{args})"
   end
 
