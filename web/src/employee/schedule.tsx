@@ -6,6 +6,7 @@ import type { WorkerScheduleState } from './schedule-contracts';
 import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
+import { MyScheduleCard, UpcomingShiftsCard } from './schedule-shifts';
 import { Card, Chip, EmpButton, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { useEmployeeData } from './useEmployeeData';
 
@@ -63,13 +64,14 @@ export function ScheduleScreen(): ReactElement {
   const { state: session } = useReadySession();
   const enabled = session.info.features.phoneClock === true;
   const [page, setPage] = useState(1);
+  const [weekStart, setWeekStart] = useState<string | undefined>(undefined);
 
   const load = useCallback(
-    (client: EmployeeApi, linkId: string, signal: AbortSignal) => client.schedule(linkId, { page }, signal),
-    [page],
+    (client: EmployeeApi, linkId: string, signal: AbortSignal) => client.schedule(linkId, { page, weekStart }, signal),
+    [page, weekStart],
   );
   const { state: dataState, reload: retry } = useEmployeeData<WorkerScheduleState>(
-    enabled ? `schedule:${page}` : null,
+    enabled ? `schedule:${page}:${weekStart ?? 'current'}` : null,
     load,
     { refreshOnEntry: true },
   );
@@ -115,6 +117,12 @@ export function ScheduleScreen(): ReactElement {
         <Card title="Loading schedule"><SkeletonRows rows={4} label="Loading your schedule" /></Card>
       ) : (
         <div className="space-y-4">
+          <UpcomingShiftsCard shifts={current.upcomingShifts} />
+
+          {current.mySchedule && (
+            <MyScheduleCard week={current.mySchedule} onWeekChange={setWeekStart} loading={dataState.status !== 'ready'} />
+          )}
+
           <Card title="Assigned schedule">
             {current.schedule ? (
               <div className="space-y-2">

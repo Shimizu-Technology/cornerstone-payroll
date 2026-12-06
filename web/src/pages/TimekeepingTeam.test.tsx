@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/services/api';
+import { timekeepingScheduleApi, type TeamActivity, type WhosWorking } from '@/services/timekeeping-schedule';
+import TimekeepingTeam from './TimekeepingTeam';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const shiftSummary = {
+  id: '901',
+  work_date: '2026-12-07',
+  starts_at: '2026-12-07T09:00:00+10:00',
+  ends_at: '2026-12-07T17:00:00+10:00',
+  early_clock_in_minutes: 5,
+  earliest_clock_in_at: '2026-12-07T08:55:00+10:00',
+  duration_seconds: 28_800,
+  crosses_midnight: false,
+};
+
+const whosWorking: WhosWorking = {
+  company_id: 7,
+  timezone: 'Pacific/Guam',
+  as_of: '2026-12-07T10:05:00+10:00',
+  work_date: '2026-12-07',
+  working: [
+    {
+      employee_id: 55, full_name: 'Ana Cruz', shift_id: '501', status: 'working', clocked_in_at: '2026-12-07T08:56:00+10:00',
+      worked_seconds_so_far: 4_140, on_break_since: null, break_type: null, work_category_name: null, site_name: null,
+      attendance: { status: 'early', capture_channel: 'phone', flexible_hours: false, unscheduled_review_required: false, scheduled_shift_id: '901',
+        scheduled_starts_at: shiftSummary.starts_at, scheduled_ends_at: shiftSummary.ends_at, early_clock_in_minutes: 5, minutes_from_scheduled_start: -4 },
+    },
+    {
+      employee_id: 77, full_name: 'Cora Lim', shift_id: '502', status: 'on_break', clocked_in_at: '2026-12-07T09:30:00+10:00',
+      worked_seconds_so_far: 1_800, on_break_since: '2026-12-07T10:00:00+10:00', break_type: 'paid_rest', work_category_name: null, site_name: null,
+      attendance: { status: 'unscheduled', capture_channel: 'phone', flexible_hours: false, unscheduled_review_required: true, scheduled_shift_id: null,
+        scheduled_starts_at: null, scheduled_ends_at: null, early_clock_in_minutes: null, minutes_from_scheduled_start: null },
+    },
+  ],
+  scheduled_not_clocked_in: [{ employee_id: 88, full_name: 'Dev Ramos', state: 'late', scheduled_shift: { ...shiftSummary, id: '904' } }],
+  summary: { working_count: 1, on_break_count: 1, late_count: 1, missed_count: 0, upcoming_count: 0 },
+};
+
+const activity: TeamActivity = {
+  company_id: 7,
+  timezone: 'Pacific/Guam',
+  week_start: '2026-12-06',
+  week_end: '2026-12-12',
+  previous_week_start: '2026-11-29',
+  next_week_start: '2026-12-13',
+  workers: [
+    { employee_id: 55, full_name: 'Ana Cruz', scheduled_seconds: 28_800, scheduled_count: 1, worked_seconds: 4_140, shift_count: 1,
+      early_count: 1, on_time_count: 0, late_count: 0, unscheduled_count: 0, review_flag_count: 0, currently: 'working' },
+    { employee_id: 77, full_name: 'Cora Lim', scheduled_seconds: 0, scheduled_count: 0, worked_seconds: 1_800, shift_count: 1,
+      early_count: 0, on_time_count: 0, late_count: 0, unscheduled_count: 1, review_flag_count: 1, currently: 'on_break' },
+  ],
+  refused_clock_ins: [
+    { clock_action_id: '4001', employee_id: 55, full_name: 'Ana Cruz', attempted_at: '2026-12-07T17:30:00+10:00', code: 'scheduled_shift_ended',
+      message: 'Your shift ended at 5:00 PM. Ask your manager to record any time you worked after it.', scheduled_shift: shiftSummary, work_recorded: false },
+  ],
+  summary: { worker_count: 2, scheduled_seconds: 28_800, worked_seconds: 5_940, late_count: 0, review_flag_count: 1, refused_clock_in_count: 1 },
+};
+
+describe("TimekeepingTeam Who's Working and Team Activity", () => {
+  it('shows live shifts, breaks, attendance and scheduled workers who have not clocked in', async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+
+    render(<TimekeepingTeam />);
+
+    expect(await screen.findByText('As of 10:05 AM · 1 working · 1 on break · 1 not clocked in')).toBeTruthy();
+    expect(screen.getByText('Early')).toBeTruthy();
+    expect(screen.getByText('Unscheduled – needs review')).toBeTruthy();
+    expect(screen.getAllByText('On break')).toHaveLength(2);
+    expect(screen.getByText(/on break since 10:00 AM/)).toBeTruthy();
+    expect(screen.getByText('Not clocked in')).toBeTruthy();
+    const table = screen.getByRole('table', { name: 'Hours and attendance by worker for the week' });
+    expect(within(table).getByRole('row', { name: /Cora Lim/ }).textContent).toContain('(1 for review)');
+  });
+
+  it('records refused work through the audited staff entry with Guam times and the refusal reference', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    const getActivity = vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 55,
+      shift: { id: '601', clocked_in_at: '2026-12-07T17:30:00+10:00', clocked_out_at: '2026-12-07T19:00:00+10:00', worked_seconds: 5_400 },
+      attendance: { ...whosWorking.working[1].attendance!, capture_channel: 'staff_assisted' },
+    });
+
+    render(<TimekeepingTeam />);
+    const refusals = await screen.findByText('Refused clock-ins this week');
+    const card = refusals.closest('div')!.parentElement!;
+    await user.click(within(card).getByRole('button', { name: 'Record work' }));
+
+    const dialog = await screen.findByRole('dialog');
+    const started = within(dialog).getByLabelText('Started') as HTMLInputElement;
+    expect(started.value).toBe('2026-12-07T17:30');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T19:00');
+    const submit = within(dialog).getByRole('button', { name: 'Record work' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await user.type(within(dialog).getByLabelText('Reason'), 'Closed the register after her shift');
+    await user.click(submit);
+
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    const payload = createEntry.mock.calls[0][0];
+    expect(payload).toMatchObject({
+      employee_id: 55,
+      clocked_in_at: '2026-12-07T17:30:00+10:00',
+      clocked_out_at: '2026-12-07T19:00:00+10:00',
+      reason: 'Closed the register after her shift',
+      recovery_source: 'missed_punch',
+      refused_clock_action_id: '4001',
+    });
+    expect(payload.action_key).toMatch(/^staff-/);
+    expect(await screen.findByText(/Recorded 1.5 h for Ana Cruz\. It goes to shift review\. It is flagged as unscheduled work for review\./)).toBeTruthy();
+    expect(getActivity.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('explains when the viewer is not in a review group', async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockRejectedValue(
+      new ApiError('You are not assigned to any timekeeping review group for this company.', 403, undefined, { code: 'reviewer_scope_required' }),
+    );
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    render(<TimekeepingTeam />);
+    expect(await screen.findByText('You are not assigned to a timekeeping review group for this company, so team activity is hidden.')).toBeTruthy();
+    expect(screen.queryByText('Ana Cruz')).toBeNull();
+  });
+});

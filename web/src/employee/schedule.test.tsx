@@ -8,7 +8,7 @@ import { ClockScreen } from './clock';
 import type { PhoneClockActionResult, PhoneClockState } from './contracts';
 import { EmployeeSessionContext, type EmployeeSessionValue } from './contexts';
 import { ScheduleScreen } from './schedule';
-import type { WorkerScheduleState } from './schedule-contracts';
+import { parseScheduleWindow, parseWorkerScheduleState, type WorkerScheduledShift, type WorkerScheduleState } from './schedule-contracts';
 
 afterEach(() => {
   cleanup();
@@ -17,6 +17,8 @@ afterEach(() => {
 
 function makeScheduleState(overrides: Partial<WorkerScheduleState> = {}): WorkerScheduleState {
   return {
+    mySchedule: null,
+    upcomingShifts: [],
     canSelectWork: true,
     assignmentVersion: 1,
     assignedAt: '2026-12-05T08:00:00Z',
@@ -141,6 +143,107 @@ function makeSession(api: EmployeeApi, phoneClock = true): EmployeeSessionValue 
   };
 }
 
+function makeShift(overrides: Partial<WorkerScheduledShift> = {}): WorkerScheduledShift {
+  return {
+    id: '801',
+    workDate: '2026-12-07',
+    startsAt: '2026-12-07T09:00:00+10:00',
+    endsAt: '2026-12-07T17:00:00+10:00',
+    earlyClockInMinutes: 5,
+    earliestClockInAt: '2026-12-07T08:55:00+10:00',
+    durationSeconds: 28_800,
+    crossesMidnight: false,
+    state: 'upcoming',
+    attendanceStatus: null,
+    ...overrides,
+  };
+}
+
+function weekOf(start: string, shifts: WorkerScheduledShift[]): NonNullable<WorkerScheduleState['mySchedule']> {
+  const first = new Date(`${start}T00:00:00Z`);
+  const iso = (offset: number) => new Date(first.getTime() + offset * 86_400_000).toISOString().slice(0, 10);
+  return {
+    weekStart: iso(0),
+    weekEnd: iso(6),
+    previousWeekStart: iso(-7),
+    nextWeekStart: iso(7),
+    today: '2026-12-07',
+    days: [0, 1, 2, 3, 4, 5, 6].map((offset) => ({ date: iso(offset), shifts: shifts.filter((shift) => shift.workDate === iso(offset)) })),
+  };
+}
+
+describe('My Schedule and My Upcoming Shifts', () => {
+  it('lists upcoming shifts with the clock-in window and moves between Guam weeks', async () => {
+    const user = userEvent.setup();
+    const monday = makeShift();
+    const tuesday = makeShift({ id: '802', workDate: '2026-12-08', startsAt: '2026-12-08T09:00:00+10:00', endsAt: '2026-12-08T17:00:00+10:00', earliestClockInAt: '2026-12-08T08:55:00+10:00' });
+    const nextMonday = makeShift({ id: '803', workDate: '2026-12-14', startsAt: '2026-12-14T22:00:00+10:00', endsAt: '2026-12-15T06:00:00+10:00', earliestClockInAt: '2026-12-14T21:55:00+10:00', crossesMidnight: true });
+    const thisWeek = makeScheduleState({
+      upcomingShifts: [monday, tuesday, nextMonday],
+      mySchedule: weekOf('2026-12-06', [{ ...monday, state: 'worked', attendanceStatus: 'late' }, tuesday]),
+    });
+    const nextWeek = makeScheduleState({ upcomingShifts: [monday, tuesday, nextMonday], mySchedule: weekOf('2026-12-13', [nextMonday]) });
+    const schedule = vi.fn().mockImplementation((_linkId: string, opts?: { weekStart?: string }) => (
+      Promise.resolve(opts?.weekStart === '2026-12-13' ? nextWeek : thisWeek)
+    ));
+    const api = { schedule } as unknown as EmployeeApi;
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/schedule']}>
+        <EmployeeSessionContext.Provider value={makeSession(api)}>
+          <ScheduleScreen />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('My upcoming shifts')).toBeTruthy();
+    expect(screen.getByText('Monday, Dec 7')).toBeTruthy();
+    expect(screen.getByText('Monday, Dec 14')).toBeTruthy();
+    expect(screen.getAllByText(/clock in from 8:55 AM/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/10:00 PM – 6:00 AM \(next day\)/)).toBeTruthy();
+    expect(screen.getByText('Clocked in late')).toBeTruthy();
+    expect(screen.getByText('Dec 6 – Dec 12')).toBeTruthy();
+    expect(screen.getAllByText('Off').length).toBe(5);
+
+    const next = screen.getByRole('button', { name: 'Next week' });
+    expect(next.className).toContain('emp-btn');
+    await user.click(next);
+    expect(await screen.findByText('Dec 13 – Dec 19')).toBeTruthy();
+    expect(schedule).toHaveBeenLastCalledWith('1', { page: 1, weekStart: '2026-12-13' }, expect.anything());
+    expect(container.textContent).not.toMatch(/Cornerstone/i);
+  });
+
+  it('shows an empty upcoming list without inventing shifts', async () => {
+    const api = { schedule: vi.fn().mockResolvedValue(makeScheduleState({ mySchedule: weekOf('2026-12-06', []) })) } as unknown as EmployeeApi;
+    render(
+      <MemoryRouter initialEntries={['/schedule']}>
+        <EmployeeSessionContext.Provider value={makeSession(api)}>
+          <ScheduleScreen />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('No upcoming shifts')).toBeTruthy();
+    expect(screen.getAllByText('Off')).toHaveLength(7);
+  });
+
+  it('parses the schedule payload and drops malformed shifts', () => {
+    const parsed = parseWorkerScheduleState({
+      can_select_work: false,
+      upcoming_shifts: [
+        { id: '9', work_date: '2026-12-07', starts_at: '2026-12-07T09:00:00+10:00', ends_at: '2026-12-07T17:00:00+10:00',
+          earliest_clock_in_at: '2026-12-07T08:55:00+10:00', early_clock_in_minutes: 5, duration_seconds: 28800, state: 'upcoming' },
+        { id: 'x', work_date: 'tomorrow' },
+      ],
+      my_schedule: { week_start: '2026-12-06', week_end: '2026-12-12', previous_week_start: '2026-11-29', next_week_start: '2026-12-13',
+        today: '2026-12-07', days: [{ date: '2026-12-06', shifts: [] }] },
+    });
+    expect(parsed?.upcomingShifts.map((shift) => shift.id)).toEqual(['9']);
+    expect(parsed?.mySchedule?.days).toEqual([{ date: '2026-12-06', shifts: [] }]);
+    expect(parseScheduleWindow({ state: 'nonsense', message: 'x' })).toBeNull();
+    expect(parseScheduleWindow({ state: 'too_early', message: 'Your shift starts at 9:00 AM.', today_shifts: [] })?.state).toBe('too_early');
+  });
+});
+
 describe('ScheduleScreen', () => {
   it('shows assigned schedule, allowed choices, archived history, and paginates older evidence', async () => {
     const user = userEvent.setup();
@@ -209,6 +312,49 @@ describe('ScheduleScreen', () => {
       </MemoryRouter>,
     );
     expect(screen.getByText('Schedule not enabled')).toBeTruthy();
+  });
+});
+
+describe('ClockScreen schedule window', () => {
+  const window = {
+    state: 'too_early' as const,
+    message: 'Your shift starts at 9:00 AM. You can clock in from 8:55 AM.',
+    flexibleHours: false,
+    todayShifts: [makeShift()],
+    nextShift: makeShift(),
+  };
+
+  it('shows the next shift and the early window before clocking in', async () => {
+    const api = { clockStatus: vi.fn().mockResolvedValue(makeClockState({ scheduleWindow: window })) } as unknown as EmployeeApi;
+    render(
+      <MemoryRouter initialEntries={['/clock']}>
+        <EmployeeSessionContext.Provider value={makeSession(api)}>
+          <ClockScreen />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('Next shift: Mon, Dec 7, 9:00 AM – 5:00 PM')).toBeTruthy();
+    expect(screen.getByText('Your shift starts at 9:00 AM. You can clock in from 8:55 AM.')).toBeTruthy();
+  });
+
+  it.each([
+    ['clock_in_too_early', 'It is too early to clock in for your shift. Check when you can clock in under your next shift.'],
+    ['scheduled_shift_ended', 'Your shift has already ended, so the clock cannot start a new one. Ask your manager to record any time you worked after it.'],
+  ] as const)('explains a %s refusal in plain English without starting a shift', async (kind, message) => {
+    const user = userEvent.setup();
+    const clockStatus = vi.fn().mockResolvedValue(makeClockState({ scheduleWindow: window, workChoices: undefined }));
+    const clockIn = vi.fn().mockRejectedValue(new EmployeeApiError(kind, 409));
+    const api = { clockStatus, clockIn } as unknown as EmployeeApi;
+    render(
+      <MemoryRouter initialEntries={['/clock']}>
+        <EmployeeSessionContext.Provider value={makeSession(api)}>
+          <ClockScreen />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
+    await user.click(await screen.findByRole('button', { name: 'Clock in' }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText('Clock out')).toBeNull();
   });
 });
 
