@@ -20,8 +20,9 @@ RSpec.describe "Operating profile immutability and parity" do
     ClientOperatingProfile.create!(base.merge(version: version, options: base.fetch(:options).deep_merge(options), **attributes))
   end
 
-  def create_workbook_baseline!(before:)
-    ClientOperatingProfile.create!(ClientOperatingProfiles::LegacyProfileBuilder.baseline_attributes_for(company, before: before))
+  def create_workbook_baseline!(before:, **attributes)
+    base = ClientOperatingProfiles::LegacyProfileBuilder.baseline_attributes_for(company, before: before)
+    ClientOperatingProfile.create!(base.merge(attributes))
   end
 
   def draft_period!(start_date)
@@ -139,7 +140,7 @@ RSpec.describe "Operating profile immutability and parity" do
     end
 
     it "moves a same-day baseline to yesterday instead of changing it" do
-      baseline = create_workbook_baseline!(before: today + 1)
+      baseline = create_workbook_baseline!(before: today + 1, effective_on: today)
       expect(baseline.effective_on).to eq(today)
       before = workbook_settings
 
