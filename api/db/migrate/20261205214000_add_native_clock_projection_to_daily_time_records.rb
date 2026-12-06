@@ -23,12 +23,14 @@ class AddNativeClockProjectionToDailyTimeRecords < ActiveRecord::Migration[8.1]
     add_check_constraint :daily_time_records,
       "(ledger_key = 'native_clock' AND source = 'native_clock' AND actual_worked_hours IS NOT NULL " \
       "AND projection_fingerprint IS NOT NULL AND projection_fingerprint ~ '^[0-9a-f]{64}$') " \
-      "OR (ledger_key <> 'native_clock' AND source <> 'native_clock')",
+      "OR (ledger_key <> 'native_clock' AND source <> 'native_clock' " \
+      "AND projection_fingerprint IS NULL AND projection_evidence = '{}'::jsonb)",
       name: NATIVE_CLOCK_CONTRACT_CHECK
 
     add_index :daily_time_records,
       %i[employee_id work_date ledger_key revision],
       unique: true,
+      where: "ledger_key = 'native_clock'",
       name: REVISION_LINEAGE_INDEX
   end
 

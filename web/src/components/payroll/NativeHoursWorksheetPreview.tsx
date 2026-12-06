@@ -39,9 +39,11 @@ function mealWaiverLabel(day: NativeHoursDayTrace): string | null {
 export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorksheetPreviewProps) {
   const [data, setData] = useState<NativeHoursWorksheetPreviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [projecting, setProjecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedEmployeeIds, setExpandedEmployeeIds] = useState<Record<number, boolean>>({});
 
+  // Safe read-only GET on mount; never mutates DailyTimeRecord.
   const loadPreview = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -55,6 +57,20 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
     }
   }, [payPeriodId]);
 
+  // Explicit authorized POST to project/refresh DailyTimeRecord revisions.
+  const handleRefreshPreview = useCallback(async () => {
+    setProjecting(true);
+    setError(null);
+    try {
+      const response = await nativeHoursPreviewApi.generatePreview(payPeriodId);
+      setData(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to refresh native hours preview.');
+    } finally {
+      setProjecting(false);
+    }
+  }, [payPeriodId]);
+
   useEffect(() => {
     void loadPreview();
   }, [loadPreview]);
@@ -62,6 +78,8 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
   const toggleEmployee = (employeeId: number) => {
     setExpandedEmployeeIds((prev) => ({ ...prev, [employeeId]: !prev[employeeId] }));
   };
+
+  const busy = loading || projecting;
 
   return (
     <Card className="border-indigo-200 bg-indigo-50/30" aria-label="Native hours preview">
@@ -81,17 +99,19 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
               Manifest <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">{data.manifest.manifest_digest.slice(0, 12)}</code>
               {' · '}
               {data.manifest.projected_day_count} approved projected {data.manifest.projected_day_count === 1 ? 'day' : 'days'}
+              {data.manifest.pending_projection_day_count > 0 &&
+                ` · ${data.manifest.pending_projection_day_count} pending projection`}
               {data.manifest.held_day_count > 0 && ` · ${data.manifest.held_day_count} held ${data.manifest.held_day_count === 1 ? 'day' : 'days'}`}
             </p>
           )}
         </div>
         <button
           type="button"
-          onClick={() => void loadPreview()}
-          disabled={loading}
+          onClick={() => void handleRefreshPreview()}
+          disabled={busy}
           className="shrink-0 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-medium text-indigo-800 transition-colors hover:bg-indigo-50 disabled:opacity-50"
         >
-          {loading ? 'Refreshing...' : 'Refresh preview'}
+          {busy ? 'Refreshing...' : 'Refresh preview'}
         </button>
       </div>
 
@@ -130,12 +150,22 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                       </div>
 
                       <div className="flex flex-wrap gap-4 text-xs text-neutral-700">
-                        <span>
-                          <strong>Compensable regular:</strong> {emp.compensable_hours.regular_hours.toFixed(2)}h
-                        </span>
-                        <span>
-                          <strong>Compensable OT:</strong> {emp.compensable_hours.overtime_hours.toFixed(2)}h
-                        </span>
+                        {emp.compensable_hours.allocation_complete &&
+                        emp.compensable_hours.regular_hours != null &&
+                        emp.compensable_hours.overtime_hours != null ? (
+                          <>
+                            <span>
+                              <strong>Compensable regular:</strong> {emp.compensable_hours.regular_hours.toFixed(2)}h
+                            </span>
+                            <span>
+                              <strong>Compensable OT:</strong> {emp.compensable_hours.overtime_hours.toFixed(2)}h
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-warning-900">
+                            <strong>Weekly OT split:</strong> Incomplete workweek context
+                          </span>
+                        )}
                         <span>
                           <strong>Total worked:</strong> {emp.compensable_hours.total_hours.toFixed(2)}h
                         </span>
@@ -165,7 +195,9 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                           </span>
                         ) : (
                           <span className="rounded-full bg-warning-50 px-2 py-0.5 text-warning-900 border border-warning-200">
-                            {emp.review_disposition.approved_day_count} approved · {emp.review_disposition.held_day_count} held
+                            {emp.review_disposition.approved_day_count} approved
+                            {emp.review_disposition.held_day_count > 0 && ` · ${emp.review_disposition.held_day_count} held`}
+                            {!emp.review_disposition.workweek_allocation_complete && ' · incomplete workweek'}
                           </span>
                         )}
                         {emp.review_disposition.has_pending_overtime_authorization && (
@@ -200,7 +232,9 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                             {emp.workweeks.map((ww) => (
                               <li key={ww.workweek_started_on}>
                                 Week {ww.workweek_started_on} to {ww.workweek_ended_on}: {ww.worked_hours.toFixed(2)}h total
-                                ({ww.regular_hours.toFixed(2)}h reg, {ww.overtime_hours.toFixed(2)}h OT)
+                                {ww.allocation_complete && ww.regular_hours != null && ww.overtime_hours != null
+                                  ? ` (${ww.regular_hours.toFixed(2)}h reg, ${ww.overtime_hours.toFixed(2)}h OT)`
+                                  : ' (OT split incomplete)'}
                                 {ww.crosses_period_boundary && ' · spans pay period boundary'}
                               </li>
                             ))}
@@ -211,6 +245,8 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                       <div className="space-y-2">
                         {emp.days.map((day) => {
                           const waiverText = mealWaiverLabel(day);
+                          const isApproved =
+                            day.status === 'approved_projected' || day.status === 'approved_unprojected';
                           return (
                             <div
                               key={day.work_date}
@@ -223,20 +259,27 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                                     <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[11px] text-indigo-900">
                                       DTR #{day.daily_time_record_id} · rev {day.revision}
                                     </span>
+                                  ) : day.status === 'approved_unprojected' ? (
+                                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-800 border border-indigo-200">
+                                      Ready to project
+                                    </span>
                                   ) : (
                                     <span className="rounded bg-warning-100 px-1.5 py-0.5 font-medium text-warning-900">
                                       Held ({(day.hold_reasons || []).join(', ')})
                                     </span>
                                   )}
                                 </div>
-                                {day.status === 'approved_projected' && (
+                                {isApproved && (
                                   <span className="tabular-nums text-neutral-800">
-                                    {day.worked_hours.toFixed(2)}h ({day.regular_hours.toFixed(2)}h reg, {day.overtime_hours.toFixed(2)}h OT)
+                                    {day.worked_hours.toFixed(2)}h
+                                    {day.regular_hours != null && day.overtime_hours != null
+                                      ? ` (${day.regular_hours.toFixed(2)}h reg, ${day.overtime_hours.toFixed(2)}h OT)`
+                                      : ' (OT split pending complete workweek)'}
                                   </span>
                                 )}
                               </div>
 
-                              {day.status === 'approved_projected' && (
+                              {isApproved && (
                                 <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] text-neutral-700">
                                   {day.break_summary && day.break_summary.paid_rest_seconds > 0 && (
                                     <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">

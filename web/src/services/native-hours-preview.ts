@@ -70,7 +70,14 @@ export interface NativeHoursOvertimeDisposition {
 export interface NativeHoursDayTrace {
   work_date: string;
   workweek_started_on: string;
-  status: 'approved_projected' | 'held_unapproved' | 'held_stale_review';
+  status:
+    | 'approved_projected'
+    | 'approved_unprojected'
+    | 'held_unapproved'
+    | 'held_stale_review'
+    | 'held_incomplete_scope';
+  needs_projection?: boolean;
+  allocation_complete?: boolean;
   hold_reasons?: string[];
   daily_time_record_id: number | null;
   revision: number | null;
@@ -80,11 +87,11 @@ export interface NativeHoursDayTrace {
   projection_fingerprint: string | null;
   replayed: boolean;
   worked_seconds: number;
-  regular_seconds: number;
-  overtime_seconds: number;
+  regular_seconds: number | null;
+  overtime_seconds: number | null;
   worked_hours: number;
-  regular_hours: number;
-  overtime_hours: number;
+  regular_hours: number | null;
+  overtime_hours: number | null;
   break_summary: NativeHoursBreakSummary | null;
   meal_waiver: NativeHoursMealWaiverTrace | null;
   split_shift: NativeHoursSplitShiftTrace | null;
@@ -96,12 +103,16 @@ export interface NativeHoursWorkweekSummary {
   workweek_started_on: string;
   workweek_ended_on: string;
   starts_on_weekday: number;
+  confirmation_status?: string;
+  allocation_complete: boolean;
+  incomplete_reason: string | null;
   worked_seconds: number;
-  regular_seconds: number;
-  overtime_seconds: number;
+  regular_seconds: number | null;
+  overtime_seconds: number | null;
   worked_hours: number;
-  regular_hours: number;
-  overtime_hours: number;
+  regular_hours: number | null;
+  overtime_hours: number | null;
+  exact_overtime?: boolean | null;
   crosses_period_boundary: boolean;
 }
 
@@ -110,11 +121,12 @@ export interface NativeHoursEmployeePreview {
   employee_name: string;
   employment_type: string;
   compensable_hours: {
-    regular_seconds: number;
-    overtime_seconds: number;
+    allocation_complete: boolean;
+    regular_seconds: number | null;
+    overtime_seconds: number | null;
     total_seconds: number;
-    regular_hours: number;
-    overtime_hours: number;
+    regular_hours: number | null;
+    overtime_hours: number | null;
     total_hours: number;
   };
   pay_preview: {
@@ -128,7 +140,10 @@ export interface NativeHoursEmployeePreview {
   };
   review_disposition: {
     all_days_approved: boolean;
+    workweek_allocation_complete: boolean;
     approved_day_count: number;
+    projected_day_count?: number;
+    pending_projection_day_count?: number;
     held_day_count: number;
     overtime_authorization_statuses: string[];
     has_pending_overtime_authorization: boolean;
@@ -142,6 +157,7 @@ export interface NativeHoursPreviewManifest {
   manifest_version: number;
   manifest_digest: string;
   projected_day_count: number;
+  pending_projection_day_count: number;
   held_day_count: number;
   daily_time_record_revisions: Array<{
     employee_id: number;
@@ -149,6 +165,11 @@ export interface NativeHoursPreviewManifest {
     daily_time_record_id: number;
     revision: number;
     supersedes_id: number | null;
+    projection_fingerprint: string;
+  }>;
+  pending_projection_days: Array<{
+    employee_id: number;
+    work_date: string;
     projection_fingerprint: string;
   }>;
   held_days: Array<{
@@ -166,6 +187,7 @@ export interface NativeHoursWorksheetPreviewResponse {
   payable: false;
   authority_level: 'preview_only';
   demo_only: true;
+  persisted: boolean;
   company_id: number;
   pay_period_id: number;
   pay_period_start_date: string;
@@ -180,6 +202,14 @@ export const nativeHoursPreviewApi = {
     const query = employeeId ? `?employee_id=${encodeURIComponent(String(employeeId))}` : '';
     return api.get<NativeHoursWorksheetPreviewResponse>(
       `/api/v1/admin/pay_periods/${payPeriodId}/native_hours_preview${query}`
+    );
+  },
+
+  async generatePreview(payPeriodId: number, employeeId?: number): Promise<NativeHoursWorksheetPreviewResponse> {
+    const query = employeeId ? `?employee_id=${encodeURIComponent(String(employeeId))}` : '';
+    return api.post<NativeHoursWorksheetPreviewResponse>(
+      `/api/v1/admin/pay_periods/${payPeriodId}/native_hours_preview${query}`,
+      {}
     );
   },
 };

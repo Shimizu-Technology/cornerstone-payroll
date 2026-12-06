@@ -1490,6 +1490,7 @@ module Api
 
         def native_hours_preview_available?(pay_period)
           company = pay_period.company
+          return false unless company&.demo?
           return false unless ModuleSwitch.on?(company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
           return false unless Timekeeping::ShiftReview.can_review_company?(
             user: current_user,

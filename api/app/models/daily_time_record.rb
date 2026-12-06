@@ -83,14 +83,19 @@ class DailyTimeRecord < ApplicationRecord
       unless projection_fingerprint.is_a?(String) && projection_fingerprint.match?(DIGEST_PATTERN)
         errors.add(:projection_fingerprint, "must be a 64-character hex digest for native_clock projections")
       end
-    elsif source == NATIVE_CLOCK_SOURCE
-      errors.add(:ledger_key, "must be native_clock when source is native_clock")
+    else
+      errors.add(:ledger_key, "must be native_clock when source is native_clock") if source == NATIVE_CLOCK_SOURCE
+      errors.add(:projection_fingerprint, "is only allowed for native_clock projections") if projection_fingerprint.present?
+      errors.add(:projection_evidence, "is only allowed for native_clock projections") if projection_evidence.present?
     end
   end
 
   def prevent_in_place_mutation
     permitted = %w[superseded_at updated_at]
-    return if changes_to_save.keys.all? { |attribute| attribute.in?(permitted) }
+    if changes_to_save.keys.all? { |attribute| attribute.in?(permitted) } &&
+        (!will_save_change_to_superseded_at? || superseded_at_was.nil?)
+      return
+    end
 
     errors.add(:base, "Daily time records must be corrected by creating a new revision")
     throw :abort

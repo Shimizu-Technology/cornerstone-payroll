@@ -359,13 +359,26 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
         approve_shift!(shift, actor: manager_north)
       end
 
-      # First preview call
+      # Safe read-only GET before projection MUST NOT mutate DailyTimeRecord or PayrollItem!
       expect {
         get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      }.to change(DailyTimeRecord, :count).by(0)
+        .and change(PayrollItem, :count).by(0)
+
+      expect(response).to have_http_status(:ok)
+      get_body = response.parsed_body
+      expect(get_body["persisted"]).to eq(false)
+      expect(get_body.dig("manifest", "projected_day_count")).to eq(0)
+      expect(get_body.dig("manifest", "pending_projection_day_count")).to be > 0
+
+      # Explicit authorized POST projects DailyTimeRecord revisions without touching payable paths
+      expect {
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
       }.not_to change(PayrollItem, :count)
 
       expect(response).to have_http_status(:ok)
       body = response.parsed_body
+      expect(body["persisted"]).to eq(true)
 
       expect(body["adapter_key"]).to eq("native_clock_preview")
       expect(body["preview_only"]).to eq(true)
@@ -436,7 +449,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       first_mon_dtr_id = day_mon["daily_time_record_id"]
       initial_dtr_count = TenantScope.with_company(company.id) { DailyTimeRecord.native_clock.count }
 
-      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
       replay_body = response.parsed_body
       expect(replay_body.dig("manifest", "manifest_digest")).to eq(first_digest)
@@ -445,6 +458,13 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       expect(replay_mon["daily_time_record_id"]).to eq(first_mon_dtr_id)
       expect(replay_mon["revision"]).to eq(1)
       expect(replay_mon["replayed"]).to eq(true)
+
+      # Read-only GET after projection also matches the exact same manifest_digest with zero DB writes
+      expect {
+        get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      }.not_to change(DailyTimeRecord, :count)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("manifest", "manifest_digest")).to eq(first_digest)
 
       # Now revise Monday's shift via manager correction (8h -> 7.5h)
       get "/api/v1/admin/timekeeping_reviews/shifts/#{s_paid_breaks.id}", headers: staff_headers(manager_north)
@@ -465,7 +485,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       expect(response).to have_http_status(:created)
 
       # Before re-approval: preview MUST NOT serve stale review evidence as fresh!
-      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
       stale_mon = response.parsed_body["employees"].find { |e| e["employee_id"] == employee_a.id }["days"].find { |d| d["work_date"] == "2026-12-07" }
       expect(stale_mon["status"]).to eq("held_stale_review")
@@ -473,7 +493,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
 
       # Re-approve the corrected Monday shift -> preview changes ONCE (rev 1 -> rev 2)
       approve_shift!(s_paid_breaks, actor: manager_north, action_key: "reapprove-mon-shift")
-      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
       revised_body = response.parsed_body
       revised_digest = revised_body.dig("manifest", "manifest_digest")
@@ -486,7 +506,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       expect(revised_mon["replayed"]).to eq(false)
 
       # Replay after revision produces the EXACT same rev 2 and manifest_digest!
-      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("manifest", "manifest_digest")).to eq(revised_digest)
       replayed_rev2 = response.parsed_body["employees"].find { |e| e["employee_id"] == employee_a.id }["days"].find { |d| d["work_date"] == "2026-12-07" }
@@ -583,7 +603,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       s = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "16:00:00"))
       approve_shift!(s, actor: manager_north)
 
-      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
 
       native_dtr = TenantScope.with_company(company.id) { DailyTimeRecord.current.native_clock.find_by!(employee_id: employee_a.id, work_date: Date.new(2026, 12, 7)) }
@@ -613,6 +633,237 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       expect(response).to have_http_status(:ok)
       returned_ids = response.parsed_body.fetch("data").map { |r| r["id"] }
       expect(returned_ids).not_to include(native_dtr.id)
+    end
+  end
+
+  describe "Two-review-group visibility, cross-day split pairs, lift, revocation, and historical replay (Finding 2)" do
+    it "never leaks hidden cross-day split neighbors, preserves global DTR revision on lift, and suppresses on revocation/replay" do
+      # Worker A has North assignment for Dec 7 20:00-23:00 (3h), then reassigned to South for Dec 8 02:00-07:00 (5h)
+      # Together they form an overnight split-shift pair (11h span across Guam dates).
+      TenantScope.with_company(company.id) do
+        a1 = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: @subject_a.id, version: 1).first!
+        a1.update!(status: "superseded", superseded_at: guam_ts("2026-12-08", "00:00:00"), superseded_by_user: org_admin)
+        TimekeepingWorkerAssignment.create!(
+          company: company, clock_subject: @subject_a, employee: employee_a,
+          review_group: @south_group, version: 2,
+          assigned_at: guam_ts("2026-12-08", "00:00:00"),
+          assigned_by_user: org_admin, status: "active"
+        )
+      end
+
+      s_north = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-07", "20:00:00"), out_at: guam_ts("2026-12-07", "23:00:00"))
+      s_south = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-08", "02:00:00"), out_at: guam_ts("2026-12-08", "07:00:00"))
+      approve_shift!(s_north, actor: manager_north)
+      approve_shift!(s_south, actor: manager_south)
+
+      # 1. North-only manager projects Dec 7 -> must NOT leak s_south ID, overnight split, or Dec 8!
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      north_only_body = response.parsed_body
+      expect(response.body).not_to include(s_south.id.to_s)
+
+      ana_north = north_only_body["employees"].find { |e| e["employee_id"] == employee_a.id }
+      expect(ana_north["days"].map { |d| d["work_date"] }).to eq([ "2026-12-07" ])
+      dec7_north = ana_north["days"].first
+      expect(dec7_north["status"]).to eq("approved_projected")
+      expect(dec7_north["revision"]).to eq(1)
+      expect(dec7_north.dig("split_shift", "detected")).to eq(false)
+      expect(dec7_north.dig("split_shift", "overnight")).to eq(false)
+      expect(dec7_north.dig("split_shift", "span_seconds")).to be_nil
+      expect(dec7_north.dig("split_shift", "related_shift_ids")).to eq([])
+      # Workweek has an inaccessible shift on Dec 8 -> fails closed without leaking 5h
+      expect(ana_north.dig("compensable_hours", "allocation_complete")).to eq(false)
+      expect(ana_north.dig("pay_preview", "supported")).to eq(false)
+      expect(ana_north.dig("pay_preview", "rate_profile_status")).to eq("incomplete_workweek_context")
+
+      dec7_dtr_id = dec7_north["daily_time_record_id"]
+
+      # 2. Lift manager_north to ALSO have South group -> Dec 7 MUST replay rev 1 (no revision alternation!)
+      south_grant = TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.create!(
+          company: company, review_group: @south_group, user: manager_north,
+          assigned_by_user: org_admin, assigned_at: Time.current, status: "active"
+        )
+      end
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      both_body = response.parsed_body
+      ana_both = both_body["employees"].find { |e| e["employee_id"] == employee_a.id }
+      expect(ana_both["days"].map { |d| d["work_date"] }).to eq([ "2026-12-07", "2026-12-08" ])
+
+      dec7_both = ana_both["days"].find { |d| d["work_date"] == "2026-12-07" }
+      expect(dec7_both["daily_time_record_id"]).to eq(dec7_dtr_id)
+      expect(dec7_both["revision"]).to eq(1)
+      expect(dec7_both["replayed"]).to eq(true)
+      expect(dec7_both.dig("split_shift", "detected")).to eq(true)
+      expect(dec7_both.dig("split_shift", "overnight")).to eq(true)
+      expect(dec7_both.dig("split_shift", "related_shift_ids")).to eq([ s_south.id ])
+      expect(ana_both.dig("compensable_hours", "allocation_complete")).to eq(true)
+      expect(ana_both.dig("compensable_hours", "total_hours")).to eq(8.0)
+      expect(ana_both.dig("pay_preview", "supported")).to eq(true)
+
+      # 3. Revoke South grant -> historical replay against stored DTRs STILL suppresses s_south & Dec 8!
+      TenantScope.with_company(company.id) do
+        south_grant.update!(status: "revoked", revoked_at: Time.current, revoked_by_user_id: org_admin.id)
+      end
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include(s_south.id.to_s)
+      ana_revoked_south = response.parsed_body["employees"].find { |e| e["employee_id"] == employee_a.id }
+      expect(ana_revoked_south["days"].map { |d| d["work_date"] }).to eq([ "2026-12-07" ])
+      expect(ana_revoked_south["days"].first.dig("split_shift", "related_shift_ids")).to eq([])
+      expect(ana_revoked_south["days"].first.dig("split_shift", "detected")).to eq(false)
+      expect(ana_revoked_south.dig("compensable_hours", "allocation_complete")).to eq(false)
+
+      # 4. Revoke North grant -> 403 Forbidden on both GET and POST
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.active.where(company_id: company.id, user_id: manager_north.id)
+          .update_all(status: "revoked", revoked_at: Time.current, revoked_by_user_id: org_admin.id)
+      end
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:forbidden)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  describe "Complete workweek OT context, fail-closed held/inaccessible earlier days, unconfirmed workweek, and manifest rate binding (Finding 3)" do
+    it "fails closed when an earlier held day pushes a later visible approved day over 40h" do
+      # Mon-Thu: 36h unapproved (held) in the same workweek; Fri: 8h approved -> true total 44h (4h OT!)
+      create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "17:00:00")) # 9h unreviewed
+      create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-08", "08:00:00"), out_at: guam_ts("2026-12-08", "17:00:00")) # 9h unreviewed
+      create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-09", "08:00:00"), out_at: guam_ts("2026-12-09", "17:00:00")) # 9h unreviewed
+      create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-10", "08:00:00"), out_at: guam_ts("2026-12-10", "17:00:00")) # 9h unreviewed
+      s_fri = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-11", "08:00:00"), out_at: guam_ts("2026-12-11", "16:00:00")) # 8h
+      approve_shift!(s_fri, actor: manager_north)
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      ana = response.parsed_body["employees"].find { |e| e["employee_id"] == employee_a.id }
+
+      expect(ana.dig("compensable_hours", "allocation_complete")).to eq(false)
+      expect(ana.dig("compensable_hours", "regular_hours")).to be_nil
+      expect(ana.dig("compensable_hours", "overtime_hours")).to be_nil
+      expect(ana.dig("compensable_hours", "total_hours")).to eq(8.0)
+      expect(ana.dig("pay_preview", "supported")).to eq(false)
+      expect(ana.dig("pay_preview", "rate_profile_status")).to eq("incomplete_workweek_context")
+      expect(ana.dig("review_disposition", "all_days_approved")).to eq(false)
+      expect(ana.dig("review_disposition", "workweek_allocation_complete")).to eq(false)
+    end
+
+    it "fails closed when an earlier inaccessible day pushes a later visible day over 40h without leaking hidden hours" do
+      # Worker A works 36h in South group Mon-Thu (approved by manager_south), then 8h in North group on Fri (approved by manager_north)
+      TenantScope.with_company(company.id) do
+        a1 = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: @subject_a.id, version: 1).first!
+        a1.update!(status: "superseded", superseded_at: guam_ts("2026-12-06", "00:00:00"), superseded_by_user: org_admin)
+        TimekeepingWorkerAssignment.create!(
+          company: company, clock_subject: @subject_a, employee: employee_a,
+          review_group: @south_group, version: 2,
+          assigned_at: guam_ts("2026-12-06", "00:00:00"),
+          superseded_at: guam_ts("2026-12-11", "00:00:00"),
+          superseded_by_user: org_admin,
+          assigned_by_user: org_admin, status: "superseded"
+        )
+        TimekeepingWorkerAssignment.create!(
+          company: company, clock_subject: @subject_a, employee: employee_a,
+          review_group: @north_group, version: 3,
+          assigned_at: guam_ts("2026-12-11", "00:00:00"),
+          assigned_by_user: org_admin, status: "active"
+        )
+      end
+
+      [ "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10" ].each do |day_str|
+        s = create_completed_shift!(subject: @subject_a, in_at: guam_ts(day_str, "08:00:00"), out_at: guam_ts(day_str, "17:00:00"))
+        approve_shift!(s, actor: manager_south)
+      end
+      s_fri = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-11", "08:00:00"), out_at: guam_ts("2026-12-11", "16:00:00"))
+      approve_shift!(s_fri, actor: manager_north)
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      raw_body = response.body
+      ana = response.parsed_body["employees"].find { |e| e["employee_id"] == employee_a.id }
+
+      # Must fail closed on OT split & pay preview, NEVER leak 36h / 129600s / 44h!
+      expect(ana.dig("compensable_hours", "allocation_complete")).to eq(false)
+      expect(ana.dig("compensable_hours", "regular_hours")).to be_nil
+      expect(ana.dig("compensable_hours", "overtime_hours")).to be_nil
+      expect(ana.dig("compensable_hours", "total_hours")).to eq(8.0)
+      expect(ana.dig("pay_preview", "supported")).to eq(false)
+      expect(ana.dig("pay_preview", "rate_profile_status")).to eq("incomplete_workweek_context")
+      expect(ana["days"].map { |d| d["work_date"] }).to eq([ "2026-12-11" ])
+      expect(raw_body).not_to include("129600")
+      expect(raw_body).not_to include("36.0")
+    end
+
+    it "fails closed on unconfirmed CompanyWorkweek and binds manifest_digest to pay rate changes" do
+      s = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "16:00:00"))
+      approve_shift!(s, actor: manager_north)
+
+      # Confirmed workweek at $20/hr
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      digest_at_20 = response.parsed_body.dig("manifest", "manifest_digest")
+      expect(response.parsed_body["employees"].first.dig("pay_preview", "estimated_gross_pay")).to eq(160.0)
+
+      # Change effective hourly pay rate ($20 -> $25) -> manifest_digest MUST change even though DailyTimeRecord is unchanged!
+      TenantScope.with_company(company.id) do
+        EmployeeCompensationChangeService.new(
+          employee: employee_a,
+          actor: org_admin,
+          source: "admin",
+          effective_on: Date.new(2026, 12, 1),
+          pay_rate: 25.0,
+          reason: "Preview manifest binding rate update"
+        ).call!
+      end
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      digest_at_25 = response.parsed_body.dig("manifest", "manifest_digest")
+      expect(digest_at_25).not_to eq(digest_at_20)
+      expect(response.parsed_body["employees"].first.dig("pay_preview", "estimated_gross_pay")).to eq(200.0)
+
+      # Unconfirmed workweek -> cannot advertise verified_single_rate
+      TenantScope.with_company(company.id) do
+        @workweek.update_columns(confirmation_status: "needs_confirmation")
+      end
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      ana = response.parsed_body["employees"].find { |e| e["employee_id"] == employee_a.id }
+      expect(ana.dig("pay_preview", "supported")).to eq(false)
+      expect(ana.dig("pay_preview", "rate_profile_status")).to eq("unconfirmed_workweek")
+      expect(ana.dig("compensable_hours", "allocation_complete")).to eq(false)
+    end
+  end
+
+  describe "View As denial and demo-only gate after switch cycling (Findings 1 & 4)" do
+    it "denies View As sessions on both GET and POST and preserves gates after switch cycles" do
+      s = create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "16:00:00"))
+      approve_shift!(s, actor: manager_north)
+
+      allow(Current).to receive(:view_as_grant).and_return(double("ViewAsGrant", present?: true, company_id: company.id))
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:forbidden)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:forbidden)
+      allow(Current).to receive(:view_as_grant).and_call_original
+
+      # Cycle switch off -> on
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: @activation.id, reason: "Cycle test")
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: @activation.id)
+      end
+
+      # Authorized reviewer still works after switch cycle; unassigned manager still gets 403
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(unassigned_manager)
+      expect(response).to have_http_status(:forbidden)
     end
   end
 end

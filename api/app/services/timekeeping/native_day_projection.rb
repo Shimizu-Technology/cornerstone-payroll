@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "digest"
+require "set"
 
 module Timekeeping
   # Projects reviewed, approved native timekeeping shifts for a single clock
@@ -9,8 +10,16 @@ module Timekeeping
   #
   # Invariants:
   # - Demo-only and gated behind ModuleSwitch `timekeeping.phone_clock`.
-  # - Lock hierarchy: Organization (FOR SHARE) -> Company (FOR SHARE) ->
-  #   ModuleSwitch.with_open! (FOR SHARE) -> TimekeepingClockSubject (FOR UPDATE).
+  # - Canonical lock hierarchy (matches #914 ShiftReview and PhoneClock):
+  #   Organization (FOR SHARE) -> Company (FOR SHARE) ->
+  #   ModuleSwitch.with_open! (FOR SHARE) -> Employee (FOR SHARE, ordered by id) ->
+  #   User & CompanyAssignment & Reviewer grants (FOR SHARE) ->
+  #   TimekeepingClockSubject (FOR UPDATE when persisting, FOR SHARE when read-only).
+  # - Fails closed on missing/nil/empty reviewer scope.
+  # - Stored DailyTimeRecord projection_evidence and projection_fingerprint are
+  #   global, actor-independent approved facts so different reviewers never
+  #   alternate revisions; returned actor_evidence is always projected through
+  #   ReviewVisibility against the caller's authorized shift set.
   # - Only completed shifts whose latest review decision is `approved` and
   #   covers the shift's current #914 material evidence fingerprint can project.
   # - Idempotent replay: unchanged approved evidence returns the existing
@@ -20,16 +29,34 @@ module Timekeeping
   # - Never touches PayrollItem, PayrollTimeAllocation, or any payable path.
   class NativeDayProjection
     SWITCH_KEY = Timekeeping::ShiftReview::SWITCH_KEY
+    CONTROLLER_PATH = "api/v1/admin/timekeeping_native_hours_previews"
     SCHEMA_VERSION = 1
 
-    Result = Data.define(:clock_subject_id, :employee_id, :projected_days, :held_days)
+    Result = Data.define(
+      :clock_subject_id,
+      :employee_id,
+      :projected_days,
+      :held_days,
+      :inaccessible_dates,
+      :accessible_shift_ids
+    )
 
     def initialize(shift_review: Timekeeping::ShiftReview.new)
       @shift_review = shift_review
     end
 
-    def project_subject_days!(company:, clock_subject_id:, start_date:, end_date:, assigned_group_ids: nil, now: Time.current.floor(6))
-      raise Timekeeping::ShiftReview::ForbiddenError unless company.is_a?(Company)
+    def project_subject_days!(
+      company:,
+      actor:,
+      clock_subject_id:,
+      start_date:,
+      end_date:,
+      request_method: "POST",
+      action_name: "create",
+      persist: true,
+      now: Time.current.floor(6)
+    )
+      raise Timekeeping::ShiftReview::ForbiddenError unless company.is_a?(Company) && actor.is_a?(User)
 
       range = start_date.to_date..end_date.to_date
 
@@ -40,36 +67,72 @@ module Timekeeping
             locked_company = Company.lock("FOR SHARE").find(company.id)
             unless locked_company.organization_id == locked_organization.id &&
                 locked_organization.active? && locked_company.active? &&
-                locked_company.operating? && !locked_company.practice_copy?
+                locked_company.operating? && !locked_company.practice_copy? &&
+                locked_company.demo?
               raise Timekeeping::ShiftReview::ForbiddenError
             end
 
             locked_company.association(:organization).target = locked_organization
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
-              subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by!(
-                id: clock_subject_id,
-                company_id: locked_company.id
-              )
-              if subject.employee_id.blank?
-                next Result.new(
-                  clock_subject_id: subject.id,
-                  employee_id: nil,
-                  projected_days: {},
-                  held_days: {}
+              probed_employee_id = TimekeepingClockSubject.where(
+                company_id: locked_company.id,
+                id: clock_subject_id
+              ).pick(:employee_id)
+
+              locked_employee = if probed_employee_id.present?
+                Employee.lock("FOR SHARE").find_by(id: probed_employee_id, company_id: locked_company.id)
+              end
+
+              fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
+              locked_company.company_assignments.where(user_id: fresh_actor&.id).order(:id).lock("FOR SHARE").load
+              fresh_actor.association(:organization).target = locked_organization if fresh_actor&.organization_id == locked_organization.id
+              fresh_actor.association(:company).target = locked_company if fresh_actor&.company_id == locked_company.id
+
+              unless Timekeeping::ShiftReview.can_review_company?(
+                user: fresh_actor,
+                company: locked_company,
+                request_method: request_method,
+                action_name: action_name,
+                controller_path: CONTROLLER_PATH
+              ) && StaffRolePolicy.allowed?(fresh_actor, :payroll_operations)
+                raise Timekeeping::ShiftReview::ForbiddenError.new(
+                  "review_unauthorized",
+                  "You are not authorized to preview native timekeeping hours for this company."
                 )
               end
 
-              employee = Employee.lock("FOR SHARE").find_by(
-                id: subject.employee_id,
+              assigned_group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(
+                company: locked_company,
+                actor: fresh_actor,
+                lock: "FOR SHARE"
+              )
+              if assigned_group_ids.empty?
+                raise Timekeeping::ShiftReview::ForbiddenError.new(
+                  "reviewer_scope_required",
+                  "You are not assigned to any timekeeping review group for this company."
+                )
+              end
+
+              subject = TimekeepingClockSubject.lock(persist ? "FOR UPDATE" : "FOR SHARE").find_by!(
+                id: clock_subject_id,
                 company_id: locked_company.id
               )
-              unless employee
+              if subject.employee_id.present? && locked_employee&.id != subject.employee_id
+                raise Timekeeping::ShiftReview::ConflictError.new(
+                  "clock_subject_changed",
+                  "Clock subject assignment changed; retry preview."
+                )
+              end
+
+              if subject.employee_id.blank? || locked_employee.nil?
                 next Result.new(
                   clock_subject_id: subject.id,
                   employee_id: nil,
                   projected_days: {},
-                  held_days: {}
+                  held_days: {},
+                  inaccessible_dates: [],
+                  accessible_shift_ids: Set.new
                 )
               end
 
@@ -77,9 +140,10 @@ module Timekeeping
                 company: locked_company,
                 activation: activation,
                 subject: subject,
-                employee: employee,
+                employee: locked_employee,
                 range: range,
                 assigned_group_ids: assigned_group_ids,
+                persist: persist,
                 now: now
               )
             end
@@ -88,9 +152,28 @@ module Timekeeping
       end
     end
 
-    private
+    # Caller must already hold the canonical locks:
+    # Organization -> Company -> ModuleSwitch -> Employee -> User/grants -> TimekeepingClockSubject.
+    def project_locked_subject!(
+      company:,
+      activation:,
+      subject:,
+      employee:,
+      range:,
+      assigned_group_ids:,
+      persist: true,
+      now: Time.current.floor(6)
+    )
+      unless assigned_group_ids.is_a?(Array) && assigned_group_ids.any? &&
+          assigned_group_ids.all? { |id| id.is_a?(Integer) && id.positive? }
+        raise Timekeeping::ShiftReview::ForbiddenError.new(
+          "reviewer_scope_required",
+          "You are not assigned to any timekeeping review group for this company."
+        )
+      end
 
-    def project_locked_subject!(company:, activation:, subject:, employee:, range:, assigned_group_ids:, now:)
+      group_id_set = assigned_group_ids.to_set
+
       window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(range.begin - 2.days)
       _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(range.end + 2.days)
 
@@ -102,15 +185,44 @@ module Timekeeping
         .order(:clocked_in_at, :id)
         .to_a
 
-      shifts_by_date = Hash.new { |hash, key| hash[key] = [] }
+      snapshots_by_shift_id = {}
+      group_id_by_shift_id = {}
+      accessible_shift_ids = Set.new
+
       candidate_shifts.each do |shift|
         snapshot = @shift_review.effective_review_snapshot_for_shift(
           company: company,
           shift: shift,
           now: now
         )
-        group_id = Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE")
-        in_scope = assigned_group_ids.nil? || (group_id.present? && assigned_group_ids.include?(group_id))
+        snapshots_by_shift_id[shift.id] = snapshot
+
+        resolve_and_record_group!(
+          shift: shift,
+          group_id_by_shift_id: group_id_by_shift_id,
+          group_id_set: group_id_set,
+          accessible_shift_ids: accessible_shift_ids
+        )
+
+        # Also resolve review group for any neighbor shift in the 24h split/workday context
+        # so ReviewVisibility can accurately gate cross-day split-shift pairs.
+        Array(snapshot[:subject_shifts]).each do |related_shift|
+          next if group_id_by_shift_id.key?(related_shift.id)
+
+          resolve_and_record_group!(
+            shift: related_shift,
+            group_id_by_shift_id: group_id_by_shift_id,
+            group_id_set: group_id_set,
+            accessible_shift_ids: accessible_shift_ids
+          )
+        end
+      end
+
+      shifts_by_date = Hash.new { |hash, key| hash[key] = [] }
+      candidate_shifts.each do |shift|
+        snapshot = snapshots_by_shift_id.fetch(shift.id)
+        group_id = group_id_by_shift_id[shift.id]
+        in_scope = accessible_shift_ids.include?(shift.id)
 
         snapshot[:full_workday_eval][:dates].each do |work_date|
           next unless range.cover?(work_date)
@@ -136,10 +248,23 @@ module Timekeeping
 
       projected_days = {}
       held_days = {}
+      inaccessible_dates = []
 
       shifts_by_date.keys.sort.each do |work_date|
         entries = shifts_by_date[work_date].sort_by { |e| e[:shift].id }
-        next if entries.any? { |e| !e[:in_scope] }
+        if entries.any? { |e| !e[:in_scope] }
+          inaccessible_dates << work_date
+          visible_entries = entries.select { |e| e[:in_scope] }
+          if visible_entries.any?
+            held_days[work_date] = {
+              work_date: work_date,
+              status: "held_incomplete_scope",
+              hold_reasons: [ "incomplete_review_scope" ],
+              contributing_shifts: visible_entries.map { |entry| serialize_shift_ref(entry) }
+            }
+          end
+          next
+        end
 
         hold_reasons = collect_hold_reasons(entries)
         if hold_reasons.any?
@@ -147,13 +272,15 @@ module Timekeeping
           next
         end
 
-        projected_days[work_date] = upsert_day_projection!(
+        projected_days[work_date] = resolve_day_projection!(
           company: company,
           activation: activation,
           subject: subject,
           employee: employee,
           work_date: work_date,
           entries: entries,
+          accessible_shift_ids: accessible_shift_ids,
+          persist: persist,
           now: now
         )
       end
@@ -162,8 +289,18 @@ module Timekeeping
         clock_subject_id: subject.id,
         employee_id: employee.id,
         projected_days: projected_days,
-        held_days: held_days
+        held_days: held_days,
+        inaccessible_dates: inaccessible_dates.sort,
+        accessible_shift_ids: accessible_shift_ids
       )
+    end
+
+    private
+
+    def resolve_and_record_group!(shift:, group_id_by_shift_id:, group_id_set:, accessible_shift_ids:)
+      group_id = Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE")
+      group_id_by_shift_id[shift.id] = group_id
+      accessible_shift_ids.add(shift.id) if group_id.present? && group_id_set.include?(group_id)
     end
 
     def collect_hold_reasons(entries)
@@ -196,22 +333,34 @@ module Timekeeping
       }
     end
 
-    def upsert_day_projection!(company:, activation:, subject:, employee:, work_date:, entries:, now:)
+    def resolve_day_projection!(company:, activation:, subject:, employee:, work_date:, entries:, accessible_shift_ids:, persist:, now:)
+      exact_seconds = entries.sum(0r) { |e| e[:slice].exact_seconds }
       worked_seconds = entries.sum { |e| e[:slice].reported_seconds.round }.clamp(0, 86_400)
       worked_hours = (worked_seconds.to_d / 3600).round(2).clamp(0.to_d, 24.to_d)
 
       workweek_row = CompanyWorkweek.for_date(company.id, work_date)
+      workweek_confirmed = workweek_row&.confirmed? == true && workweek_row.starts_at_minutes.to_i.zero?
       start_weekday = workweek_row&.starts_on_weekday || 0
       workweek_started_on = work_date - ((work_date.wday - start_weekday) % 7).days
+
       work_profile = EmployeeWorkProfile.for_date(employee.id, work_date)
-      exempt = work_profile&.confirmed? == true && work_profile.exempt? == true
+      work_profile_confirmed = work_profile&.confirmed? == true && work_profile.overtime_status != "needs_review"
+      exempt = work_profile_confirmed && work_profile.exempt? == true
 
       break_summary = aggregate_break_summary(entries, work_date: work_date)
       meal_waiver = extract_meal_waiver_trace(entries, work_date: work_date)
-      split_shift = extract_split_shift_trace(entries)
+      global_split_shift = extract_split_shift_trace(entries)
+      actor_split_shift = extract_actor_split_shift_trace(
+        entries: entries,
+        global_split_shift: global_split_shift,
+        accessible_shift_ids: accessible_shift_ids,
+        now: now
+      )
       overtime_disposition = extract_overtime_disposition(entries)
       contributing_shifts = entries.map { |entry| serialize_shift_ref(entry) }
 
+      # Global, actor-independent evidence stored on DailyTimeRecord so
+      # different reviewers never alternate revisions.
       evidence = {
         "schema_version" => SCHEMA_VERSION,
         "clock_subject_id" => subject.id,
@@ -220,6 +369,7 @@ module Timekeeping
         "workweek_started_on" => workweek_started_on.iso8601,
         "workweek_starts_on_weekday" => start_weekday,
         "workweek_confirmation_status" => workweek_row&.confirmation_status || "needs_confirmation",
+        "exact_worked_seconds_rational" => "#{exact_seconds.numerator}/#{exact_seconds.denominator}",
         "worked_seconds" => worked_seconds,
         "worked_hours_decimal" => worked_hours.to_s("F"),
         "work_profile" => {
@@ -232,10 +382,11 @@ module Timekeeping
         "contributing_shifts" => contributing_shifts,
         "break_summary" => break_summary,
         "meal_waiver" => meal_waiver,
-        "split_shift" => split_shift,
+        "split_shift" => global_split_shift,
         "overtime_disposition" => overtime_disposition
       }
 
+      actor_evidence = evidence.merge("split_shift" => actor_split_shift)
       fingerprint = Digest::SHA256.hexdigest(JSON.generate(evidence))
 
       current = DailyTimeRecord.current.find_by(
@@ -244,6 +395,41 @@ module Timekeeping
         work_date: work_date,
         ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY
       )
+
+      base_result = {
+        projection_fingerprint: fingerprint,
+        projection_evidence: evidence,
+        actor_evidence: actor_evidence,
+        workweek_started_on: workweek_started_on,
+        workweek_starts_on_weekday: start_weekday,
+        workweek_confirmed: workweek_confirmed,
+        work_profile_confirmed: work_profile_confirmed,
+        work_profile_exempt: exempt,
+        exact_seconds: exact_seconds,
+        reported_seconds: worked_seconds
+      }
+
+      if !persist
+        if current && current.projection_fingerprint == fingerprint
+          return base_result.merge(
+            record: current,
+            existing_record: current,
+            changed: false,
+            replayed: true,
+            persisted: true,
+            pending_projection: false
+          )
+        else
+          return base_result.merge(
+            record: nil,
+            existing_record: current,
+            changed: false,
+            replayed: false,
+            persisted: false,
+            pending_projection: true
+          )
+        end
+      end
 
       if current.nil?
         record = DailyTimeRecord.create!(
@@ -262,9 +448,9 @@ module Timekeeping
           projection_fingerprint: fingerprint,
           projection_evidence: evidence
         )
-        { record: record, changed: true, replayed: false }
+        base_result.merge(record: record, existing_record: nil, changed: true, replayed: false, persisted: true, pending_projection: false)
       elsif current.projection_fingerprint == fingerprint
-        { record: current, changed: false, replayed: true }
+        base_result.merge(record: current, existing_record: current, changed: false, replayed: true, persisted: true, pending_projection: false)
       else
         current.update!(superseded_at: now)
         replacement = DailyTimeRecord.create!(
@@ -284,7 +470,7 @@ module Timekeeping
           projection_fingerprint: fingerprint,
           projection_evidence: evidence
         )
-        { record: replacement, changed: true, replayed: false }
+        base_result.merge(record: replacement, existing_record: current, changed: true, replayed: false, persisted: true, pending_projection: false)
       end
     end
 
@@ -338,7 +524,6 @@ module Timekeeping
         entry[:snapshot][:breaks].each do |brk|
           next unless brk.completed? && brk.started_at && brk.ended_at
 
-          # Attribute break seconds overlapping this Guam calendar day.
           b_start = [ brk.started_at, day_start ].max
           b_end = [ brk.ended_at, day_end ].min
           next unless b_end > b_start
@@ -420,6 +605,61 @@ module Timekeeping
         "emergency_approved" => emergency_approved,
         "emergency_pending_approval" => emergency_pending,
         "related_shift_ids" => related_shift_ids
+      }
+    end
+
+    # Projects split-shift trace through ReviewVisibility so hidden cross-day
+    # neighbors never leak shift IDs, overnight spans, or emergency flags.
+    def extract_actor_split_shift_trace(entries:, global_split_shift:, accessible_shift_ids:, now:)
+      has_inaccessible = entries.any? do |entry|
+        Timekeeping::ReviewVisibility.inaccessible_split_context?(
+          full_split: entry[:snapshot][:full_split],
+          accessible_shift_ids: accessible_shift_ids
+        )
+      end
+
+      unless has_inaccessible
+        return global_split_shift.merge(
+          "related_shift_ids" => Array(global_split_shift["related_shift_ids"]).select { |id| accessible_shift_ids.include?(id) }
+        )
+      end
+
+      scoped_summaries = []
+      scoped_related_ids = []
+
+      entries.each do |entry|
+        snap = entry[:snapshot]
+        accessible_proxies = Array(snap[:all_subject_proxies]).select { |proxy| accessible_shift_ids.include?(proxy.id) }
+        accessible_exceptions = Array(snap[:exceptions]).select do |exc|
+          Timekeeping::ReviewVisibility.exception_accessible?(exc, accessible_shift_ids: accessible_shift_ids)
+        end
+
+        scoped_split = Timekeeping::PolicyEvaluator.split_shift_analysis(
+          shift: snap[:effective_proxy],
+          related_shifts: accessible_proxies,
+          now: now
+        )
+        scoped_related_ids.concat(scoped_split[:pairs].map { |pair| pair[:related_shift_id] })
+
+        scoped_summaries << Timekeeping::PolicyEvaluator.shift_policy_summary(
+          shift: snap[:effective_proxy],
+          breaks: snap[:breaks],
+          exceptions: accessible_exceptions,
+          related_shifts: accessible_proxies,
+          now: now,
+          extra_exceptions: snap[:dated_meal_waivers]
+        )
+      end
+
+      {
+        "detected" => scoped_summaries.any? { |s| s["split_shift_detected"] },
+        "overnight" => scoped_summaries.any? { |s| s["overnight_split_shift"] },
+        "span_seconds" => scoped_summaries.filter_map { |s| s["split_shift_span_seconds"] }.max,
+        "exceeds_14_hours" => scoped_summaries.any? { |s| s["split_shift_exceeds_14_hours"] },
+        "emergency_recorded" => scoped_summaries.any? { |s| s["split_shift_emergency_recorded"] },
+        "emergency_approved" => scoped_summaries.any? { |s| s["split_shift_emergency_approved"] },
+        "emergency_pending_approval" => scoped_summaries.any? { |s| s["split_shift_emergency_pending_approval"] },
+        "related_shift_ids" => scoped_related_ids.compact.uniq.sort
       }
     end
 

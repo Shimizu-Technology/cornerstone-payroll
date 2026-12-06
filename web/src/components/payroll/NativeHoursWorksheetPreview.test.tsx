@@ -8,6 +8,7 @@ import { PayRunHoursWorksheet } from '@/pages/pay-periods/pay-run/PayRunHoursWor
 vi.mock('@/services/native-hours-preview', () => ({
   nativeHoursPreviewApi: {
     getPreview: vi.fn(),
+    generatePreview: vi.fn(),
   },
 }));
 
@@ -17,15 +18,17 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
   payable: false,
   authority_level: 'preview_only',
   demo_only: true,
+  persisted: false,
   company_id: 1,
   pay_period_id: 42,
   pay_period_start_date: '2026-12-06',
   pay_period_end_date: '2026-12-19',
   timezone: 'Pacific/Guam',
   manifest: {
-    manifest_version: 1,
+    manifest_version: 2,
     manifest_digest: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
     projected_day_count: 2,
+    pending_projection_day_count: 0,
     held_day_count: 1,
     daily_time_record_revisions: [
       {
@@ -45,6 +48,7 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
         projection_fingerprint: '2222222222222222222222222222222222222222222222222222222222222222',
       },
     ],
+    pending_projection_days: [],
     held_days: [
       {
         employee_id: 10,
@@ -61,6 +65,7 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
       employee_name: 'Ana Cruz',
       employment_type: 'hourly',
       compensable_hours: {
+        allocation_complete: true,
         regular_seconds: 144000,
         overtime_seconds: 10800,
         total_seconds: 154800,
@@ -79,6 +84,7 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
       },
       review_disposition: {
         all_days_approved: false,
+        workweek_allocation_complete: true,
         approved_day_count: 1,
         held_day_count: 1,
         overtime_authorization_statuses: ['pending'],
@@ -90,6 +96,8 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
           workweek_started_on: '2026-12-06',
           workweek_ended_on: '2026-12-12',
           starts_on_weekday: 0,
+          allocation_complete: true,
+          incomplete_reason: null,
           worked_seconds: 154800,
           regular_seconds: 144000,
           overtime_seconds: 10800,
@@ -205,6 +213,7 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
       employee_name: 'Ben Santos',
       employment_type: 'hourly',
       compensable_hours: {
+        allocation_complete: true,
         regular_seconds: 21600,
         overtime_seconds: 0,
         total_seconds: 21600,
@@ -223,6 +232,7 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
       },
       review_disposition: {
         all_days_approved: true,
+        workweek_allocation_complete: true,
         approved_day_count: 1,
         held_day_count: 0,
         overtime_authorization_statuses: ['not_applicable'],
@@ -331,22 +341,108 @@ describe('NativeHoursWorksheetPreview', () => {
     expect(screen.getByText('DTR #502 · rev 1')).toBeTruthy();
     expect(screen.getByText('Qualifying meal waiver (effective)')).toBeTruthy();
 
-    // Verify refresh re-fetches updated manifest
+    // Initial mount uses safe read-only GET, never POST
+    expect(nativeHoursPreviewApi.getPreview).toHaveBeenCalledTimes(1);
+    expect(nativeHoursPreviewApi.generatePreview).not.toHaveBeenCalled();
+
+    // Explicit Refresh preview uses authorized POST to project/refresh revisions
     const revisedResponse: NativeHoursWorksheetPreviewResponse = {
       ...samplePreviewResponse,
+      persisted: true,
       manifest: {
         ...samplePreviewResponse.manifest,
         manifest_digest: '9999999999999999999999999999999999999999999999999999999999999999',
       },
     };
-    vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValueOnce(revisedResponse);
+    vi.mocked(nativeHoursPreviewApi.generatePreview).mockResolvedValueOnce(revisedResponse);
 
     fireEvent.click(screen.getByRole('button', { name: /Refresh preview/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId('native-preview-manifest').textContent).toContain('999999999999');
     });
-    expect(nativeHoursPreviewApi.getPreview).toHaveBeenCalledTimes(2);
+    expect(nativeHoursPreviewApi.generatePreview).toHaveBeenCalledTimes(1);
+    expect(nativeHoursPreviewApi.getPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders incomplete workweek context without leaking hidden counts or crashing on null OT splits', async () => {
+    const incompleteResponse: NativeHoursWorksheetPreviewResponse = {
+      ...samplePreviewResponse,
+      employees: [
+        {
+          ...samplePreviewResponse.employees[0],
+          compensable_hours: {
+            allocation_complete: false,
+            regular_seconds: null,
+            overtime_seconds: null,
+            total_seconds: 28800,
+            regular_hours: null,
+            overtime_hours: null,
+            total_hours: 8.0,
+          },
+          pay_preview: {
+            supported: false,
+            rate_profile_status: 'incomplete_workweek_context',
+            suppression_reason:
+              'Weekly overtime allocation and preview pay are unavailable while the workweek has unapproved or out-of-scope time.',
+            pay_rate: null,
+            estimated_regular_pay: null,
+            estimated_overtime_pay: null,
+            estimated_gross_pay: null,
+          },
+          review_disposition: {
+            all_days_approved: false,
+            workweek_allocation_complete: false,
+            approved_day_count: 1,
+            held_day_count: 0,
+            overtime_authorization_statuses: ['not_applicable'],
+            has_pending_overtime_authorization: false,
+            has_denied_overtime_authorization: false,
+          },
+          workweeks: [
+            {
+              workweek_started_on: '2026-12-06',
+              workweek_ended_on: '2026-12-12',
+              starts_on_weekday: 0,
+              allocation_complete: false,
+              incomplete_reason: 'incomplete_workweek_context',
+              worked_seconds: 28800,
+              regular_seconds: null,
+              overtime_seconds: null,
+              worked_hours: 8.0,
+              regular_hours: null,
+              overtime_hours: null,
+              crosses_period_boundary: false,
+            },
+          ],
+          days: [
+            {
+              ...samplePreviewResponse.employees[0].days[0],
+              status: 'approved_unprojected',
+              allocation_complete: false,
+              regular_seconds: null,
+              overtime_seconds: null,
+              regular_hours: null,
+              overtime_hours: null,
+            },
+          ],
+        },
+      ],
+    };
+
+    vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValueOnce(incompleteResponse);
+    render(<NativeHoursWorksheetPreview payPeriodId={42} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Incomplete workweek context/)).toBeTruthy();
+    });
+    expect(
+      screen.getByText(/Weekly overtime allocation and preview pay are unavailable while the workweek has unapproved or out-of-scope time\./)
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Trace 1 day & revisions/i }));
+    expect(screen.getByText('Ready to project')).toBeTruthy();
+    expect(screen.getByText(/OT split incomplete/)).toBeTruthy();
   });
 
   it('does not render or fetch native preview in PayRunHoursWorksheet when switch is off', () => {

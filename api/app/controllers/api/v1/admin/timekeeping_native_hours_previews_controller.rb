@@ -11,12 +11,32 @@ module Api
         before_action :require_module_enabled!
 
         def show
+          return render_view_as_forbidden if Current.view_as_grant.present?
+
           response.headers["Cache-Control"] = "private, no-store"
           render json: service.preview(
             company: current_company,
             actor: current_user,
             pay_period_id: params[:pay_period_id],
-            employee_id: params[:employee_id]
+            employee_id: params[:employee_id],
+            persist: false,
+            request_method: "GET",
+            action_name: "show"
+          )
+        end
+
+        def create
+          return render_view_as_forbidden if Current.view_as_grant.present?
+
+          response.headers["Cache-Control"] = "private, no-store"
+          render json: service.preview(
+            company: current_company,
+            actor: current_user,
+            pay_period_id: params[:pay_period_id],
+            employee_id: params[:employee_id],
+            persist: true,
+            request_method: "POST",
+            action_name: "create"
           )
         end
 
@@ -27,9 +47,17 @@ module Api
         end
 
         def require_module_enabled!
-          return if ModuleSwitch.on?(current_company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
+          return if current_company&.demo? &&
+            ModuleSwitch.on?(current_company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
 
           render_module_switched_off
+        end
+
+        def render_view_as_forbidden
+          render json: {
+            code: "review_unauthorized",
+            error: "Support view sessions cannot preview or project native timekeeping hours."
+          }, status: :forbidden
         end
 
         def render_module_switched_off
