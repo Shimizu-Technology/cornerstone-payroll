@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Api::V1::Admin::Timecards", type: :request do
+  include UploadScanHelpers
   let!(:company) { create(:company) }
   let!(:admin_user) do
     User.create!(
@@ -368,5 +369,26 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       expect(item.holiday_hours).to eq(0)
       expect(item.pto_hours).to eq(0)
     end
+  end
+
+  it "issues image links while scanner enforcement is off, and withholds them until the scan is clean when it is on" do
+    timecard.update!(image_url: "#{company.id}/#{SecureRandom.uuid}/original.jpg", preprocessed_image_url: "#{company.id}/pre.jpg")
+
+    get "/api/v1/admin/timecards/#{timecard.id}"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("image_url" => be_present, "preprocessed_image_url" => be_present)
+    expect(response.parsed_body).not_to have_key("image_withheld_until_scanned")
+
+    enforce_upload_scans!
+    %w[not_scanned pending infected error].each do |status|
+      Timecard.where(id: timecard.id).update_all(scan_status: status)
+      get "/api/v1/admin/timecards/#{timecard.id}"
+      expect(response.parsed_body).to include("image_url" => nil, "preprocessed_image_url" => nil, "image_withheld_until_scanned" => true)
+    end
+
+    Timecard.where(id: timecard.id).update_all(scan_status: "clean")
+    get "/api/v1/admin/timecards/#{timecard.id}"
+    expect(response.parsed_body).to include("image_url" => be_present, "preprocessed_image_url" => be_present)
+    expect(response.parsed_body).not_to have_key("image_withheld_until_scanned")
   end
 end

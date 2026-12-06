@@ -9,6 +9,7 @@ require Rails.root.join("db/migrate/20261130140000_create_policies_and_credentia
 require Rails.root.join("db/migrate/20261202120000_add_w4_digital_module_switch_key")
 require Rails.root.join("db/migrate/20261202140000_add_signed_form_uploads_module_switch_key")
 require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
+require Rails.root.join("db/migrate/20261206220000_create_employee_signed_form_upload_scans")
 require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
 require Rails.root.join("db/migrate/20261202180000_add_w9_digital_module_switch_key")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
@@ -35,6 +36,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         end
 
         signed_uploads = CreateEmployeeSignedFormUploads.new
+
+        signed_upload_scans = CreateEmployeeSignedFormUploadScans.new
         signed_uploads_key = AddSignedFormUploadsModuleSwitchKey.new
         w4_digital_key = AddW4DigitalModuleSwitchKey.new
         policies_and_credentials = CreatePoliciesAndCredentials.new
@@ -71,6 +74,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         w9_tables.suppress_messages { w9_tables.down }
         w9_digital_key.suppress_messages { w9_digital_key.down }
         corrects.suppress_messages { corrects.down }
+        signed_upload_scans.suppress_messages { signed_upload_scans.down }
         signed_uploads.suppress_messages { signed_uploads.down }
         signed_uploads_key.suppress_messages { signed_uploads_key.down }
         w4_digital_key.suppress_messages { w4_digital_key.down }
@@ -89,6 +93,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         w4_digital_key.suppress_messages { w4_digital_key.up }
         signed_uploads_key.suppress_messages { signed_uploads_key.up }
         signed_uploads.suppress_messages { signed_uploads.up }
+        signed_upload_scans.suppress_messages { signed_upload_scans.up }
         corrects.suppress_messages { corrects.up }
         w9_digital_key.suppress_messages { w9_digital_key.up }
         w9_tables.suppress_messages { w9_tables.up }

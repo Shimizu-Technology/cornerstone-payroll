@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 class HistoricalImportSourceFile < ApplicationRecord
+  include ScannedUpload
+
+  scans_uploads { storage_key }
+
   VERIFICATION_STATUSES = %w[verified failed].freeze
   IMMUTABLE_FIELDS = %w[
     historical_import_batch_id company_id uploaded_by_id original_filename content_type
