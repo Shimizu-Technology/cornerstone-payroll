@@ -174,5 +174,17 @@ RSpec.describe "Firm Operations background job entitlement checks", type: :job d
       expect(import.reload).to have_attributes(status: "failed", error_code: "module_not_entitled", claim_token: nil)
       expect(import.error_message).to include("Firm Operations is not in this organization's plan")
     end
+
+    it "fails a running import whose lease is still live instead of waiting for it" do
+      expect(import.claim!).to be_truthy
+      expect(import.reload).to have_attributes(status: "running", claim_token: be_present)
+      expect(import.lease_remaining).to be_positive
+      entitle!("enforced")
+
+      expect { described_class.perform_now(import.id) }.not_to have_enqueued_job(described_class)
+      expect(TaxWorkHours::Importer).not_to have_received(:call)
+      expect(import.reload).to have_attributes(status: "failed", error_code: "module_not_entitled",
+                                               claim_token: nil, lease_expires_at: nil)
+    end
   end
 end

@@ -125,6 +125,15 @@ RSpec.describe "Firm Operations entitlement on switchless write paths", type: :r
       expect(response).to have_http_status(:ok)
       expect(response.media_type).to eq("application/pdf")
 
+      post "/api/v1/admin/invoices/#{invoice.id}/preview_pdf", headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.media_type).to eq("application/pdf")
+
+      transmittal = create(:general_transmittal, :with_item, company: home)
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/preview_pdf", headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.media_type).to eq("application/pdf")
+
       get "/api/v1/admin/client_profitability", headers: headers
       expect(response).to have_http_status(:ok), response.body
 
@@ -132,6 +141,34 @@ RSpec.describe "Firm Operations entitlement on switchless write paths", type: :r
       get "/api/v1/finance/invoices/#{invoice.id}", headers: token_headers
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("invoice", "id")).to eq(invoice.id)
+    end
+
+    %w[manager accountant].each do |role|
+      it "refuses a #{role} on role, not on the plan, for admin-only finance writes" do
+        staff = create(:user, company: home, organization: organization, role: role)
+        allow_any_instance_of(Api::V1::Admin::BaseController).to receive(:current_user).and_return(staff)
+
+        post "/api/v1/admin/expenses", params: { expense: { description: "Supplies" } }, headers: headers
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body).to eq("error" => "Admin access required")
+
+        patch "/api/v1/admin/finance_books/#{book.id}", params: { finance_book: { name: "Renamed" } }, headers: headers
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body).to eq("error" => "Admin access required")
+      end
+    end
+
+    it "refuses a read-only finance key on scope, not on the plan, for draft writes" do
+      read_only = FinanceApiToken.issue!(finance_book: book, actor: admin, name: "Reader", scopes: %w[read]).last
+      token_headers = headers.except("X-Company-Id").merge("Authorization" => "Bearer #{read_only}")
+
+      expect { post "/api/v1/finance/invoices", params: {}, headers: token_headers }.not_to change { business_counts }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq("error" => "This key cannot edit invoice drafts")
+
+      patch "/api/v1/finance/invoices/999", params: {}, headers: token_headers
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq("error" => "This key cannot edit invoice drafts")
     end
   end
 

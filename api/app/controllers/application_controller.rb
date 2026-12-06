@@ -141,7 +141,7 @@ class ApplicationController < ActionController::API
   end
 
   def finance_request?
-    controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense", "api/v1/admin/finance_")
+    controller_path.start_with?(*PlatformEntitlements::FirmOperations::FINANCE_CONTROLLER_PREFIXES)
   end
 
   def current_organization_id
