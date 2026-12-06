@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_020000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -849,6 +849,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
     t.index ["user_id"], name: "index_company_assignments_on_user_id"
     t.check_constraint "NOT client_management OR workspace_access_level IS NULL AND granted_by_id IS NOT NULL", name: "company_assignments_client_management_live_shape"
     t.check_constraint "workspace_access_level IS NULL OR (workspace_access_level::text = ANY (ARRAY['operator'::character varying::text, 'reviewer'::character varying::text, 'workspace_admin'::character varying::text]))", name: "company_assignments_workspace_access_level_check"
+  end
+
+  create_table "company_checklist_item_overrides", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "organization_id", null: false
+    t.string "item_key", null: false
+    t.string "source", null: false
+    t.string "label"
+    t.string "category"
+    t.boolean "enabled", default: true, null: false
+    t.string "auto_check_signal"
+    t.boolean "proof_required"
+    t.integer "due_offset_days_from_payday"
+    t.bigint "default_assignee_id"
+    t.integer "position", default: 0, null: false
+    t.bigint "updated_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "item_key" ], name: "idx_company_checklist_item_overrides_key", unique: true
+    t.index [ "default_assignee_id" ], name: "index_company_checklist_item_overrides_on_default_assignee_id"
+    t.index [ "organization_id" ], name: "index_company_checklist_item_overrides_on_organization_id"
+    t.index [ "updated_by_id" ], name: "index_company_checklist_item_overrides_on_updated_by_id"
+    t.check_constraint "(source::text = 'company_custom'::text) = (item_key::text ~~ 'company\\_%'::text)", name: "company_checklist_item_overrides_key_namespace_check"
+    t.check_constraint "auto_check_signal IS NULL OR (auto_check_signal::text = ANY (ARRAY['none'::character varying, 'eftps_recorded'::character varying, 'guam_withholding_recorded'::character varying]::text[]))", name: "company_checklist_item_overrides_signal_check"
+    t.check_constraint "due_offset_days_from_payday IS NULL OR due_offset_days_from_payday >= '-7'::integer AND due_offset_days_from_payday <= 14", name: "company_checklist_item_overrides_due_offset_check"
+    t.check_constraint "item_key::text ~ '^[a-z][a-z0-9_]{0,63}$'::text", name: "company_checklist_item_overrides_item_key_check"
+    t.check_constraint "source::text <> 'company_custom'::text OR label IS NOT NULL AND category IS NOT NULL", name: "company_checklist_item_overrides_custom_fields_check"
+    t.check_constraint "source::text = ANY (ARRAY['firm_override'::character varying, 'company_custom'::character varying]::text[])", name: "company_checklist_item_overrides_source_check"
   end
 
   create_table "company_credential_types", force: :cascade do |t|
@@ -4175,6 +4203,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
     t.check_constraint "version > 0", name: "organization_entitlements_version_check"
   end
 
+  create_table "organization_fulfillment_step_defaults", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.jsonb "core_step_defaults", default: {}, null: false
+    t.jsonb "custom_item_templates", default: [], null: false
+    t.bigint "updated_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_id" ], name: "idx_organization_fulfillment_step_defaults_org", unique: true
+    t.index [ "updated_by_id" ], name: "index_organization_fulfillment_step_defaults_on_updated_by_id"
+    t.check_constraint "jsonb_typeof(core_step_defaults) = 'object'::text", name: "organization_fulfillment_step_defaults_core_object"
+    t.check_constraint "jsonb_typeof(custom_item_templates) = 'array'::text", name: "organization_fulfillment_step_defaults_templates_array"
+  end
+
   create_table "organization_module_switches", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.string "key", null: false
@@ -4261,6 +4302,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
     t.index ["pay_period_id", "action_type"], name: "idx_ppce_pay_period_action"
     t.index ["pay_period_id"], name: "index_pay_period_correction_events_on_pay_period_id"
     t.index ["resulting_pay_period_id"], name: "index_pay_period_correction_events_on_resulting_pay_period_id"
+  end
+
+  create_table "pay_period_custom_checklist_items", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.string "item_key", null: false
+    t.string "label", null: false
+    t.string "category", null: false
+    t.string "auto_check_signal", default: "none", null: false
+    t.bigint "assignee_id"
+    t.date "due_on"
+    t.boolean "proof_required", default: false, null: false
+    t.string "status", default: "pending", null: false
+    t.datetime "completed_at"
+    t.bigint "completed_by_id"
+    t.string "completed_by_name"
+    t.text "proof_notes"
+    t.integer "position", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "assignee_id" ], name: "index_pay_period_custom_checklist_items_on_assignee_id"
+    t.index [ "company_id" ], name: "index_pay_period_custom_checklist_items_on_company_id"
+    t.index [ "completed_by_id" ], name: "index_pay_period_custom_checklist_items_on_completed_by_id"
+    t.index [ "pay_period_id", "item_key" ], name: "idx_pay_period_custom_checklist_items_key", unique: true
+    t.check_constraint "auto_check_signal::text = ANY (ARRAY['none'::character varying, 'eftps_recorded'::character varying, 'guam_withholding_recorded'::character varying]::text[])", name: "pay_period_custom_checklist_items_signal_check"
+    t.check_constraint "status::text <> 'completed'::text OR completed_at IS NOT NULL AND completed_by_name IS NOT NULL", name: "pay_period_custom_checklist_items_completed_fields_check"
+    t.check_constraint "status::text = 'completed'::text OR completed_at IS NULL AND completed_by_id IS NULL AND completed_by_name IS NULL", name: "pay_period_custom_checklist_items_completion_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'completed'::character varying, 'cancelled'::character varying]::text[])", name: "pay_period_custom_checklist_items_status_check"
   end
 
   create_table "pay_period_excluded_employees", force: :cascade do |t|
@@ -7729,6 +7798,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
   add_foreign_key "company_assignments", "companies"
   add_foreign_key "company_assignments", "users"
   add_foreign_key "company_assignments", "users", column: "granted_by_id"
+  add_foreign_key "company_checklist_item_overrides", "companies", on_delete: :restrict
+  add_foreign_key "company_checklist_item_overrides", "organizations", on_delete: :restrict
+  add_foreign_key "company_checklist_item_overrides", "users", column: "default_assignee_id", on_delete: :nullify
+  add_foreign_key "company_checklist_item_overrides", "users", column: "updated_by_id", on_delete: :nullify
   add_foreign_key "company_credential_types", "companies", on_delete: :restrict
   add_foreign_key "company_credential_types", "users", column: "archived_by_id", on_delete: :restrict
   add_foreign_key "company_credential_types", "users", column: "created_by_id", on_delete: :restrict
@@ -8184,6 +8257,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
   add_foreign_key "organization_entitlements", "organizations", on_delete: :restrict
   add_foreign_key "organization_entitlements", "users", column: "changed_by_id", on_delete: :nullify
+  add_foreign_key "organization_fulfillment_step_defaults", "organizations", on_delete: :restrict
+  add_foreign_key "organization_fulfillment_step_defaults", "users", column: "updated_by_id", on_delete: :nullify
   add_foreign_key "organization_module_switches", "organizations", on_delete: :restrict
   add_foreign_key "organization_module_switches", "users", column: "turned_off_by_id", on_delete: :nullify
   add_foreign_key "organization_module_switches", "users", column: "turned_on_by_id", on_delete: :nullify
@@ -8194,6 +8269,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
   add_foreign_key "pay_period_correction_events", "pay_periods", column: "resulting_pay_period_id", on_delete: :nullify
   add_foreign_key "pay_period_correction_events", "pay_periods", on_delete: :restrict
   add_foreign_key "pay_period_correction_events", "users", column: "actor_id", on_delete: :nullify
+  add_foreign_key "pay_period_custom_checklist_items", "companies", on_delete: :restrict
+  add_foreign_key "pay_period_custom_checklist_items", "pay_periods", on_delete: :restrict
+  add_foreign_key "pay_period_custom_checklist_items", "users", column: "assignee_id", on_delete: :nullify
+  add_foreign_key "pay_period_custom_checklist_items", "users", column: "completed_by_id", on_delete: :nullify
   add_foreign_key "pay_period_excluded_employees", "employees"
   add_foreign_key "pay_period_excluded_employees", "pay_periods"
   add_foreign_key "pay_period_excluded_employees", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pay_period_excluded_employees_company_parent"

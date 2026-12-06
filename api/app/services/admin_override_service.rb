@@ -64,6 +64,7 @@ class AdminOverrideService
         end,
         self_override: [ period.created_by_id, period.approved_by_id, period.committed_by_id ].include?(actor.id)
       ) do
+        CloseoutChecklists::RunGenerator.cancel_pending!(pay_period: period, actor: actor)
         if reopen
           PayPeriodCorrectionService.reopen_unpaid!(authorization: ROLLBACK_AUTHORIZATION, pay_period: period, actor: actor, reason: reason, scope_attributes: scope_attributes)
         else

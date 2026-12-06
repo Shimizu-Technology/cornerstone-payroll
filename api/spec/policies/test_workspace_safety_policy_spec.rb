@@ -52,4 +52,18 @@ RSpec.describe TestWorkspaceSafetyPolicy do
       expect(described_class.blocked?(controller_path: "api/v1/admin/tax_staff_access_grants", action_name: "index", request_method: "GET", demo: demo)).to be(false)
     end
   end
+
+  it "blocks organization checklist default changes in any contained workspace and keeps company and run checklists usable" do
+    [ false, true ].each do |demo|
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/checklist_defaults", action_name: "update", request_method: "PATCH", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/checklist_defaults", action_name: "show", request_method: "GET", demo: demo)).to be(false)
+      %w[show update].each do |action|
+        expect(described_class.blocked?(controller_path: "api/v1/admin/companies/checklist_items", action_name: action, request_method: "PATCH", demo: demo)).to be(false)
+      end
+      %w[index update].each do |action|
+        expect(described_class.blocked?(controller_path: "api/v1/admin/pay_periods/custom_checklist_items", action_name: action, request_method: "PATCH", demo: demo)).to be(false)
+      end
+    end
+    expect(described_class::BLOCKED_ACTIONS.keys).not_to include("api/v1/admin/companies/checklist_items", "api/v1/admin/pay_periods/custom_checklist_items")
+  end
 end
