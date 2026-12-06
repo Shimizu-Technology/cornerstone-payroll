@@ -283,6 +283,41 @@ RSpec.describe ErrorAlertSubscriber do
     end
   end
 
+  describe "deduplication and location fallback" do
+    it "sends one email when the same failed job is reported by failed_with and then by the app executor" do
+      sent = []
+      allow(Resend::Emails).to receive(:send) { |payload| sent << payload; { "id" => "dedupe-#{sent.size}" } }
+      subscriber = described_class.new(env: prod_env)
+      boom = RuntimeError.new("job failed")
+
+      subscriber.report(boom, handled: false, severity: :error, context: { job_class: "PostEmployeePayStubsJob" }, source: "application.solid_queue")
+      subscriber.report(boom, handled: false, severity: :error, context: {}, source: "application.solid_queue")
+
+      expect(sent.size).to eq(1)
+      expect(sent.first[:subject]).to include("RuntimeError in PostEmployeePayStubsJob")
+    end
+
+    it "uses the first app frame as the location so unrelated handled errors are throttled separately" do
+      sent = []
+      allow(Resend::Emails).to receive(:send) { |payload| sent << payload; { "id" => "frame-#{sent.size}" } }
+      subscriber = described_class.new(env: prod_env)
+
+      first = StandardError.new("one")
+      first.set_backtrace([ "/opt/render/project/src/api/app/jobs/post_employee_pay_stubs_job.rb:26:in 'PostEmployeePayStubsJob#perform'" ])
+      second = StandardError.new("two")
+      second.set_backtrace([ "/opt/render/project/src/api/app/models/audit_log.rb:57:in 'AuditLog.record!'" ])
+
+      subscriber.report(first, handled: true, severity: :warning, context: { payroll_item_id: 1 })
+      subscriber.report(second, handled: true, severity: :warning, context: { request_id: "req-1" })
+
+      expect(sent.map { |payload| payload[:subject] }).to contain_exactly(
+        a_string_including("StandardError in app/jobs/post_employee_pay_stubs_job.rb:perform"),
+        a_string_including("StandardError in app/models/audit_log.rb:record!")
+      )
+      expect(sent.map { |payload| payload[:text] }.join).not_to include(":26", ":57")
+    end
+  end
+
   describe PayrollTelemetry::SolidQueueFailureReporting do
     it "reports Solid Queue job failures to Rails.error with job_class after recording failure" do
       base_class = Class.new do

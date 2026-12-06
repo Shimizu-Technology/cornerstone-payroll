@@ -16,8 +16,13 @@ require "uri"
 class ErrorAlertSubscriber
   REENTRANCY_KEY = :cornerstone_error_alert_subscriber_active
   SAFE_REQUEST_ID_PATTERN = /\A[A-Za-z0-9._\-]{1,128}\z/
-  SAFE_LOCATION_PATTERN = /\A[A-Za-z0-9_:#.\-\/]{1,160}\z/
+  SAFE_LOCATION_PATTERN = /\A[A-Za-z0-9_:#.?!\-\/]{1,160}\z/
   IGNORED_SOURCES = %w[deprecation.active_support].freeze
+  # Marks an exception once it has been considered, so the same failure reported
+  # twice (our Solid Queue failed_with hook, then the app executor that wraps the
+  # job) sends at most one email.
+  ALERTED_IVAR = :@__cornerstone_error_alerted
+  APP_FRAME_PATTERN = %r{(app/[\w/]+\.rb):\d+:in [`'](?:[^'`]*[#.])?([\w?!]+)'}
 
   def initialize(
     env: ENV,
@@ -45,9 +50,10 @@ class ErrorAlertSubscriber
 
     sender = from_email
     return nil if sender.empty? || !transport_available?
+    return nil unless mark_alerted(error)
 
     exception_class = sanitize_token(error.class.name.to_s, fallback: "StandardError")
-    location = extract_location(context, source)
+    location = extract_location(context, source, error)
     fingerprint = "#{exception_class}|#{location}"
     return nil unless @throttle.allow?(fingerprint)
 
@@ -109,7 +115,16 @@ class ErrorAlertSubscriber
     end
   end
 
-  def extract_location(context, source)
+  def mark_alerted(error)
+    return false if error.instance_variable_get(ALERTED_IVAR)
+
+    error.instance_variable_set(ALERTED_IVAR, true)
+    true
+  rescue FrozenError
+    true
+  end
+
+  def extract_location(context, source, error = nil)
     ctx = context.is_a?(Hash) ? context : {}
 
     controller = ctx[:controller] || ctx["controller"]
@@ -127,9 +142,25 @@ class ErrorAlertSubscriber
     job_class = ctx[:job_class] || ctx["job_class"]
     return sanitize_location(job_class.to_s) if job_class.present?
 
+    frame = app_frame(error)
+    return frame if frame
+
     return sanitize_location(source.to_s) if source.present?
 
     "unknown"
+  end
+
+  # First application frame as "app/jobs/x.rb:method" (no line number), so handled
+  # errors reported without a controller or job still get distinct throttle keys.
+  def app_frame(error)
+    line = Array(error&.backtrace).find { |entry| entry.include?("/app/") }
+    match = line&.match(APP_FRAME_PATTERN)
+    return nil unless match
+
+    location = sanitize_location("#{match[1]}:#{match[2]}")
+    location == "unknown" ? nil : location
+  rescue StandardError
+    nil
   end
 
   def extract_request_id(context)
