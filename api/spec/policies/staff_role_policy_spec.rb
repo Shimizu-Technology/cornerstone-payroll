@@ -23,6 +23,7 @@ RSpec.describe StaffRolePolicy do
       manage_own_aire_account_link: %w[super_admin org_admin admin manager accountant],
       manage_historical_time_reconciliation: %w[super_admin org_admin admin manager accountant],
       manage_organization: %w[super_admin org_admin admin],
+      manage_organization_modules: %w[super_admin org_admin],
       reveal_hidden_employee_notes: %w[super_admin org_admin],
       manage_platform: %w[super_admin]
     }
@@ -219,6 +220,17 @@ RSpec.describe StaffRolePolicy do
       expect(described_class.capability_for(controller_path: "api/v1/admin/organizations/entitlements", action_name: "update")).to eq(:manage_platform)
       expect(described_class.capability_for(controller_path: "api/v1/admin/companies/entitlements", action_name: "show")).to eq(:manage_client_administration)
       expect(described_class.capability_for(controller_path: "api/v1/admin/companies/entitlements", action_name: "update")).to eq(:manage_platform)
+    end
+
+    it "gates organization module switches and delegated Tax shared login settings on manage_organization_modules" do
+      %w[index update].each do |action|
+        expect(described_class.capability_for(controller_path: "api/v1/admin/organizations/module_switches", action_name: action))
+          .to eq(:manage_organization_modules)
+      end
+      expect(described_class.capability_for(controller_path: "api/v1/admin/tax_staff_access_grants", action_name: "update_settings"))
+        .to eq(:manage_organization_modules)
+      expect(described_class.capability_for(controller_path: "api/v1/admin/tax_staff_access_grants", action_name: "index"))
+        .to eq(:manage_organization)
     end
   end
 end

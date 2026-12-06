@@ -82,8 +82,8 @@ module PlatformModuleCatalog
     },
     **EMPLOYEE_APP_SWITCH_KEYS.index_with { { registry: :employee_app_switch, owning_module: "company.portals_and_hr" } },
     "client_portal_enabled" => { registry: :operating_profile, owning_module: "company.portals_and_hr" },
-    "org.firm_ops.enabled" => { registry: :organization_module_switch, owning_module: "org.firm_ops", forthcoming: true },
-    "org.tax_staff_shared_login" => { registry: :organization_module_switch, owning_module: "org.tax_practice", forthcoming: true }
+    "org.firm_ops.enabled" => { registry: :organization_module_switch, owning_module: "org.firm_ops" },
+    "org.tax_staff_shared_login" => { registry: :organization_module_switch, owning_module: "org.tax_practice" }
   }.transform_values { |definition| { also_entitled_by: [], forthcoming: false }.merge(definition).freeze }.freeze
 
   REGISTRIES = %i[module_switch employee_app_switch operating_profile organization_module_switch].freeze

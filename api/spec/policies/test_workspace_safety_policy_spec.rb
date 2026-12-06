@@ -53,4 +53,14 @@ RSpec.describe TestWorkspaceSafetyPolicy do
         request_method: "PATCH", demo: demo)).to be(false)
     end
   end
+
+  it "blocks organization module switch mutations and Tax shared login setting mutations in any contained workspace while allowing read-only inspection" do
+    [ false, true ].each do |demo|
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/module_switches", action_name: "update", request_method: "PATCH", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/module_switches", action_name: "index", request_method: "GET", demo: demo)).to be(false)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/module_switches", action_name: "show", request_method: "GET", demo: demo)).to be(false)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/tax_staff_access_grants", action_name: "update_settings", request_method: "PATCH", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/tax_staff_access_grants", action_name: "index", request_method: "GET", demo: demo)).to be(false)
+    end
+  end
 end

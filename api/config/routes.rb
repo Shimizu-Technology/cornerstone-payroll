@@ -464,6 +464,8 @@ Rails.application.routes.draw do
             post "admin_users", to: "organizations#create_admin_user"
           end
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
+          resources :module_switches, only: [ :index, :update ], param: :key,
+            constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
         end
         get "platform/catalog", to: "platform/catalog#show"
         resources :company_assignments, only: [ :index, :create, :update, :destroy ] do
