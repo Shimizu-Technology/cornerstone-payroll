@@ -18,9 +18,37 @@ RSpec.describe Form941x::CorrectionService do
     { "corrected" => corrected, "previously_reported" => previously_reported }.merge(extra.stringify_keys)
   end
 
+  def default_part2_for(process_type)
+    case process_type.to_s
+    when "overreported_adjustment" then { "line_4a_repaid_or_reimbursed" => true }
+    when "overreported_claim" then { "line_5a_repaid_or_reimbursed" => true }
+    else {}
+    end
+  end
+
+  def default_cawr(tax_year: 2026)
+    status = tax_year.to_i < PayrollBusinessClock.today.year ? "w2_already_accurate" : "w2_not_yet_filed"
+    {
+      "line_3_certified" => true,
+      "w2_status" => status,
+      "w2c_required" => false,
+      "explanation" => "Forms W-2 for this tax year have not been filed yet or accurately report employee wages."
+    }
+  end
+
   def create_correction(process_type: "underreported", quarter: 3, lines: { "line_8_ss_wages" => ss_line("11000", "10000") }, **attrs)
-    service.create!(company: company, attributes: { tax_year: 2026, quarter: quarter, process_type: process_type,
-      line_values: lines, part4_explanation: "Bonus wages were left off the original return." }.merge(attrs))
+    target_year = attrs[:tax_year] || 2026
+    defaults = {
+      tax_year: target_year,
+      quarter: quarter,
+      process_type: process_type,
+      line_values: lines,
+      part4_explanation: "Bonus wages were left off the original return.",
+      amended_schedule_b: { "depositor_schedule" => "monthly" },
+      part2_certifications: default_part2_for(process_type),
+      cawr_w2_certification: default_cawr(tax_year: target_year)
+    }
+    service.create!(company: company, attributes: defaults.merge(attrs))
   end
 
   def proof_document
@@ -137,21 +165,29 @@ RSpec.describe Form941x::CorrectionService do
   end
 
   describe "review and ready to file" do
-    it "walks draft to ready while the filing amendment seam stays closed until p1.08" do
+    it "walks draft to ready and opens the filing amendment seam once verified and certified" do
       correction = prepare_for_review(create_correction)
       reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
       ready = service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
 
       expect(ready.status).to eq("ready_to_file")
       expect(Form941xCorrection.ready_for_filing_amendment?(ready, filing_type: "federal_941", tax_year: 2026, quarter: 3,
-        agency: "", amendment_track: "adjustment")).to be(false)
+        agency: "", amendment_track: "adjustment")).to be(true)
     end
 
     it "rechecks manual CPA review live at mark ready across the year rollover" do
-      correction = prepare_for_review(create_correction(lines: {
-        "line_12_medicare_wages_tips" => ss_line("260000", "250000"),
-        "line_13_additional_medicare_wages" => ss_line("60000", "50000")
-      }))
+      correction = prepare_for_review(create_correction(
+        cawr_w2_certification: {
+          "line_3_certified" => true,
+          "w2_status" => "w2_already_accurate",
+          "w2c_required" => false,
+          "explanation" => "Forms W-2 accurately report employee wages and taxes."
+        },
+        lines: {
+          "line_12_medicare_wages_tips" => ss_line("260000", "250000"),
+          "line_13_additional_medicare_wages" => ss_line("60000", "50000")
+        }
+      ))
       reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
       expect(reviewed.manual_cpa_review_required).to be(false)
 
@@ -841,6 +877,9 @@ RSpec.describe Form941x::CorrectionService do
     it "clears the recovery kind on a $0.00 Adjustment and does not ask for one before review" do
       correction = service.create!(company: company, attributes: { tax_year: 2025, quarter: 4, process_type: "overreported_adjustment",
         overreporting_recovery_kind: "paid_refund_or_credit", part4_explanation: "Additional Medicare wages were overstated.",
+        amended_schedule_b: { "depositor_schedule" => "monthly" },
+        part2_certifications: { "line_4c_not_withheld" => true },
+        cawr_w2_certification: default_cawr(tax_year: 2025),
         line_values: { "line_13_additional_medicare_wages" => ss_line("20000", "21000", additional_medicare_wage_only: true) } })
 
       expect(correction.overreporting_recovery_kind).to be_nil
@@ -851,7 +890,10 @@ RSpec.describe Form941x::CorrectionService do
 
     it "routes a 2012 correction to manual CPA review and refuses ready to file" do
       correction = service.create!(company: company, attributes: { tax_year: 2012, quarter: 2, process_type: "underreported",
-        part4_explanation: "Wages were left off.", line_values: { "line_8_ss_wages" => ss_line("1100", "1000") } })
+        part4_explanation: "Wages were left off.",
+        amended_schedule_b: { "depositor_schedule" => "monthly" },
+        cawr_w2_certification: default_cawr(tax_year: 2012),
+        line_values: { "line_8_ss_wages" => ss_line("1100", "1000") } })
       expect(correction).to have_attributes(manual_cpa_review_required: true)
       expect(correction.manual_cpa_review_reasons).to include(
         "Tax year 2012 is outside the built-in FICA rate/wage-base table and requires manual CPA review"
@@ -905,9 +947,10 @@ RSpec.describe Form941x::CorrectionService do
         governing_cap_basis: "section_6511b2_three_year_lookback", recoverable_cap: BigDecimal("124"), cap_exceeded: false)
 
       reviewed = service.review!(correction: claim, lock_version: claim.lock_version)
-      expect(service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version).status).to eq("ready_to_file")
-      expect(Form941xCorrection.ready_for_filing_amendment?(reviewed, filing_type: "federal_941", tax_year: 2022, quarter: 4,
-        agency: "", amendment_track: "claim")).to be(false)
+      ready = service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
+      expect(ready.status).to eq("ready_to_file")
+      expect(Form941xCorrection.ready_for_filing_amendment?(ready, filing_type: "federal_941", tax_year: 2022, quarter: 4,
+        agency: "", amendment_track: "claim")).to be(true)
 
       bars = described_class.process_bars(reviewed, described_class.calculator_for(reviewed).call)
       expect(bars["overreported_adjustment"].join).to include("Only 46 days remain")
@@ -1026,6 +1069,199 @@ RSpec.describe Form941x::CorrectionService do
           client_document_id: archived.id)
       }.to raise_error(described_class::ValidationError, /Archived files/)
       expect(linked.reload.statute_extension_document_id).to eq(document.id)
+    end
+  end
+
+  describe "Schedule B modes, Part 2 certifications, and CAWR W-2c linkage (p1.08)" do
+    it "decouples schedule_b_mode from payment timing and distinguishes Schedule B-caused vs unrelated FTD penalties" do
+      # Hold timely filing (discovery 2026-11-20 -> due 2027-02-01) and unpaid/late payment constant.
+      unrelated = prepare_for_review(create_correction(
+        discovery_date: "2026-11-20",
+        expected_filing_date: "2026-12-10",
+        underpayment_paid_on: nil, # unpaid -> NOT interest-free, but still timely filed!
+        amended_schedule_b: {
+          "depositor_schedule" => "semiweekly",
+          "has_assessed_ftd_penalty" => true,
+          "ftd_penalty_caused_by_schedule_b_error" => false
+        }
+      ))
+      expect(unrelated.schedule_b_mode).to eq("omitted_timely_increase")
+      expect(unrelated.manual_cpa_review_required).to be(false)
+      reviewed = service.review!(correction: unrelated, lock_version: unrelated.lock_version)
+      ready = service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
+      expect(ready.status).to eq("ready_to_file")
+
+      # Toggle ONLY ftd_penalty_caused_by_schedule_b_error => true, keeping payment unpaid -> routes to manual_cpa_schedule_b
+      caused = service.update!(correction: ready, attributes: {
+        lock_version: ready.lock_version,
+        amended_schedule_b: {
+          "depositor_schedule" => "semiweekly",
+          "has_assessed_ftd_penalty" => true,
+          "ftd_penalty_caused_by_schedule_b_error" => true
+        }
+      })
+      expect(caused.status).to eq("draft")
+      expect(caused.schedule_b_mode).to eq("manual_cpa_schedule_b")
+      expect(caused.manual_cpa_review_required).to be(true)
+      expect(caused.inputs_fingerprint).not_to eq(ready.inputs_fingerprint)
+
+      reviewed_caused = service.review!(correction: caused, lock_version: caused.lock_version)
+      expect { service.mark_ready!(correction: reviewed_caused, lock_version: reviewed_caused.lock_version) }
+        .to raise_error(described_class::ValidationError, /Manual CPA review is required:.*Schedule B/)
+    end
+
+    it "refuses review on a 1-cent mismatch in reconciled_amended_schedule_b and passes when reconciled penny-for-penny" do
+      # Discovery 2026-09-15 -> Q3 due date 2026-11-02 -> late on 2026-12-10
+      correction = prepare_for_review(create_correction(
+        discovery_date: "2026-09-15",
+        amended_schedule_b: {
+          "depositor_schedule" => "semiweekly",
+          "original_line_12_total_tax" => "10000.00",
+          "daily_liabilities" => {
+            "month_1" => { "15" => "3374.67" },
+            "month_2" => { "15" => "3374.67" },
+            "month_3" => { "15" => "3374.65" } # $0.01 short of $10,124.00
+          }
+        }
+      ))
+      expect(correction.schedule_b_mode).to eq("reconciled_amended_schedule_b")
+      expect { service.review!(correction: correction, lock_version: correction.lock_version) }
+        .to raise_error(described_class::ValidationError, /penny-for-penny.*-\$0\.01/)
+
+      fixed = service.update!(correction: correction, attributes: {
+        lock_version: correction.lock_version,
+        amended_schedule_b: {
+          "depositor_schedule" => "semiweekly",
+          "original_line_12_total_tax" => "10000.00",
+          "daily_liabilities" => {
+            "month_1" => { "15" => "3374.67" },
+            "month_2" => { "15" => "3374.67" },
+            "month_3" => { "15" => "3374.66" }
+          }
+        }
+      })
+      reviewed = service.review!(correction: fixed, lock_version: fixed.lock_version)
+      expect(service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version).status).to eq("ready_to_file")
+    end
+
+    it "validates linked W-2c batch ownership, year, non-void status, and FICA discrepancy explanation" do
+      other_company = create(:company, organization: organization)
+      other_batch = W2cCorrectionBatch.create!(company: other_company, tax_year: 2026, sequence_number: 1,
+        target_agencies: %w[ssa drt], reason_summary: "Other company")
+      voided_batch = W2cCorrectionBatch.create!(company: company, tax_year: 2026, sequence_number: 1, status: "voided",
+        target_agencies: %w[ssa drt], reason_summary: "Voided")
+      active_batch = W2cCorrectionBatch.create!(company: company, tax_year: 2026, sequence_number: 2,
+        target_agencies: %w[ssa drt], reason_summary: "Q3 wages")
+      employee = create(:employee, company: company)
+      W2cCorrectionItem.create!(
+        company: company, w2c_correction_batch: active_batch, employee: employee, before_ssn: "123456789",
+        before_values: W2c::Fields.empty_values.merge("first_name" => "Ana", "last_name" => "Reyes", "social_security_wages" => "10000.00", "social_security_tax_withheld" => "620.00"),
+        after_values: W2c::Fields.empty_values.merge("first_name" => "Ana", "last_name" => "Reyes", "social_security_wages" => "10500.00", "social_security_tax_withheld" => "651.00")
+      )
+
+      expect { create_correction(linked_w2c_batch_id: other_batch.id) }
+        .to raise_error(described_class::ValidationError, /eligible non-void SSA W-2c correction batch/)
+      expect { create_correction(linked_w2c_batch_id: voided_batch.id) }
+        .to raise_error(described_class::ValidationError, /voided W-2c correction batch cannot be linked/)
+
+      # Linked active batch with $500 discrepancy vs $1,000 Form 941-X blocks review until explained
+      linked = prepare_for_review(create_correction(
+        linked_w2c_batch_id: active_batch.id,
+        cawr_w2_certification: { "line_3_certified" => true }
+      ))
+      expect { service.review!(correction: linked, lock_version: linked.lock_version) }
+        .to raise_error(described_class::ValidationError, /discrepancy explanation/)
+
+      explained = service.update!(correction: linked, attributes: {
+        lock_version: linked.lock_version,
+        cawr_w2_certification: {
+          "line_3_certified" => true,
+          "discrepancy_explanation" => "Second W-2c batch will cover remaining $500 employee wage correction."
+        }
+      })
+      expect(explained.cawr_w2_certification["reviewed_discrepancy_snapshot"]).to include(
+        "social_security_wages" => { "form_941x_delta" => "1000.00", "w2c_delta" => "500.00", "difference" => "500.00" }
+      )
+      reviewed = service.review!(correction: explained, lock_version: explained.lock_version)
+      expect(reviewed.status).to eq("reviewed")
+
+      # Editing the linked W-2c batch invalidates both readiness (snapshot drift) and inputs_fingerprint!
+      item = active_batch.items.first
+      item.update!(
+        after_values: item.after_values.merge("social_security_wages" => "10200.00", "social_security_tax_withheld" => "632.40")
+      )
+      expect(reviewed.reload.compute_inputs_fingerprint).not_to eq(reviewed.inputs_fingerprint)
+      expect { service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version) }
+        .to raise_error(described_class::ValidationError, /changed after the discrepancy explanation was recorded/)
+
+      # Re-confirming updated discrepancies clears the blocker and refreshes the snapshot
+      reconfirmed = service.update!(correction: reviewed, attributes: {
+        lock_version: reviewed.lock_version,
+        cawr_w2_certification: {
+          "line_3_certified" => true,
+          "discrepancy_explanation" => "Reviewed updated $800 W-2c discrepancy."
+        }
+      })
+      expect(reconfirmed.cawr_w2_certification.dig("reviewed_discrepancy_snapshot", "social_security_wages", "difference")).to eq("800.00")
+      re_reviewed = service.review!(correction: reconfirmed, lock_version: reconfirmed.lock_version)
+      expect(service.mark_ready!(correction: re_reviewed, lock_version: re_reviewed.lock_version).status).to eq("ready_to_file")
+    end
+
+    it "evaluates filed corrections as of their bound filing date and supports audited reopen_after_rejection" do
+      original = accepted_original
+      correction = verify!(create_correction(
+        original_filing_record_id: original.id,
+        discovery_date: "2026-11-20",
+        amended_schedule_b: { "depositor_schedule" => "semiweekly" }
+      ))
+      reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
+      ready = service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
+
+      amendment = PayrollFilingRecord.create!(
+        company: company, filing_type: "federal_941", filing_kind: "amendment", amendment_track: "adjustment",
+        tax_year: 2026, quarter: 3, sequence_number: 1, status: "submitted",
+        submitted_at: Time.utc(2026, 12, 10, 2, 0, 0), confirmation_number: "MEF-941X-1",
+        source_fingerprint: "d" * 64, supersedes_filing_record: original, effective_baseline_filing_record: original, lineage_preserved: true
+      )
+      ready.update_columns(status: "filed", amendment_filing_record_id: amendment.id)
+
+      # Non-rejected filed correction cannot be reopened
+      expect { service.reopen_after_rejection!(correction: ready.reload, lock_version: ready.lock_version) }
+        .to raise_error(described_class::ValidationError, /rejected amendment filing/)
+
+      # Weeks later (past discovery due date 2027-02-01), filed correction still evaluates as of 2026-12-10
+      travel_back
+      travel_to(Time.utc(2027, 2, 10, 2, 0, 0))
+      filed_readiness = described_class.readiness(ready.reload)
+      expect(filed_readiness[:statute].effective_filing_date).to eq(Date.new(2026, 12, 10))
+      expect(filed_readiness[:statute].filing_date_basis).to eq("actual_filing_date")
+      expect(filed_readiness[:schedule_b].mode).to eq("omitted_timely_increase")
+
+      # Mark filing record rejected -> reopen_after_rejection transitions back to draft, preserves link & hold, audits
+      amendment.update!(status: "rejected", resolved_at: Time.current)
+      reopened = service.reopen_after_rejection!(correction: ready.reload, lock_version: ready.lock_version)
+      expect(reopened).to have_attributes(
+        status: "draft",
+        amendment_filing_record_id: amendment.id,
+        irs_disposition: "pending",
+        reviewed_by_id: nil,
+        reviewed_at: nil,
+        inputs_fingerprint: nil,
+        schedule_b_mode: "reconciled_amended_schedule_b"
+      )
+      expect(reopened.editable?).to be(true)
+      expect(reopened.locally_voidable?).to be(false)
+
+      log = AuditLog.find_by!(action: "form_941x_corrections#reopen_after_rejection", record_id: reopened.id)
+      expect(log.metadata).to include("rejected_amendment_filing_record_id" => amendment.id)
+
+      # Process type still cannot change once submitted
+      expect {
+        service.update!(correction: reopened, attributes: {
+          lock_version: reopened.lock_version,
+          process_type: "overreported_adjustment"
+        })
+      }.to raise_error(described_class::ValidationError, /Process type cannot be changed/)
     end
   end
 end

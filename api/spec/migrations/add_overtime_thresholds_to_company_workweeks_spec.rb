@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261206160000_add_overtime_thresholds_to_company_workweeks")
+require Rails.root.join("db/migrate/20261206190000_add_overtime_thresholds_to_company_workweeks")
 
 RSpec.describe "AddOvertimeThresholdsToCompanyWorkweeks migration integrity", type: :model do
   let(:company) { create(:company, demo: true) }

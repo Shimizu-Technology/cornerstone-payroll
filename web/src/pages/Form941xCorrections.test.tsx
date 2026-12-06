@@ -13,11 +13,14 @@ const apiMocks = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   transition: vi.fn(),
+  reopenAfterRejection: vi.fn(),
   verifyBaseline: vi.fn(),
   void: vi.fn(),
   recordDisposition: vi.fn(),
   attachEvidence: vi.fn(),
   downloadDocument: vi.fn(),
+  downloadWorksheetPdf: vi.fn(),
+  recordFilingEvent: vi.fn(),
 }));
 
 const companyState = vi.hoisted(() => ({
@@ -78,6 +81,25 @@ const meta: Form941xMeta = {
     { id: 501, tax_year: 2026, quarter: 3, status: 'accepted', confirmation_number: 'MEF-Q3', submitted_at: '2026-10-30T00:00:00Z' },
     { id: 502, tax_year: 2026, quarter: 2, status: 'accepted', confirmation_number: 'MEF-Q2', submitted_at: '2026-07-30T00:00:00Z' },
   ],
+  w2c_batches: [
+    {
+      id: 701,
+      display_name: 'W-2c batch 2026-1',
+      tax_year: 2026,
+      sequence_number: 1,
+      status: 'ready_to_file',
+      target_agencies: ['ssa', 'drt'],
+      employee_count: 1,
+      fica_deltas: {
+        social_security_wages: '1000.00',
+        social_security_tips: '0.00',
+        medicare_wages_tips: '0.00',
+        social_security_tax_withheld: '62.00',
+        medicare_tax_withheld: '0.00',
+      },
+    },
+  ],
+  depositor_schedules_by_year: { '2026': 'semiweekly' },
 };
 
 const summary: Form941xSummary = {
@@ -189,6 +211,17 @@ function detail(overrides: Partial<Form941xDetail> = {}): Form941xDetail {
       assessment_statute_expires_on: '2030-04-15',
     },
     statute_evaluation: statuteEvaluation(),
+    schedule_b_mode: 'not_applicable_monthly',
+    amended_schedule_b: { depositor_schedule: 'monthly' },
+    part2_certifications: {},
+    cawr_w2_certification: {
+      line_3_certified: true,
+      w2_status: 'w2_not_yet_filed',
+      w2c_required: false,
+      explanation: 'Current-year W-2s not yet filed.',
+    },
+    cawr_comparison: null,
+    linked_w2c_batch_id: null,
     part4_explanation: 'Bonus wages omitted.',
     original_filing_record_id: null,
     amendment_filing_record_id: null,
@@ -1171,6 +1204,323 @@ describe('Form941xCorrections', () => {
       expect(within(panel).getByText('Unpaid abatement (exempt from §6511)')).toBeTruthy();
       expect(within(panel).getByTestId('controlling-refund-expiry').textContent).toBe('Not applicable');
       expect(within(panel).getByTestId('section-7502-status').textContent).toContain('Required');
+    });
+  });
+
+  describe('Schedule B, Part 2 certifications, CAWR W-2c linkage, worksheet PDF, and filing submission (p1.08)', () => {
+    it('edits Schedule B daily liabilities with live reconciliation, Part 2 Line 5c protective Claim, and W-2c batch linkage', async () => {
+      apiMocks.preview.mockResolvedValue({
+        data: {
+          line_values: {
+            line_8_ss_wages: { line_number: 8, label: 'Taxable social security wages', corrected: '9000.00', previously_reported: '10000.00', difference: '-1000.00', tax_correction: '-124.00' },
+          },
+          total_tax_correction: '-124.00',
+          errors: [],
+          readiness_blockers: [],
+          warnings: [guidance],
+          cpa_review_reasons: [],
+          statute_evaluation: statuteEvaluation({ remaining_refund_days: 45, adjustment_blocked_90_day: true }),
+          schedule_b_evaluation: {
+            mode: 'reconciled_amended_schedule_b',
+            mode_label: 'Reconciled Amended Schedule B required',
+            disposition_explanation: 'Amended Schedule B is required for a semiweekly decrease with an assessed FTD penalty.',
+            depositor_schedule: 'semiweekly',
+            has_assessed_ftd_penalty: true,
+            ftd_penalty_caused_by_schedule_b_error: false,
+            prior_ftd_abatement_or_interest_free: false,
+            schedule_b_contested_or_uncertain: false,
+            original_line_12_total_tax: '10000.00',
+            target_total_liability: null,
+            resolved_target_total_liability: '9876.00',
+            daily_liabilities: { month_1: {}, month_2: {}, month_3: {} },
+            month_totals: { month_1: '0.00', month_2: '0.00', month_3: '0.00' },
+            quarter_total: '0.00',
+            reconciliation_difference: '-9876.00',
+            reconciled: false,
+            month_metadata: [
+              { key: 'month_1', slot: 1, month: 7, name: 'July', days_in_month: 31 },
+              { key: 'month_2', slot: 2, month: 8, name: 'August', days_in_month: 31 },
+              { key: 'month_3', slot: 3, month: 9, name: 'September', days_in_month: 30 },
+            ],
+            errors: [],
+            readiness_blockers: [],
+            warnings: [],
+            manual_cpa_review_reasons: [],
+            manual_cpa_review_required: false,
+          },
+          cawr_comparison: {
+            linked_batch: { id: 701, display_name: 'W-2c batch 2026-1', tax_year: 2026, sequence_number: 1, status: 'ready_to_file', employee_count: 1 },
+            form_941x_fica_deltas: { social_security_wages: '-1000.00' },
+            w2c_fica_deltas: { social_security_wages: '1000.00' },
+            aligned: false,
+            discrepancies: [
+              { field: 'social_security_wages', label: 'Social security wages', form_941x_delta: '-1000.00', w2c_delta: '1000.00', difference: '-2000.00' },
+            ],
+            discrepancy_snapshot: {
+              social_security_wages: { form_941x_delta: '-1000.00', w2c_delta: '1000.00', difference: '-2000.00' },
+            },
+          },
+          includes_employee_share: true,
+          within_protective_claim_window: true,
+          process_bars: { overreported_adjustment: [], overreported_claim: [] },
+          baseline_previously_reported: {},
+          baseline_fingerprint: 'b'.repeat(64),
+          baseline_verified: false,
+        },
+      });
+      apiMocks.create.mockResolvedValue({ data: detail({ id: 55, status: 'draft' }) });
+
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+      fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_claim' } });
+
+      const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+      fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '9000' } });
+      fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '10000' } });
+
+      const scheduleB = await screen.findByTestId('schedule-b-editor');
+      fireEvent.change(within(scheduleB).getByLabelText('Federal depositor schedule'), { target: { value: 'semiweekly' } });
+      fireEvent.click(within(scheduleB).getByLabelText(/Assessed FTD penalty for this quarter/));
+
+      const dailyGrid = await screen.findByTestId('schedule-b-daily-grid');
+      fireEvent.change(within(dailyGrid).getByLabelText('Original Form 941 Line 12 total tax'), { target: { value: '10000.00' } });
+      fireEvent.change(within(dailyGrid).getByLabelText('July amount'), { target: { value: '9876.00' } });
+      fireEvent.click(within(dailyGrid).getByRole('button', { name: 'Add July liability' }));
+
+      await waitFor(() => expect(within(dailyGrid).getByTestId('schedule-b-reconciliation').textContent).toContain('Reconciled ($0.00)'));
+
+      // Empty Add clears an existing day entry instead of overwriting with 0.00
+      fireEvent.change(within(dailyGrid).getByLabelText('August amount'), { target: { value: '10.00' } });
+      fireEvent.click(within(dailyGrid).getByRole('button', { name: 'Add August liability' }));
+      expect(within(dailyGrid).getByLabelText('August day 15 liability')).toBeTruthy();
+      fireEvent.click(within(dailyGrid).getByRole('button', { name: 'Add August liability' }));
+      expect(within(dailyGrid).queryByLabelText('August day 15 liability')).toBeNull();
+
+      const part2 = screen.getByTestId('part2-certifications-editor');
+      expect(within(part2).queryByText(/Explicitly attest/)).toBeNull();
+      const protectiveBox = within(part2).getByLabelText(/Near-expiration protective Claim/);
+      fireEvent.click(protectiveBox);
+      fireEvent.change(within(part2).getByLabelText(/Part 4 \/ Line 43 protective Claim explanation/), { target: { value: 'Temporary text.' } });
+      // Unchecking clears Line 43 explanation; re-checking starts empty
+      fireEvent.click(protectiveBox);
+      fireEvent.click(protectiveBox);
+      expect((within(part2).getByLabelText(/Part 4 \/ Line 43 protective Claim explanation/) as HTMLTextAreaElement).value).toBe('');
+      fireEvent.change(within(part2).getByLabelText(/Part 4 \/ Line 43 protective Claim explanation/), { target: { value: 'Pending employee consent before expiration.' } });
+
+      const cawr = screen.getByTestId('cawr-w2c-editor');
+      fireEvent.click(within(cawr).getByLabelText(/Certify Part 2 Line 3/));
+      fireEvent.change(within(cawr).getByLabelText('Linked W-2c correction batch'), { target: { value: '701' } });
+      await screen.findByTestId('cawr-alignment-badge');
+      fireEvent.change(within(cawr).getByLabelText(/Discrepancy explanation/), { target: { value: 'Multi-quarter W-2c aggregation.' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Create Form 941-X' }));
+      await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+        process_type: 'overreported_claim',
+        linked_w2c_batch_id: 701,
+        amended_schedule_b: expect.objectContaining({
+          depositor_schedule: 'semiweekly',
+          has_assessed_ftd_penalty: true,
+          original_line_12_total_tax: '10000.00',
+          daily_liabilities: { month_1: { '15': '9876.00' } },
+        }),
+        part2_certifications: expect.objectContaining({
+          near_expiration_protective_claim: true,
+          line_43_protective_claim_explanation: 'Pending employee consent before expiration.',
+        }),
+        cawr_w2_certification: expect.objectContaining({
+          line_3_certified: true,
+          w2c_required: true,
+          discrepancy_explanation: 'Multi-quarter W-2c aggregation.',
+          reviewed_discrepancy_snapshot: {
+            social_security_wages: { form_941x_delta: '-1000.00', w2c_delta: '1000.00', difference: '-2000.00' },
+          },
+        }),
+      })));
+    });
+
+    it('downloads the Form 941-X worksheet PDF and submits in Guam ChST (+10:00) with stable retry idempotency key, independent outcome timestamp, and reopen-after-rejection', async () => {
+      const readyDetail = detail({
+        status: 'ready_to_file',
+        manual_cpa_review_required: false,
+        manual_cpa_review_reasons: [],
+        filing_submission: {
+          amendment_filing_record: null,
+          chain_head_id: 501,
+          effective_baseline_id: 501,
+          next_sequence_number: 1,
+          in_flight_amendment_id: null,
+          can_submit: true,
+          can_resubmit: false,
+          can_reopen_after_rejection: false,
+          can_record_outcome: false,
+        },
+        permissions: {
+          can_edit: true,
+          can_verify_baseline: false,
+          can_review: false,
+          can_mark_ready: false,
+          can_reopen_after_rejection: false,
+          can_void: true,
+          can_record_disposition: false,
+          can_attach_evidence: false,
+          can_download_worksheet_pdf: true,
+        },
+      });
+      const submittedDetail = detail({
+        status: 'filed',
+        amendment_filing_record_id: 88,
+        manual_cpa_review_required: false,
+        manual_cpa_review_reasons: [],
+        filing_submission: {
+          amendment_filing_record: {
+            id: 88,
+            sequence_number: 1,
+            amendment_track: 'adjustment',
+            status: 'submitted',
+            confirmation_number: 'MEF-941X-777',
+            submitted_at: '2026-12-10T10:00:00+10:00',
+            resolved_at: null,
+          },
+          chain_head_id: 88,
+          effective_baseline_id: 501,
+          next_sequence_number: 2,
+          in_flight_amendment_id: 88,
+          can_submit: false,
+          can_resubmit: false,
+          can_reopen_after_rejection: false,
+          can_record_outcome: true,
+        },
+        permissions: {
+          can_edit: false,
+          can_verify_baseline: false,
+          can_review: false,
+          can_mark_ready: false,
+          can_reopen_after_rejection: false,
+          can_void: false,
+          can_record_disposition: true,
+          can_attach_evidence: false,
+          can_download_worksheet_pdf: true,
+        },
+      });
+      const rejectedDetail = detail({
+        status: 'filed',
+        lock_version: 3,
+        amendment_filing_record_id: 88,
+        manual_cpa_review_required: false,
+        manual_cpa_review_reasons: [],
+        filing_submission: {
+          amendment_filing_record: {
+            id: 88,
+            sequence_number: 1,
+            amendment_track: 'adjustment',
+            status: 'rejected',
+            confirmation_number: 'MEF-941X-777',
+            submitted_at: '2026-12-10T10:00:00+10:00',
+            resolved_at: '2026-12-10T15:00:00+10:00',
+          },
+          chain_head_id: 88,
+          effective_baseline_id: 501,
+          next_sequence_number: 2,
+          in_flight_amendment_id: null,
+          can_submit: false,
+          can_resubmit: true,
+          can_reopen_after_rejection: true,
+          can_record_outcome: false,
+        },
+        permissions: {
+          can_edit: false,
+          can_verify_baseline: false,
+          can_review: false,
+          can_mark_ready: false,
+          can_reopen_after_rejection: true,
+          can_void: false,
+          can_record_disposition: true,
+          can_attach_evidence: false,
+          can_download_worksheet_pdf: true,
+        },
+      });
+
+      apiMocks.show
+        .mockResolvedValueOnce({ data: readyDetail, meta })
+        .mockResolvedValueOnce({ data: submittedDetail, meta })
+        .mockResolvedValueOnce({ data: rejectedDetail, meta })
+        .mockResolvedValue({ data: detail({ status: 'draft', amendment_filing_record_id: 88 }), meta });
+      apiMocks.downloadWorksheetPdf.mockResolvedValue({
+        blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+        filename: 'form_941x_worksheet_Harbor_Supply_Co_2026_q3_1.pdf',
+      });
+      // First call fails so we can verify retry keeps the exact same idempotency_key; second & third succeed
+      apiMocks.recordFilingEvent
+        .mockRejectedValueOnce(new Error('Temporary network error'))
+        .mockResolvedValueOnce({ recorded_filing: { id: 88, status: 'submitted' } })
+        .mockResolvedValueOnce({ recorded_filing: { id: 88, status: 'rejected' } });
+      apiMocks.reopenAfterRejection.mockResolvedValue({ data: detail({ status: 'draft', amendment_filing_record_id: 88 }) });
+
+      const originalCreateUrl = URL.createObjectURL;
+      const originalRevokeUrl = URL.revokeObjectURL;
+      URL.createObjectURL = vi.fn(() => 'blob:worksheet');
+      URL.revokeObjectURL = vi.fn();
+
+      try {
+        renderPage();
+        fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+        const pdfButton = await screen.findByTestId('download-worksheet-pdf');
+        fireEvent.click(pdfButton);
+        await waitFor(() => expect(apiMocks.downloadWorksheetPdf).toHaveBeenCalledWith(41));
+
+        const form = screen.getByRole('form', { name: 'Record Form 941-X filing submission' });
+        fireEvent.change(within(form).getByLabelText('Filing date & time (Guam / ChST)'), { target: { value: '2026-12-10T10:00' } });
+        fireEvent.change(within(form).getByLabelText('Confirmation / receipt number'), { target: { value: 'MEF-941X-777' } });
+        fireEvent.change(within(form).getByLabelText('Preparer name'), { target: { value: 'Dana Preparer' } });
+        fireEvent.change(within(form).getByLabelText(/Filing notes/), { target: { value: 'Transmitted via IRS MeF.' } });
+        const receiptFile = new File(['receipt'], 'mef-receipt.pdf', { type: 'application/pdf' });
+        fireEvent.change(within(form).getByLabelText(/Agency submission receipt/), { target: { files: [receiptFile] } });
+        fireEvent.click(within(form).getByRole('button', { name: 'Record filing submission' }));
+
+        await waitFor(() => expect(apiMocks.recordFilingEvent).toHaveBeenCalledTimes(1));
+        const firstKey = (apiMocks.recordFilingEvent.mock.calls[0][0] as FormData).get('idempotency_key');
+
+        // Retry same attempt without changing inputs reuses exact same idempotency_key and sends +10:00 ChST
+        fireEvent.click(within(form).getByRole('button', { name: 'Record filing submission' }));
+        await waitFor(() => expect(apiMocks.recordFilingEvent).toHaveBeenCalledTimes(2));
+        const sentFormData = apiMocks.recordFilingEvent.mock.calls[1][0] as FormData;
+        expect(sentFormData.get('idempotency_key')).toBe(firstKey);
+        expect(sentFormData.get('occurred_at')).toBe('2026-12-10T10:00:00+10:00');
+        expect(sentFormData.get('filing_type')).toBe('federal_941');
+        expect(sentFormData.get('filing_kind')).toBe('amendment');
+        expect(sentFormData.get('amendment_track')).toBe('adjustment');
+        expect(sentFormData.get('correction_record_type')).toBe('Form941xCorrection');
+        expect(sentFormData.get('correction_record_id')).toBe('41');
+        expect(sentFormData.get('event_type')).toBe('submitted');
+        expect(sentFormData.get('reference_number')).toBe('MEF-941X-777');
+        expect(sentFormData.get('expected_head_id')).toBe('501');
+
+        // Record agency receipt outcome using its OWN independent Guam ChST date/time field
+        const outcomeForm = await screen.findByRole('form', { name: 'Record agency receipt outcome' });
+        fireEvent.change(within(outcomeForm).getByLabelText('Agency receipt outcome'), { target: { value: 'rejected' } });
+        fireEvent.change(within(outcomeForm).getByLabelText('Agency response date & time (Guam / ChST)'), { target: { value: '2026-12-10T15:00' } });
+        fireEvent.change(within(outcomeForm).getByLabelText('Response reference number'), { target: { value: 'MEF-REJ-99' } });
+        fireEvent.change(within(outcomeForm).getByLabelText('Recorded by (preparer)'), { target: { value: 'Dana Preparer' } });
+        fireEvent.change(within(outcomeForm).getByLabelText(/Agency response notes/), { target: { value: 'Rejected for missing Schedule B.' } });
+        const responseFile = new File(['reject'], 'mef-reject.pdf', { type: 'application/pdf' });
+        fireEvent.change(within(outcomeForm).getByLabelText(/Agency response file/), { target: { files: [responseFile] } });
+        fireEvent.click(within(outcomeForm).getByRole('button', { name: 'Record agency receipt outcome' }));
+
+        await waitFor(() => expect(apiMocks.recordFilingEvent).toHaveBeenCalledTimes(3));
+        const outcomeFormData = apiMocks.recordFilingEvent.mock.calls[2][0] as FormData;
+        expect(outcomeFormData.get('event_type')).toBe('rejected');
+        expect(outcomeFormData.get('occurred_at')).toBe('2026-12-10T15:00:00+10:00');
+        expect(outcomeFormData.get('occurred_at')).not.toBe(sentFormData.get('occurred_at'));
+
+        // Reopen-after-rejection button appears on rejected filed correction and calls reopenAfterRejection
+        const reopenButton = await screen.findByTestId('reopen-after-rejection-button');
+        fireEvent.click(reopenButton);
+        await waitFor(() => expect(apiMocks.reopenAfterRejection).toHaveBeenCalledWith(41, 3));
+      } finally {
+        URL.createObjectURL = originalCreateUrl;
+        URL.revokeObjectURL = originalRevokeUrl;
+      }
     });
   });
 });

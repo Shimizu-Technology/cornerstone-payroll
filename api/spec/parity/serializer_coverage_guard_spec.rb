@@ -46,6 +46,7 @@ module Parity
     # Non-controller surfaces explicitly outside the paycheck/report parity boundary.
     EXEMPT_SURFACES = {
       "app/services/form_941x/serializer.rb" => "Staff Form 941-X correction worksheet JSON (quarter-level Column 1-4 line amounts entered and verified by staff against the filed return; no per-employee paycheck figures)",
+      "app/services/form_941x_worksheet_pdf_generator.rb" => "Staff Guam-adjusted Form 941-X worksheet PDF (quarter-level Column 1-4 amounts, Schedule B liabilities, and certifications entered and verified by staff; no calculated per-employee paycheck figures)",
       "app/services/deductions_contributions_report_pdf_generator.rb" => "Operational deductions/contributions workbook PDF (outside paycheck statement parity boundary)",
       "app/services/non_employee_check_generator.rb" => "Non-employee / FIT deposit vendor check PDF",
       "app/services/paycheck_history_pdf_generator.rb" => "QuickBooks-style paycheck history ledger PDF (outside paycheck statement parity boundary)",

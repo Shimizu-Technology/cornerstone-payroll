@@ -6,6 +6,7 @@ import {
   Clock,
   Download,
   FilePlus2,
+  FileText,
   Link2,
   Lock,
   RefreshCw,
@@ -21,13 +22,22 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  CawrAndW2cEditor,
+  CertificationsSummaryPanel,
+  Part2CertificationsEditor,
+} from '@/components/form-941x/CertificationsAndCawrPanel';
+import { FilingSubmissionPanel } from '@/components/form-941x/FilingSubmissionPanel';
+import { ScheduleBEditorPanel, ScheduleBSummaryPanel } from '@/components/form-941x/ScheduleBPanel';
 import { useCompany } from '@/contexts/CompanyContext';
 import { formatForm941xMoney } from '@/lib/form-941x-money';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import {
   form941xApi,
   type ExternalOriginalReferenceInput,
+  type Form941xAmendedScheduleBInput,
   type Form941xCapBasis,
+  type Form941xCawrCertification,
   type Form941xDetail,
   type Form941xDisposition,
   type Form941xDispositionInput,
@@ -39,6 +49,7 @@ import {
   type Form941xLineKey,
   type Form941xMeta,
   type Form941xOriginalFilingRecord,
+  type Form941xPart2Certifications,
   type Form941xPostmarkProof,
   type Form941xPostmarkProofType,
   type Form941xPreview,
@@ -96,6 +107,7 @@ const CAP_BASIS_LABELS: Record<Form941xCapBasis, string> = {
 
 const FILING_DATE_BASIS_LABELS: Record<Form941xFilingDateBasis, string> = {
   section_7502_postmark: '§7502 postmark / submission date',
+  actual_filing_date: 'Recorded filing date',
   expected_filing_date: 'Expected filing date',
   current_chst_date: 'Today (ChST)',
 };
@@ -189,6 +201,10 @@ function emptyInput(year: number, quarter: number): Form941xInput {
     consent_refund_expires_on: '',
     statute_extension_authority: '',
     statute_extension_recoverable_cap: '',
+    amended_schedule_b: {},
+    part2_certifications: {},
+    cawr_w2_certification: {},
+    linked_w2c_batch_id: null,
     part4_explanation: '',
     original_filing_record_id: null,
     line_values: {},
@@ -237,6 +253,10 @@ function inputFromDetail(detail: Form941xDetail): Form941xInput {
     consent_refund_expires_on: detail.consent_refund_expires_on ?? '',
     statute_extension_authority: detail.statute_extension_authority ?? '',
     statute_extension_recoverable_cap: detail.statute_extension_recoverable_cap ?? '',
+    amended_schedule_b: detail.amended_schedule_b ?? {},
+    part2_certifications: detail.part2_certifications ?? {},
+    cawr_w2_certification: detail.cawr_w2_certification ?? {},
+    linked_w2c_batch_id: detail.linked_w2c_batch_id ?? null,
     part4_explanation: detail.part4_explanation ?? '',
     original_filing_record_id: detail.original_filing_record_id,
     line_values: lineValues,
@@ -256,6 +276,71 @@ function cleanPostmarkProof(proof: Form941xPostmarkProof | null | undefined): Fo
   return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
+function cleanAmendedScheduleB(raw: Form941xAmendedScheduleBInput | null | undefined): Form941xAmendedScheduleBInput | null {
+  if (!raw) return null;
+  const cleaned: Form941xAmendedScheduleBInput = {};
+  if (raw.depositor_schedule) cleaned.depositor_schedule = raw.depositor_schedule;
+  if (raw.has_assessed_ftd_penalty) cleaned.has_assessed_ftd_penalty = true;
+  if (raw.ftd_penalty_caused_by_schedule_b_error) cleaned.ftd_penalty_caused_by_schedule_b_error = true;
+  if (raw.prior_ftd_abatement_or_interest_free) cleaned.prior_ftd_abatement_or_interest_free = true;
+  if (raw.schedule_b_contested_or_uncertain) cleaned.schedule_b_contested_or_uncertain = true;
+  if (raw.original_line_12_total_tax?.trim()) cleaned.original_line_12_total_tax = raw.original_line_12_total_tax.trim();
+  if (raw.target_total_liability?.trim()) cleaned.target_total_liability = raw.target_total_liability.trim();
+  if (raw.daily_liabilities) {
+    const daily: NonNullable<Form941xAmendedScheduleBInput['daily_liabilities']> = {};
+    (['month_1', 'month_2', 'month_3'] as const).forEach(monthKey => {
+      const monthEntries = raw.daily_liabilities?.[monthKey];
+      if (!monthEntries) return;
+      const nonBlank: Record<string, string> = {};
+      Object.entries(monthEntries).forEach(([day, amount]) => {
+        if (amount?.trim()) nonBlank[day] = amount.trim();
+      });
+      if (Object.keys(nonBlank).length > 0) daily[monthKey] = nonBlank;
+    });
+    if (Object.keys(daily).length > 0) cleaned.daily_liabilities = daily;
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : null;
+}
+
+function cleanPart2Certifications(raw: Form941xPart2Certifications | undefined): Form941xPart2Certifications {
+  if (!raw) return {};
+  const cleaned: Form941xPart2Certifications = {};
+  (
+    [
+      'line_4a_repaid_or_reimbursed',
+      'line_4b_employer_share_only',
+      'line_4c_not_withheld',
+      'line_5a_repaid_or_reimbursed',
+      'line_5b_employee_consent_obtained',
+      'line_5c_employer_share_only',
+      'line_5d_not_withheld',
+      'near_expiration_protective_claim',
+    ] as const
+  ).forEach(key => {
+    if (raw[key]) cleaned[key] = true;
+  });
+  if (cleaned.near_expiration_protective_claim && raw.line_43_protective_claim_explanation?.trim()) {
+    cleaned.line_43_protective_claim_explanation = raw.line_43_protective_claim_explanation.trim();
+  }
+  return cleaned;
+}
+
+function cleanCawrCertification(raw: Form941xCawrCertification | undefined): Form941xCawrCertification {
+  if (!raw) return {};
+  const cleaned: Form941xCawrCertification = {};
+  if (raw.line_3_certified) cleaned.line_3_certified = true;
+  if (raw.w2_status) cleaned.w2_status = raw.w2_status;
+  if (raw.w2c_required === true || raw.w2c_required === false) cleaned.w2c_required = raw.w2c_required;
+  if (raw.explanation?.trim()) cleaned.explanation = raw.explanation.trim();
+  if (raw.discrepancy_explanation?.trim()) {
+    cleaned.discrepancy_explanation = raw.discrepancy_explanation.trim();
+    if (raw.reviewed_discrepancy_snapshot && Object.keys(raw.reviewed_discrepancy_snapshot).length > 0) {
+      cleaned.reviewed_discrepancy_snapshot = raw.reviewed_discrepancy_snapshot;
+    }
+  }
+  return cleaned;
+}
+
 /** Drop untouched lines so the server only sees lines staff actually entered. */
 function payloadFor(input: Form941xInput): Form941xInput {
   const lineValues: Partial<Record<Form941xLineKey, Form941xLineInput>> = {};
@@ -267,6 +352,9 @@ function payloadFor(input: Form941xInput): Form941xInput {
   return {
     ...input,
     qualifying_postmark_proof: cleanPostmarkProof(input.qualifying_postmark_proof),
+    amended_schedule_b: cleanAmendedScheduleB(input.amended_schedule_b),
+    part2_certifications: cleanPart2Certifications(input.part2_certifications),
+    cawr_w2_certification: cleanCawrCertification(input.cawr_w2_certification),
     line_values: lineValues,
   };
 }
@@ -603,8 +691,18 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
         (Object.entries(suggested) as Array<[Form941xLineKey, string]>).forEach(([lineKey, suggestedValue]) => {
           if (lineValues[lineKey]?.corrected === suggestedValue) lineValues[lineKey] = { ...lineValues[lineKey], corrected: '' };
         });
-        return { ...current, [key]: value, original_filing_record_id: null, line_values: lineValues };
+        return {
+          ...current,
+          [key]: value,
+          original_filing_record_id: null,
+          ...(key === 'tax_year' ? { linked_w2c_batch_id: null } : {}),
+          line_values: lineValues,
+        };
       });
+      return;
+    }
+    if (key === 'process_type') {
+      setInput(current => ({ ...current, process_type: value as Form941xProcessType, part2_certifications: {} }));
       return;
     }
     setInput(current => ({ ...current, [key]: value }));
@@ -729,6 +827,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
         <Select
           label="Process"
           value={input.process_type}
+          disabled={Boolean(existing?.amendment_filing_record_id)}
           onChange={event => setField('process_type', event.target.value as Form941xProcessType)}
         >
           {(Object.keys(PROCESS_LABELS) as Form941xProcessType[]).map(value => (
@@ -1144,8 +1243,40 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
         )}
       </fieldset>
 
+      <ScheduleBEditorPanel
+        taxYear={taxYear}
+        quarter={quarter}
+        totalTaxCorrection={total}
+        value={input.amended_schedule_b ?? {}}
+        evaluation={preview?.schedule_b_evaluation ?? existing?.schedule_b_evaluation}
+        suggestedDepositorSchedule={meta.depositor_schedules_by_year?.[String(taxYear)]}
+        onChange={next => setField('amended_schedule_b', next)}
+      />
+
+      <Part2CertificationsEditor
+        processType={input.process_type}
+        value={input.part2_certifications ?? {}}
+        includesEmployeeShare={preview?.includes_employee_share ?? existing?.includes_employee_share}
+        withinProtectiveClaimWindow={preview?.within_protective_claim_window ?? existing?.within_protective_claim_window}
+        onChange={next => setField('part2_certifications', next)}
+      />
+
+      <CawrAndW2cEditor
+        taxYear={taxYear}
+        linkedW2cBatchId={input.linked_w2c_batch_id ?? null}
+        w2cBatches={meta.w2c_batches ?? []}
+        value={input.cawr_w2_certification ?? {}}
+        comparison={
+          [preview?.cawr_comparison, existing?.cawr_comparison].find(
+            candidate => candidate && candidate.linked_batch.id === input.linked_w2c_batch_id,
+          ) ?? null
+        }
+        onLinkedBatchChange={batchId => setField('linked_w2c_batch_id', batchId)}
+        onChange={next => setField('cawr_w2_certification', next)}
+      />
+
       <div className="space-y-1.5">
-        <Label htmlFor="part4-explanation">Part 4 explanation</Label>
+        <Label htmlFor="part4-explanation">Part 4 explanation (required before review)</Label>
         <Textarea
           id="part4-explanation"
           value={input.part4_explanation ?? ''}
@@ -1581,6 +1712,20 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
     }
   };
 
+  const downloadWorksheetPdf = async () => {
+    if (!detail) return;
+    setBusy('worksheet_pdf');
+    setActionError(null);
+    try {
+      const { blob, filename } = await form941xApi.downloadWorksheetPdf(detail.id);
+      saveBlob(blob, filename || `form_941x_worksheet_${detail.tax_year}_q${detail.quarter}_${detail.sequence_number}.pdf`);
+    } catch (failure) {
+      setActionError(errorMessage(failure, 'Could not generate the Form 941-X worksheet PDF.'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   if (!detail || !meta) {
     return loadError ? <Alert tone="error">{loadError}</Alert> : <p className="text-sm text-neutral-600">Loading…</p>;
   }
@@ -1738,11 +1883,26 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
         <StatuteEvaluationPanel evaluation={detail.statute_evaluation} processType={detail.process_type} />
       )}
 
+      {detail.schedule_b_evaluation && (
+        <ScheduleBSummaryPanel evaluation={detail.schedule_b_evaluation} />
+      )}
+
+      <CertificationsSummaryPanel detail={detail} />
+
       {detail.readiness_blockers.length > 0 && detail.irs_disposition === 'pending' && detail.status !== 'filed' && (
         <MessageList tone="warning" title="Before review" items={detail.readiness_blockers} />
       )}
 
       <div className="flex flex-wrap gap-2">
+        <Button
+          variant="outline"
+          data-testid="download-worksheet-pdf"
+          loading={busy === 'worksheet_pdf'}
+          onClick={() => void downloadWorksheetPdf()}
+        >
+          <FileText className="mr-1.5 h-4 w-4" aria-hidden="true" />
+          Download Worksheet PDF
+        </Button>
         {permissions.can_edit && <Button variant="outline" onClick={() => { setActionError(null); setEditing(true); }}>Edit</Button>}
         {permissions.can_verify_baseline && (
           <Button variant="outline" loading={busy === 'verify'} onClick={() => void run('verify', () => form941xApi.verifyBaseline(detail.id, detail.lock_version, detail.baseline.fingerprint))}>
@@ -1760,6 +1920,14 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
           </Button>
         )}
       </div>
+
+      <FilingSubmissionPanel
+        detail={detail}
+        onRecorded={() => {
+          setRevision(current => current + 1);
+          onChanged();
+        }}
+      />
 
       {permissions.can_void && (
         <VoidForm busy={busy === 'void'} onVoid={reason => void run('void', () => form941xApi.void(detail.id, detail.lock_version, reason))} />
