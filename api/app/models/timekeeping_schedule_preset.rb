@@ -37,7 +37,8 @@ class TimekeepingSchedulePreset < ApplicationRecord
     return if start_time_minutes.nil? || end_time_minutes.nil?
 
     if crosses_midnight?
-      errors.add(:end_time_minutes, "cannot equal the start time") if end_time_minutes == start_time_minutes
+      # An overnight shift ends the next day, earlier on the clock than it started.
+      errors.add(:end_time_minutes, "must be earlier than the start time for a shift that crosses midnight") if end_time_minutes >= start_time_minutes
     elsif end_time_minutes <= start_time_minutes
       errors.add(:end_time_minutes, "must be after the start time unless the shift crosses midnight")
     end

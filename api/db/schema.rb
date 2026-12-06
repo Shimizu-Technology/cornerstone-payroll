@@ -6774,7 +6774,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_050000) do
     t.index ["created_by_user_id"], name: "index_timekeeping_schedule_presets_on_created_by_user_id"
     t.index ["id", "company_id"], name: "idx_tk_schedule_presets_tenant_key", unique: true
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "tk_schedule_presets_name_check"
-    t.check_constraint "crosses_midnight = false AND end_time_minutes > start_time_minutes OR crosses_midnight = true AND end_time_minutes <> start_time_minutes", name: "tk_schedule_presets_window_check"
+    t.check_constraint "crosses_midnight = false AND end_time_minutes > start_time_minutes OR crosses_midnight = true AND end_time_minutes < start_time_minutes", name: "tk_schedule_presets_window_check"
     t.check_constraint "early_clock_in_minutes >= 0 AND early_clock_in_minutes <= 120", name: "tk_schedule_presets_early_window_check"
     t.check_constraint "end_time_minutes >= 0 AND end_time_minutes <= 1439", name: "tk_schedule_presets_end_minutes_check"
     t.check_constraint "start_time_minutes >= 0 AND start_time_minutes <= 1439", name: "tk_schedule_presets_start_minutes_check"
@@ -6865,7 +6865,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_050000) do
     t.index ["company_id", "shift_id"], name: "idx_tk_shift_attendances_shift", unique: true
     t.check_constraint "attendance_status::text = 'unscheduled'::text AND scheduled_shift_id IS NULL AND scheduled_starts_at IS NULL AND scheduled_ends_at IS NULL AND early_clock_in_minutes IS NULL AND minutes_from_scheduled_start IS NULL OR attendance_status::text <> 'unscheduled'::text AND scheduled_shift_id IS NOT NULL AND scheduled_starts_at IS NOT NULL AND scheduled_ends_at IS NOT NULL AND early_clock_in_minutes IS NOT NULL AND minutes_from_scheduled_start IS NOT NULL", name: "tk_shift_attendances_schedule_check"
     t.check_constraint "attendance_status::text = ANY (ARRAY['early'::character varying, 'on_time'::character varying, 'late'::character varying, 'unscheduled'::character varying]::text[])", name: "tk_shift_attendances_status_check"
-    t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying, 'staff_assisted'::character varying]::text[])", name: "tk_shift_attendances_channel_check"
+    t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying, 'staff_assisted'::character varying, 'worker_recovery'::character varying]::text[])", name: "tk_shift_attendances_channel_check"
     t.check_constraint "unscheduled_review_required = (attendance_status::text = 'unscheduled'::text AND NOT flexible_hours)", name: "tk_shift_attendances_review_check"
   end
 

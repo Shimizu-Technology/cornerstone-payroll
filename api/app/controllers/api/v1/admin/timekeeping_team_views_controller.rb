@@ -6,30 +6,24 @@ module Api
       # Reviewer-scoped Who's Working, Team Activity and the audited
       # staff-assisted entry for time a refused clock action could not record.
       class TimekeepingTeamViewsController < BaseController
+        include RecentVerification
+
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::ShiftReview::Error, with: :render_team_error
 
+        prepend_before_action :mark_private_no_store
         before_action :require_module_enabled!
+        before_action :forbid_impersonated_writes!, only: :create_staff_assisted_entry
 
         def whos_working
-          response.headers["Cache-Control"] = "private, no-store"
           render json: activity.whos_working_payload(company: current_company, actor: current_user)
         end
 
         def activity_summary
-          response.headers["Cache-Control"] = "private, no-store"
           render json: activity.activity_payload(company: current_company, actor: current_user, week_start: params[:week_start])
         end
 
         def create_staff_assisted_entry
-          response.headers["Cache-Control"] = "private, no-store"
-          if Current.view_as_grant.present?
-            return render json: {
-              code: "review_unauthorized",
-              error: "Support view sessions cannot record time for workers."
-            }, status: :forbidden
-          end
-
           skip_default_audit_log!
           input = request.request_parameters
           result = Timekeeping::StaffAssistedEntry.new.record!(
@@ -41,7 +35,8 @@ module Api
             clocked_out_at: input["clocked_out_at"],
             reason: input["reason"],
             recovery_source: input["recovery_source"],
-            refused_clock_action_id: input["refused_clock_action_id"]
+            refused_clock_action_id: input["refused_clock_action_id"],
+            impersonated: impersonated_session?
           )
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
           render json: result.payload, status: result.status_code
@@ -51,6 +46,20 @@ module Api
 
         def activity
           @activity ||= Timekeeping::TeamActivity.new
+        end
+
+        def mark_private_no_store
+          response.headers["Cache-Control"] = "private, no-store"
+        end
+
+        # View As and Clerk "Sign in as" (an "act" claim) sessions are read-only here.
+        def forbid_impersonated_writes!
+          return unless impersonated_session?
+
+          render json: {
+            code: "impersonation_forbidden",
+            error: "Exit Sign in as or View As before recording time for workers."
+          }, status: :forbidden
         end
 
         def require_module_enabled!

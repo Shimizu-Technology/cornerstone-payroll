@@ -27,30 +27,29 @@ module Timekeeping
         .to_a
       active_shifts = visible_shifts(company, active_shifts, assigned_group_ids)
 
-      visible_subject_ids = current_group_subject_ids(company, assigned_group_ids)
+      # Yesterday's overnight shifts still running count as today's.
       todays_scheduled = TimekeepingScheduledShift.scheduled
-        .where(company_id: company.id, clock_subject_id: visible_subject_ids, work_date: today)
+        .where(company_id: company.id, work_date: (today - 1)..today)
         .includes(:employee)
         .ordered
         .to_a
+        .select { |row| row.work_date == today || row.ends_at > now }
+      todays_scheduled = visible_scheduled(company, todays_scheduled, assigned_group_ids)
       matched_ids = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: todays_scheduled.map(&:id))
         .distinct.pluck(:scheduled_shift_id).to_set
-      working_subject_ids = active_shifts.map(&:clock_subject_id).to_set
+      active_by_subject = active_shifts.index_by(&:clock_subject_id)
 
+      # A scheduled shift the worker is clocked in for (or started working
+      # before it ended) is covered. An earlier split shift that ended before
+      # the current clock-in still shows as missed.
       not_clocked_in = todays_scheduled.reject do |row|
-        matched_ids.include?(row.id) || working_subject_ids.include?(row.clock_subject_id)
+        active = active_by_subject[row.clock_subject_id]
+        matched_ids.include?(row.id) || (active && active.clocked_in_at < row.ends_at)
       end.map do |row|
-        state = if row.ends_at <= now
-          "missed"
-        elsif row.starts_at <= now
-          "late"
-        else
-          "upcoming"
-        end
         {
           "employee_id" => row.employee_id,
           "full_name" => row.employee.full_name,
-          "state" => state,
+          "state" => scheduled_state(row, now),
           "scheduled_shift" => Timekeeping::Attendance.serialize_scheduled_shift(row)
         }
       end
@@ -66,6 +65,7 @@ module Timekeeping
         "summary" => {
           "working_count" => working.count { |row| row["status"] == "working" },
           "on_break_count" => working.count { |row| row["status"] == "on_break" },
+          "starting_count" => not_clocked_in.count { |row| row["state"] == "starting" },
           "late_count" => not_clocked_in.count { |row| row["state"] == "late" },
           "missed_count" => not_clocked_in.count { |row| row["state"] == "missed" },
           "upcoming_count" => not_clocked_in.count { |row| row["state"] == "upcoming" }
@@ -81,16 +81,16 @@ module Timekeeping
       last_day = week.last
 
       shifts = TimekeepingShift.where(company_id: company.id, clock_in_work_date: first_day..last_day)
-        .includes(:breaks, :attendance, :work_choice_record, :corrections, clock_subject: :employee)
+        .includes(:breaks, :attendance, :work_choice_record, :corrections, :shift_exceptions, clock_subject: :employee)
         .order(:clocked_in_at, :id)
         .to_a
       shifts = visible_shifts(company, shifts, assigned_group_ids)
 
-      current_subject_ids = current_group_subject_ids(company, assigned_group_ids)
       scheduled = TimekeepingScheduledShift.scheduled
-        .where(company_id: company.id, clock_subject_id: current_subject_ids, work_date: first_day..last_day)
+        .where(company_id: company.id, work_date: first_day..last_day)
         .includes(:employee)
         .to_a
+      scheduled = visible_scheduled(company, scheduled, assigned_group_ids)
 
       rows = {}
       add_worker = lambda do |employee|
@@ -148,7 +148,8 @@ module Timekeeping
           "worked_seconds" => rows.values.sum { |row| row["worked_seconds"] },
           "late_count" => rows.values.sum { |row| row["late_count"] },
           "review_flag_count" => rows.values.sum { |row| row["review_flag_count"] },
-          "refused_clock_in_count" => refusals.length
+          "refused_clock_in_count" => refusals.length,
+          "refused_clock_ins_truncated" => refusals.length >= REFUSALS_LIMIT
         }
       }
     end
@@ -187,30 +188,70 @@ module Timekeeping
       end
     end
 
-    # Scheduled shifts have no clock record yet, so they follow the worker's
-    # current assignment group.
-    def current_group_subject_ids(company, assigned_group_ids)
-      TimekeepingWorkerAssignment.active
-        .where(company_id: company.id, review_group_id: assigned_group_ids)
-        .pluck(:clock_subject_id)
+    # A scheduled shift belongs to the review group of the worker's
+    # assignment in effect when it starts (the current one for future
+    # shifts), so a transfer never moves past schedule rows between groups.
+    def visible_scheduled(company, rows, assigned_group_ids)
+      return [] if rows.empty?
+
+      history = assignment_history(company, rows.map(&:clock_subject_id))
+      rows.select { |row| assigned_group_ids.include?(group_at(history, row.clock_subject_id, row.starts_at)) }
     end
 
+    def assignment_history(company, subject_ids)
+      TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: subject_ids.uniq)
+        .to_a.group_by(&:clock_subject_id)
+    end
+
+    def group_at(history, subject_id, instant)
+      (history[subject_id] || [])
+        .select { |row| row.assigned_at <= instant && (row.superseded_at.nil? || row.superseded_at > instant) }
+        .max_by { |row| [ row.version, row.assigned_at, row.id ] }
+        &.review_group_id
+    end
+
+    def scheduled_state(row, now)
+      if row.ends_at <= now
+        "missed"
+      elsif now > row.starts_at + row.early_clock_in_minutes.minutes
+        # Same boundary Attendance uses between on time and late.
+        "late"
+      elsif row.starts_at <= now
+        "starting"
+      else
+        "upcoming"
+      end
+    end
+
+    # A refused clock-in belongs to the review group of the worker's
+    # assignment in effect when it was attempted, matching shift visibility
+    # and the staff-assisted entry check.
     def visible_refusals(company, assigned_group_ids, first_day, last_day)
       zone = ActiveSupport::TimeZone[PayrollBusinessClock::TIME_ZONE]
       from = zone.local(first_day.year, first_day.month, first_day.day)
       to = zone.local(last_day.year, last_day.month, last_day.day) + 1.day
-      subject_ids = current_group_subject_ids(company, assigned_group_ids)
-      return [] if subject_ids.empty?
 
-      actions = TimekeepingClockAction.where(company_id: company.id, clock_subject_id: subject_ids, action_type: "clock_in", outcome_kind: "rejected")
+      effective_group = <<~SQL.squish
+        (SELECT a.review_group_id FROM timekeeping_worker_assignments a
+          WHERE a.company_id = timekeeping_clock_actions.company_id
+            AND a.clock_subject_id = timekeeping_clock_actions.clock_subject_id
+            AND a.assigned_at <= timekeeping_clock_actions.created_at
+            AND (a.superseded_at IS NULL OR a.superseded_at > timekeeping_clock_actions.created_at)
+          ORDER BY a.version DESC, a.assigned_at DESC, a.id DESC
+          LIMIT 1)
+      SQL
+      actions = TimekeepingClockAction.where(company_id: company.id, action_type: "clock_in", outcome_kind: "rejected")
         .where("outcome_payload ->> 'code' IN (?)", WINDOW_REFUSAL_CODES)
         .where(created_at: from...to)
+        .where("#{effective_group} IN (?)", assigned_group_ids)
         .includes(clock_subject: :employee)
         .order(created_at: :desc, id: :desc)
         .limit(REFUSALS_LIMIT)
         .to_a
-      recorded = TimekeepingRecoveryEvent.where(company_id: company.id, clock_subject_id: subject_ids)
-        .where("changes_summary ->> 'refused_clock_action_id' IN (?)", actions.map { |a| a.id.to_s }.presence || [ "" ])
+      return [] if actions.empty?
+
+      recorded = TimekeepingRecoveryEvent.where(company_id: company.id, clock_subject_id: actions.map(&:clock_subject_id).uniq)
+        .where("changes_summary ->> 'refused_clock_action_id' IN (?)", actions.map { |a| a.id.to_s })
         .pluck(Arel.sql("changes_summary ->> 'refused_clock_action_id'"))
         .to_set
 

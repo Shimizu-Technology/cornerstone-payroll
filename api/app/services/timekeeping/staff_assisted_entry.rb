@@ -19,6 +19,7 @@ module Timekeeping
     CHANNEL = "manual_recovery"
     ACTION_TYPE = "manual_recovery"
     MAX_LOOKBACK = 45.days
+    WINDOW_REFUSAL_CODES = Timekeeping::TeamActivity::WINDOW_REFUSAL_CODES
 
     Error = Timekeeping::ShiftReview::Error
     ForbiddenError = Timekeeping::ShiftReview::ForbiddenError
@@ -28,7 +29,14 @@ module Timekeeping
 
     Result = Data.define(:status_code, :payload, :replayed)
 
-    def record!(company:, actor:, employee_id:, action_key:, clocked_in_at:, clocked_out_at:, reason:, recovery_source:, refused_clock_action_id: nil)
+    # `impersonated` is true for a Clerk "Sign in as" session (an "act"
+    # claim); like View As, it can never record time for a worker.
+    def record!(company:, actor:, employee_id:, action_key:, clocked_in_at:, clocked_out_at:, reason:, recovery_source:,
+      refused_clock_action_id: nil, impersonated: false)
+      if impersonated || Current.view_as_grant.present?
+        raise ForbiddenError.new("impersonation_forbidden", "Exit Sign in as or View As before recording time for workers.")
+      end
+
       key = normalize_action_key!(action_key)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Choose a worker.")
       parsed_in = parse_instant!(clocked_in_at, code: "invalid_clock_in_time", message: "Enter when the worker started.")
@@ -55,7 +63,9 @@ module Timekeeping
         )
         existing = TimekeepingClockAction.find_by(company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, action_key: key)
         if existing
-          unless existing.request_fingerprint == fingerprint && existing.actor_user_id == ctx[:actor].id
+          unless existing.action_type == ACTION_TYPE && existing.actor_user_id == ctx[:actor].id &&
+              existing.request_fingerprint.is_a?(String) &&
+              ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
             raise ConflictError.new("action_key_conflict", "This action key was already used for a different entry.")
           end
 
@@ -81,10 +91,14 @@ module Timekeeping
           .order(:id)
           .first
         if overlapping
+          # Name the shift only when this reviewer could open it in review.
+          accessible = Timekeeping::ShiftReview.shift_accessible_to_reviewer?(
+            shift: overlapping, assigned_group_ids: ctx[:assigned_group_ids]
+          )
           raise ConflictError.new(
             "overlapping_shift",
             "This time overlaps a shift the worker already has. Correct that shift in review instead.",
-            details: { "conflicting_shift_id" => overlapping.id.to_s }
+            details: accessible ? { "conflicting_shift_id" => overlapping.id.to_s } : {}
           )
         end
 
@@ -160,7 +174,8 @@ module Timekeeping
                 actor: fresh_actor,
                 employee: locked_employee,
                 subject: subject,
-                review_group_id: group_id
+                review_group_id: group_id,
+                assigned_group_ids: assigned_group_ids
               )
             end
           end
@@ -182,12 +197,22 @@ module Timekeeping
       TimekeepingClockSubject.lock("FOR UPDATE").find_by!(company_id: company.id, subject_kind: "employee", employee_id: employee.id)
     end
 
+    # Runs under the worker's TimekeepingClockSubject FOR UPDATE lock, so two
+    # reviewers cannot both record work against the same refusal.
     def validate_refused_action!(ctx, refused_id)
       return nil unless refused_id
 
       action = TimekeepingClockAction.find_by(id: refused_id, company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id)
-      unless action && action.outcome_kind == "rejected" && action.action_type == "clock_in"
+      unless action && action.outcome_kind == "rejected" && action.action_type == "clock_in" &&
+          WINDOW_REFUSAL_CODES.include?(action.outcome_payload&.dig("code"))
         raise ValidationError.new("invalid_refused_clock_action", "That refused clock-in does not belong to this worker.")
+      end
+
+      already = TimekeepingRecoveryEvent.where(company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id)
+        .where("changes_summary ->> 'refused_clock_action_id' = ?", action.id.to_s)
+        .exists?
+      if already
+        raise ConflictError.new("refused_clock_action_already_recorded", "Work for this refused clock-in was already recorded. Refresh to see it.")
       end
 
       action
@@ -221,8 +246,8 @@ module Timekeeping
       )
 
       punch_metadata = { "recovery_source" => source, "reason" => reason, "staff_assisted" => true }
-      punch_in = create_punch!(ctx, shift, "clock_in", clocked_in_at, in_calendar, "#{key}:in", punch_metadata)
-      punch_out = create_punch!(ctx, shift, "clock_out", clocked_out_at, out_calendar, "#{key}:out", punch_metadata)
+      punch_in = create_punch!(ctx, shift, "clock_in", clocked_in_at, in_calendar, derived_punch_key(key, "in"), punch_metadata)
+      punch_out = create_punch!(ctx, shift, "clock_out", clocked_out_at, out_calendar, derived_punch_key(key, "out"), punch_metadata)
 
       attendance = Timekeeping::Attendance.record!(
         company: company, clock_subject: subject, shift: shift, evaluation: evaluation, capture_channel: "staff_assisted"
@@ -355,6 +380,12 @@ module Timekeeping
       }
     end
 
+    # Child punch keys live in an internal namespace containing "/", which
+    # client action keys can never contain, so they never collide with one.
+    def derived_punch_key(key, suffix)
+      "staff-assisted/#{suffix}/#{Digest::SHA256.hexdigest("#{key}/#{suffix}")}"
+    end
+
     def build_fingerprint(company_id:, clock_subject_id:, actor_user_id:, params:)
       payload = { version: 1, channel: "staff_assisted", company_id: company_id, clock_subject_id: clock_subject_id,
                   actor_user_id: actor_user_id, params: params }
@@ -363,8 +394,7 @@ module Timekeeping
 
     def normalize_action_key!(raw)
       text = raw.to_s.strip
-      # Child punch keys append ":in"/":out", so leave room under the 128-character limit.
-      unless text.match?(Timekeeping::PhoneClock::ACTION_KEY_PATTERN) && text.length <= Timekeeping::PhoneClock::MAX_ACTION_KEY_LENGTH - 4
+      unless text.match?(Timekeeping::PhoneClock::ACTION_KEY_PATTERN) && text.length <= Timekeeping::PhoneClock::MAX_ACTION_KEY_LENGTH
         raise ValidationError.new("invalid_action_key", "Supply a valid action key.")
       end
 

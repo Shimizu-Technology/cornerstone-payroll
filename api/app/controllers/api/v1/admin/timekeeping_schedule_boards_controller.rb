@@ -4,14 +4,16 @@ module Api
   module V1
     module Admin
       class TimekeepingScheduleBoardsController < BaseController
+        include RecentVerification
+
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::Assignments::Error, with: :render_board_error
 
+        prepend_before_action :mark_private_no_store
         before_action :require_module_enabled!
-        before_action :forbid_view_as_writes!, except: :show
+        before_action :forbid_impersonated_writes!, except: :show
 
         def show
-          response.headers["Cache-Control"] = "private, no-store"
           render json: service.board_payload(company: current_company, week_start: params[:week_start])
         end
 
@@ -19,6 +21,13 @@ module Api
           skip_default_audit_log!
           preset = service.create_preset!(company: current_company, params: preset_params, authorize: write_authorizer)
           render json: { preset: preset }, status: :created
+        end
+
+        def update_preset
+          skip_default_audit_log!
+          input = request.request_parameters.slice("name", "start_time_minutes", "end_time_minutes", "crosses_midnight", "early_clock_in_minutes")
+          preset = service.update_preset!(company: current_company, id: params[:id], params: input.symbolize_keys, authorize: write_authorizer)
+          render json: { preset: preset }
         end
 
         def archive_preset
@@ -67,10 +76,15 @@ module Api
           render_module_switched_off
         end
 
-        def forbid_view_as_writes!
-          return unless Current.view_as_grant.present?
+        def mark_private_no_store
+          response.headers["Cache-Control"] = "private, no-store"
+        end
 
-          render json: { code: "view_as_read_only", error: "Support view sessions cannot change schedules." }, status: :forbidden
+        # View As and Clerk "Sign in as" (an "act" claim) sessions are read-only here.
+        def forbid_impersonated_writes!
+          return unless impersonated_session?
+
+          render json: { code: "view_as_read_only", error: "Exit Sign in as or View As before changing schedules." }, status: :forbidden
         end
 
         def write_authorizer

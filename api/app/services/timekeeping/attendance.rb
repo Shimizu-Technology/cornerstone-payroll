@@ -11,8 +11,11 @@ module Timekeeping
   # - With a shift still ahead today, an earlier clock-in is refused
   #   (too_early). With today's shifts all over, it is refused (shift_ended).
   # - With nothing scheduled today the clock-in is allowed as unscheduled
-  #   work. It needs manager review unless the worker's current assignment
-  #   has Flexible hours. Either way the worked time is recorded.
+  #   work. It needs manager review unless the worker's assignment in effect
+  #   at the clock-in has Flexible hours. Either way the worked time is
+  #   recorded.
+  # - Tomorrow's shifts are matched too, so a shift starting just after
+  #   midnight accepts a clock-in inside its early window late tonight.
   #
   # Callers run evaluation inside their own locked clock transaction; this
   # module takes no locks. Schedule board writes hold Company FOR UPDATE, which
@@ -38,9 +41,9 @@ module Timekeeping
     module_function
 
     def evaluate_clock_in(company:, clock_subject:, at:, enforce_window: true)
-      flexible = flexible_hours_for(company: company, clock_subject: clock_subject)
+      flexible = flexible_hours_for(company: company, clock_subject: clock_subject, at: at)
       today = PayrollBusinessClock.date_for(at)
-      rows = nearby_scheduled_shifts(company: company, clock_subject: clock_subject, from: today - 1, to: today)
+      rows = nearby_scheduled_shifts(company: company, clock_subject: clock_subject, from: today - 1, to: today + 1)
 
       matching = rows.select { |row| row.earliest_clock_in_at <= at && at < row.ends_at }.min_by { |row| [ row.starts_at, row.id ] }
       return matched(at: at, scheduled_shift: matching, flexible: flexible) if matching
@@ -87,18 +90,20 @@ module Timekeeping
 
       evaluation = evaluate_clock_in(company: company, clock_subject: clock_subject, at: now)
       today = PayrollBusinessClock.date_for(now)
+      # Yesterday's overnight shift that is still running counts as today's.
       upcoming = TimekeepingScheduledShift.scheduled
         .where(company_id: company.id, clock_subject_id: clock_subject.id)
-        .where(work_date: today..(today + UPCOMING_LOOKAHEAD_DAYS))
+        .where(work_date: (today - 1)..(today + UPCOMING_LOOKAHEAD_DAYS))
         .ordered
         .to_a
       next_shift = upcoming.find { |row| row.ends_at > now }
+      todays = upcoming.select { |row| row.work_date == today || (row.work_date == today - 1 && row.ends_at > now) }
 
       {
         "state" => window_state(evaluation),
         "message" => evaluation.message || window_message(evaluation),
         "flexible_hours" => evaluation.flexible_hours,
-        "today_shifts" => upcoming.select { |row| row.work_date == today }.map { |row| serialize_scheduled_shift(row) },
+        "today_shifts" => todays.map { |row| serialize_scheduled_shift(row) },
         "next_shift" => next_shift ? serialize_scheduled_shift(next_shift) : nil,
         "matched_shift" => evaluation.scheduled_shift && !evaluation.refused? ? serialize_scheduled_shift(evaluation.scheduled_shift) : nil
       }
@@ -133,9 +138,13 @@ module Timekeeping
       }
     end
 
-    def flexible_hours_for(company:, clock_subject:)
-      TimekeepingWorkerAssignment.active
+    # The assignment revision in effect at the clock-in, so a later Flexible
+    # hours change never reclassifies earlier work.
+    def flexible_hours_for(company:, clock_subject:, at:)
+      TimekeepingWorkerAssignment
         .where(company_id: company.id, clock_subject_id: clock_subject.id)
+        .where("assigned_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)", at, at)
+        .order(version: :desc, assigned_at: :desc, id: :desc)
         .pick(:flexible_hours) == true
     end
 

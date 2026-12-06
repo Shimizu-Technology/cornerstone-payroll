@@ -6,7 +6,7 @@
 # setting at that moment.
 class TimekeepingShiftAttendance < ApplicationRecord
   STATUSES = %w[early on_time late unscheduled].freeze
-  CAPTURE_CHANNELS = %w[phone staff_assisted].freeze
+  CAPTURE_CHANNELS = %w[phone staff_assisted worker_recovery].freeze
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"

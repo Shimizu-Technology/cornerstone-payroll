@@ -37,10 +37,21 @@ module TimekeepingScheduleBoardGuards
             USING ERRCODE = 'check_violation';
         END IF;
 
-        IF NEW.status = 'cleared' AND EXISTS (
-          SELECT 1 FROM timekeeping_shift_attendances a
-           WHERE a.scheduled_shift_id = NEW.id
-             AND a.company_id = NEW.company_id
+        -- Recorded work is an attendance match, or any clock shift for the
+        -- worker overlapping the scheduled window (worker recovery, kiosk).
+        -- A shift still open covers at most 24 hours from its clock-in.
+        IF NEW.status = 'cleared' AND (
+          EXISTS (
+            SELECT 1 FROM timekeeping_shift_attendances a
+             WHERE a.scheduled_shift_id = NEW.id
+               AND a.company_id = NEW.company_id
+          ) OR EXISTS (
+            SELECT 1 FROM timekeeping_shifts s
+             WHERE s.company_id = NEW.company_id
+               AND s.clock_subject_id = NEW.clock_subject_id
+               AND s.clocked_in_at < NEW.ends_at
+               AND COALESCE(s.clocked_out_at, s.clocked_in_at + interval '24 hours') > NEW.starts_at
+          )
         ) THEN
           RAISE EXCEPTION 'A scheduled shift with recorded work cannot be cleared'
             USING ERRCODE = 'check_violation';

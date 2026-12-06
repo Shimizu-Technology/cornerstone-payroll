@@ -71,7 +71,7 @@ class CreateTimekeepingScheduleBoard < ActiveRecord::Migration[8.1]
       t.check_constraint "end_time_minutes BETWEEN 0 AND 1439", name: :tk_schedule_presets_end_minutes_check
       t.check_constraint <<~SQL.squish, name: :tk_schedule_presets_window_check
         (crosses_midnight = FALSE AND end_time_minutes > start_time_minutes)
-        OR (crosses_midnight = TRUE AND end_time_minutes <> start_time_minutes)
+        OR (crosses_midnight = TRUE AND end_time_minutes < start_time_minutes)
       SQL
       t.check_constraint "early_clock_in_minutes BETWEEN 0 AND 120", name: :tk_schedule_presets_early_window_check
       t.check_constraint "status IN ('active', 'archived')", name: :tk_schedule_presets_status_check
@@ -155,7 +155,7 @@ class CreateTimekeepingScheduleBoard < ActiveRecord::Migration[8.1]
 
       t.check_constraint "attendance_status IN ('early', 'on_time', 'late', 'unscheduled')",
         name: :tk_shift_attendances_status_check
-      t.check_constraint "capture_channel IN ('phone', 'staff_assisted')", name: :tk_shift_attendances_channel_check
+      t.check_constraint "capture_channel IN ('phone', 'staff_assisted', 'worker_recovery')", name: :tk_shift_attendances_channel_check
       t.check_constraint <<~SQL.squish, name: :tk_shift_attendances_schedule_check
         (attendance_status = 'unscheduled' AND scheduled_shift_id IS NULL AND scheduled_starts_at IS NULL
           AND scheduled_ends_at IS NULL AND early_clock_in_minutes IS NULL AND minutes_from_scheduled_start IS NULL)

@@ -512,10 +512,19 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
         expect(response).to have_http_status(:conflict)
         expect(response.parsed_body["code"]).to eq("action_key_conflict")
 
+        # The same refusal cannot be recorded twice, even at another time.
         json_post("/api/v1/admin/timekeeping_team/staff_assisted_entries",
-          entry.merge(action_key: "staff-entry-2", clocked_in_at: "2026-12-07T18:00:00+10:00"), staff_headers(reviewer))
+          entry.merge(action_key: "staff-entry-2a", clocked_in_at: "2026-12-07T17:05:00+10:00", clocked_out_at: "2026-12-07T17:20:00+10:00"),
+          staff_headers(reviewer))
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("refused_clock_action_already_recorded")
+
+        # An overlap the reviewer can see names the conflicting shift.
+        json_post("/api/v1/admin/timekeeping_team/staff_assisted_entries",
+          entry.merge(action_key: "staff-entry-2", clocked_in_at: "2026-12-07T18:00:00+10:00", refused_clock_action_id: nil), staff_headers(reviewer))
         expect(response).to have_http_status(:conflict)
         expect(response.parsed_body["code"]).to eq("overlapping_shift")
+        expect(response.parsed_body["conflicting_shift_id"]).to be_present
 
         json_post("/api/v1/admin/timekeeping_team/staff_assisted_entries",
           entry.merge(action_key: "staff-entry-3", clocked_in_at: "2026-12-07T19:20:00+10:00", clocked_out_at: "2026-12-07T20:00:00+10:00"),
@@ -547,6 +556,7 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
       TenantScope.with_company(demo_company.id) do
         shift = TimekeepingShift.where(company_id: demo_company.id).find_by!(entry_source: "manual_recovery")
         expect(shift.punches.pluck(:capture_channel, :actor_user_id, :employee_account_link_id).uniq).to eq([ [ "manual_recovery", reviewer.id, nil ] ])
+        expect(shift.punches.pluck(:client_action_key)).to all(start_with("staff-assisted/"))
         recovery = shift.recovery_events.sole
         expect(recovery).to have_attributes(actor_user_id: reviewer.id, recovery_kind: "outage_shift", reason: entry[:reason])
         expect(recovery.changes_summary).to include("staff_assisted" => true, "refused_clock_action_id" => refused_id.to_s)
@@ -655,6 +665,343 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
 
         get "/api/v1/admin/timekeeping_team/activity", params: { week_start: "soon" }, headers: staff_headers(reviewer)
         expect(response).to have_http_status(:unprocessable_entity)
+      end
+    end
+  end
+  describe "p2.08 review rework" do
+    let!(:back_reviewer) do
+      create(:user, role: :manager, organization: organization, company: demo_company, clerk_id: "user_p208_back_reviewer", email: "back@p208-demo.example")
+    end
+
+    def assign_back_reviewer!(groups)
+      CompanyAssignment.create!(user: back_reviewer, company: demo_company)
+      json_post("/api/v1/admin/timekeeping_assignments/review_groups/#{groups[:back]}/reviewers", { user_id: back_reviewer.id }, staff_headers(org_admin))
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    def move_worker!(employee, group, flexible: false)
+      put "/api/v1/admin/timekeeping_assignments/workers/#{employee.id}",
+        params: { review_group_id: group, flexible_hours: flexible }.to_json,
+        headers: staff_headers(org_admin).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    def staff_entry(employee, key, from, to, refused_id: nil, headers:)
+      json_post("/api/v1/admin/timekeeping_team/staff_assisted_entries",
+        { employee_id: employee.id, action_key: key, clocked_in_at: from, clocked_out_at: to, reason: "Recorded by reviewer",
+          recovery_source: "missed_punch", refused_clock_action_id: refused_id }.compact,
+        headers)
+    end
+
+    it "keeps a transferred worker's earlier refusals, schedule and shifts with the old review group, which can still record the work" do
+      cora_user, cora_link = make_worker(cora, "user_p208_cora")
+      groups = set_up_groups!
+      assign_back_reviewer!(groups)
+      preset_id = create_day_preset!
+      bulk_schedule!(preset_id, [ cora ], %w[2026-12-07 2026-12-09])
+
+      at(7, 6, 30) { move_worker!(cora, groups[:back]) }
+      at(7, 17, 30) { clock_in(cora_user, cora_link, "p208-transfer-refused") }
+      refused_id = TenantScope.with_company(demo_company.id) do
+        TimekeepingClockAction.where(company_id: demo_company.id, outcome_kind: "rejected").sole.id
+      end
+      # Tuesday morning she works an unscheduled shift that spans her transfer to Front.
+      at(8, 7, 0) { clock_in(cora_user, cora_link, "p208-transfer-tue-in") }
+      at(8, 8, 0) { move_worker!(cora, groups[:front]) }
+      at(8, 9, 0) { clock_out(cora_user, cora_link, "p208-transfer-tue-out") }
+
+      at(8, 10, 0) do
+        get "/api/v1/admin/timekeeping_team/activity", headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        front = response.parsed_body
+        expect(front["refused_clock_ins"]).to be_empty
+        front_cora = front["workers"].find { |row| row["employee_id"] == cora.id }
+        # Only Wednesday's shift, scheduled after the transfer, belongs to Front.
+        expect(front_cora).to include("scheduled_count" => 1, "shift_count" => 0)
+
+        get "/api/v1/admin/timekeeping_team/activity", headers: staff_headers(back_reviewer)
+        back = response.parsed_body
+        expect(back["refused_clock_ins"].map { |row| row["clock_action_id"] }).to eq([ refused_id.to_s ])
+        expect(back["workers"].find { |row| row["employee_id"] == cora.id }).to include("scheduled_count" => 1, "shift_count" => 1)
+
+        # Front cannot record against Back's refusal; Back can.
+        staff_entry(cora, "front-try", "2026-12-07T17:30:00+10:00", "2026-12-07T19:00:00+10:00", refused_id: refused_id, headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+
+        staff_entry(cora, "back-record", "2026-12-07T17:30:00+10:00", "2026-12-07T19:00:00+10:00", refused_id: refused_id, headers: staff_headers(back_reviewer))
+        expect(response).to have_http_status(:created), response.body
+
+        get "/api/v1/admin/timekeeping_team/activity", headers: staff_headers(back_reviewer)
+        expect(response.parsed_body["refused_clock_ins"].sole["work_recorded"]).to be(true)
+
+        # Front's entry inside its own period overlaps Back's shift: refused
+        # without naming a shift Front cannot open.
+        staff_entry(cora, "front-overlap", "2026-12-08T08:30:00+10:00", "2026-12-08T08:45:00+10:00", headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("overlapping_shift")
+        expect(response.parsed_body).not_to have_key("conflicting_shift_id")
+      end
+    end
+
+    it "refuses Clerk Sign in as sessions on every schedule board write and staff-assisted entry, with private, no-store responses" do
+      set_up_groups!
+      preset_id = create_day_preset!
+      bulk_schedule!(preset_id, [ ana ], %w[2026-12-08])
+      shift_id = response.parsed_body.dig("scheduled_shifts", 0, "id")
+      impersonated = ->(user) { bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true, act: { "sub" => "user_support" }).merge("X-Company-Id" => demo_company.id.to_s) }
+
+      writes = [
+        [ :post, "/api/v1/admin/timekeeping_schedule_board/presets", { name: "Night", start_time_minutes: 1320, end_time_minutes: 360, crosses_midnight: true } ],
+        [ :patch, "/api/v1/admin/timekeeping_schedule_board/presets/#{preset_id}", { name: "Renamed" } ],
+        [ :post, "/api/v1/admin/timekeeping_schedule_board/presets/#{preset_id}/archive", {} ],
+        [ :post, "/api/v1/admin/timekeeping_schedule_board/shifts", { preset_id: preset_id, employee_ids: [ ben.id ], work_dates: %w[2026-12-09] } ],
+        [ :post, "/api/v1/admin/timekeeping_schedule_board/shifts/#{shift_id}/clear", { reason: "Impersonated" } ],
+        [ :post, "/api/v1/admin/timekeeping_schedule_board/clear_week", { week_start: "2026-12-06", reason: "Impersonated", expected_count: 1 } ]
+      ]
+      writes.each do |verb, path, body|
+        send(verb, path, params: body.to_json, headers: impersonated.call(org_admin).merge("CONTENT_TYPE" => "application/json"))
+        expect(response).to have_http_status(:forbidden), "#{verb} #{path}: #{response.status} #{response.body}"
+        expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      end
+
+      at(8, 12, 0) do
+        staff_entry(cora, "act-entry", "2026-12-08T08:00:00+10:00", "2026-12-08T10:00:00+10:00", headers: impersonated.call(reviewer))
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+        expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      end
+
+      expect do
+        Timekeeping::StaffAssistedEntry.new.record!(
+          company: demo_company, actor: reviewer, employee_id: cora.id, action_key: "svc-act", clocked_in_at: "2026-12-07T08:00:00+10:00",
+          clocked_out_at: "2026-12-07T09:00:00+10:00", reason: "x", recovery_source: "outage", impersonated: true
+        )
+      end.to raise_error(Timekeeping::ShiftReview::ForbiddenError)
+
+      TenantScope.with_company(demo_company.id) do
+        expect(TimekeepingSchedulePreset.where(company_id: demo_company.id).pluck(:name, :status)).to eq([ [ "Day shift", "active" ] ])
+        expect(TimekeepingScheduledShift.where(company_id: demo_company.id).pluck(:status)).to eq([ "scheduled" ])
+        expect(TimekeepingShift.where(company_id: demo_company.id).count).to eq(0)
+      end
+
+      # Error responses from the team views are private too.
+      get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(accountant)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+    end
+
+    it "accepts an early clock-in late tonight for a shift starting at midnight, with or without an earlier shift today" do
+      ana_user, ana_link = make_worker(ana, "user_p208_ana")
+      cora_user, cora_link = make_worker(cora, "user_p208_cora")
+      set_up_groups!
+      preset_id = create_day_preset!
+      bulk_schedule!(preset_id, [ cora ], %w[2026-12-07])
+      json_post("/api/v1/admin/timekeeping_schedule_board/shifts",
+        { employee_ids: [ ana.id, cora.id ], work_dates: %w[2026-12-08], start_time_minutes: 0, end_time_minutes: 480, early_clock_in_minutes: 5 },
+        staff_headers(org_admin))
+      expect(response).to have_http_status(:created), response.body
+
+      at(7, 23, 50) do
+        clock_in(cora_user, cora_link, "p208-midnight-cora-early")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("scheduled_shift_ended")
+      end
+
+      at(7, 23, 57) do
+        get "/api/v1/employee/clock", headers: worker_headers(ana_user, ana_link)
+        expect(response.parsed_body.dig("schedule_window", "state")).to eq("open")
+        expect(response.parsed_body.dig("schedule_window", "matched_shift", "starts_at")).to eq("2026-12-08T00:00:00+10:00")
+
+        clock_in(ana_user, ana_link, "p208-midnight-ana")
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "attendance")).to include(
+          "status" => "early", "minutes_from_scheduled_start" => -3, "scheduled_starts_at" => "2026-12-08T00:00:00+10:00"
+        )
+
+        clock_in(cora_user, cora_link, "p208-midnight-cora")
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "attendance")).to include("status" => "early", "scheduled_starts_at" => "2026-12-08T00:00:00+10:00")
+      end
+
+      # An overnight shift still running shows as today's shift after midnight.
+      at(8, 2, 0) do
+        get "/api/v1/employee/clock", headers: worker_headers(ana_user, ana_link)
+        expect(response.parsed_body.dig("schedule_window", "today_shifts").map { |row| row["starts_at"] }).to eq([ "2026-12-08T00:00:00+10:00" ])
+      end
+    end
+
+    it "rejects overnight times that end after they start with 422 on presets, preset edits and custom shifts" do
+      set_up_groups!
+      json_post("/api/v1/admin/timekeeping_schedule_board/presets",
+        { name: "Broken", start_time_minutes: 540, end_time_minutes: 600, crosses_midnight: true }, staff_headers(org_admin))
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_preset")
+
+      json_post("/api/v1/admin/timekeeping_schedule_board/shifts",
+        { employee_ids: [ ana.id ], work_dates: %w[2026-12-08], start_time_minutes: 540, end_time_minutes: 600, crosses_midnight: true },
+        staff_headers(org_admin))
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_shift_times")
+
+      preset_id = create_day_preset!
+      patch "/api/v1/admin/timekeeping_schedule_board/presets/#{preset_id}",
+        params: { crosses_midnight: true }.to_json, headers: staff_headers(org_admin).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_preset")
+
+      TenantScope.with_company(demo_company.id) do
+        expect(TimekeepingScheduledShift.where(company_id: demo_company.id).count).to eq(0)
+        # The database refuses the same window outside the service.
+        preset = TimekeepingSchedulePreset.find(preset_id)
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) { preset.update_columns(crosses_midnight: true) }
+        end.to raise_error(ActiveRecord::StatementInvalid, /tk_schedule_presets_window_check/)
+      end
+
+      # A real overnight preset still works.
+      json_post("/api/v1/admin/timekeeping_schedule_board/presets",
+        { name: "Night", start_time_minutes: 1320, end_time_minutes: 360, crosses_midnight: true }, staff_headers(org_admin))
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    it "edits an active preset with an audit row and refuses edits to archived presets" do
+      set_up_groups!
+      preset_id = create_day_preset!
+      bulk_schedule!(preset_id, [ ana ], %w[2026-12-08])
+
+      patch "/api/v1/admin/timekeeping_schedule_board/presets/#{preset_id}",
+        params: { name: "Early day", start_time_minutes: 480, end_time_minutes: 960, early_clock_in_minutes: 10 }.to_json,
+        headers: staff_headers(org_admin).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.parsed_body["preset"]).to include("name" => "Early day", "start_time_minutes" => 480, "end_time_minutes" => 960, "early_clock_in_minutes" => 10)
+
+      TenantScope.with_company(demo_company.id) do
+        audit = AuditLog.where(company_id: demo_company.id).find_by!(action: "timekeeping_schedule_preset#update")
+        expect(audit).to have_attributes(user_id: org_admin.id, organization_id: organization.id, record_id: preset_id)
+        expect(audit.metadata.dig("before", "name")).to eq("Day shift")
+        expect(audit.metadata.dig("after", "start_time_minutes")).to eq(480)
+        # Shifts already scheduled keep their own times.
+        expect(TimekeepingScheduledShift.where(company_id: demo_company.id).sole.starts_at).to eq(guam.local(2026, 12, 8, 9, 0))
+        # Board writes audit through AuditLog.record!, with the organization filled in.
+        expect(AuditLog.where(company_id: demo_company.id, action: "timekeeping_scheduled_shift#bulk_create").sole.organization_id).to eq(organization.id)
+      end
+
+      patch "/api/v1/admin/timekeeping_schedule_board/presets/#{preset_id}",
+        params: { name: "Bad", early_clock_in_minutes: 500 }.to_json, headers: staff_headers(org_admin).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      patch "/api/v1/admin/timekeeping_schedule_board/presets/#{preset_id}",
+        params: { name: "Renamed" }.to_json, headers: staff_headers(accountant).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:forbidden)
+
+      json_post("/api/v1/admin/timekeeping_schedule_board/presets/#{preset_id}/archive", {}, staff_headers(org_admin))
+      patch "/api/v1/admin/timekeeping_schedule_board/presets/#{preset_id}",
+        params: { name: "Renamed" }.to_json, headers: staff_headers(org_admin).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("preset_archived")
+    end
+
+    it "classifies a staff-assisted entry with the Flexible hours setting in effect at the time worked" do
+      groups = set_up_groups!
+      at(8, 9, 0) { move_worker!(ana, groups[:front], flexible: true) }
+
+      at(8, 12, 0) do
+        staff_entry(ana, "flex-history", "2026-12-07T10:00:00+10:00", "2026-12-07T12:00:00+10:00", headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body["attendance"]).to include("status" => "unscheduled", "flexible_hours" => false, "unscheduled_review_required" => true)
+
+        staff_entry(ana, "flex-today", "2026-12-08T09:30:00+10:00", "2026-12-08T11:00:00+10:00", headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body["attendance"]).to include("flexible_hours" => true, "unscheduled_review_required" => false)
+      end
+    end
+
+    it "never clears a scheduled shift worked through worker recovery or a clock shift without attendance" do
+      ana_user, ana_link = make_worker(ana, "user_p208_ana")
+      set_up_groups!
+      preset_id = create_day_preset!
+      bulk_schedule!(preset_id, [ ana, ben ], %w[2026-12-07])
+
+      at(7, 18, 0) do
+        post "/api/v1/employee/clock/recoveries",
+          params: { action_key: "p208-worker-recovery", recovery_kind: "outage_shift", recovery_source: "outage", reason: "Phone died",
+                    clocked_in_at: "2026-12-07T09:00:00+10:00", clocked_out_at: "2026-12-07T17:00:00+10:00" }.to_json,
+          headers: worker_headers(ana_user, ana_link).merge("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      TenantScope.with_company(demo_company.id) do
+        attendance = TimekeepingShiftAttendance.where(company_id: demo_company.id).sole
+        expect(attendance).to have_attributes(capture_channel: "worker_recovery", attendance_status: "on_time")
+
+        # A clock shift with no attendance row (as a kiosk shift has) also protects Ben's scheduled shift.
+        subject = TimekeepingClockSubject.find_by!(company_id: demo_company.id, employee_id: ben.id)
+        activation = CompanyModuleSwitch.where(company_id: demo_company.id, key: Timekeeping::PhoneClock::SWITCH_KEY).order(:id).last
+        TimekeepingShift.create!(
+          company: demo_company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: "phone",
+          clocked_in_at: guam.local(2026, 12, 7, 12, 0), clocked_out_at: guam.local(2026, 12, 7, 13, 0),
+          clock_in_work_date: Date.new(2026, 12, 7), clock_out_work_date: Date.new(2026, 12, 7), workweek_started_on: Date.new(2026, 12, 6),
+          timezone: "Pacific/Guam", worked_seconds: 3600, paid_break_seconds: 0, unpaid_break_seconds: 0
+        )
+      end
+
+      at(7, 18, 30) do
+        get "/api/v1/admin/timekeeping_schedule_board", headers: staff_headers(org_admin)
+        expect(response.parsed_body["summary"]).to include("worked_count" => 2)
+        ben_shift = response.parsed_body["workers"].find { |row| row["employee_id"] == ben.id }["shifts"].sole
+        expect(ben_shift["worked"]).to be(true)
+
+        json_post("/api/v1/admin/timekeeping_schedule_board/shifts/#{ben_shift['id']}/clear", { reason: "Mistake" }, staff_headers(org_admin))
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("scheduled_shift_has_work")
+
+        json_post("/api/v1/admin/timekeeping_schedule_board/clear_week",
+          { week_start: "2026-12-06", reason: "Test week", expected_count: 0 }, staff_headers(org_admin))
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).to include("cleared_count" => 0, "kept_worked_count" => 2)
+      end
+
+      TenantScope.with_company(demo_company.id) do
+        ben_scheduled = TimekeepingScheduledShift.where(company_id: demo_company.id).find_by!(employee_id: ben.id)
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ben_scheduled.update!(status: "cleared", cleared_at: Time.current, cleared_by_user: org_admin, clear_reason: "Bypass")
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /recorded work cannot be cleared/)
+      end
+    end
+
+    it "lists a scheduled-but-missed earlier split shift while the worker is clocked into a later one, and yesterday's running overnight shift" do
+      ana_user, ana_link = make_worker(ana, "user_p208_ana")
+      set_up_groups!
+      json_post("/api/v1/admin/timekeeping_schedule_board/shifts",
+        { employee_ids: [ ana.id ], work_dates: %w[2026-12-07], start_time_minutes: 420, end_time_minutes: 600 }, staff_headers(org_admin))
+      json_post("/api/v1/admin/timekeeping_schedule_board/shifts",
+        { employee_ids: [ ana.id ], work_dates: %w[2026-12-07], start_time_minutes: 780, end_time_minutes: 1020 }, staff_headers(org_admin))
+      json_post("/api/v1/admin/timekeeping_schedule_board/shifts",
+        { employee_ids: [ cora.id ], work_dates: %w[2026-12-07], start_time_minutes: 1320, end_time_minutes: 360, crosses_midnight: true }, staff_headers(org_admin))
+      json_post("/api/v1/admin/timekeeping_schedule_board/shifts",
+        { employee_ids: [ dev.id ], work_dates: %w[2026-12-07], start_time_minutes: 780, end_time_minutes: 1020, early_clock_in_minutes: 10 }, staff_headers(org_admin))
+      expect(response).to have_http_status(:created), response.body
+
+      at(7, 12, 58) { clock_in(ana_user, ana_link, "p208-split-in") }
+      at(7, 13, 5) do
+        get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        rows = response.parsed_body["scheduled_not_clocked_in"].map { |row| [ row["employee_id"], row["state"], row.dig("scheduled_shift", "starts_at") ] }
+        expect(rows).to contain_exactly(
+          [ ana.id, "missed", "2026-12-07T07:00:00+10:00" ],
+          [ dev.id, "starting", "2026-12-07T13:00:00+10:00" ],
+          [ cora.id, "upcoming", "2026-12-07T22:00:00+10:00" ]
+        )
+        expect(response.parsed_body["summary"]).to include("missed_count" => 1, "starting_count" => 1, "late_count" => 0, "upcoming_count" => 1)
+      end
+
+      at(8, 2, 0) do
+        get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(reviewer)
+        expect(response.parsed_body["scheduled_not_clocked_in"].map { |row| [ row["employee_id"], row["state"] ] }).to include([ cora.id, "late" ])
       end
     end
   end

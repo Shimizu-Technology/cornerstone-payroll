@@ -10,8 +10,9 @@ module Timekeeping
   # (Organization FOR SHARE -> Company FOR UPDATE -> CompanyModuleSwitch FOR
   # SHARE -> actor revalidation -> clock subjects and scheduled shifts FOR
   # UPDATE), so a board write never interleaves with a clock action in the
-  # same company. Shifts that already have recorded work are never cleared;
-  # a database trigger enforces the same rule.
+  # same company. Shifts that already have recorded work (an attendance row,
+  # or any clock shift for the worker overlapping the scheduled window) are
+  # never cleared; a database trigger enforces the same rule.
   class ScheduleBoard < Assignments
     MAX_BULK_WORKERS = 100
     MAX_BULK_DAYS = 14
@@ -21,6 +22,7 @@ module Timekeeping
     UPCOMING_LIMIT = 10
     UPCOMING_DAYS = 30
     DATE_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
+    OPEN_SHIFT_COVERAGE = 24.hours
 
     def board_payload(company:, week_start: nil)
       require_module_on!(company)
@@ -32,7 +34,7 @@ module Timekeeping
         .includes(:preset)
         .ordered
         .to_a
-      worked_ids = worked_scheduled_shift_ids(company, shifts.map(&:id))
+      worked_ids = worked_scheduled_shift_ids(company, shifts)
       flexible_by_employee = TimekeepingWorkerAssignment.active.where(company_id: company.id).pluck(:employee_id, :flexible_hours).to_h
 
       scheduled_employee_ids = shifts.map(&:employee_id).to_set
@@ -85,6 +87,30 @@ module Timekeeping
         save_catalog_record!(preset, "preset")
         audit_catalog!(locked_company, locked_actor, preset, action: "timekeeping_schedule_preset#create")
         serialize_preset(preset)
+      end
+    end
+
+    # Edits an active preset's name, times or early window. Shifts already
+    # scheduled from it keep their own times.
+    def update_preset!(company:, id:, params:, authorize:)
+      with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
+        preset = find_catalog_record!(TimekeepingSchedulePreset, locked_company, id, "preset")
+        raise ValidationError.new("preset_archived", "Archived presets cannot be edited.") if preset.archived?
+
+        before = serialize_preset(preset)
+        preset.name = params[:name] if params.key?(:name)
+        preset.start_time_minutes = params[:start_time_minutes] if params.key?(:start_time_minutes)
+        preset.end_time_minutes = params[:end_time_minutes] if params.key?(:end_time_minutes)
+        preset.crosses_midnight = ActiveModel::Type::Boolean.new.cast(params[:crosses_midnight]) || false if params.key?(:crosses_midnight)
+        preset.early_clock_in_minutes = params[:early_clock_in_minutes] if params.key?(:early_clock_in_minutes)
+        next before unless preset.changed?
+
+        save_catalog_record!(preset, "preset")
+        after = serialize_preset(preset)
+        audit!(locked_company, locked_actor,
+          action: "timekeeping_schedule_preset#update", record_type: "TimekeepingSchedulePreset", record_id: preset.id,
+          metadata: { before: before.except(:archived_at), after: after.except(:archived_at) })
+        after
       end
     end
 
@@ -152,9 +178,7 @@ module Timekeeping
           )
         end
 
-        AuditLog.create!(
-          company_id: locked_company.id,
-          user_id: locked_actor.id,
+        audit!(locked_company, locked_actor,
           action: "timekeeping_scheduled_shift#bulk_create",
           record_type: "TimekeepingScheduledShift",
           record_id: created.first.id,
@@ -172,7 +196,12 @@ module Timekeeping
 
         { scheduled_shifts: created.map { |shift| serialize_board_shift(shift, worked: false) } }
       end
+    rescue ActiveRecord::RecordInvalid => error
+      raise ValidationError.new("invalid_shift_times", error.record.errors.full_messages.to_sentence)
     rescue ActiveRecord::StatementInvalid => error
+      if error.cause.is_a?(PG::CheckViolation)
+        raise ValidationError.new("invalid_shift_times", "A shift must end after it starts and last at most 24 hours.")
+      end
       raise unless error.cause.is_a?(PG::ExclusionViolation)
 
       raise ConflictError.new("scheduled_shift_overlap", "Some workers already have a shift at that time. Clear or change those shifts first.")
@@ -184,7 +213,7 @@ module Timekeeping
         shift = find_scheduled_shift!(locked_company, id)
         next serialize_board_shift(shift, worked: false) if shift.cleared?
 
-        if worked_scheduled_shift_ids(locked_company, [ shift.id ]).any?
+        if worked_scheduled_shift_ids(locked_company, [ shift ]).any?
           raise ConflictError.new(
             "scheduled_shift_has_work",
             "This shift has recorded work and cannot be cleared. Correct the worked time in review instead."
@@ -192,9 +221,7 @@ module Timekeeping
         end
 
         shift.update!(status: "cleared", cleared_at: Time.current.floor(6), cleared_by_user: locked_actor, clear_reason: normalized_reason)
-        AuditLog.create!(
-          company_id: locked_company.id,
-          user_id: locked_actor.id,
+        audit!(locked_company, locked_actor,
           action: "timekeeping_scheduled_shift#clear",
           record_type: "TimekeepingScheduledShift",
           record_id: shift.id,
@@ -218,7 +245,7 @@ module Timekeeping
           .where(company_id: locked_company.id, work_date: week[:days].first..week[:days].last)
         scope = scope.where(employee_id: employee_id) if employee_id
         candidates = scope.order(:id).lock("FOR UPDATE").to_a
-        worked_ids = worked_scheduled_shift_ids(locked_company, candidates.map(&:id))
+        worked_ids = worked_scheduled_shift_ids(locked_company, candidates)
         clearable = candidates.reject { |shift| worked_ids.include?(shift.id) }
         kept = candidates.select { |shift| worked_ids.include?(shift.id) }
 
@@ -235,9 +262,7 @@ module Timekeeping
           shift.update!(status: "cleared", cleared_at: now, cleared_by_user: locked_actor, clear_reason: normalized_reason)
         end
 
-        AuditLog.create!(
-          company_id: locked_company.id,
-          user_id: locked_actor.id,
+        audit!(locked_company, locked_actor,
           action: "timekeeping_scheduled_shift#clear_week",
           record_type: "TimekeepingScheduledShift",
           record_id: clearable.first&.id,
@@ -383,10 +408,48 @@ module Timekeeping
       end
     end
 
-    def worked_scheduled_shift_ids(company, ids)
-      return Set.new if ids.empty?
+    # A scheduled shift counts as worked when attendance matched it, or when
+    # any clock shift for the worker (phone, worker recovery, staff-assisted
+    # or kiosk) overlaps its window, even without an attendance row. A shift
+    # still open counts for at most 24 hours from its clock-in, matching the
+    # database trigger.
+    def worked_scheduled_shift_ids(company, scheduled)
+      return Set.new if scheduled.empty?
 
-      TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: ids).distinct.pluck(:scheduled_shift_id).to_set
+      worked = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: scheduled.map(&:id))
+        .distinct.pluck(:scheduled_shift_id).to_set
+      remaining = scheduled.reject { |row| worked.include?(row.id) }
+      return worked if remaining.empty?
+
+      clock_shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: remaining.map(&:clock_subject_id).uniq)
+        .where("clocked_in_at < ? AND COALESCE(clocked_out_at, clocked_in_at + interval '24 hours') > ?",
+          remaining.map(&:ends_at).max, remaining.map(&:starts_at).min)
+        .pluck(:clock_subject_id, :clocked_in_at, :clocked_out_at)
+        .group_by(&:first)
+      remaining.each do |row|
+        overlaps = (clock_shifts[row.clock_subject_id] || []).any? do |(_, clocked_in_at, clocked_out_at)|
+          clocked_in_at < row.ends_at && (clocked_out_at || clocked_in_at + OPEN_SHIFT_COVERAGE) > row.starts_at
+        end
+        worked << row.id if overlaps
+      end
+      worked
+    end
+
+    def audit!(company, actor, action:, record_type:, record_id:, metadata:)
+      AuditLog.record!(
+        user: actor,
+        organization_id: company.organization_id,
+        company_id: company.id,
+        action: action,
+        record_type: record_type,
+        record_id: record_id,
+        metadata: metadata
+      )
+    end
+
+    def audit_catalog!(company, actor, record, action:)
+      audit!(company, actor, action: action, record_type: record.class.name, record_id: record.id,
+        metadata: { name: record.name, status: record.status })
     end
 
     def find_scheduled_shift!(company, raw_id)

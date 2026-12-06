@@ -760,6 +760,7 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
         get  "timekeeping_schedule_board", to: "timekeeping_schedule_boards#show"
         post "timekeeping_schedule_board/presets", to: "timekeeping_schedule_boards#create_preset"
+        patch "timekeeping_schedule_board/presets/:id", to: "timekeeping_schedule_boards#update_preset"
         post "timekeeping_schedule_board/presets/:id/archive", to: "timekeeping_schedule_boards#archive_preset"
         post "timekeeping_schedule_board/shifts", to: "timekeeping_schedule_boards#create_shifts"
         post "timekeeping_schedule_board/shifts/:id/clear", to: "timekeeping_schedule_boards#clear_shift"

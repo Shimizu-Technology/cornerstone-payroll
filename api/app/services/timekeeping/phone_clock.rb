@@ -1619,6 +1619,12 @@ module Timekeeping
         paid_break_seconds: computed[:paid_break_seconds],
         unpaid_break_seconds: computed[:unpaid_break_seconds]
       )
+      # Recovered work matches the schedule like a live clock-in (without the
+      # window refusal), so the scheduled shift it covers counts as worked.
+      Timekeeping::Attendance.record!(
+        company: locked_company, clock_subject: subject, shift: shift, capture_channel: "worker_recovery",
+        evaluation: Timekeeping::Attendance.evaluate_clock_in(company: locked_company, clock_subject: subject, at: clocked_in_at, enforce_window: false)
+      )
 
       punch_in = TimekeepingPunch.create!(
         company: locked_company,
