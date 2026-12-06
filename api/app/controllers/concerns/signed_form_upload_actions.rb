@@ -31,7 +31,7 @@ module SignedFormUploadActions
 
     uploads = EmployeeSignedFormUpload
       .where(company_id: current_company_id, employee_id: @upload_employee.id, form_kind: allowed_kinds)
-      .includes(:uploaded_by, :employee_w4_election, :employee_i9_record)
+      .includes(:uploaded_by, :employee_w4_election, :employee_i9_record, :scan_state)
       .recent_first
       .to_a
 
@@ -260,7 +260,7 @@ module SignedFormUploadActions
       content_type: upload.content_type,
       byte_size: upload.byte_size,
       sha256: upload.sha256,
-      scan_status: upload.scan_status,
+      scan_status: upload.upload_scan_status,
       notes: viewer ? nil : upload.notes,
       uploaded_by_name: uploader_name,
       election_effective_on: upload.employee_w4_election&.effective_on&.iso8601,

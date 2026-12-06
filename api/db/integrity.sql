@@ -3377,3 +3377,34 @@ DROP TRIGGER IF EXISTS form_941x_corrections_filed_guard ON form_941x_correction
 CREATE TRIGGER form_941x_corrections_filed_guard
   BEFORE UPDATE OR DELETE ON form_941x_corrections
   FOR EACH ROW EXECUTE FUNCTION guard_form_941x_filed_corrections();
+
+-- 20261206200000_create_employee_signed_form_upload_scans.rb
+CREATE OR REPLACE FUNCTION guard_employee_signed_form_upload_scan_change() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'Signed form upload scan results must be retained' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.id IS DISTINCT FROM OLD.id
+    OR NEW.company_id IS DISTINCT FROM OLD.company_id
+    OR NEW.employee_signed_form_upload_id IS DISTINCT FROM OLD.employee_signed_form_upload_id
+    OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Only the scan status of a signed form upload can change' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.scan_status = 'infected' AND NEW.scan_status <> 'infected' THEN
+    RAISE EXCEPTION 'An infected signed form upload stays infected' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.scan_status = 'not_scanned' AND OLD.scan_status <> 'not_scanned' THEN
+    RAISE EXCEPTION 'A scanned signed form upload cannot return to not scanned' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS employee_signed_form_upload_scans_guard ON employee_signed_form_upload_scans;
+CREATE TRIGGER employee_signed_form_upload_scans_guard BEFORE UPDATE OR DELETE ON employee_signed_form_upload_scans
+  FOR EACH ROW EXECUTE FUNCTION guard_employee_signed_form_upload_scan_change();
+
+DROP TRIGGER IF EXISTS employee_signed_form_upload_scans_no_truncate ON employee_signed_form_upload_scans;
+CREATE TRIGGER employee_signed_form_upload_scans_no_truncate BEFORE TRUNCATE ON employee_signed_form_upload_scans
+  FOR EACH STATEMENT EXECUTE FUNCTION guard_employee_signed_form_upload_scan_change();

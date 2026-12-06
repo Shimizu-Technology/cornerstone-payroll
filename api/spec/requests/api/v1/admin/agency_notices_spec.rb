@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
+  include UploadScanHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let!(:organization) { create(:organization, status: "active") }
@@ -1425,5 +1426,18 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(notice.lock_version).to eq(original_lock_version)
       expect(notice.linked_form_941x_id).to eq(f941x_a.id)
     end
+  end
+
+  it "offers every file not held by its safety check while scanner enforcement is off, and only clean files when it is on" do
+    docs = %w[not_scanned pending clean infected error].index_with do |status|
+      create(:client_document, company: company_a, uploaded_by: org_admin, scan_status: status, title: "Notice #{status}")
+    end
+
+    get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
+    expect(response.parsed_body.fetch("data").map { |doc| doc["id"] }).to contain_exactly(docs["not_scanned"].id, docs["clean"].id)
+
+    enforce_upload_scans!
+    get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
+    expect(response.parsed_body.fetch("data").map { |doc| doc["id"] }).to eq([ docs["clean"].id ])
   end
 end

@@ -3,6 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261130142000_create_hr_compliance_records")
 require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
+require Rails.root.join("db/migrate/20261206200000_create_employee_signed_form_upload_scans")
 require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
 
@@ -17,10 +18,12 @@ RSpec.describe CreateHrComplianceRecords do
 
         w9_tables = CreateDigitalW9Tables.new
         signed_uploads = CreateEmployeeSignedFormUploads.new
+        signed_upload_scans = CreateEmployeeSignedFormUploadScans.new
         # The corrects_election_id and W-9 foreign keys rely on employee_signed_form_uploads and its indexes.
         corrects = AddCorrectsElectionToEmployeeW4Elections.new
         w9_tables.suppress_messages { w9_tables.down }
         corrects.suppress_messages { corrects.down }
+        signed_upload_scans.suppress_messages { signed_upload_scans.down }
         signed_uploads.suppress_messages { signed_uploads.down }
         migration = described_class.new
         migration.suppress_messages { migration.down }
@@ -32,6 +35,7 @@ RSpec.describe CreateHrComplianceRecords do
         SQL
         migration.suppress_messages { migration.up }
         signed_uploads.suppress_messages { signed_uploads.up }
+        signed_upload_scans.suppress_messages { signed_upload_scans.up }
         corrects.suppress_messages { corrects.up }
         w9_tables.suppress_messages { w9_tables.up }
 

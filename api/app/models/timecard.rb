@@ -1,4 +1,9 @@
 class Timecard < ApplicationRecord
+  include ScannedUpload
+
+  # The preprocessed image is generated from this original, so one status covers both.
+  scans_uploads { image_url }
+
   belongs_to :company
   belongs_to :pay_period, optional: true
   belongs_to :applied_employee, class_name: "Employee", optional: true

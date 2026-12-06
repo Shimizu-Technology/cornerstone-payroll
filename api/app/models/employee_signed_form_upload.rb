@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class EmployeeSignedFormUpload < ApplicationRecord
+  include ScannedUpload
+
   SWITCH_KEY = "hr.signed_form_uploads"
   FORM_KINDS = %w[w4 w9 i9].freeze
   FORM_SWITCH_KEYS = {
@@ -41,6 +43,9 @@ class EmployeeSignedFormUpload < ApplicationRecord
   belongs_to :replaces_upload, class_name: "EmployeeSignedFormUpload", optional: true
   has_many :replacement_uploads, class_name: "EmployeeSignedFormUpload", foreign_key: :replaces_upload_id,
     inverse_of: :replaces_upload, dependent: :restrict_with_error
+  # The row is append-only, so scanner results live on a separate table.
+  has_one :scan_state, class_name: "EmployeeSignedFormUploadScan", inverse_of: :employee_signed_form_upload,
+    dependent: :restrict_with_error
 
   validates :form_kind, presence: true, inclusion: { in: FORM_KINDS }
   validates :received_on, :legibility_confirmed_at, :original_filename, :content_type, :byte_size, :sha256, :storage_key, presence: true
@@ -67,12 +72,48 @@ class EmployeeSignedFormUpload < ApplicationRecord
 
   before_update :prevent_mutation
   before_destroy :prevent_mutation
+  # A real scanner starts uploads pending. The no-op scanner starts them
+  # not_scanned and never creates scan state, so nothing here runs today.
+  after_create :create_scan_state!, if: -> { scan_status != "not_scanned" }
+  after_create_commit :enqueue_upload_scan, if: -> { upload_scan_status == "pending" }
 
   scope :recent_first, -> { order(created_at: :desc, id: :desc) }
   scope :for_form_kind, ->(kind) { where(form_kind: kind) }
 
+  def self.upload_scan_states = EmployeeSignedFormUploadScan.all
+  def self.upload_scan_record_id(state) = state.employee_signed_form_upload_id
+
   def ensure_usable_for!(purpose = :download)
     ClientDocumentScanner.ensure_allowed!(self, purpose: purpose)
+  end
+
+  # The latest scanner result, or the status recorded at upload.
+  def upload_scan_status
+    scan_state&.scan_status || scan_status
+  end
+
+  # Writes only the scan state row, never this append-only row, and records
+  # the transition in the audit log.
+  def record_scan_result!(from:, to:)
+    self.class.transaction(requires_new: true) do
+      recorded = EmployeeSignedFormUploadScan.where(employee_signed_form_upload_id: id, scan_status: from)
+        .update_all(scan_status: to, updated_at: Time.current) == 1
+      if recorded
+        AuditLog.record!(
+          company_id: company_id,
+          action: "signed_form_upload#scan_result",
+          record_type: self.class.name,
+          record_id: id,
+          event_category: "compliance",
+          metadata: { form_kind: form_kind, from: from, to: to }
+        )
+      end
+      recorded
+    end
+  end
+
+  def scan_storage_keys
+    [ storage_key ]
   end
 
   def download_filename
@@ -107,6 +148,10 @@ class EmployeeSignedFormUpload < ApplicationRecord
   end
 
   private
+
+  def create_scan_state!
+    EmployeeSignedFormUploadScan.create!(company_id: company_id, employee_signed_form_upload: self, scan_status: scan_status)
+  end
 
   def default_extension
     {
