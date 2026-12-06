@@ -4,6 +4,7 @@ class CompanyWorkweek < ApplicationRecord
   SOURCES = CompanyPaySchedule::SOURCES
   CONFIRMATION_STATUSES = CompanyPaySchedule::CONFIRMATION_STATUSES
   DEFAULT_WEEKLY_OVERTIME_THRESHOLD_HOURS = BigDecimal("40")
+  MAX_WEEKLY_OVERTIME_THRESHOLD_HOURS = BigDecimal("40")
 
   belongs_to :company
   belongs_to :confirmed_by, class_name: "User", optional: true
@@ -17,7 +18,7 @@ class CompanyWorkweek < ApplicationRecord
   validates :timezone, :effective_on, presence: true
   validates :weekly_overtime_threshold_hours,
             presence: true,
-            numericality: { greater_than: 0, less_than_or_equal_to: 168 }
+            numericality: { greater_than: 0, less_than_or_equal_to: MAX_WEEKLY_OVERTIME_THRESHOLD_HOURS }
   validates :daily_overtime_threshold_hours,
             numericality: { greater_than: 0, less_than_or_equal_to: 24 },
             allow_nil: true
@@ -35,6 +36,29 @@ class CompanyWorkweek < ApplicationRecord
     effective_on(date).find_by(company_id: company_id)
   end
 
+  def self.overtime_thresholds_for(workweek)
+    {
+      weekly_overtime_threshold_hours: (workweek&.weekly_overtime_threshold_hours || DEFAULT_WEEKLY_OVERTIME_THRESHOLD_HOURS).to_d,
+      daily_overtime_threshold_hours: workweek&.daily_overtime_threshold_hours&.to_d
+    }
+  end
+
+  def self.custom_overtime_thresholds?(workweek)
+    thresholds = overtime_thresholds_for(workweek)
+    thresholds[:weekly_overtime_threshold_hours] != DEFAULT_WEEKLY_OVERTIME_THRESHOLD_HOURS ||
+      thresholds[:daily_overtime_threshold_hours].present?
+  end
+
+  def self.overtime_thresholds_evidence(workweek)
+    return nil unless custom_overtime_thresholds?(workweek)
+
+    thresholds = overtime_thresholds_for(workweek)
+    {
+      "weekly_overtime_threshold_hours" => thresholds[:weekly_overtime_threshold_hours].to_f,
+      "daily_overtime_threshold_hours" => thresholds[:daily_overtime_threshold_hours]&.to_f
+    }
+  end
+
   def confirmed?
     confirmation_status == "confirmed"
   end
@@ -49,6 +73,14 @@ class CompanyWorkweek < ApplicationRecord
     (weekly_overtime_threshold_hours || DEFAULT_WEEKLY_OVERTIME_THRESHOLD_HOURS).to_d
   end
 
+  def custom_overtime_thresholds?
+    self.class.custom_overtime_thresholds?(self)
+  end
+
+  def overtime_thresholds_evidence
+    self.class.overtime_thresholds_evidence(self)
+  end
+
   def weekly_overtime_threshold_seconds_rational
     effective_weekly_overtime_threshold_hours.to_r * 3600
   end
@@ -60,6 +92,8 @@ class CompanyWorkweek < ApplicationRecord
   end
 
   def same_overtime_thresholds_as?(other)
+    return false unless other
+
     effective_weekly_overtime_threshold_hours == other.effective_weekly_overtime_threshold_hours &&
       daily_overtime_threshold_hours&.to_d == other.daily_overtime_threshold_hours&.to_d
   end

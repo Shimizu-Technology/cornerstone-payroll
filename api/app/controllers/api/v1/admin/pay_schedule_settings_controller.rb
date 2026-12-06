@@ -112,9 +112,11 @@ module Api
           )
           workweek.as_json(only: [
             :id, :starts_on_weekday, :starts_at_minutes, :timezone, :source,
-            :confirmation_status, :confirmed_at, :effective_on, :ends_on, :notes,
-            :weekly_overtime_threshold_hours, :daily_overtime_threshold_hours
-          ])
+            :confirmation_status, :confirmed_at, :effective_on, :ends_on, :notes
+          ]).merge(
+            "weekly_overtime_threshold_hours" => workweek.effective_weekly_overtime_threshold_hours.to_f,
+            "daily_overtime_threshold_hours" => workweek.daily_overtime_threshold_hours&.to_f
+          )
         end
       end
     end

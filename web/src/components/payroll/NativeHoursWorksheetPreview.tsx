@@ -206,7 +206,12 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                               <strong>Preview pay estimate:</strong> {formatCurrency(emp.pay_preview.estimated_gross_pay)}
                               {' '}
                               <span className="text-neutral-600">
-                                (Weighted avg {formatHourlyRate(emp.pay_preview.effective_regular_rate ?? 0)}/hr · 29 CFR §778.115 · Straight-time {formatCurrency(emp.pay_preview.estimated_straight_time_pay ?? 0)}, 0.5x OT premium {formatCurrency(emp.pay_preview.estimated_overtime_premium_pay ?? 0)})
+                                ({emp.pay_preview.effective_regular_rate != null
+                                  ? `Weighted avg ${formatHourlyRate(emp.pay_preview.effective_regular_rate)}/hr`
+                                  : 'Per-workweek weighted avg'}
+                                {' · 29 CFR §778.115 · Straight-time '}
+                                {formatCurrency(emp.pay_preview.estimated_straight_time_pay ?? 0)}, 0.5x OT premium{' '}
+                                {formatCurrency(emp.pay_preview.estimated_overtime_premium_pay ?? 0)})
                               </span>
                             </span>
                           ) : (
@@ -214,7 +219,12 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                               <strong>Preview pay estimate:</strong> {formatCurrency(emp.pay_preview.estimated_gross_pay)}
                               {' '}
                               <span className="text-neutral-600">
-                                ({formatCurrency(emp.pay_preview.pay_rate ?? 0)}/hr · Reg {formatCurrency(emp.pay_preview.estimated_regular_pay ?? 0)}, OT {formatCurrency(emp.pay_preview.estimated_overtime_pay ?? 0)})
+                                ({emp.pay_preview.pay_rate != null
+                                  ? `${formatCurrency(emp.pay_preview.pay_rate)}/hr`
+                                  : 'Per-workweek single rate'}
+                                {' · Reg '}
+                                {formatCurrency(emp.pay_preview.estimated_regular_pay ?? 0)}, OT{' '}
+                                {formatCurrency(emp.pay_preview.estimated_overtime_pay ?? 0)})
                               </span>
                             </span>
                           )
@@ -283,7 +293,11 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                                     })`
                                   : ' (OT split incomplete)'}
                                 {ww.daily_overtime_threshold_hours != null
-                                  ? ` · thresholds: ${ww.daily_overtime_threshold_hours}h daily / ${ww.weekly_overtime_threshold_hours ?? 40}h weekly (OT counted once)`
+                                  ? ` · thresholds: ${ww.daily_overtime_threshold_hours}h daily${
+                                      ww.weekly_overtime_threshold_hours != null
+                                        ? ` / ${ww.weekly_overtime_threshold_hours}h weekly`
+                                        : ''
+                                    }${ww.overtime_counted_once ? ' (OT counted once)' : ''}`
                                   : ww.weekly_overtime_threshold_hours != null && ww.weekly_overtime_threshold_hours !== 40
                                     ? ` · threshold: ${ww.weekly_overtime_threshold_hours}h weekly`
                                     : ''}
@@ -295,25 +309,48 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                       )}
 
                       {emp.pay_preview.supported &&
-                        emp.pay_preview.rate_profile_status === 'verified_mixed_rate_weighted' &&
-                        (emp.pay_preview.rate_segments?.length ?? 0) > 0 && (
+                        ((emp.pay_preview.workweek_rate_calculations?.length ?? 0) > 0 &&
+                          (emp.pay_preview.rate_profile_status === 'verified_mixed_rate_weighted' ||
+                            emp.pay_preview.pay_rate == null) ||
+                          (emp.pay_preview.rate_profile_status === 'verified_mixed_rate_weighted' &&
+                            (emp.pay_preview.rate_segments?.length ?? 0) > 0)) && (
                           <div
                             className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 text-xs text-neutral-800"
                             aria-label="Mixed-rate weighted average breakdown"
                           >
                             <p className="font-semibold text-indigo-950">
-                              29 CFR §778.115 weighted regular rate breakdown
+                              {emp.pay_preview.rate_profile_status === 'verified_mixed_rate_weighted'
+                                ? '29 CFR §778.115 weighted regular rate breakdown'
+                                : 'Per-workweek rate breakdown'}
                             </p>
-                            <ul className="mt-1 space-y-1 text-[11px] text-neutral-700">
-                              {emp.pay_preview.rate_segments!.map((seg) => (
-                                <li key={`${seg.workweek_started_on}-${seg.rate}-${seg.label}`}>
-                                  Week {seg.workweek_started_on} · {seg.label} at {formatCurrency(seg.rate)}/hr:{' '}
-                                  {seg.workweek_worked_hours.toFixed(2)}h workweek ({formatCurrency(seg.workweek_straight_time_pay)} straight-time)
-                                  {seg.period_worked_hours !== seg.workweek_worked_hours &&
-                                    ` · ${seg.period_worked_hours.toFixed(2)}h in period (${formatCurrency(seg.period_straight_time_pay)})`}
-                                </li>
-                              ))}
-                            </ul>
+                            {(emp.pay_preview.workweek_rate_calculations?.length ?? 0) > 0 && (
+                              <ul className="mt-1 space-y-1 text-[11px] text-neutral-800" aria-label="Per-workweek rate calculations">
+                                {emp.pay_preview.workweek_rate_calculations!.map((calc) => (
+                                  <li key={`${calc.workweek_started_on}-${calc.workweek_ended_on}`}>
+                                    Week {calc.workweek_started_on} to {calc.workweek_ended_on}:{' '}
+                                    {calc.workweek_worked_hours.toFixed(2)}h workweek
+                                    {calc.effective_regular_rate != null &&
+                                      ` · regular rate ${formatHourlyRate(calc.effective_regular_rate)}/hr`}
+                                    {' · '}Straight-time {formatCurrency(calc.period_straight_time_pay)}, 0.5x OT premium{' '}
+                                    {formatCurrency(calc.period_overtime_premium_pay)}
+                                    {calc.prior_period_ot_true_up != null && calc.prior_period_ot_true_up !== 0 &&
+                                      ` · prior-period OT delta ${formatCurrency(calc.prior_period_ot_true_up)}`}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {(emp.pay_preview.rate_segments?.length ?? 0) > 0 && (
+                              <ul className="mt-1 space-y-1 text-[11px] text-neutral-700">
+                                {emp.pay_preview.rate_segments!.map((seg) => (
+                                  <li key={`${seg.workweek_started_on}-${seg.employee_wage_rate_id ?? 'base'}-${seg.rate}-${seg.label}`}>
+                                    Week {seg.workweek_started_on} · {seg.label} at {formatCurrency(seg.rate)}/hr:{' '}
+                                    {seg.workweek_worked_hours.toFixed(2)}h workweek ({formatCurrency(seg.workweek_straight_time_pay)} straight-time)
+                                    {seg.period_worked_hours !== seg.workweek_worked_hours &&
+                                      ` · ${seg.period_worked_hours.toFixed(2)}h in period (${formatCurrency(seg.period_straight_time_pay)})`}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                           </div>
                         )}
 

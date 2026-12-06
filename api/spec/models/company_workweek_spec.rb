@@ -62,16 +62,27 @@ RSpec.describe CompanyWorkweek do
 
     expect(workweek.effective_weekly_overtime_threshold_hours).to eq(40.0.to_d)
     expect(workweek.daily_overtime_threshold_hours).to be_nil
+    expect(workweek.custom_overtime_thresholds?).to be(false)
+    expect(workweek.overtime_thresholds_evidence).to be_nil
 
     workweek.daily_overtime_threshold_hours = 8.0
-    workweek.weekly_overtime_threshold_hours = 40.0
+    workweek.weekly_overtime_threshold_hours = 36.0
     expect(workweek).to be_valid
+    expect(workweek.custom_overtime_thresholds?).to be(true)
+    expect(workweek.overtime_thresholds_evidence).to eq(
+      "weekly_overtime_threshold_hours" => 36.0,
+      "daily_overtime_threshold_hours" => 8.0
+    )
 
     workweek.daily_overtime_threshold_hours = 25.0
     expect(workweek).not_to be_valid
     expect(workweek.errors[:daily_overtime_threshold_hours]).to be_present
 
     workweek.daily_overtime_threshold_hours = 8.0
+    workweek.weekly_overtime_threshold_hours = 45.0
+    expect(workweek).not_to be_valid
+    expect(workweek.errors[:weekly_overtime_threshold_hours]).to be_present
+
     workweek.weekly_overtime_threshold_hours = 0
     expect(workweek).not_to be_valid
     expect(workweek.errors[:weekly_overtime_threshold_hours]).to be_present

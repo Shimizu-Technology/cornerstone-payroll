@@ -124,7 +124,7 @@ export interface NativeHoursWorkweekSummary {
   daily_overtime_hours?: number | null;
   weekly_overtime_hours?: number | null;
   exact_overtime?: boolean | null;
-  overtime_counted_once?: boolean;
+  overtime_counted_once?: boolean | null;
   crosses_period_boundary: boolean;
 }
 
@@ -145,6 +145,7 @@ export interface NativeHoursRateSegment {
 export interface NativeHoursWorkweekRateCalculation {
   workweek_started_on: string;
   workweek_ended_on: string;
+  calculation_method?: 'single_rate' | 'weighted_average_29_cfr_778_115';
   workweek_worked_seconds: number;
   workweek_worked_hours: number;
   workweek_overtime_seconds: number;
@@ -157,6 +158,13 @@ export interface NativeHoursWorkweekRateCalculation {
   period_overtime_hours: number;
   period_straight_time_pay: number;
   period_overtime_premium_pay: number;
+  period_regular_pay?: number;
+  period_overtime_pay?: number;
+  period_gross_pay?: number;
+  prior_period_overtime_hours?: number;
+  prior_period_partial_regular_rate?: number;
+  prior_period_ot_true_up?: number;
+  prior_period_ot_true_up_applied_to_gross?: boolean;
 }
 
 export interface NativeHoursPreviewDifference {

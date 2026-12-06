@@ -484,8 +484,8 @@ describe('NativeHoursWorksheetPreview', () => {
             effective_regular_rate: 22.1739,
             estimated_straight_time_pay: 1020.0,
             estimated_overtime_premium_pay: 66.52,
-            estimated_regular_pay: 1020.0,
-            estimated_overtime_pay: 66.52,
+            estimated_regular_pay: 886.96,
+            estimated_overtime_pay: 199.56,
             estimated_gross_pay: 1086.52,
             rate_segments: [
               {
@@ -515,7 +515,25 @@ describe('NativeHoursWorksheetPreview', () => {
                 dates: ['2026-12-10', '2026-12-11', '2026-12-12'],
               },
             ],
-            workweek_rate_calculations: [],
+            workweek_rate_calculations: [
+              {
+                workweek_started_on: '2026-12-06',
+                workweek_ended_on: '2026-12-12',
+                calculation_method: 'weighted_average_29_cfr_778_115',
+                workweek_worked_seconds: 165600,
+                workweek_worked_hours: 46.0,
+                workweek_overtime_seconds: 21600,
+                workweek_overtime_hours: 6.0,
+                workweek_straight_time_pay: 1020.0,
+                effective_regular_rate: 22.1739,
+                period_worked_seconds: 165600,
+                period_worked_hours: 46.0,
+                period_overtime_seconds: 21600,
+                period_overtime_hours: 6.0,
+                period_straight_time_pay: 1020.0,
+                period_overtime_premium_pay: 66.52,
+              },
+            ],
           },
           review_disposition: {
             all_days_approved: true,
@@ -630,9 +648,129 @@ describe('NativeHoursWorksheetPreview', () => {
 
     expect(screen.getByText(/thresholds: 8h daily \/ 40h weekly \(OT counted once\)/)).toBeTruthy();
     expect(screen.getByText(/29 CFR §778\.115 weighted regular rate breakdown/)).toBeTruthy();
+    expect(screen.getByText(/Week 2026-12-06 to 2026-12-12: 46\.00h workweek · regular rate \$22\.1739\/hr · Straight-time \$1,020\.00, 0\.5x OT premium \$66\.52/)).toBeTruthy();
     expect(screen.getByText(/Policy differences & exceptions/)).toBeTruthy();
     expect(screen.getByText(/Overtime authorization was denied as unauthorized across pay-period cutoff/)).toBeTruthy();
     expect(screen.getByText('OT disposition: denied (unauthorized · still compensable)')).toBeTruthy();
+  });
+
+  it('renders per-workweek weighted regular rates without blending across multi-workweek pay periods', async () => {
+    const multiWorkweekResponse: NativeHoursWorksheetPreviewResponse = {
+      ...samplePreviewResponse,
+      manifest: {
+        ...samplePreviewResponse.manifest,
+        manifest_version: 4,
+        difference_count: 2,
+      },
+      employees: [
+        {
+          ...samplePreviewResponse.employees[0],
+          employee_id: 21,
+          employee_name: 'Devon Perez',
+          compensable_hours: {
+            allocation_complete: true,
+            regular_seconds: 288000,
+            overtime_seconds: 28800,
+            total_seconds: 316800,
+            regular_hours: 80.0,
+            overtime_hours: 8.0,
+            total_hours: 88.0,
+          },
+          pay_preview: {
+            supported: true,
+            rate_profile_status: 'verified_mixed_rate_weighted',
+            calculation_method: 'weighted_average_29_cfr_778_115',
+            suppression_reason: null,
+            pay_rate: null,
+            effective_regular_rate: null,
+            estimated_straight_time_pay: 2040.0,
+            estimated_overtime_premium_pay: 92.73,
+            estimated_regular_pay: 1854.54,
+            estimated_overtime_pay: 278.19,
+            estimated_gross_pay: 2132.73,
+            rate_segments: [
+              {
+                workweek_started_on: '2026-12-06',
+                rate: 20.0,
+                label: 'Front Desk',
+                employee_wage_rate_id: 101,
+                workweek_worked_seconds: 86400,
+                workweek_worked_hours: 24.0,
+                workweek_straight_time_pay: 480.0,
+                period_worked_seconds: 86400,
+                period_worked_hours: 24.0,
+                period_straight_time_pay: 480.0,
+                dates: ['2026-12-07', '2026-12-08', '2026-12-09'],
+              },
+              {
+                workweek_started_on: '2026-12-06',
+                rate: 25.0,
+                label: 'Shift Lead',
+                employee_wage_rate_id: 102,
+                workweek_worked_seconds: 72000,
+                workweek_worked_hours: 20.0,
+                workweek_straight_time_pay: 500.0,
+                period_worked_seconds: 72000,
+                period_worked_hours: 20.0,
+                period_straight_time_pay: 500.0,
+                dates: ['2026-12-10', '2026-12-11'],
+              },
+            ],
+            workweek_rate_calculations: [
+              {
+                workweek_started_on: '2026-12-06',
+                workweek_ended_on: '2026-12-12',
+                calculation_method: 'weighted_average_29_cfr_778_115',
+                workweek_worked_seconds: 158400,
+                workweek_worked_hours: 44.0,
+                workweek_overtime_seconds: 14400,
+                workweek_overtime_hours: 4.0,
+                workweek_straight_time_pay: 980.0,
+                effective_regular_rate: 22.2727,
+                period_worked_seconds: 158400,
+                period_worked_hours: 44.0,
+                period_overtime_seconds: 14400,
+                period_overtime_hours: 4.0,
+                period_straight_time_pay: 980.0,
+                period_overtime_premium_pay: 44.55,
+              },
+              {
+                workweek_started_on: '2026-12-13',
+                workweek_ended_on: '2026-12-19',
+                calculation_method: 'weighted_average_29_cfr_778_115',
+                workweek_worked_seconds: 158400,
+                workweek_worked_hours: 44.0,
+                workweek_overtime_seconds: 14400,
+                workweek_overtime_hours: 4.0,
+                workweek_straight_time_pay: 1060.0,
+                effective_regular_rate: 24.0909,
+                period_worked_seconds: 158400,
+                period_worked_hours: 44.0,
+                period_overtime_seconds: 14400,
+                period_overtime_hours: 4.0,
+                period_straight_time_pay: 1060.0,
+                period_overtime_premium_pay: 48.18,
+              },
+            ],
+          },
+          days: [samplePreviewResponse.employees[0].days[0]],
+        },
+      ],
+    };
+
+    vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValueOnce(multiWorkweekResponse);
+    render(<NativeHoursWorksheetPreview payPeriodId={42} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Devon Perez')).toBeTruthy();
+    });
+
+    expect(screen.getByText(/Per-workweek weighted avg · 29 CFR §778\.115/)).toBeTruthy();
+    expect(screen.queryByText(/\$0\.00\/hr/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Trace 1 day & revisions/i }));
+    expect(screen.getByText(/Week 2026-12-06 to 2026-12-12: 44\.00h workweek · regular rate \$22\.2727\/hr · Straight-time \$980\.00, 0\.5x OT premium \$44\.55/)).toBeTruthy();
+    expect(screen.getByText(/Week 2026-12-13 to 2026-12-19: 44\.00h workweek · regular rate \$24\.0909\/hr · Straight-time \$1,060\.00, 0\.5x OT premium \$48\.18/)).toBeTruthy();
   });
 
   it('does not render or fetch native preview in PayRunHoursWorksheet when switch is off', () => {

@@ -220,6 +220,11 @@ module Timekeeping
     # already classified as daily overtime never also count toward the weekly
     # regular-hour accumulator).
     def allocate_workweek_overtime(day_entries:, weekly_threshold_seconds:, daily_threshold_seconds: nil, exempt: false)
+      exemption_flags = day_entries.map { |entry| entry.key?(:exempt) ? entry[:exempt] == true : exempt }.uniq
+      if exemption_flags.size > 1
+        raise ArgumentError, "mixed_exemption_workweek: cannot mix exempt and nonexempt days in one workweek allocation"
+      end
+
       weekly_threshold_r = weekly_threshold_seconds.to_r
       daily_threshold_r = daily_threshold_seconds ? daily_threshold_seconds.to_r : nil
 
