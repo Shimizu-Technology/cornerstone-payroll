@@ -27,6 +27,7 @@ class PayrollFilingEvidenceRecorder
   #   -> Company (FOR NO KEY UPDATE / FOR KEY SHARE)
   #   -> CompanyModuleSwitch (FOR SHARE)
   #   -> W2cCorrectionBatch (id ASC, FOR NO KEY UPDATE)
+  #   -> Form941xCorrection (id ASC, FOR NO KEY UPDATE) [when binding a Form 941-X amendment]
   #   -> PayrollFilingRecord (id ASC, FOR NO KEY UPDATE / FOR SHARE)
   #   -> advisory(company: payroll_filing_evidence)
   #   -> ClientDocument (id ASC, FOR NO KEY UPDATE / FOR SHARE)
@@ -67,6 +68,8 @@ class PayrollFilingEvidenceRecorder
       validate_identity!
       validate_event!
       prelock_w2c_batches!(locked_company: locked_company)
+
+      @locked_form_941x_correction = lock_form_941x_correction(locked_company: locked_company)
 
       pre_2026_w2_split = filing_type == "w2_gu_w3_ss" && tax_year < YearEnd::Checklist::FIRST_TAX_YEAR && agency.in?(%w[ssa drt])
       agencies_to_lock = pre_2026_w2_split ? [ agency, "legacy" ] : [ agency ]
@@ -276,7 +279,7 @@ class PayrollFilingEvidenceRecorder
     unless switch_on
       raise Error, "Filing corrections and amendments require the filing corrections module to be enabled"
     end
-    validate_specialized_amendment_readiness!(locked_company: locked_company, occurred_at: occurred_at)
+    validate_specialized_amendment_readiness!(locked_company: locked_company, chain: chain, occurred_at: occurred_at)
     if requested_filing_record_id.present?
       raise Error, "Use expected_head_id and expected_effective_baseline_id instead of filing_record_id when starting a new amendment"
     end
@@ -342,6 +345,7 @@ class PayrollFilingEvidenceRecorder
       file_digest: @w2c_efw2c_download_audit&.metadata&.fetch("file_digest", nil),
       retained_document: retained_evidence
     )
+    bind_form_941x_correction!(record)
     bind_locked_w2c_batch!(record: record, occurred_at: occurred_at)
     event
   end
@@ -350,7 +354,7 @@ class PayrollFilingEvidenceRecorder
     unless switch_on
       raise Error, "Filing corrections and amendments require the filing corrections module to be enabled"
     end
-    validate_specialized_amendment_readiness!(locked_company: locked_company, occurred_at: occurred_at)
+    validate_specialized_amendment_readiness!(locked_company: locked_company, chain: chain, occurred_at: occurred_at)
     if chain[:in_flight_amendment]
       raise Conflict, "An amendment is already in flight for this filing. Record its agency outcome before retrying."
     end
@@ -415,6 +419,7 @@ class PayrollFilingEvidenceRecorder
       file_digest: @w2c_efw2c_download_audit&.metadata&.fetch("file_digest", nil),
       retained_document: retained_evidence
     )
+    bind_form_941x_correction!(record)
     bind_locked_w2c_batch!(record: record, occurred_at: occurred_at)
     event
   end
@@ -495,7 +500,28 @@ class PayrollFilingEvidenceRecorder
     provided_ref = normalized_request_external_original_reference
     provided_doc_id = requested_external_original_document_id
 
+    if @locked_form_941x_correction.present?
+      derived_ref, derived_doc_id = derived_form_941x_external_origin(@locked_form_941x_correction)
+      if derived_ref.present?
+        if provided_ref.present? && provided_ref != derived_ref
+          raise Error, "External original reference does not match the Form 941-X correction's verified external original"
+        end
+        if provided_doc_id.present? && provided_doc_id != derived_doc_id
+          raise Error, "External original document does not match the Form 941-X correction's verified external original document"
+        end
+      elsif provided_ref.present? || provided_doc_id.present?
+        if @locked_form_941x_correction.original_filing_record_id.present?
+          raise Error, "External original reference and document cannot be supplied for a Form 941-X linked to an in-app original return"
+        end
+        raise Error, "Form 941-X correction does not have a complete verified external original reference"
+      end
+    end
+
     if head.nil?
+      if @locked_form_941x_correction.present?
+        derived_ref, derived_doc_id = derived_form_941x_external_origin(@locked_form_941x_correction)
+        return [ derived_ref, derived_doc_id ] if derived_ref.present?
+      end
       raise Error, "External original reference is required when no in-app original exists" if provided_ref.blank?
 
       return [ provided_ref, provided_doc_id ]
@@ -850,15 +876,153 @@ class PayrollFilingEvidenceRecorder
     end
   end
 
-  def validate_specialized_amendment_readiness!(locked_company:, occurred_at: nil)
+  def lock_form_941x_correction(locked_company:)
+    return nil unless amendment? && event_type.in?(AMENDMENT_SUBMISSION_EVENTS)
+    return nil unless requested_correction_record_type == "Form941xCorrection" && requested_correction_record_id.present?
+
+    Form941xCorrection.where(company_id: locked_company.id, id: requested_correction_record_id)
+      .order(:id)
+      .lock("FOR NO KEY UPDATE")
+      .first
+  end
+
+  def bind_form_941x_correction!(record)
+    return unless @locked_form_941x_correction
+
+    @locked_form_941x_correction.update!(
+      amendment_filing_record_id: record.id,
+      status: "filed"
+    )
+  end
+
+  def derived_form_941x_external_origin(correction)
+    source = correction.original_source_fingerprint ? correction : Form941x::BaselineResolver.new(correction).inherited_source
+    return [ nil, nil ] unless source&.external_original_reference.present?
+
+    ref = source.external_original_reference.to_h
+    filed_on = ref["original_filed_on"].to_s.strip.presence
+    return [ nil, nil ] unless filed_on
+
+    variant_label = ref["original_form_variant"] == "941_ss" ? "941-SS" : "941"
+    derived = {
+      "confirmation_number" => ref["confirmation_number"].to_s.strip.presence || "External Form #{variant_label}",
+      "original_filed_on" => filed_on,
+      "provider_label" => ref["provider_label"].to_s.strip.presence || "External prior provider"
+    }
+    [ derived, source.external_original_document_id ]
+  end
+
+  def validate_specialized_amendment_readiness!(locked_company:, chain:, occurred_at: nil)
     if filing_type == "w2_gu_w3_ss" && (agency == "ssa" || requested_correction_record_type == "W2cCorrectionBatch")
       lock_and_verify_w2c_batch!(locked_company: locked_company, occurred_at: occurred_at)
     elsif filing_type == "federal_941"
-      verify_ready_correction_record!(
+      validate_form_941x_amendment_readiness!(
         locked_company: locked_company,
-        expected_type: "Form941xCorrection",
-        error_message: "Form 941-X amendments require a ready Form 941-X correction record"
+        chain: chain,
+        occurred_at: occurred_at
       )
+    end
+  end
+
+  def validate_form_941x_amendment_readiness!(locked_company:, chain:, occurred_at:)
+    error_message = "Form 941-X amendments require a ready Form 941-X correction record"
+    unless requested_correction_record_type == "Form941xCorrection" && requested_correction_record_id.present?
+      raise Error, error_message
+    end
+
+    correction = @locked_form_941x_correction
+    unless correction && correction.company_id == locked_company.id &&
+        correction.tax_year == tax_year && correction.quarter == quarter &&
+        correction.amendment_track == amendment_track
+      raise Error, error_message
+    end
+
+    unless correction.pending_irs_disposition?
+      raise Conflict, "This Form 941-X correction already has a recorded IRS disposition and cannot be filed."
+    end
+
+    linked_filing = if correction.amendment_filing_record_id.present?
+      chain[:amendments].find { |row| row.id == correction.amendment_filing_record_id } || correction.amendment_filing_record
+    end
+
+    if event_type == "submitted"
+      if linked_filing.present?
+        if linked_filing.status == "rejected"
+          raise Error, "Retry the rejected Form 941-X amendment with event_type 'resubmitted' instead of starting a new submission"
+        end
+        raise Conflict, "This Form 941-X correction already has an active amendment filing record."
+      end
+      if correction.status == "filed"
+        raise Conflict, "This Form 941-X correction is already marked as filed."
+      end
+      raise Error, error_message unless correction.status == "ready_to_file"
+    elsif event_type == "resubmitted"
+      raise Error, error_message unless correction.status.in?(%w[ready_to_file filed])
+      if linked_filing.nil?
+        raise Error, "Only a Form 941-X correction with a rejected amendment filing can be resubmitted"
+      end
+      unless linked_filing.status == "rejected"
+        raise Conflict, "Only a rejected Form 941-X amendment filing can be resubmitted."
+      end
+      unless chain[:chain_head]&.id == linked_filing.id
+        raise Conflict, "This Form 941-X amendment attempt is no longer the current chain head. Reload and try again."
+      end
+    end
+
+    if correction.manual_cpa_review_required?
+      raise Error, "Form 941-X correction requires manual CPA review before filing."
+    end
+    if correction.baseline_verified_at.blank?
+      raise Error, "Verify Column 2 against the filed return before recording Form 941-X filing."
+    end
+    if correction.linked_w2c_batch_id.present?
+      batch = W2cCorrectionBatch.find_by(id: correction.linked_w2c_batch_id, company_id: locked_company.id)
+      if batch.nil? || batch.status == "voided" || batch.tax_year != correction.tax_year || !batch.targets?("ssa")
+        raise Conflict, "The linked W-2c correction batch was voided or is no longer eligible. Update the Form 941-X and mark it ready again."
+      end
+    end
+    if correction.inputs_fingerprint.blank? || correction.compute_inputs_fingerprint != correction.inputs_fingerprint
+      raise Conflict, "Form 941-X inputs changed after readiness was verified. Review and mark it ready again before recording filing."
+    end
+
+    unless Form941xCorrection.ready_for_filing_amendment?(
+      correction,
+      filing_type: filing_type,
+      tax_year: tax_year,
+      quarter: quarter,
+      agency: agency,
+      amendment_track: amendment_track
+    )
+      raise Error, error_message
+    end
+
+    if Form941x::BaselineResolver.new(correction).stale?
+      raise Conflict, Form941x::CorrectionService::STALE_BASELINE_MESSAGE
+    end
+    if Form941x::CorrectionService.baseline_source_changed?(correction)
+      raise Conflict, Form941x::CorrectionService::SOURCE_CHANGED_MESSAGE
+    end
+    unless Form941x::CorrectionService.source_original_current?(correction)
+      raise Conflict, Form941x::CorrectionService::LINKED_ORIGINAL_MESSAGE
+    end
+
+    submission_date = PayrollBusinessClock.date_for(occurred_at)
+    readiness = Form941x::CorrectionService.readiness(
+      correction,
+      today: submission_date,
+      actual_filing_date: submission_date
+    )
+    if readiness[:blockers].any?
+      raise Error, "Form 941-X cannot be filed on #{submission_date.iso8601}: #{readiness[:blockers].join(' ')}"
+    end
+
+    live_cpa = Form941x::CorrectionService.cpa_review_reasons(
+      readiness.fetch(:result),
+      readiness.fetch(:statute),
+      readiness.fetch(:schedule_b)
+    )
+    if live_cpa.any?
+      raise Error, "Form 941-X requires manual CPA review on #{submission_date.iso8601}: #{live_cpa.join(' ')}"
     end
   end
 
