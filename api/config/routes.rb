@@ -76,6 +76,10 @@ Rails.application.routes.draw do
         post :email_events, to: "email_events#create", format: false
       end if payroll_routes
 
+      namespace :internal, format: false do
+        post "tax_staff_access/verify", to: "tax_staff_access#verify"
+      end if payroll_routes
+
       # Auth - current user info (Clerk JWT verified in ApplicationController)
       get "auth/me", to: "auth#me"
       get "auth/view_as", to: "view_as_grants#show", format: false
@@ -471,6 +475,14 @@ Rails.application.routes.draw do
             get :two_step_setup
             post :reset_two_step
             post :sign_out_everywhere
+          end
+        end
+        resources :tax_staff_access_grants, only: [ :index, :create, :update ] do
+          collection do
+            patch :settings, action: :update_settings
+          end
+          member do
+            post :revoke
           end
         end
         resources :audit_logs, only: [ :index ] do

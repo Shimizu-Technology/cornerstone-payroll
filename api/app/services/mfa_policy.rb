@@ -24,7 +24,10 @@ class MfaPolicy
   end
 
   def self.required_for?(user:, env: ENV)
-    enabled?(env: env) && user.present?
+    return false unless user.present?
+    return true if enabled?(env: env)
+
+    user.respond_to?(:tax_only?) && user.tax_only?
   end
 
   # The Clerk reverification level a step-up action asks for.
