@@ -556,6 +556,30 @@ module Api
               error: "Filing and payment outcomes must be recorded with retained agency evidence"
             }, status: :unprocessable_entity
           end
+          packet = task.quarterly_compliance_packet
+          locking_filing_type = QuarterlyCompliancePacket::TASK_FILING_TYPES[task.task_type] ||
+            (task.task_type == "schedule_b" ? "federal_941" : nil)
+          if locking_filing_type
+            active_original = PayrollFilingRecord.preferred_original_from(
+              PayrollFilingRecord.where(
+                company_id: packet.company_id,
+                tax_year: packet.year,
+                quarter: packet.quarter,
+                filing_type: locking_filing_type
+              ).originals.to_a
+            )
+            if active_original&.status == "accepted"
+              error_message = if active_original.filing_amended?
+                "Agency acceptance is recorded for #{active_original.display_name} and an amendment is already on record; make further changes through an amendment."
+              else
+                "Agency acceptance is recorded for #{active_original.display_name}; record a correction-needed filing event before changing preparation status or worksheet data."
+              end
+              return render json: {
+                error: error_message,
+                code: "accepted_filing_locked"
+              }, status: :conflict
+            end
+          end
           updates = quarterly_compliance_task_params
           data_updates = updates.delete(:data)&.to_h || {}
           worksheet_keys = QuarterlyComplianceTask::FEDERAL_WORKSHEET_FIELDS
@@ -588,7 +612,6 @@ module Api
           if reviewing_federal || saving_worksheet
             raise ActiveRecord::RecordInvalid.new(task) unless task.valid?
 
-            packet = task.quarterly_compliance_packet
             preparation = QuarterlyCompliancePacketBuilder.new(packet.company, packet.year, packet.quarter,
               federal_task_data: task.task_type == "federal_941" ? task.data : nil).federal_filing_preparation
             if reviewing_federal

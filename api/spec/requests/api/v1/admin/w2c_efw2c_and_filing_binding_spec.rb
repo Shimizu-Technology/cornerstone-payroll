@@ -746,6 +746,12 @@ RSpec.describe "W-2c EFW2C download, channel eligibility, and transactional fili
       get "/api/v1/admin/w2c_correction_batches/#{batch.id}/evidence/#{ssa_filing['proof_document_id']}/download", headers: auth_headers(admin)
       expect(response).to have_http_status(:ok), response.body
       expect(response.body).to include("proof")
+
+      # Once SSA filing is submitted/accepted, efw2c_problems stays empty even if submitter config later changes
+      submitter.destroy!
+      get "/api/v1/admin/w2c_correction_batches/#{batch.id}", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "readiness", "efw2c_problems")).to eq([])
     end
 
     it "titles Guam DRT W-2cGU amendment evidence documents as Form W-2cGU (Guam DRT)" do

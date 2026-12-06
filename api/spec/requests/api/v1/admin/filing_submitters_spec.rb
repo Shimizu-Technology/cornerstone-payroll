@@ -66,6 +66,10 @@ RSpec.describe "Practice filing profile", type: :request do
     )
     patch "/api/v1/admin/filing_submitter", params: { profile: { name: "Blocked Demo Update" } }
     expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include(
+      "code" => Company::CONTAINED_COMPANY_RESTRICTED_CODE,
+      "error" => Company::DEMO_UNAVAILABLE_MESSAGE
+    )
     expect(FilingSubmitter.where(organization: company.organization)).to be_empty
   end
 end
