@@ -1119,7 +1119,7 @@ describe('QuarterlyCompliancePacketPanel audit polish', () => {
     expect(line12Input.matches(':disabled')).toBe(true);
   });
 
-  it('locks Form 941 and Schedule B immediately when a stale tab hits a 409 accepted_filing_locked conflict', async () => {
+  it('locks Form 941, Schedule B, and Form 500 immediately and refreshes evidence when a stale tab hits a 409 accepted_filing_locked conflict', async () => {
     apiMocks.quarterlyCompliancePacket.mockResolvedValue({
       report: {
         meta: {
@@ -1150,6 +1150,26 @@ describe('QuarterlyCompliancePacketPanel audit polish', () => {
           id: 12,
           status: 'in_progress',
           tasks: [
+            {
+              id: 300,
+              task_type: 'form_500',
+              title: 'Guam Form 500 deposits',
+              status: 'ready_to_file',
+              filing_status: 'submitted',
+              due_date: '2026-11-02',
+              internal_target_date: '2026-10-07',
+              assigned_to: null,
+              reviewed_by: null,
+              reviewed_at: null,
+              filed_at: null,
+              paid_at: null,
+              payment_amount: null,
+              filing_confirmation_number: null,
+              payment_confirmation_number: null,
+              proof_attached: false,
+              notes: null,
+              data: {},
+            },
             {
               id: 301,
               task_type: 'federal_941',
@@ -1244,12 +1264,18 @@ describe('QuarterlyCompliancePacketPanel audit polish', () => {
 
     renderReportPanel(<QuarterlyCompliancePacketPanel />);
     fireEvent.click(screen.getByRole('button', { name: 'View Packet' }));
-    expect(await screen.findByText('Submitted')).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByText('Submitted')).toHaveLength(2));
 
+    const form500Status = document.getElementById('quarterly-task-status-300') as HTMLSelectElement;
     const federalStatus = document.getElementById('quarterly-task-status-301') as HTMLSelectElement;
     const scheduleBStatus = document.getElementById('quarterly-task-status-302') as HTMLSelectElement;
+    expect(form500Status.disabled).toBe(false);
     expect(federalStatus.disabled).toBe(false);
     expect(scheduleBStatus.disabled).toBe(false);
+
+    const initialForm500Loads = apiMocks.payrollFilingRecord.mock.calls.filter(
+      ([filingType]) => filingType === 'form_500_payment',
+    ).length;
 
     fireEvent.change(federalStatus, { target: { value: 'in_progress' } });
 
@@ -1258,7 +1284,16 @@ describe('QuarterlyCompliancePacketPanel audit polish', () => {
       expect(federalStatus.disabled).toBe(true);
       expect(scheduleBStatus.disabled).toBe(true);
     });
-    expect(screen.getByText('Accepted')).toBeTruthy();
     expect(screen.getByText('Agency acceptance recorded for Federal Form 941 — preparation is complete.')).toBeTruthy();
+
+    fireEvent.change(form500Status, { target: { value: 'in_progress' } });
+    await waitFor(() => expect(form500Status.disabled).toBe(true));
+    expect(screen.getAllByText('Accepted')).toHaveLength(2);
+    await waitFor(() => {
+      const refreshedForm500Loads = apiMocks.payrollFilingRecord.mock.calls.filter(
+        ([filingType]) => filingType === 'form_500_payment',
+      ).length;
+      expect(refreshedForm500Loads).toBeGreaterThan(initialForm500Loads);
+    });
   });
 });

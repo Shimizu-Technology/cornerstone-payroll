@@ -1521,6 +1521,6 @@ describe('AgencyNotices page', () => {
     const select = await within(dialog).findByLabelText('Linked W-2c batch');
     await waitFor(() => expect(select.textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)'));
     expect(within(dialog).getByTestId('detail-linked-w2c-link').textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)');
-    expect(screen.getAllByText(/W-2c batch 2025-1 \(SSA pending · Guam DRT filed\)/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByTestId('notice-linked-w2c-link-101').textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)');
   });
 });

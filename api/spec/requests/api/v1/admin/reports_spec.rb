@@ -766,9 +766,11 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       create(:federal_deposit_schedule_determination, :reviewed, company: company, filed_total: "60000")
       packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 3)
       w1_task = packet.quarterly_compliance_tasks.find_by!(task_type: "w1")
+      form_500_task = packet.quarterly_compliance_tasks.find_by!(task_type: "form_500")
       federal_task = packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941")
       schedule_b_task = packet.quarterly_compliance_tasks.find_by!(task_type: "schedule_b")
       w1_task.update!(status: "ready_to_file")
+      form_500_task.update!(status: "ready_to_file")
       federal_task.update!(status: "ready_to_file", data: { "final_line12" => "1500.00", "worksheet_reference" => "Signed Q3" })
       schedule_b_task.update!(status: "ready_to_file")
 
@@ -777,18 +779,28 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
         status: "accepted", submitted_at: Time.utc(2026, 10, 20, 2, 0, 0), resolved_at: Time.utc(2026, 10, 21, 2, 0, 0),
         confirmation_number: "W1-ACC-1", source_fingerprint: "a" * 64
       )
+      PayrollFilingRecord.create!(
+        company: company, filing_type: "form_500_payment", tax_year: 2026, quarter: 3, agency: "",
+        status: "accepted", submitted_at: Time.utc(2026, 10, 20, 2, 0, 0), resolved_at: Time.utc(2026, 10, 21, 2, 0, 0),
+        confirmation_number: "F500-ACC-1", source_fingerprint: "d" * 64
+      )
       federal_filing = PayrollFilingRecord.create!(
         company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3, agency: "",
         status: "accepted", submitted_at: Time.utc(2026, 10, 20, 2, 0, 0), resolved_at: Time.utc(2026, 10, 21, 2, 0, 0),
         confirmation_number: "941-ACC-1", source_fingerprint: "b" * 64
       )
 
-      # W-1 status downgrade blocked with 409
+      # W-1 and Form 500 (form_500_payment) status downgrades blocked with 409
       patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{w1_task.id}", params: { task: { status: "needs_review" } }, as: :json
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "accepted_filing_locked")
       expect(response.parsed_body.fetch("error")).to include("record a correction-needed filing event")
       expect(w1_task.reload.status).to eq("ready_to_file")
+
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{form_500_task.id}", params: { task: { status: "needs_review" } }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "accepted_filing_locked")
+      expect(form_500_task.reload.status).to eq("ready_to_file")
 
       # Federal 941 status downgrade and worksheet data-only overwrite blocked with 409
       patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{federal_task.id}",
