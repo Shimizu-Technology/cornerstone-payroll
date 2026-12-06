@@ -1497,7 +1497,7 @@ module Api
             company: company,
             request_method: "GET",
             action_name: "show",
-            controller_path: "api/v1/admin/timekeeping_native_hours_previews"
+            controller_path: Timekeeping::NativeDayProjection::CONTROLLER_PATH
           ) && StaffRolePolicy.allowed?(current_user, :payroll_operations)
 
           Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: current_user).any?

@@ -1042,17 +1042,119 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       expect(response).to have_http_status(:forbidden)
       allow(Current).to receive(:view_as_grant).and_call_original
 
+      # Project once before cycling the switch
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      initial_digest = response.parsed_body.dig("manifest", "manifest_digest")
+      initial_day = response.parsed_body.dig("employees", 0, "days", 0)
+      initial_record_id = initial_day.fetch("daily_time_record_id")
+      expect(initial_day.fetch("revision")).to eq(1)
+
       # Cycle switch off -> on
       TenantScope.with_company(company.id) do
         ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: @activation.id, reason: "Cycle test")
         ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: @activation.id)
       end
 
-      # Authorized reviewer still works after switch cycle; unassigned manager still gets 403
+      # Authorized reviewer still works after switch cycle without rewriting unchanged revisions; unassigned manager still gets 403
       post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
+      cycled_day = response.parsed_body.dig("employees", 0, "days", 0)
+      expect(cycled_day.fetch("daily_time_record_id")).to eq(initial_record_id)
+      expect(cycled_day.fetch("revision")).to eq(1)
+      expect(cycled_day.fetch("replayed")).to eq(true)
+      expect(response.parsed_body.dig("manifest", "manifest_digest")).to eq(initial_digest)
+
       post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(unassigned_manager)
       expect(response).to have_http_status(:forbidden)
+    end
+
+    it "supersedes a stale current native_clock row with a zero-hour revision when an overnight shift is shortened off that day" do
+      first_date = "2026-12-07"
+      next_date = "2026-12-08"
+      overnight = create_completed_shift!(
+        subject: @subject_a,
+        in_at: guam_ts(first_date, "22:00:00"),
+        out_at: guam_ts(next_date, "02:00:00")
+      )
+      approve_shift!(overnight, actor: manager_north)
+
+      # Initial POST projects 2h onto 2026-12-07 and 2h onto 2026-12-08
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+
+      day2_rev1 = TenantScope.with_company(company.id) do
+        DailyTimeRecord.current.find_by!(
+          company_id: company.id,
+          employee_id: employee_a.id,
+          work_date: Date.parse(next_date),
+          ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY
+        )
+      end
+      expect(day2_rev1.revision).to eq(1)
+      expect(day2_rev1.actual_worked_hours).to eq(2.0.to_d)
+
+      # Shorten the shift to end at 23:59 on day 1 and re-approve
+      shift_path = "/api/v1/admin/timekeeping_reviews/shifts/#{overnight.id}"
+      get shift_path, headers: staff_headers(manager_north)
+      revision = response.parsed_body.fetch("shift").fetch("source_revision")
+      post "#{shift_path}/corrections", headers: staff_headers(manager_north), params: {
+        corrected_clocked_in_at: overnight.clocked_in_at.iso8601(6),
+        corrected_clocked_out_at: "#{first_date}T23:59:00+10:00",
+        corrected_paid_break_seconds: 0,
+        corrected_unpaid_break_seconds: 0,
+        expected_correction_revision: revision.fetch("correction_revision"),
+        expected_decision_number: revision.fetch("decision_number"),
+        expected_revision_token: revision.fetch("revision_token"),
+        action_key: "shorten-overnight-#{overnight.id}",
+        reason: "Actual clock-out was 23:59 before midnight"
+      }.to_json
+      expect(response).to have_http_status(:created)
+      approve_shift!(overnight, actor: manager_north)
+
+      # Unauthorized reviewer outside North group cannot clear or inspect the stale row
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_south)
+      expect(response).to have_http_status(:ok)
+      expect(TenantScope.with_company(company.id) { day2_rev1.reload.superseded_at }).to be_nil
+
+      # Read-only GET reports pending zero-hour projection without mutating the ledger
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      get_days = response.parsed_body.fetch("employees").first.fetch("days").index_by { |d| d.fetch("work_date") }
+      expect(get_days.fetch(next_date)).to include("worked_hours" => 0.0, "needs_projection" => true, "status" => "approved_unprojected")
+      expect(TenantScope.with_company(company.id) { day2_rev1.reload.superseded_at }).to be_nil
+
+      # POST supersedes day 2 with a traceable 0h revision (rev 2)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      first_clear_digest = response.parsed_body.dig("manifest", "manifest_digest")
+      post_days = response.parsed_body.fetch("employees").first.fetch("days").index_by { |d| d.fetch("work_date") }
+      expect(post_days.fetch(next_date)).to include("worked_hours" => 0.0, "revision" => 2, "needs_projection" => false, "replayed" => false)
+
+      day2_rev2 = TenantScope.with_company(company.id) do
+        expect(day2_rev1.reload.superseded_at).to be_present
+        DailyTimeRecord.current.find_by!(
+          company_id: company.id,
+          employee_id: employee_a.id,
+          work_date: Date.parse(next_date),
+          ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY
+        )
+      end
+      expect(day2_rev2.revision).to eq(2)
+      expect(day2_rev2.supersedes_id).to eq(day2_rev1.id)
+      expect(day2_rev2.actual_worked_hours).to eq(0.0.to_d)
+
+      # Replay POST is idempotent with the exact same revision and manifest_digest
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      replay_days = response.parsed_body.fetch("employees").first.fetch("days").index_by { |d| d.fetch("work_date") }
+      expect(replay_days.fetch(next_date)).to include(
+        "daily_time_record_id" => day2_rev2.id,
+        "revision" => 2,
+        "needs_projection" => false,
+        "replayed" => true
+      )
+      expect(response.parsed_body.dig("manifest", "manifest_digest")).to eq(first_clear_digest)
     end
   end
 end

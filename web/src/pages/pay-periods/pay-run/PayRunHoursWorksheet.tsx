@@ -666,8 +666,9 @@ export function PayRunHoursWorksheet({
             )}
           </Card>
         )}
-{(isDraft || isCalculated) && payPeriod.native_hours_preview_available && (
-  <NativeHoursWorksheetPreview payPeriodId={payPeriod.id} />
-)}
-  </>);
+        {(isDraft || isCalculated) && payPeriod.native_hours_preview_available && (
+          <NativeHoursWorksheetPreview payPeriodId={payPeriod.id} />
+        )}
+    </>
+  );
 }

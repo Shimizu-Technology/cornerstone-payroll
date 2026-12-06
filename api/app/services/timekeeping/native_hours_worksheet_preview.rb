@@ -47,199 +47,170 @@ module Timekeeping
       parsed_pay_period_id = parse_required_positive_id!(pay_period_id, "invalid_pay_period_id", "Supply a valid pay period ID.")
       parsed_employee_id = parse_optional_positive_id!(employee_id, "invalid_employee_id", "Supply a valid employee ID.")
 
-      DailyTimeRecord.transaction do
-        ActiveRecord::Base.uncached do
-          CompanyFeatures.without_cache do
-            locked_organization = Organization.lock("FOR SHARE").find(company.organization_id)
-            locked_company = Company.lock("FOR SHARE").find(company.id)
-            unless locked_company.organization_id == locked_organization.id &&
-                locked_organization.active? && locked_company.active? &&
-                locked_company.operating? && !locked_company.practice_copy? &&
-                locked_company.demo?
-              raise Timekeeping::ShiftReview::ForbiddenError
-            end
-
-            locked_company.association(:organization).target = locked_organization
-
-            ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
-              pay_period = PayPeriod.where(company_id: locked_company.id).find_by(id: parsed_pay_period_id)
-              unless pay_period
-                raise Timekeeping::ShiftReview::NotFoundError.new(
-                  "pay_period_not_found",
-                  "Pay period was not found."
-                )
-              end
-
-              expanded_start = workweek_start_for(locked_company.id, pay_period.start_date)
-              expanded_end = workweek_start_for(locked_company.id, pay_period.end_date) + 6.days
-              window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(expanded_start - 2.days)
-              _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(expanded_end + 2.days)
-
-              subjects_scope = TimekeepingClockSubject.where(company_id: locked_company.id)
-                .where.not(employee_id: nil)
-              subjects_scope = subjects_scope.where(employee_id: parsed_employee_id) if parsed_employee_id.present?
-
-              probed_pairs = TimekeepingShift.where(
-                company_id: locked_company.id,
-                clock_subject_id: subjects_scope.select(:id)
-              ).overlapping_raw_or_effective_interval(window_start, window_end)
-                .joins(:clock_subject)
-                .distinct
-                .pluck(:clock_subject_id, "timekeeping_clock_subjects.employee_id")
-
-              probed_subject_ids = probed_pairs.map(&:first).compact.uniq.sort
-              probed_employee_ids = probed_pairs.map(&:last).compact.uniq.sort
-
-              # Canonical lock order: Employee (ascending id) BEFORE User/auth and TimekeepingClockSubject.
-              locked_employees = if probed_employee_ids.any?
-                Employee.where(company_id: locked_company.id, id: probed_employee_ids)
-                  .order(:id)
-                  .lock("FOR SHARE")
-                  .preload(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes)
-                  .to_a
-              else
-                []
-              end
-              employees_by_id = locked_employees.index_by(&:id)
-
-              fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
-              locked_company.company_assignments.where(user_id: fresh_actor&.id).order(:id).lock("FOR SHARE").load
-              fresh_actor.association(:organization).target = locked_organization if fresh_actor&.organization_id == locked_organization.id
-              fresh_actor.association(:company).target = locked_company if fresh_actor&.company_id == locked_company.id
-
-              unless Timekeeping::ShiftReview.can_review_company?(
-                user: fresh_actor,
-                company: locked_company,
-                request_method: request_method,
-                action_name: action_name,
-                controller_path: CONTROLLER_PATH
-              ) && StaffRolePolicy.allowed?(fresh_actor, :payroll_operations)
-                raise Timekeeping::ShiftReview::ForbiddenError.new(
-                  "review_unauthorized",
-                  "You are not authorized to preview native timekeeping hours for this company."
-                )
-              end
-
-              assigned_group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(
-                company: locked_company,
-                actor: fresh_actor,
-                lock: "FOR SHARE"
-              )
-              if assigned_group_ids.empty?
-                raise Timekeeping::ShiftReview::ForbiddenError.new(
-                  "reviewer_scope_required",
-                  "You are not assigned to any timekeeping review group for this company."
-                )
-              end
-
-              locked_subjects = if probed_subject_ids.any?
-                TimekeepingClockSubject.where(company_id: locked_company.id, id: probed_subject_ids)
-                  .order(:id)
-                  .lock(persist ? "FOR UPDATE" : "FOR SHARE")
-                  .to_a
-              else
-                []
-              end
-
-              employee_rows = []
-              manifest_revisions = []
-              manifest_boundary_revisions = []
-              manifest_pending_days = []
-              manifest_held_days = []
-              manifest_employee_evidence = []
-
-              locked_subjects.each do |subject|
-                next if subject.employee_id.blank?
-
-                employee = employees_by_id[subject.employee_id]
-                unless employee
-                  raise Timekeeping::ShiftReview::ConflictError.new(
-                    "clock_subject_changed",
-                    "Clock subject assignment changed; retry preview."
-                  )
-                end
-
-                result = @projection.project_locked_subject!(
-                  company: locked_company,
-                  activation: activation,
-                  subject: subject,
-                  employee: employee,
-                  range: expanded_start..expanded_end,
-                  assigned_group_ids: assigned_group_ids,
-                  persist: persist,
-                  now: now
-                )
-                next unless result.employee_id
-
-                row = build_employee_preview_row(
-                  company: locked_company,
-                  employee: employee,
-                  pay_period: pay_period,
-                  projected_days: result.projected_days,
-                  held_days: result.held_days,
-                  inaccessible_dates: result.inaccessible_dates
-                )
-                next unless row
-
-                employee_rows << row[:payload]
-                manifest_revisions.concat(row[:manifest_revisions])
-                manifest_boundary_revisions.concat(row[:manifest_boundary_revisions])
-                manifest_pending_days.concat(row[:manifest_pending_days])
-                manifest_held_days.concat(row[:manifest_held_days])
-                manifest_employee_evidence << row[:manifest_employee_evidence]
-              end
-
-              employee_rows.sort_by! { |r| [ r["employee_name"].downcase, r["employee_id"] ] }
-              manifest_revisions.sort_by! { |r| [ r["employee_id"], r["work_date"], r["daily_time_record_id"] ] }
-              manifest_boundary_revisions.sort_by! { |r| [ r["employee_id"], r["work_date"] ] }
-              manifest_pending_days.sort_by! { |r| [ r["employee_id"], r["work_date"] ] }
-              manifest_held_days.sort_by! { |r| [ r["employee_id"], r["work_date"] ] }
-              manifest_employee_evidence.sort_by! { |r| r["employee_id"] }
-
-              manifest_digest = Digest::SHA256.hexdigest(JSON.generate({
-                adapter_key: ADAPTER_KEY,
-                manifest_version: MANIFEST_VERSION,
-                company_id: locked_company.id,
-                pay_period_id: pay_period.id,
-                pay_period_start_date: pay_period.start_date.iso8601,
-                pay_period_end_date: pay_period.end_date.iso8601,
-                employee_id_filter: parsed_employee_id,
-                daily_time_record_revisions: manifest_revisions,
-                boundary_workweek_revisions: manifest_boundary_revisions,
-                pending_projection_days: manifest_pending_days,
-                held_days: manifest_held_days,
-                employees_evidence: manifest_employee_evidence
-              }))
-
-              {
-                "adapter_key" => ADAPTER_KEY,
-                "preview_only" => true,
-                "payable" => false,
-                "authority_level" => "preview_only",
-                "demo_only" => true,
-                "persisted" => persist,
-                "company_id" => locked_company.id,
-                "pay_period_id" => pay_period.id,
-                "pay_period_start_date" => pay_period.start_date.iso8601,
-                "pay_period_end_date" => pay_period.end_date.iso8601,
-                "timezone" => PayrollBusinessClock::TIME_ZONE,
-                "manifest" => {
-                  "manifest_version" => MANIFEST_VERSION,
-                  "manifest_digest" => manifest_digest,
-                  "projected_day_count" => manifest_revisions.length,
-                  "pending_projection_day_count" => manifest_pending_days.length,
-                  "held_day_count" => manifest_held_days.length,
-                  "daily_time_record_revisions" => manifest_revisions,
-                  "boundary_workweek_revisions" => manifest_boundary_revisions,
-                  "pending_projection_days" => manifest_pending_days,
-                  "held_days" => manifest_held_days,
-                  "generated_at" => now.utc.iso8601(6)
-                },
-                "employees" => employee_rows
-              }
-            end
-          end
+      Timekeeping::NativeDayProjection.with_locked_preview_company(company) do |locked_organization, locked_company, activation|
+        pay_period = PayPeriod.where(company_id: locked_company.id).find_by(id: parsed_pay_period_id)
+        unless pay_period
+          raise Timekeeping::ShiftReview::NotFoundError.new(
+            "pay_period_not_found",
+            "Pay period was not found."
+          )
         end
+
+        expanded_start = workweek_start_for(locked_company.id, pay_period.start_date)
+        expanded_end = workweek_start_for(locked_company.id, pay_period.end_date) + 6.days
+        window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(expanded_start - 2.days)
+        _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(expanded_end + 2.days)
+
+        subjects_scope = TimekeepingClockSubject.where(company_id: locked_company.id)
+          .where.not(employee_id: nil)
+        subjects_scope = subjects_scope.where(employee_id: parsed_employee_id) if parsed_employee_id.present?
+
+        probed_pairs = TimekeepingShift.where(
+          company_id: locked_company.id,
+          clock_subject_id: subjects_scope.select(:id)
+        ).overlapping_raw_or_effective_interval(window_start, window_end)
+          .joins(:clock_subject)
+          .distinct
+          .pluck(:clock_subject_id, "timekeeping_clock_subjects.employee_id")
+
+        existing_records_scope = DailyTimeRecord.current.where(
+          company_id: locked_company.id,
+          ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY,
+          work_date: expanded_start..expanded_end
+        )
+        existing_records_scope = existing_records_scope.where(employee_id: parsed_employee_id) if parsed_employee_id.present?
+        existing_pairs = subjects_scope.where(employee_id: existing_records_scope.select(:employee_id))
+          .pluck(:id, :employee_id)
+
+        all_pairs = (probed_pairs + existing_pairs).uniq
+        probed_subject_ids = all_pairs.map(&:first).compact.uniq.sort
+        probed_employee_ids = all_pairs.map(&:last).compact.uniq.sort
+
+        # Canonical lock order: Employee (ascending id) BEFORE User/auth and TimekeepingClockSubject.
+        locked_employees = if probed_employee_ids.any?
+          Employee.where(company_id: locked_company.id, id: probed_employee_ids)
+            .order(:id)
+            .lock("FOR SHARE")
+            .preload(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes)
+            .to_a
+        else
+          []
+        end
+        employees_by_id = locked_employees.index_by(&:id)
+
+        _fresh_actor, assigned_group_ids = Timekeeping::NativeDayProjection.authorize_preview_actor!(
+          organization: locked_organization,
+          company: locked_company,
+          actor: actor,
+          request_method: request_method,
+          action_name: action_name
+        )
+
+        locked_subjects = if probed_subject_ids.any?
+          TimekeepingClockSubject.where(company_id: locked_company.id, id: probed_subject_ids)
+            .order(:id)
+            .lock(persist ? "FOR UPDATE" : "FOR SHARE")
+            .to_a
+        else
+          []
+        end
+
+        employee_rows = []
+        manifest_revisions = []
+        manifest_boundary_revisions = []
+        manifest_pending_days = []
+        manifest_held_days = []
+        manifest_employee_evidence = []
+
+        locked_subjects.each do |subject|
+          next if subject.employee_id.blank?
+
+          employee = employees_by_id[subject.employee_id]
+          unless employee
+            raise Timekeeping::ShiftReview::ConflictError.new(
+              "clock_subject_changed",
+              "Clock subject assignment changed; retry preview."
+            )
+          end
+
+          result = @projection.project_locked_subject!(
+            company: locked_company,
+            activation: activation,
+            subject: subject,
+            employee: employee,
+            range: expanded_start..expanded_end,
+            assigned_group_ids: assigned_group_ids,
+            persist: persist,
+            now: now
+          )
+          next unless result.employee_id
+
+          row = build_employee_preview_row(
+            company: locked_company,
+            employee: employee,
+            pay_period: pay_period,
+            projected_days: result.projected_days,
+            held_days: result.held_days,
+            inaccessible_dates: result.inaccessible_dates
+          )
+          next unless row
+
+          employee_rows << row[:payload]
+          manifest_revisions.concat(row[:manifest_revisions])
+          manifest_boundary_revisions.concat(row[:manifest_boundary_revisions])
+          manifest_pending_days.concat(row[:manifest_pending_days])
+          manifest_held_days.concat(row[:manifest_held_days])
+          manifest_employee_evidence << row[:manifest_employee_evidence]
+        end
+
+        employee_rows.sort_by! { |r| [ r["employee_name"].downcase, r["employee_id"] ] }
+        manifest_revisions.sort_by! { |r| [ r["employee_id"], r["work_date"], r["daily_time_record_id"] ] }
+        manifest_boundary_revisions.sort_by! { |r| [ r["employee_id"], r["work_date"] ] }
+        manifest_pending_days.sort_by! { |r| [ r["employee_id"], r["work_date"] ] }
+        manifest_held_days.sort_by! { |r| [ r["employee_id"], r["work_date"] ] }
+        manifest_employee_evidence.sort_by! { |r| r["employee_id"] }
+
+        manifest_digest = Digest::SHA256.hexdigest(JSON.generate({
+          adapter_key: ADAPTER_KEY,
+          manifest_version: MANIFEST_VERSION,
+          company_id: locked_company.id,
+          pay_period_id: pay_period.id,
+          pay_period_start_date: pay_period.start_date.iso8601,
+          pay_period_end_date: pay_period.end_date.iso8601,
+          employee_id_filter: parsed_employee_id,
+          daily_time_record_revisions: manifest_revisions,
+          boundary_workweek_revisions: manifest_boundary_revisions,
+          pending_projection_days: manifest_pending_days,
+          held_days: manifest_held_days,
+          employees_evidence: manifest_employee_evidence
+        }))
+
+        {
+          "adapter_key" => ADAPTER_KEY,
+          "preview_only" => true,
+          "payable" => false,
+          "authority_level" => "preview_only",
+          "demo_only" => true,
+          "persisted" => persist,
+          "company_id" => locked_company.id,
+          "pay_period_id" => pay_period.id,
+          "pay_period_start_date" => pay_period.start_date.iso8601,
+          "pay_period_end_date" => pay_period.end_date.iso8601,
+          "timezone" => PayrollBusinessClock::TIME_ZONE,
+          "manifest" => {
+            "manifest_version" => MANIFEST_VERSION,
+            "manifest_digest" => manifest_digest,
+            "projected_day_count" => manifest_revisions.length,
+            "pending_projection_day_count" => manifest_pending_days.length,
+            "held_day_count" => manifest_held_days.length,
+            "daily_time_record_revisions" => manifest_revisions,
+            "boundary_workweek_revisions" => manifest_boundary_revisions,
+            "pending_projection_days" => manifest_pending_days,
+            "held_days" => manifest_held_days,
+            "generated_at" => now.utc.iso8601(6)
+          },
+          "employees" => employee_rows
+        }
       end
     end
 

@@ -5,8 +5,8 @@ module Api
     module Admin
       class TimekeepingNativeHoursPreviewsController < BaseController
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
-        rescue_from Timekeeping::ShiftReview::Error, with: :render_review_error
-        rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
+        rescue_from Timekeeping::ShiftReview::Error, with: :render_timekeeping_error
+        rescue_from Timekeeping::PhoneClock::Error, with: :render_timekeeping_error
 
         before_action :require_module_enabled!
 
@@ -64,11 +64,7 @@ module Api
           render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
         end
 
-        def render_review_error(error)
-          render json: { code: error.code, error: error.message }.merge(error.details), status: error.status
-        end
-
-        def render_clock_error(error)
+        def render_timekeeping_error(error)
           render json: { code: error.code, error: error.message }.merge(error.details), status: error.status
         end
       end
