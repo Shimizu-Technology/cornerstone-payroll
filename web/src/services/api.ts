@@ -1707,6 +1707,18 @@ export const payPeriodsApi = {
     api.get<{ receipt: PayrollRunReceipt }>(`/admin/pay_periods/${id}/receipt`, undefined, { companyId }),
   receiptPdf: (id: number, companyId?: number) =>
     api.getBlobWithParams(`/admin/pay_periods/${id}/receipt/pdf`, undefined, { companyId }),
+  sourceFreshness: (id: number, companyId?: number) =>
+    api.get<{ source_freshness: import('@/types').PayrollSourceFreshness }>(
+      `/admin/pay_periods/${id}/source_freshness`, undefined, { companyId }
+    ),
+  recordLateCorrection: (
+    id: number,
+    companyId: number,
+    body: { expected_source_digest: string; paying_path: string; deliver_by: string; reason: string }
+  ) =>
+    api.post<{ disposition_id: number; source_freshness: import('@/types').PayrollSourceFreshness }>(
+      `/admin/pay_periods/${id}/source_freshness/dispositions`, body, { companyId }
+    ),
   reviewWageWarning: (id: number, companyId: number, warningKey: string, reason: string) =>
     api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
       `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }

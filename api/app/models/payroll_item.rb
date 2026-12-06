@@ -220,6 +220,7 @@ class PayrollItem < ApplicationRecord
     raise ArgumentError, "No check number assigned" if check_number.blank?
 
     ApplicationRecord.transaction do
+      fence_source_release!
       lock! # SELECT ... FOR UPDATE — prevents concurrent print-count undercount
       ensure_financial_source_payment_ready!
       raise ArgumentError, "Cannot mark a voided check as printed" if voided? # re-check under lock
@@ -256,6 +257,7 @@ class PayrollItem < ApplicationRecord
     raise ArgumentError, "Issue date cannot be in the future" if effective_on > PayrollBusinessClock.today
 
     ApplicationRecord.transaction do
+      fence_source_release!
       lock!
       ensure_financial_source_payment_ready!
       raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
@@ -292,7 +294,15 @@ class PayrollItem < ApplicationRecord
 
   def ensure_financial_source_payment_ready!
     TimeTracking::FinancialCorrectionService.require_payment_ready!(self)
-  rescue TimeTracking::FinancialCorrectionService::Error => e
+    PayrollSourceFreshness.require_release_ready!(pay_period)
+  rescue TimeTracking::FinancialCorrectionService::Error, PayrollSourceFreshness::Error => e
+    raise ArgumentError, e.message
+  end
+
+  # Opens the native-time release fence before this paycheck's row lock.
+  def fence_source_release!
+    PayrollSourceFreshness.fence_release!(pay_period)
+  rescue PayrollSourceFreshness::Error => e
     raise ArgumentError, e.message
   end
 

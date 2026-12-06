@@ -130,6 +130,16 @@ class CheckPrintRunGenerationService
     raise InvalidSelectionError, "One or more selected checks do not belong to this pay period"
   end
 
+  # Native time must still match the commit, or have an approved plan, before
+  # a check package is prepared. Holds the clock subjects after Company and period.
+  def verify_source_freshness!(locked_period)
+    return unless locked_period.committed? && PayrollSourceFreshness.applies?(locked_period)
+
+    PayrollSourceFreshness.new(locked_period).verify_for_release!(lock: true)
+  rescue PayrollSourceFreshness::Error => e
+    raise InvalidSelectionError, e.message
+  end
+
   def validate_printable_records!(payroll_items, non_employee_checks)
     payroll_items.each(&:ensure_financial_source_payment_ready!)
     invalid_employee = payroll_items.find { |item| item.voided? || item.check_number.blank? || !item.net_pay.to_d.positive? }
@@ -226,6 +236,7 @@ class CheckPrintRunGenerationService
       # Company, then period, then paychecks, as every payroll change takes them.
       Company.lock.find(pay_period.company_id)
       locked_period = PayPeriod.lock.find(pay_period.id)
+      verify_source_freshness!(locked_period)
       locked_generation = CheckPrintGeneration.lock.find(generation.id) if generation
       locked_generation&.assert_worker_lease!(job_id: generation_worker_job_id)
       raise InvalidSelectionError, "Checks are only available for committed pay periods" unless locked_period.committed?

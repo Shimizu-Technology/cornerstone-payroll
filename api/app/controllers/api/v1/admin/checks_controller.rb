@@ -383,7 +383,9 @@ module Api
           user = User.find(current_user_id)
           confirmation = nil
           already_confirmed = false
-          @payroll_item.with_lock do
+          PayrollItem.transaction do
+            @payroll_item.fence_source_release!
+            @payroll_item.lock!
             confirmation = @payroll_item.direct_deposit_payment_confirmation
             if confirmation
               already_confirmed = true
