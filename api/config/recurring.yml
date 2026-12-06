@@ -26,6 +26,13 @@ production:
     queue: default
     schedule: "30 3 * * * Pacific/Guam"
 
+  # Daily copy of primary R2 documents to the separate S3 backup bucket.
+  # No-op until BACKUP_S3_* env vars are set.
+  backup_storage_documents:
+    class: StorageBackupJob
+    queue: default
+    schedule: "30 3 * * * Pacific/Guam"
+
   send_credential_expiry_reminders:
     class: SendCredentialExpiryRemindersJob
     queue: default

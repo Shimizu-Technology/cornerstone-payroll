@@ -2,7 +2,7 @@
 
 **Target execution window:** January 5–9, 2027 (Guam time, ChST)  
 **Follow-on tabletop (backup runs without Leon):** February 2–6, 2027  
-**Related docs:** [Payroll write maintenance](WRITE_MAINTENANCE.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · [Local recovery certification](../LOCAL_RECOVERY_CERTIFICATION.md) · [Operator and recovery acceptance](../OPERATOR_AND_RECOVERY_ACCEPTANCE.md)
+**Related docs:** [Document backups and error alerts](BACKUPS_AND_ALERTS.md) · [Payroll write maintenance](WRITE_MAINTENANCE.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · [Local recovery certification](../LOCAL_RECOVERY_CERTIFICATION.md) · [Operator and recovery acceptance](../OPERATOR_AND_RECOVERY_ACCEPTANCE.md)
 
 This runbook defines the isolated production-shaped recovery drill required by Milestone 3. Every recovery step runs against **isolated infrastructure** (a temporary Neon branch, a scratch R2 bucket or isolated prefix, and a non-production or local Rails instance with outbound containment enabled). **Never run destructive tests, synthetic queue replays, or restore writes against the live production Neon branch or production R2 prefixes.**
 
@@ -40,7 +40,7 @@ Dafne (Payroll owner / Qualified Individual) and Leon (Engineering lead) confirm
 
 Do **not** start the Jan 5–9 drill until every prerequisite below is verified and checked off:
 
-- [ ] **R2 backup copy exists:** A separate private backup bucket (R2 bucket with Bucket Lock or versioned S3 bucket) receives automated copies of the production `cornerstone-payroll` bucket, and at least one fresh backup snapshot exists. (Cloudflare R2 does not offer native S3 object versioning.)
+- [ ] **R2 backup copy exists:** A separate private backup bucket (AWS S3 in `ap-southeast-1` with versioning, Object Lock in governance mode with 30-day default retention, and SSE-S3) receives automated copies of the production `cornerstone-payroll` bucket via `StorageBackupJob` (see [Document backups and error alerts](BACKUPS_AND_ALERTS.md)), and at least one fresh backup snapshot exists (`bundle exec rails operations:storage_backup:status`). (Cloudflare R2 does not offer native S3 object versioning.)
 - [ ] **Neon PITR window confirmed:** Neon plan and PITR restore window (target ≥ 7 days) are confirmed in the Neon Console.
 - [ ] **Offline encryption/signing key backup verified:** `RAILS_MASTER_KEY` (decrypts `api/config/credentials.yml.enc` → Active Record encryption keys) and `SECRET_KEY_BASE` (preserves persisted HMAC digests such as `TaxIdDigest` and `FilingFileDigest`) are confirmed stored in the restricted recovery binder outside Render.
 - [ ] **Alerts configured for primary and backup:** External uptime monitoring on `GET /health/dependencies` (both staff web and employee API), error alerting, and Render failure notifications route to **both** a primary recipient (`admin@shimizu-technology.com`) and a named backup recipient.
@@ -227,7 +227,7 @@ Test each alert path safely without disrupting live production users:
    - Verify **both** primary and backup recipients receive the alert; record trigger time, receipt time for primary, and receipt time for backup.
    - Restore the test check and confirm the recovery ("up") notification arrives at both recipients.
 2. **Application error alert:**
-   - Trigger a synthetic, non-PII test exception on the isolated drill instance (e.g., via the configured error tracker test command or `Rails.error.report`).
+   - Trigger a synthetic, non-PII test exception on the isolated drill instance via `bundle exec rails operations:error_alert:test` (or `Rails.error.report`; see [Document backups and error alerts](BACKUPS_AND_ALERTS.md#4-how-to-test-an-error-alert)).
    - Verify **both** primary and backup recipients receive the alert, and confirm the alert payload contains **zero** SSNs, EINs, bank numbers, payroll amounts, or tokens.
 3. **Render platform notification:**
    - Trigger a safe synthetic deploy-failure notification on a non-production/scratch Render service (or use Render's test notification if available) and confirm delivery to primary and backup recipients (or configured forwarding/webhook).
