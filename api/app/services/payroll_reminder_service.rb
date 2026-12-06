@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require "cgi"
+require "digest"
 
 class PayrollReminderService
   BRAND_NAME = "Cornerstone Payroll"
+  IDEMPOTENCY_KEY_PREFIX = "payroll-reminder-v1-"
 
   class << self
     # Main entry point: called daily by SendPayrollRemindersJob.
@@ -15,6 +17,24 @@ class PayrollReminderService
       rescue StandardError => e
         Rails.logger.error("[PayrollReminder] Error for company #{config.company_id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
       end
+    end
+
+    # Deterministic Resend idempotency key derived from the reminder's stable
+    # identity (company, config, pay period when present, reminder type,
+    # pay_date / expected_pay_date, and normalized recipient) — never
+    # wall-clock time. Re-runs after a database restore share one key so Resend
+    # deduplicates them for 24 hours.
+    def idempotency_key(company_id:, reminder_type:, recipient:, config_id: nil, pay_period_id: nil, reminder_date: nil)
+      formatted_date = reminder_date.respond_to?(:iso8601) ? reminder_date.iso8601 : reminder_date.to_s
+      digest_input = [
+        company_id,
+        config_id,
+        pay_period_id,
+        reminder_type,
+        formatted_date,
+        recipient.to_s.strip.downcase
+      ].map(&:to_s).join(":")
+      "#{IDEMPOTENCY_KEY_PREFIX}#{Digest::SHA256.hexdigest(digest_input)[0, 48]}"
     end
 
     private
@@ -125,6 +145,7 @@ class PayrollReminderService
       # A demo with no allow-listed recipient sends nothing and logs nothing.
       recipients = allowed_recipients(config)
       return if recipients.empty?
+      return if already_sent_for_period?(company.id, pay_period.id, reminder_type)
 
       log = PayrollReminderLog.create!(
         company_id: company.id,
@@ -143,7 +164,7 @@ class PayrollReminderService
         subject = "📋 Reminder: Payroll due for #{company.name} (#{pay_period.period_description})"
       end
 
-      record_delivery_outcome(log, deliver_to_recipients(config, subject, html, log: log, recipients: recipients))
+      record_delivery_outcome(log, deliver_to_recipients(config, subject, html, log: log, pay_period: pay_period, recipients: recipients))
 
       Rails.logger.info("[PayrollReminder] Sent #{reminder_type} for company=#{company.id} pay_period=#{pay_period.id}") unless StagingOutboundPolicy.staging?
     rescue ActiveRecord::RecordNotUnique
@@ -156,6 +177,7 @@ class PayrollReminderService
     def send_create_reminder(config, company, expected)
       recipients = allowed_recipients(config)
       return if recipients.empty?
+      return if already_sent_create_reminder?(company.id, expected[:pay_date])
 
       log = PayrollReminderLog.create!(
         company_id: company.id,
@@ -185,16 +207,34 @@ class PayrollReminderService
     end
 
     # The transport rechecks each recipient inside the demo scope.
-    def deliver_to_recipients(config, subject, html, log:, recipients: allowed_recipients(config))
+    def deliver_to_recipients(config, subject, html, log:, pay_period: nil, recipients: allowed_recipients(config))
       company = config.company
+      reminder_date = pay_period&.pay_date || log&.expected_pay_date
       recipients.map do |email|
+        options = if log
+          {
+            idempotency_key: idempotency_key(
+              company_id: log.company_id,
+              config_id: config.id,
+              pay_period_id: log.pay_period_id,
+              reminder_type: log.reminder_type,
+              reminder_date: reminder_date,
+              recipient: email
+            )
+          }
+        else
+          {}
+        end
         response = DemoOutbound.scoped(company) do
-          StagingMailTransport.deliver({
-            from: from_email,
-            to: email,
-            subject: subject,
-            html: html
-          })
+          StagingMailTransport.deliver(
+            {
+              from: from_email,
+              to: email,
+              subject: subject,
+              html: html
+            },
+            options: options
+          )
         end
         [ email, response ]
       rescue StandardError => e
