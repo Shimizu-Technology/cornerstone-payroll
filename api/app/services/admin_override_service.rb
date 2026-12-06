@@ -32,7 +32,10 @@ class AdminOverrideService
     unless unpaid_acknowledgement == true
       raise ArgumentError, "Confirm that all employee and tax payments remain unissued and unpaid, and prepared paper checks will be destroyed"
     end
-    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS, requires_new: true) do |locked|
+    # FOR SHARE (not the KEY SHARE default) conflicts with entitlement writers'
+    # Organization FOR NO KEY UPDATE, so rollback serializes with them.
+    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+      organization_lock: "FOR SHARE", requires_new: true) do |locked|
       company = locked.fetch(:company)
       actor = authorize!(actor: actor, company: company)
       period = PayPeriod.lock.find(pay_period.id)

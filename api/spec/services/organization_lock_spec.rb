@@ -415,6 +415,63 @@ RSpec.describe OrganizationLock do
     end
   end
 
+  context "with resolve_transaction_owners against the live TransactionManager stack", :postgres_concurrency do
+    self.use_transactional_tests = false
+
+    def owners_for(tx)
+      described_class.send(:resolve_transaction_owners, Organization.connection, tx)
+    end
+
+    # Fails if lookup silently falls back to walking @parent_transaction.
+    before { allow(described_class).to receive(:parent_transaction_for).and_raise("stack lookup missed the transaction") }
+
+    it "finds a top-level RealTransaction in @stack as its own commit owner and root" do
+      expect(Organization.connection.open_transactions).to eq(0)
+
+      Organization.transaction do
+        real_tx = Organization.connection.current_transaction
+        expect(real_tx).to be_a(ActiveRecord::ConnectionAdapters::RealTransaction)
+        expect(Organization.connection.transaction_manager.instance_variable_get(:@stack)).to eq([ real_tx ])
+
+        commit_owner, root_tx = owners_for(real_tx)
+        expect(commit_owner).to equal(real_tx)
+        expect(root_tx).to equal(real_tx)
+      end
+    end
+
+    it "resolves a nested SavepointTransaction to the RealTransaction that commits it, or to itself under a non-joinable parent" do
+      Organization.transaction do
+        real_tx = Organization.connection.current_transaction
+        # Materialize the parent so requires_new opens a savepoint, not a RestartParentTransaction.
+        Organization.connection.select_value("SELECT 1")
+
+        Organization.transaction(requires_new: true) do
+          savepoint_tx = Organization.connection.current_transaction
+          expect(savepoint_tx).to be_a(ActiveRecord::ConnectionAdapters::SavepointTransaction)
+          expect(Organization.connection.transaction_manager.instance_variable_get(:@stack)).to eq([ real_tx, savepoint_tx ])
+
+          commit_owner, root_tx = owners_for(savepoint_tx)
+          expect(commit_owner).to equal(real_tx)
+          expect(root_tx).to equal(real_tx)
+        end
+      end
+
+      Organization.transaction(joinable: false) do
+        real_tx = Organization.connection.current_transaction
+        Organization.connection.select_value("SELECT 1")
+
+        Organization.transaction(requires_new: true) do
+          savepoint_tx = Organization.connection.current_transaction
+          expect(savepoint_tx).to be_a(ActiveRecord::ConnectionAdapters::SavepointTransaction)
+
+          commit_owner, root_tx = owners_for(savepoint_tx)
+          expect(commit_owner).to equal(savepoint_tx)
+          expect(root_tx).to equal(real_tx)
+        end
+      end
+    end
+  end
+
   describe "static guard against unguarded raw Organization row locks" do
     # Associations on Organization whose `.lock` locks child rows, not organizations.
     ORGANIZATION_CHILD_ASSOCIATIONS = %w[
