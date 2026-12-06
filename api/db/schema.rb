@@ -873,6 +873,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_235000) do
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "company_credential_types_status"
   end
 
+  create_table "company_entitlements", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "organization_id", null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.datetime "superseded_at"
+    t.integer "version", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.string "plan_key", null: false
+    t.jsonb "addon_module_keys", default: [], null: false
+    t.string "payer_type", default: "firm", null: false
+    t.string "enforcement_mode", default: "advisory", null: false
+    t.jsonb "limits", default: {}, null: false
+    t.bigint "changed_by_id"
+    t.string "reason", limit: 500, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["changed_by_id"], name: "index_company_entitlements_on_changed_by_id"
+    t.index ["company_id", "version"], name: "idx_company_entitlements_company_version", unique: true
+    t.index ["company_id"], name: "idx_company_entitlements_one_current", unique: true, where: "(superseded_at IS NULL)"
+    t.index ["organization_id"], name: "index_company_entitlements_on_organization_id"
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 500", name: "company_entitlements_reason_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "company_entitlements_ends_on_check"
+    t.check_constraint "enforcement_mode::text = ANY (ARRAY['advisory'::character varying, 'enforced'::character varying]::text[])", name: "company_entitlements_enforcement_mode_check"
+    t.check_constraint "jsonb_typeof(addon_module_keys) = 'array'::text", name: "company_entitlements_addon_keys_array"
+    t.check_constraint "jsonb_typeof(limits) = 'object'::text", name: "company_entitlements_limits_object"
+    t.check_constraint "payer_type::text = ANY (ARRAY['firm'::character varying, 'client'::character varying]::text[])", name: "company_entitlements_payer_type_check"
+    t.check_constraint "plan_key::text = ANY (ARRAY['base'::character varying, 'portals_hr'::character varying, 'workforce_suite'::character varying]::text[])", name: "company_entitlements_plan_key_check"
+    t.check_constraint "version > 0", name: "company_entitlements_version_check"
+  end
+
   create_table "company_help_contacts", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.integer "position", null: false
@@ -4086,6 +4117,32 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_235000) do
     t.check_constraint "attempt_count >= 0", name: "operational_queue_probes_attempt_count_nonnegative"
     t.check_constraint "effect_count = 0 AND completed_at IS NULL OR effect_count = 1 AND completed_at IS NOT NULL", name: "operational_queue_probes_completion_consistent"
     t.check_constraint "effect_count >= 0 AND effect_count <= 1", name: "operational_queue_probes_effect_count_range"
+  end
+
+  create_table "organization_entitlements", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.datetime "superseded_at"
+    t.integer "version", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.string "enforcement_mode", default: "advisory", null: false
+    t.jsonb "enabled_module_keys", default: [], null: false
+    t.jsonb "limits", default: {}, null: false
+    t.date "seasonal_seats_active_until"
+    t.bigint "changed_by_id"
+    t.string "reason", limit: 500, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["changed_by_id"], name: "index_organization_entitlements_on_changed_by_id"
+    t.index ["organization_id", "version"], name: "idx_organization_entitlements_org_version", unique: true
+    t.index ["organization_id"], name: "idx_organization_entitlements_one_current", unique: true, where: "(superseded_at IS NULL)"
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 500", name: "organization_entitlements_reason_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "organization_entitlements_ends_on_check"
+    t.check_constraint "enforcement_mode::text = ANY (ARRAY['advisory'::character varying, 'enforced'::character varying]::text[])", name: "organization_entitlements_enforcement_mode_check"
+    t.check_constraint "jsonb_typeof(enabled_module_keys) = 'array'::text", name: "organization_entitlements_module_keys_array"
+    t.check_constraint "jsonb_typeof(limits) = 'object'::text", name: "organization_entitlements_limits_object"
+    t.check_constraint "version > 0", name: "organization_entitlements_version_check"
   end
 
   create_table "organizations", force: :cascade do |t|
@@ -7619,6 +7676,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_235000) do
   add_foreign_key "company_credential_types", "companies", on_delete: :restrict
   add_foreign_key "company_credential_types", "users", column: "archived_by_id", on_delete: :restrict
   add_foreign_key "company_credential_types", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "company_entitlements", "companies", on_delete: :restrict
+  add_foreign_key "company_entitlements", "organizations", on_delete: :restrict
+  add_foreign_key "company_entitlements", "users", column: "changed_by_id", on_delete: :nullify
   add_foreign_key "company_help_contacts", "companies", on_delete: :cascade
   add_foreign_key "company_hr_task_options", "companies", on_delete: :restrict
   add_foreign_key "company_job_roles", "companies", on_delete: :cascade
@@ -8064,6 +8124,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_235000) do
   add_foreign_key "non_employee_checks", "pay_periods"
   add_foreign_key "non_employee_checks", "users", column: "created_by_id"
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
+  add_foreign_key "organization_entitlements", "organizations", on_delete: :restrict
+  add_foreign_key "organization_entitlements", "users", column: "changed_by_id", on_delete: :nullify
   add_foreign_key "organizations", "companies", column: "primary_company_id"
   add_foreign_key "pay_component_tax_rules", "companies", on_delete: :restrict
   add_foreign_key "pay_component_tax_rules", "users", column: "approved_by_id", on_delete: :nullify
