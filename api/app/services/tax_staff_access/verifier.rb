@@ -29,12 +29,13 @@ module TaxStaffAccess
         return fail_result(:unauthorized, "Token is required", "token_missing")
       end
 
-      normalized_origin = nil
-      if @origin.present?
-        normalized_origin = ClerkTokenVerifier.normalize_origin(@origin)
-        if normalized_origin.nil? || TenantSubdomainRegistry.client_origin?(@origin) || !origins.include?(normalized_origin)
-          return fail_result(:forbidden, "Origin is not allowed for Tax staff access", "origin_not_allowed")
-        end
+      unless @origin.is_a?(String) && @origin.strip.present?
+        return fail_result(:forbidden, "Origin is required for Tax staff access", "origin_required")
+      end
+
+      normalized_origin = ClerkTokenVerifier.normalize_origin(@origin)
+      if normalized_origin.nil? || TenantSubdomainRegistry.client_origin?(@origin) || !origins.include?(normalized_origin)
+        return fail_result(:forbidden, "Origin is not allowed for Tax staff access", "origin_not_allowed")
       end
 
       verifier = @token_verifier || ClerkTokenVerifier.new(env: verifier_env)
@@ -49,7 +50,7 @@ module TaxStaffAccess
         return fail_result(:forbidden, "Token origin is not allowed for Tax staff access", "origin_not_allowed")
       end
 
-      if normalized_origin && normalized_azp != normalized_origin
+      if normalized_azp != normalized_origin
         return fail_result(:forbidden, "Token origin does not match request origin", "origin_not_allowed")
       end
 
@@ -68,14 +69,27 @@ module TaxStaffAccess
     private
 
     def verify_user_and_grant(clerk_id:, payload:, issuer:)
+      staging = StagingOutboundPolicy.staging?(@env)
+      if staging && !StagingOutboundPolicy.bindings(@env).value?(clerk_id)
+        return fail_result(:forbidden, "Staging access is restricted to named testers", "staging_tester_required")
+      end
+
       TenantScope.as_system(reason: "Verify shared Payroll identity for Tax staff access") do
         User.uncached do
           user = User.includes(:organization).find_by(clerk_id: clerk_id)
           unless user
+            if staging
+              return fail_result(:forbidden, "Staging tester has not been explicitly bound", "staging_tester_required")
+            end
+
             return fail_result(:forbidden, "This Clerk account is not linked to Payroll", "payroll_account_unbound")
           end
 
-          unless user.active? && user.organization&.active?
+          unless StagingOutboundPolicy.tester?(user_id: user.id, email: user.email, id: clerk_id, env: @env)
+            return fail_result(:forbidden, "Staging tester binding does not match", "staging_tester_required")
+          end
+
+          unless user.organization&.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
             return fail_result(:forbidden, "Payroll account or organization is inactive", "account_inactive")
           end
 
@@ -85,6 +99,16 @@ module TaxStaffAccess
               "Shared Tax staff login is not enabled for this organization",
               "feature_disabled"
             )
+          end
+
+          # Check explicit active grant before calling Clerk for the session fence
+          # so ungranted or revoked users never trigger a Clerk API lookup.
+          grant = TaxStaffAccessGrant.active.find_by(organization_id: user.organization_id, user_id: user.id)
+          unless grant
+            revoked = TaxStaffAccessGrant.revoked.exists?(organization_id: user.organization_id, user_id: user.id)
+            code = revoked ? "tax_grant_revoked" : "tax_grant_missing"
+            message = revoked ? "Tax staff access grant has been revoked" : "No active Tax staff access grant found"
+            return fail_result(:forbidden, message, code)
           end
 
           if SharedIdentity::SessionFence.fenced?(user, payload, clerk: @clerk)
@@ -100,14 +124,6 @@ module TaxStaffAccess
               "Your Payroll session ended for an assisted W-4 handoff. Sign in again.",
               "session_revoked"
             )
-          end
-
-          grant = TaxStaffAccessGrant.active.find_by(organization_id: user.organization_id, user_id: user.id)
-          unless grant
-            revoked = TaxStaffAccessGrant.revoked.exists?(organization_id: user.organization_id, user_id: user.id)
-            code = revoked ? "tax_grant_revoked" : "tax_grant_missing"
-            message = revoked ? "Tax staff access grant has been revoked" : "No active Tax staff access grant found"
-            return fail_result(:forbidden, message, code)
           end
 
           Result.new(
@@ -128,6 +144,8 @@ module TaxStaffAccess
           )
         end
       end
+    rescue StagingOutboundPolicy::ConfigurationError
+      fail_result(:forbidden, "Staging access is restricted to named testers", "staging_tester_required")
     end
 
     def allowed_origins

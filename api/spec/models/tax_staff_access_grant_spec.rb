@@ -106,4 +106,47 @@ RSpec.describe TaxStaffAccessGrant, type: :model do
     expect(regranted).to be_persisted
     expect(regranted).to be_active
   end
+
+  it "enforces at most one active grant per non-nil tax_user_id across organizations and allows reuse after revoke" do
+    first = described_class.create!(
+      organization: org_a,
+      user: user_a,
+      tax_role: "admin",
+      tax_user_id: 4242,
+      status: "active",
+      granted_by: admin_a,
+      granted_at: Time.current
+    )
+
+    collision = described_class.new(
+      organization: org_b,
+      user: user_b,
+      tax_role: "employee",
+      tax_user_id: 4242,
+      status: "active",
+      granted_at: Time.current
+    )
+    expect(collision).not_to be_valid
+    expect(collision.errors[:tax_user_id]).to include("is already bound to another active Tax staff access grant")
+
+    expect do
+      collision.save!(validate: false)
+    end.to raise_error(ActiveRecord::RecordNotUnique, /idx_tax_staff_access_grants_one_active_per_tax_user/)
+
+    # Multiple active grants with nil tax_user_id remain permitted.
+    unlinked = described_class.create!(
+      organization: org_b,
+      user: user_b,
+      tax_role: "employee",
+      tax_user_id: nil,
+      status: "active",
+      granted_at: Time.current
+    )
+    expect(unlinked).to be_persisted
+
+    # Revoking frees tax_user_id for rebinding.
+    first.update!(status: "revoked", revoked_by: admin_a, revoked_at: Time.current, revocation_reason: "Reassigned")
+    unlinked.update!(tax_user_id: 4242)
+    expect(unlinked.reload.tax_user_id).to eq(4242)
+  end
 end

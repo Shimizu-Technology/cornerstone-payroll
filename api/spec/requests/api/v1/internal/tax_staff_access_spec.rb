@@ -140,13 +140,29 @@ RSpec.describe "Api::V1::Internal::TaxStaffAccess", type: :request do
     expect(response).to have_http_status(:unauthorized)
     expect(response.parsed_body["code"]).to eq("invalid_token")
 
+    # Missing or blank origin parameter fails closed with 403 origin_required
+    post_verify(token: mint_jwt, origin: nil)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("origin_required")
+
+    post_verify(token: mint_jwt, origin: "   ")
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("origin_required")
+
     # Wrong origin parameter
     post_verify(token: mint_jwt, origin: "https://evil.example.test")
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("origin_not_allowed")
 
     # Token azp is Payroll console origin (not in TAX_STAFF_ALLOWED_ORIGINS)
-    post_verify(token: mint_jwt(azp: "https://payroll.example.test"), origin: nil)
+    post_verify(token: mint_jwt(azp: "https://payroll.example.test"), origin: tax_origin)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("origin_not_allowed")
+
+    # Token azp allowed, but does not match request origin
+    other_tax_origin = "https://tax-staging.example.test"
+    ENV["TAX_STAFF_ALLOWED_ORIGINS"] = "#{tax_origin},#{other_tax_origin}"
+    post_verify(token: mint_jwt(azp: other_tax_origin), origin: tax_origin)
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("origin_not_allowed")
 
@@ -183,6 +199,155 @@ RSpec.describe "Api::V1::Internal::TaxStaffAccess", type: :request do
     post_verify(token: mint_jwt)
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("feature_disabled")
+  end
+
+  it "rejects portal_employee and accountant users without an active grant with tax_grant_missing and never calls Clerk session lookup" do
+    portal_emp = create(
+      :user,
+      organization: organization,
+      company: company,
+      role: :portal_employee,
+      clerk_id: "user_portal_no_grant",
+      deactivated_at: 2.days.ago
+    )
+    accountant = create(
+      :user,
+      organization: organization,
+      company: company,
+      role: :accountant,
+      clerk_id: "user_acct_no_grant",
+      deactivated_at: 2.days.ago
+    )
+
+    expect(clerk_service).not_to receive(:fetch_session)
+
+    [ portal_emp, accountant ].each do |ungranted_user|
+      post_verify(token: mint_jwt(sub: ungranted_user.clerk_id, sid: "sess_ungranted_#{ungranted_user.id}"))
+      expect(response).to have_http_status(:forbidden), "expected 403 for #{ungranted_user.role}"
+      expect(response.parsed_body["code"]).to eq("tax_grant_missing")
+    end
+  end
+
+  it "rejects when organization is inactive, including for super_admin users" do
+    super_admin = create(
+      :user,
+      organization: organization,
+      company: company,
+      role: :super_admin,
+      clerk_id: "user_super_inactive_org"
+    )
+    TenantScope.as_system(reason: "Seed grant for super_admin inactive org check") do
+      TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: super_admin,
+        tax_role: "admin",
+        status: "active",
+        granted_at: Time.current
+      )
+    end
+    organization.update!(status: "inactive")
+
+    post_verify(token: mint_jwt)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("account_inactive")
+
+    post_verify(token: mint_jwt(sub: super_admin.clerk_id))
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("account_inactive")
+  end
+
+  it "enforces SharedIdentity::SessionFence for reactivated Payroll staff roles (not only tax_only)" do
+    staff = create(
+      :user,
+      organization: organization,
+      company: company,
+      role: :accountant,
+      clerk_id: "user_reactivated_acct"
+    )
+    TenantScope.as_system(reason: "Seed grant for reactivated accountant") do
+      TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: staff,
+        tax_role: "employee",
+        status: "active",
+        granted_at: Time.current
+      )
+    end
+    staff.update!(active: false)
+    staff.update!(active: true)
+
+    old_created_ms = ((staff.reload.deactivated_at - 1.minute).to_r * 1000).floor
+    allow(clerk_service).to receive(:fetch_session).with("sess_acct_old").and_return(
+      "id" => "sess_acct_old",
+      "user_id" => staff.clerk_id,
+      "created_at" => old_created_ms
+    )
+
+    post_verify(token: mint_jwt(sub: staff.clerk_id, sid: "sess_acct_old"))
+    expect(response).to have_http_status(:unauthorized)
+    expect(response.parsed_body["code"]).to eq("session_predates_reactivation")
+  end
+
+  it "enforces staging tester bindings when DEPLOYMENT_ENV=staging" do
+    saved_env = ENV.to_h.slice("DEPLOYMENT_ENV", "STAGING_TESTER_BINDINGS")
+    user.update!(clerk_id: "user_taxverified1")
+    ENV["DEPLOYMENT_ENV"] = "staging"
+    ENV["STAGING_TESTER_BINDINGS"] = [
+      { "user_id" => user.id, "email" => user.email, "clerk_subject" => user.clerk_id }
+    ].to_json
+
+    # Bound staging tester succeeds.
+    post_verify(token: mint_jwt(sub: user.clerk_id))
+    expect(response).to have_http_status(:ok)
+
+    # Non-tester Clerk user fails closed with 403 staging_tester_required.
+    other_staff = create(
+      :user,
+      organization: organization,
+      company: company,
+      role: :tax_only,
+      clerk_id: "user_stagingoutsider1"
+    )
+    TenantScope.as_system(reason: "Grant for staging non-tester check") do
+      TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: other_staff,
+        tax_role: "employee",
+        status: "active",
+        granted_at: Time.current
+      )
+    end
+    post_verify(token: mint_jwt(sub: other_staff.clerk_id))
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("staging_tester_required")
+
+    # Mismatched user_id/email binding fails closed with 403 staging_tester_required.
+    ENV["STAGING_TESTER_BINDINGS"] = [
+      { "user_id" => user.id + 999, "email" => user.email, "clerk_subject" => user.clerk_id }
+    ].to_json
+    post_verify(token: mint_jwt(sub: user.clerk_id))
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("staging_tester_required")
+
+    # Missing/invalid STAGING_TESTER_BINDINGS fails closed with 403 staging_tester_required.
+    ENV["STAGING_TESTER_BINDINGS"] = ""
+    post_verify(token: mint_jwt(sub: user.clerk_id))
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("staging_tester_required")
+  ensure
+    %w[DEPLOYMENT_ENV STAGING_TESTER_BINDINGS].each { |k| ENV[k] = saved_env[k] }
+  end
+
+  it "preserves Cache-Control: no-store and logs only exception class on unexpected errors" do
+    allow_any_instance_of(TaxStaffAccess::Verifier).to receive(:call).and_raise(RuntimeError, "sensitive-token-leak-test")
+    expect(Rails.logger).to receive(:error).with("[TaxStaffAccessController] Verification failed unexpectedly: RuntimeError")
+
+    post_verify(token: mint_jwt)
+
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.headers["Cache-Control"]).to eq("no-store")
+    expect(response.parsed_body).to include("authorized" => false, "code" => "verification_unavailable")
+    expect(response.body).not_to include("sensitive-token-leak-test")
   end
 
   it "takes effect on the next request when grant is revoked or shared identity is deactivated/reactivated" do

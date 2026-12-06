@@ -9,6 +9,8 @@ module Api
       class TaxStaffAccessController < ActionController::API
         MIN_SHARED_SECRET_BYTES = 32
 
+        rescue_from StandardError, with: :render_verification_unavailable
+
         before_action :set_no_store_cache_header
         before_action :authenticate_shared_secret!
 
@@ -26,6 +28,16 @@ module Api
 
         def set_no_store_cache_header
           response.headers["Cache-Control"] = "no-store"
+        end
+
+        def render_verification_unavailable(error)
+          response.headers["Cache-Control"] = "no-store"
+          Rails.logger.error("[TaxStaffAccessController] Verification failed unexpectedly: #{error.class}")
+          render json: {
+            authorized: false,
+            error: "Tax staff verification is temporarily unavailable",
+            code: "verification_unavailable"
+          }, status: :service_unavailable
         end
 
         def authenticate_shared_secret!

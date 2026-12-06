@@ -80,8 +80,11 @@ module ClerkAuthenticatable
     end
 
     # Sessions created at or before users.deactivated_at + skew allowance stay
-    # refused for any deactivated/reactivated user identity (M4-2, Tax staff #866).
-    if SharedIdentity::SessionFence.fenced?(@current_user, @clerk_token_payload)
+    # refused for portal_employee and tax_only console identities (M4-2, Tax staff #866).
+    # TaxStaffAccess::Verifier independently enforces SharedIdentity::SessionFence
+    # for all granted staff roles on Tax verification.
+    if (@current_user.portal_employee? || @current_user.tax_only?) &&
+        SharedIdentity::SessionFence.fenced?(@current_user, @clerk_token_payload)
       @current_user = nil
       return render json: SharedIdentity::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
     end

@@ -8,6 +8,7 @@ module SharedIdentity
   # verification.
   module SessionFence
     SESSION_SKEW_ALLOWANCE = 5.minutes
+    # Retain the employee_links/... cache key prefix for cache continuity across deploys.
     CACHE_PREFIX = "employee_links/session_created_at/v1"
     FAILED_PREFIX = "employee_links/session_created_at_failed/v1"
     # Longer than any Clerk session lives; the value never changes.

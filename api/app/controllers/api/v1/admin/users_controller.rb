@@ -152,6 +152,20 @@ module Api
             if role_changing && !role_manageable?(requested_role, from: @user.role)
               return render json: { error: "Cannot assign that role" }, status: :forbidden
             end
+            if role_changing && TaxStaffAccess::GrantService::INELIGIBLE_USER_ROLES.include?(requested_role) &&
+                TaxStaffAccessGrant.active.exists?(organization_id: @user.organization_id, user_id: @user.id)
+              return render json: {
+                error: "Revoke this user's active Tax staff access grant before changing their role to #{requested_role}.",
+                code: "active_tax_staff_grant_exists"
+              }, status: :unprocessable_entity
+            end
+            if role_changing && requested_role == "tax_only" &&
+                (@user.employee_account_links.portal_eligible.exists? || @user.employee_account_links.active.exists?)
+              return render json: {
+                error: "Revoke this user's active employee portal links before changing their role to tax_only.",
+                code: "active_employee_links_exist"
+              }, status: :unprocessable_entity
+            end
             if permitted.key?(:email) && permitted[:email] != @user.email &&
                 !StaffRolePolicy.privileged_role_write_allowed?(current_user, @user.role, requested_role)
               return render json: { error: PayrollInvitation::PRIVILEGED_INVITATION_MESSAGE, code: "privileged_role" }, status: :forbidden

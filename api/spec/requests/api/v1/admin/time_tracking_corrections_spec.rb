@@ -118,12 +118,12 @@ RSpec.describe "Authenticated exact source correction routes", type: :request do
     preview_route
     expect(response).to have_http_status(:ok)
     proof = JSON.parse(response.body).dig("correction", "preview_token")
-    actor.update!(role: "employee")
-    confirm_route(proof)
-    expect(response).to have_http_status(:forbidden)
-    actor.update!(role: "admin", active: false)
+    actor.update!(active: false)
     confirm_route(proof)
     expect(response).to have_http_status(:unauthorized)
+    actor.update!(active: true, role: "employee")
+    confirm_route(proof)
+    expect(response).to have_http_status(:forbidden)
     expect(TimeTrackingCorrectionDisposition.count).to eq(0)
   end
 

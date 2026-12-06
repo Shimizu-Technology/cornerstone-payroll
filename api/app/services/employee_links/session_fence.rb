@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 module EmployeeLinks
-  # Preserves the portal_employee-scoped session fence contract (M4-2, D12)
-  # while delegating the underlying deactivation cutoff and Clerk session
+  # Compatibility shim preserving the portal_employee-scoped session fence
+  # contract (M4-2, D12) while delegating deactivation cutoff and Clerk session
   # lookup to SharedIdentity::SessionFence.
   module SessionFence
     SESSION_SKEW_ALLOWANCE = SharedIdentity::SessionFence::SESSION_SKEW_ALLOWANCE

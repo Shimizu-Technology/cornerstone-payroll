@@ -17,21 +17,27 @@ RSpec.describe "Tax staff access grants RLS isolation", :rls, type: :model do
 
   before do
     allow(RlsContextGuard).to receive(:mode).and_return("raise")
-    enforce_as_runtime_role!
   end
 
-  it "registers tax_staff_access_grants as org-protected in RlsTables and installs its policy" do
+  it "registers tax_staff_access_grants as org-protected in RlsTables and installs an organization_id policy matching RlsDatabase" do
     expect(RlsTables::RLS_PROTECTED_TABLES).to include("tax_staff_access_grants")
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES).to include("tax_staff_access_grants")
     expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key("tax_staff_access_grants")
-    expect(RlsDatabase.install_policy_sql(connection, "public", "tax_staff_access_grants")).to include("TRUE)")
-    policies = connection.select_values(
-      "SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'tax_staff_access_grants'"
-    )
-    expect(policies).not_to be_empty
+
+    TenantScope.as_system(reason: "Verify Tax staff grants RLS policy before switching to runtime role") do
+      RlsDatabase.install!(connection)
+      expect(RlsDatabase.policy_mismatches(connection, [ "tax_staff_access_grants" ])).to be_empty
+    end
+
+    definitions = RlsDatabase.policy_definitions(connection, "public.tax_staff_access_grants")
+    expect(definitions).not_to be_empty
+    expect(definitions.map { |row| row["qual"].to_s }.join(" ")).to include("organization_id")
+    expect(definitions.map { |row| row["with_check"].to_s }.join(" ")).to include("organization_id")
   end
 
   it "isolates tax_staff_access_grants across organizations under payroll_app NOBYPASSRLS" do
+    enforce_as_runtime_role!
+
     grant_a = TenantScope.with_company(company_a.id) do
       TaxStaffAccessGrant.create!(
         organization: org_a,
@@ -54,7 +60,7 @@ RSpec.describe "Tax staff access grants RLS isolation", :rls, type: :model do
       )
     end
 
-    # Org A context sees only org A grants and cannot insert or read org B grants.
+    # Org A context sees only org A grants and cannot insert, read, update, or delete org B grants.
     TenantScope.with_company(company_a.id) do
       expect(TaxStaffAccessGrant.where(id: grant_a.id).count).to eq(1)
       expect(TaxStaffAccessGrant.where(id: grant_b.id).count).to eq(0)
@@ -71,11 +77,18 @@ RSpec.describe "Tax staff access grants RLS isolation", :rls, type: :model do
           ]))
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /row-level security policy/)
+
+      updated_rows = TaxStaffAccessGrant.where(id: grant_b.id).update_all(tax_role: "admin")
+      expect(updated_rows).to eq(0)
+
+      deleted_rows = TaxStaffAccessGrant.where(id: grant_b.id).delete_all
+      expect(deleted_rows).to eq(0)
     end
 
-    # Org B context sees only org B grants.
+    # Org B context sees only org B grants and confirms grant_b was untouched.
     TenantScope.with_company(company_b.id) do
       expect(TaxStaffAccessGrant.where(id: grant_b.id).count).to eq(1)
+      expect(TaxStaffAccessGrant.find(grant_b.id).tax_role).to eq("employee")
       expect(TaxStaffAccessGrant.where(id: grant_a.id).count).to eq(0)
     end
 

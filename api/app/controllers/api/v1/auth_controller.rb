@@ -52,8 +52,8 @@ module Api
           url = employee_app_url
           payload[:user][:employee_app_url] = url if url
         end
-        if @clerk_token_payload && (MfaPolicy.enabled? || MfaPolicy.required_for?(user: current_user))
-          payload[:mfa_required] = MfaPolicy.required_for?(user: current_user)
+        if @clerk_token_payload && MfaPolicy.required_for?(user: current_user)
+          payload[:mfa_required] = true
           payload[:mfa_verified] = MfaPolicy.verified_second_factor?(@clerk_token_payload)
         end
         render json: payload

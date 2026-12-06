@@ -5921,6 +5921,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_150000) do
     t.index ["organization_id", "user_id"], name: "idx_tax_staff_access_grants_one_active_per_user", unique: true, where: "((status)::text = 'active'::text)"
     t.index ["organization_id"], name: "index_tax_staff_access_grants_on_organization_id"
     t.index ["revoked_by_id"], name: "index_tax_staff_access_grants_on_revoked_by_id"
+    t.index ["tax_user_id"], name: "idx_tax_staff_access_grants_one_active_per_tax_user", unique: true, where: "(((status)::text = 'active'::text) AND (tax_user_id IS NOT NULL))"
     t.index ["tax_user_id"], name: "idx_tax_staff_access_grants_tax_user_id", where: "(tax_user_id IS NOT NULL)"
     t.index ["user_id", "status"], name: "idx_tax_staff_access_grants_user_status"
     t.index ["user_id"], name: "index_tax_staff_access_grants_on_user_id"

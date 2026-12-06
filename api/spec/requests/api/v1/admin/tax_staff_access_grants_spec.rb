@@ -114,9 +114,222 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       get "/api/v1/admin/tax_staff_access_grants", params: { organization_id: other_org.id }
       expect(response).to have_http_status(:forbidden)
     end
+
+    it "rejects active tax_user_id collisions on create and update (including RecordNotUnique race) with 409 tax_user_already_bound" do
+      second_tax_user = create(:user, organization: organization, company: company, role: :tax_only, clerk_id: "user_tax_only_2")
+
+      post "/api/v1/admin/tax_staff_access_grants", params: {
+        user_id: tax_only_user.id,
+        tax_role: "admin",
+        tax_user_id: 5050
+      }
+      expect(response).to have_http_status(:created)
+      first_grant_id = response.parsed_body.dig("data", "id")
+
+      # Collision on create returns 409 tax_user_already_bound.
+      post "/api/v1/admin/tax_staff_access_grants", params: {
+        user_id: second_tax_user.id,
+        tax_role: "employee",
+        tax_user_id: 5050
+      }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("tax_user_already_bound")
+
+      # Create second grant without tax_user_id, then try to update into collision.
+      post "/api/v1/admin/tax_staff_access_grants", params: {
+        user_id: second_tax_user.id,
+        tax_role: "employee"
+      }
+      expect(response).to have_http_status(:created)
+      second_grant_id = response.parsed_body.dig("data", "id")
+
+      patch "/api/v1/admin/tax_staff_access_grants/#{second_grant_id}", params: { tax_user_id: 5050 }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("tax_user_already_bound")
+
+      # Simulated concurrent DB unique index race also returns 409 tax_user_already_bound.
+      allow_any_instance_of(TaxStaffAccessGrant).to receive(:update!).and_raise(
+        ActiveRecord::RecordNotUnique.new('PG::UniqueViolation: ERROR: duplicate key value violates unique constraint "idx_tax_staff_access_grants_one_active_per_tax_user"')
+      )
+      patch "/api/v1/admin/tax_staff_access_grants/#{second_grant_id}", params: { tax_user_id: 6060 }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("tax_user_already_bound")
+
+      # Revoking the first grant frees tax_user_id for rebinding.
+      allow_any_instance_of(TaxStaffAccessGrant).to receive(:update!).and_call_original
+      post "/api/v1/admin/tax_staff_access_grants/#{first_grant_id}/revoke"
+      expect(response).to have_http_status(:ok)
+
+      patch "/api/v1/admin/tax_staff_access_grants/#{second_grant_id}", params: { tax_user_id: 5050 }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "tax_user_id")).to eq(5050)
+    end
+
+    it "refuses granting Tax staff access to client and reserved employee roles with 422 role_not_eligible" do
+      reserved_employee = create(:user, organization: organization, company: company, role: :employee)
+
+      [ client_user, reserved_employee ].each do |ineligible_user|
+        post "/api/v1/admin/tax_staff_access_grants", params: {
+          user_id: ineligible_user.id,
+          tax_role: "employee"
+        }
+        expect(response).to have_http_status(:unprocessable_content), "expected 422 for #{ineligible_user.role}"
+        expect(response.parsed_body["code"]).to eq("role_not_eligible")
+      end
+    end
+  end
+
+  describe "organization tax_staff_shared_login_enabled settings endpoint" do
+    before do
+      allow_any_instance_of(Api::V1::Admin::TaxStaffAccessGrantsController).to receive(:require_recent_verification!)
+    end
+
+    it "denies non-org-admin roles and cross-organization org_admins" do
+      legacy_admin = create(:user, organization: organization, company: company, role: :admin)
+      [ legacy_admin, manager, accountant, client_user, portal_employee, tax_only_user ].each do |denied_user|
+        allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(denied_user)
+
+        patch "/api/v1/admin/tax_staff_access_grants/settings", params: { tax_staff_shared_login_enabled: true }
+        expect(response).to have_http_status(:forbidden), "expected 403 for #{denied_user.role}"
+      end
+
+      allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(org_admin)
+      patch "/api/v1/admin/tax_staff_access_grants/settings", params: {
+        organization_id: other_org.id,
+        tax_staff_shared_login_enabled: true
+      }
+      expect(response).to have_http_status(:forbidden)
+      expect(other_org.reload.tax_staff_shared_login_enabled?).to be(false)
+    end
+
+    it "toggles tax_staff_shared_login_enabled true/false and writes security AuditLogs with before/after values" do
+      expect(organization.tax_staff_shared_login_enabled?).to be(false)
+
+      patch "/api/v1/admin/tax_staff_access_grants/settings", params: {
+        tax_staff_shared_login_enabled: true,
+        reason: "Enable shared Tax staff entrance for pilot"
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "tax_staff_shared_login_enabled")).to be(true)
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(true)
+
+      enable_log = AuditLog.where(action: "tax_staff_shared_login#updated", record_id: organization.id).order(:id).last
+      expect(enable_log).to have_attributes(
+        record_type: "organizations",
+        event_category: "security",
+        user_id: org_admin.id
+      )
+      expect(enable_log.metadata).to include(
+        "before_values" => { "tax_staff_shared_login_enabled" => false },
+        "after_values" => { "tax_staff_shared_login_enabled" => true },
+        "reason" => "Enable shared Tax staff entrance for pilot"
+      )
+
+      patch "/api/v1/admin/tax_staff_access_grants/settings", params: {
+        tax_staff_shared_login_enabled: false,
+        reason: "Disable shared login"
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "tax_staff_shared_login_enabled")).to be(false)
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(false)
+
+      disable_log = AuditLog.where(action: "tax_staff_shared_login#updated", record_id: organization.id).order(:id).last
+      expect(disable_log.metadata).to include(
+        "before_values" => { "tax_staff_shared_login_enabled" => true },
+        "after_values" => { "tax_staff_shared_login_enabled" => false },
+        "reason" => "Disable shared login"
+      )
+    end
+
+    it "requires fresh step-up verification when turning on, but allows turning off without step-up" do
+      allow_any_instance_of(Api::V1::Admin::TaxStaffAccessGrantsController).to receive(:require_recent_verification!).and_call_original
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
+      allow_any_instance_of(ApplicationController).to receive(:current_user).and_call_original
+      org_admin.update!(clerk_id: "user_org_admin_stepup_1")
+
+      # Stale first factor -> 403 reverification-error when turning ON.
+      allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token).and_return(
+        "sub" => org_admin.clerk_id,
+        "iat" => Time.current.to_i,
+        "fva" => [ 25, 25 ],
+        "two_factor_enabled" => true
+      )
+      patch "/api/v1/admin/tax_staff_access_grants/settings",
+        params: { tax_staff_shared_login_enabled: true },
+        headers: { "Authorization" => "Bearer fake.stale.token" }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "reason")).to eq("reverification-error")
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(false)
+
+      # Fresh factor -> succeeds turning ON.
+      allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token).and_return(
+        "sub" => org_admin.clerk_id,
+        "iat" => Time.current.to_i,
+        "fva" => [ 0, 0 ],
+        "two_factor_enabled" => true
+      )
+      patch "/api/v1/admin/tax_staff_access_grants/settings",
+        params: { tax_staff_shared_login_enabled: true },
+        headers: { "Authorization" => "Bearer fake.fresh.token" }
+      expect(response).to have_http_status(:ok)
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(true)
+
+      # Turning OFF (kill switch) succeeds even with stale factor.
+      allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token).and_return(
+        "sub" => org_admin.clerk_id,
+        "iat" => Time.current.to_i,
+        "fva" => [ 25, 25 ],
+        "two_factor_enabled" => true
+      )
+      patch "/api/v1/admin/tax_staff_access_grants/settings",
+        params: { tax_staff_shared_login_enabled: false },
+        headers: { "Authorization" => "Bearer fake.stale.token" }
+      expect(response).to have_http_status(:ok)
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(false)
+    end
   end
 
   describe "isolation between Tax grants and Payroll roles / employee links" do
+    it "refuses changing a user's role to client while they have an active TaxStaffAccessGrant" do
+      staff = create(:user, organization: organization, company: company, role: :accountant)
+      grant = TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: staff,
+        tax_role: "employee",
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
+
+      patch "/api/v1/admin/users/#{staff.id}", params: { user: { role: "client", company_ids: [ company.id ] } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("active_tax_staff_grant_exists")
+      expect(staff.reload.role).to eq("accountant")
+
+      # Succeeds once the Tax grant is revoked.
+      grant.update!(status: "revoked", revoked_by: org_admin, revoked_at: Time.current)
+      patch "/api/v1/admin/users/#{staff.id}", params: { user: { role: "client", company_ids: [ company.id ] } }
+      expect(response).to have_http_status(:ok)
+      expect(staff.reload.role).to eq("client")
+    end
+
+    it "refuses changing a user's role to tax_only while they have an active portal-eligible employee link" do
+      staff = create(:user, organization: organization, company: company, role: :accountant)
+      emp = create(:employee, company: company)
+      link = EmployeeAccountLink.create!(user: staff, company: company, employee: emp, status: "active", activated_at: 1.day.ago)
+
+      patch "/api/v1/admin/users/#{staff.id}", params: { user: { role: "tax_only" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("active_employee_links_exist")
+      expect(staff.reload.role).to eq("accountant")
+
+      # Succeeds once the employee link is revoked.
+      link.update!(status: "revoked", revoked_at: Time.current)
+      patch "/api/v1/admin/users/#{staff.id}", params: { user: { role: "tax_only" } }
+      expect(response).to have_http_status(:ok)
+      expect(staff.reload.role).to eq("tax_only")
+    end
+
     it "leaves Payroll roles, company assignments, and employee links intact when revoking a Tax grant" do
       dual_user = create(:user, organization: organization, company: company, role: :accountant)
       assignment = create(:company_assignment, user: dual_user, company: company)
@@ -158,7 +371,7 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       expect(grant.reload).to be_active
 
       # tax_only user can read /api/v1/auth/me with zero company/employee/pay details,
-      # and is denied 403 on Payroll admin and client endpoints.
+      # and is denied 403 on Payroll admin, client, finance, and ActionCable ticket endpoints.
       allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(staff)
 
       get "/api/v1/auth/me"
@@ -179,12 +392,147 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       get "/api/v1/admin/employees"
       expect(response).to have_http_status(:forbidden)
 
+      get "/api/v1/admin/finance_books"
+      expect(response).to have_http_status(:forbidden)
+
+      get "/api/v1/admin/finance_overview"
+      expect(response).to have_http_status(:forbidden)
+
       get "/api/v1/client/employees"
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/cable_ticket", headers: { "X-Company-Id" => company.id.to_s }
       expect(response).to have_http_status(:forbidden)
 
       get "/api/v1/companies"
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["companies"]).to eq([])
+    end
+  end
+
+  describe "real Clerk JWT enforcement for tax_only users" do
+    let(:rsa_key) { OpenSSL::PKey::RSA.generate(2048) }
+    let(:kid) { "tax-only-jwt-kid" }
+    let(:jwk_hash) { JWT::JWK.new(rsa_key, kid).export.stringify_keys }
+    let(:issuer) { "https://clerk.payroll.example.test" }
+    let(:origin) { "https://payroll.example.test" }
+
+    def mint_console_jwt(sub:, fva: [ 0, 0 ], two_factor_enabled: true, sid: "sess_console_1")
+      payload = {
+        "sub" => sub,
+        "iss" => issuer,
+        "azp" => origin,
+        "sid" => sid,
+        "iat" => Time.current.to_i,
+        "nbf" => 1.minute.ago.to_i,
+        "exp" => 5.minutes.from_now.to_i,
+        "fva" => fva,
+        "two_factor_enabled" => two_factor_enabled
+      }
+      JWT.encode(payload, rsa_key, "RS256", { kid: kid })
+    end
+
+    around do |example|
+      saved = ENV.to_h.slice("CLERK_ISSUER", "CLERK_AUTHORIZED_PARTIES", "REQUIRE_MFA")
+      ENV["CLERK_ISSUER"] = issuer
+      ENV["CLERK_AUTHORIZED_PARTIES"] = origin
+      ENV["REQUIRE_MFA"] = "false"
+      example.run
+    ensure
+      %w[CLERK_ISSUER CLERK_AUTHORIZED_PARTIES REQUIRE_MFA].each { |k| ENV[k] = saved[k] }
+    end
+
+    before do
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
+      allow_any_instance_of(ApplicationController).to receive(:current_user).and_call_original
+      allow_any_instance_of(ClerkTokenVerifier).to receive(:fetch_jwks).and_return([ jwk_hash ])
+    end
+
+    it "requires MFA for tax_only even when REQUIRE_MFA is false (denying /auth/me without user payload and 403 on other routes)" do
+      no_mfa_token = mint_console_jwt(sub: tax_only_user.clerk_id, fva: [ 0, -1 ], two_factor_enabled: false)
+      headers = { "Authorization" => "Bearer #{no_mfa_token}" }
+
+      # AuthController#render_mfa_required answers 200 recovery-only (no user payload) on /auth/me
+      # and audits authentication#mfa_required_denied.
+      expect do
+        get "/api/v1/auth/me", headers: headers
+      end.to change(AuditLog.where(action: "authentication#mfa_required_denied"), :count).by(1)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to eq(
+        "mfa_required" => true,
+        "mfa_verified" => false,
+        "code" => "mfa_enrollment_required",
+        "error" => MfaPolicy::ENROLLMENT_REQUIRED_MESSAGE
+      )
+
+      # Non-bootstrap Payroll endpoints enforce MfaEnforceable -> 403 Forbidden.
+      get "/api/v1/companies", headers: headers
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("mfa_enrollment_required")
+
+      post "/api/v1/cable_ticket", headers: headers.merge("X-Company-Id" => company.id.to_s)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("mfa_enrollment_required")
+
+      # With verified second factor, /auth/me returns mfa_verified: true.
+      mfa_token = mint_console_jwt(sub: tax_only_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+      get "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{mfa_token}" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("mfa_required" => true, "mfa_verified" => true)
+      expect(response.parsed_body.dig("user", "role")).to eq("tax_only")
+    end
+
+    it "denies tax_only users on /api/v1/employee/* endpoints even if an active EmployeeAccountLink exists in DB" do
+      emp = create(:employee, company: company)
+      link = EmployeeAccountLink.create!(user: tax_only_user, company: company, employee: emp, status: "active", activated_at: 1.day.ago)
+      allow_any_instance_of(CompanyFeatures).to receive(:employee_portal_enabled?).and_return(true)
+
+      mfa_token = mint_console_jwt(sub: tax_only_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+      headers = { "Authorization" => "Bearer #{mfa_token}", "X-Employee-Link-Id" => link.id.to_s }
+
+      get "/api/v1/employee/links", headers: headers
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/employee/context", headers: headers
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/employee/clock", headers: headers
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/employee/statements", headers: headers
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "fences reactivated tax_only console sessions while not querying Clerk sessions for reactivated Payroll staff" do
+      clerk_service = instance_double(ClerkInvitationService)
+      allow(ClerkInvitationService).to receive(:new).and_return(clerk_service)
+
+      tax_only_user.update!(active: false)
+      tax_only_user.update!(active: true)
+      old_ms = ((tax_only_user.reload.deactivated_at - 1.minute).to_r * 1000).floor
+      allow(clerk_service).to receive(:fetch_session).with("sess_tax_old").and_return(
+        "id" => "sess_tax_old",
+        "user_id" => tax_only_user.clerk_id,
+        "created_at" => old_ms
+      )
+
+      get "/api/v1/auth/me", headers: {
+        "Authorization" => "Bearer #{mint_console_jwt(sub: tax_only_user.clerk_id, sid: 'sess_tax_old')}"
+      }
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body["code"]).to eq("session_predates_reactivation")
+
+      # Reactivated Payroll staff (accountant) does NOT trigger Clerk GET /sessions on Payroll console.
+      accountant.update!(clerk_id: "user_acct_console_1")
+      accountant.update!(active: false)
+      accountant.update!(active: true)
+      expect(clerk_service).not_to receive(:fetch_session).with("sess_acct_console")
+
+      get "/api/v1/auth/me", headers: {
+        "Authorization" => "Bearer #{mint_console_jwt(sub: accountant.clerk_id, sid: 'sess_acct_console', fva: [ 0, -1 ], two_factor_enabled: false)}"
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("user", "id")).to eq(accountant.id)
     end
   end
 end

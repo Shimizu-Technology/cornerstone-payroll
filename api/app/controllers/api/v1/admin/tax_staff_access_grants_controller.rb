@@ -4,8 +4,26 @@ module Api
   module V1
     module Admin
       class TaxStaffAccessGrantsController < BaseController
+        include RecentVerification
+
+        rescue_from KeyError, ActionController::ParameterMissing do |error|
+          render json: { error: error.message }, status: :unprocessable_content
+        end
+
+        rescue_from ActiveRecord::RecordNotFound do |error|
+          render json: { error: error.message }, status: :not_found
+        end
+
+        rescue_from ActiveRecord::RecordInvalid do |error|
+          render json: { error: error.record.errors.full_messages }, status: :unprocessable_content
+        end
+
+        rescue_from TaxStaffAccess::GrantService::Error do |error|
+          render json: { error: error.message, code: error.code }, status: error.status
+        end
+
         before_action :forbid_view_as!
-        before_action :forbid_write_maintenance!, only: %i[create update revoke]
+        before_action :forbid_write_maintenance!, only: %i[create update revoke update_settings]
 
         # GET /api/v1/admin/tax_staff_access_grants
         def index
@@ -41,14 +59,6 @@ module Api
           )
 
           render json: { data: grant_json(grant) }, status: :created
-        rescue KeyError, ActionController::ParameterMissing => e
-          render json: { error: e.message }, status: :unprocessable_content
-        rescue ActiveRecord::RecordNotFound => e
-          render json: { error: e.message }, status: :not_found
-        rescue ActiveRecord::RecordInvalid => e
-          render json: { error: e.record.errors.full_messages }, status: :unprocessable_content
-        rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
         end
 
         # PATCH/PUT /api/v1/admin/tax_staff_access_grants/:id
@@ -66,12 +76,6 @@ module Api
           )
 
           render json: { data: grant_json(grant) }
-        rescue ActiveRecord::RecordNotFound => e
-          render json: { error: e.message }, status: :not_found
-        rescue ActiveRecord::RecordInvalid => e
-          render json: { error: e.record.errors.full_messages }, status: :unprocessable_content
-        rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
         end
 
         # POST /api/v1/admin/tax_staff_access_grants/:id/revoke
@@ -86,12 +90,40 @@ module Api
           )
 
           render json: { data: grant_json(grant) }
-        rescue ActiveRecord::RecordNotFound => e
-          render json: { error: e.message }, status: :not_found
-        rescue ActiveRecord::RecordInvalid => e
-          render json: { error: e.record.errors.full_messages }, status: :unprocessable_content
-        rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
+        end
+
+        # PATCH /api/v1/admin/tax_staff_access_grants/settings
+        def update_settings
+          skip_default_audit_log!
+          organization = resolve_target_organization
+          return unless organization
+
+          raw_enabled = if params.key?(:tax_staff_shared_login_enabled)
+            params[:tax_staff_shared_login_enabled]
+          else
+            params.dig(:settings, :tax_staff_shared_login_enabled)
+          end
+          enabled = parse_strict_boolean(raw_enabled)
+
+          if enabled
+            require_direct_recent_verification!(
+              impersonation_error: "Exit Sign in as before changing Tax staff shared login settings."
+            )
+            return if performed?
+          end
+
+          updated_org = grant_service.update_shared_login_setting!(
+            organization_id: organization.id,
+            enabled: enabled,
+            reason: params[:reason].presence || params.dig(:settings, :reason).presence
+          )
+
+          render json: {
+            data: {
+              organization_id: updated_org.id,
+              tax_staff_shared_login_enabled: updated_org.tax_staff_shared_login_enabled?
+            }
+          }
         end
 
         private
@@ -114,6 +146,7 @@ module Api
         def resolve_target_organization
           raw_id = params[:organization_id].presence ||
             params.dig(:tax_staff_access_grant, :organization_id).presence ||
+            params.dig(:settings, :organization_id).presence ||
             request.headers["X-Organization-Id"].presence
 
           if raw_id.blank?
@@ -151,6 +184,19 @@ module Api
         def update_params
           source = params[:tax_staff_access_grant].is_a?(ActionController::Parameters) ? params.require(:tax_staff_access_grant) : params
           source.permit(:tax_role, :tax_user_id, metadata: {})
+        end
+
+        def parse_strict_boolean(value)
+          case value
+          when true, "true" then true
+          when false, "false" then false
+          else
+            raise TaxStaffAccess::GrantService::Error.new(
+              "tax_staff_shared_login_enabled must be true or false",
+              code: "invalid_setting_value",
+              status: :unprocessable_content
+            )
+          end
         end
 
         def grant_json(grant)

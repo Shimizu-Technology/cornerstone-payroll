@@ -478,6 +478,9 @@ Rails.application.routes.draw do
           end
         end
         resources :tax_staff_access_grants, only: [ :index, :create, :update ] do
+          collection do
+            patch :settings, action: :update_settings
+          end
           member do
             post :revoke
           end

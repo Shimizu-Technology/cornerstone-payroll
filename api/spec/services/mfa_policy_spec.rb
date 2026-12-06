@@ -4,7 +4,7 @@ require "rails_helper"
 
 RSpec.describe MfaPolicy do
   describe ".required_for?" do
-    it "requires MFA for every role when enabled, and always for tax_only or active Tax staff grants" do
+    it "requires MFA for every role when enabled, and always for tax_only even when REQUIRE_MFA is off" do
       enabled = { "REQUIRE_MFA" => "on" }
       expect(User.roles.keys).to match_array(%w[super_admin admin org_admin manager accountant client employee portal_employee tax_only])
       User.roles.each_key do |role|
@@ -16,12 +16,12 @@ RSpec.describe MfaPolicy do
       end
     end
 
-    it "always requires MFA for any user holding an active TaxStaffAccessGrant even when REQUIRE_MFA is off" do
+    it "does not force Payroll console MFA on staff solely from an active TaxStaffAccessGrant while REQUIRE_MFA is off" do
       company = create(:company)
       staff = create(:user, company: company, organization: company.organization, role: :accountant)
       expect(described_class.required_for?(user: staff, env: { "REQUIRE_MFA" => "false" })).to be(false)
 
-      grant = TenantScope.as_system(reason: "Create active Tax grant for MFA policy spec") do
+      TenantScope.as_system(reason: "Create active Tax grant for MFA policy spec") do
         TaxStaffAccessGrant.create!(
           organization: company.organization,
           user: staff,
@@ -31,13 +31,8 @@ RSpec.describe MfaPolicy do
         )
       end
 
-      expect(described_class.required_for?(user: staff, env: { "REQUIRE_MFA" => "false" })).to be(true)
-
-      TenantScope.as_system(reason: "Revoke Tax grant for MFA policy spec") do
-        grant.update!(status: "revoked", revoked_at: Time.current)
-      end
-
       expect(described_class.required_for?(user: staff, env: { "REQUIRE_MFA" => "false" })).to be(false)
+      expect(described_class.required_for?(user: staff, env: { "REQUIRE_MFA" => "true" })).to be(true)
     end
 
     it "never requires MFA for a missing user" do

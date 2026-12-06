@@ -17,6 +17,7 @@ class TaxStaffAccessGrant < ApplicationRecord
   validate :user_must_belong_to_organization
   validate :revocation_fields_consistent_with_status
   validate :only_one_active_grant_per_user
+  validate :only_one_active_grant_per_tax_user
 
   scope :active, -> { where(status: "active") }
   scope :revoked, -> { where(status: "revoked") }
@@ -67,5 +68,15 @@ class TaxStaffAccessGrant < ApplicationRecord
     return unless scope.exists?
 
     errors.add(:user, "already has an active Tax staff access grant in this organization")
+  end
+
+  def only_one_active_grant_per_tax_user
+    return unless active? && tax_user_id.present?
+
+    scope = self.class.active.where(tax_user_id: tax_user_id)
+    scope = scope.where.not(id: id) if persisted?
+    return unless scope.exists?
+
+    errors.add(:tax_user_id, "is already bound to another active Tax staff access grant")
   end
 end

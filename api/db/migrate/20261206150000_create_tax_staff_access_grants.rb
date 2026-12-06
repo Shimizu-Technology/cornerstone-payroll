@@ -41,6 +41,10 @@ class CreateTaxStaffAccessGrants < ActiveRecord::Migration[8.1]
     add_index :tax_staff_access_grants, :tax_user_id,
       where: "tax_user_id IS NOT NULL",
       name: "idx_tax_staff_access_grants_tax_user_id"
+    add_index :tax_staff_access_grants, :tax_user_id,
+      unique: true,
+      where: "status = 'active' AND tax_user_id IS NOT NULL",
+      name: "idx_tax_staff_access_grants_one_active_per_tax_user"
 
     execute <<~SQL.squish
       ALTER TABLE #{TABLE}
