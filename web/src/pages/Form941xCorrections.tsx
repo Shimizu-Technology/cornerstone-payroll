@@ -568,7 +568,7 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
           <section aria-label="Form 941-X corrections" className="rounded-xl border border-neutral-200 bg-white shadow-2xs">
             <div className="flex items-center justify-between border-b border-neutral-200 px-4 py-3">
               <h2 className="text-sm font-semibold text-neutral-950">Corrections</h2>
-              <Button variant="ghost" size="sm" onClick={refresh} disabled={loading} aria-label="Refresh corrections">
+              <Button variant="ghost" size="sm" className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9" onClick={refresh} disabled={loading} aria-label="Refresh corrections">
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
               </Button>
             </div>

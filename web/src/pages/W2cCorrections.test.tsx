@@ -845,4 +845,30 @@ describe('W2cCorrections', () => {
     await waitFor(() => expect((screen.getByLabelText('Status') as HTMLSelectElement).value).toBe('accepted'));
     expect(screen.queryByTestId('drt-sibling-reloaded')).toBeNull();
   });
+
+  it('uses singular and plural copy wording for furnished counts and keeps mobile touch targets >= 44px', async () => {
+    apiMocks.list.mockResolvedValue({
+      data: [
+        { ...summary, id: 41, display_name: 'W-2c batch 2025-1', item_count: 1, furnished_count: 1 },
+        { ...summary, id: 42, display_name: 'W-2c batch 2025-2', item_count: 2, furnished_count: 2 },
+        { ...summary, id: 43, display_name: 'W-2c batch 2025-3', item_count: 2, furnished_count: 0 },
+      ],
+      meta: meta(),
+    });
+
+    renderPage();
+
+    const batchOne = await screen.findByRole('button', { name: /W-2c batch 2025-1/ });
+    expect(batchOne.textContent).toContain('1 copy furnished');
+    expect(batchOne.textContent).not.toContain('1 copies furnished');
+
+    const batchTwo = screen.getByRole('button', { name: /W-2c batch 2025-2/ });
+    expect(batchTwo.textContent).toContain('2 copies furnished');
+
+    const batchThree = screen.getByRole('button', { name: /W-2c batch 2025-3/ });
+    expect(batchThree.textContent).toContain('0 copies furnished');
+
+    const refreshBtn = screen.getByRole('button', { name: /Refresh/i });
+    expect(refreshBtn.className).toContain('min-h-11');
+  });
 });

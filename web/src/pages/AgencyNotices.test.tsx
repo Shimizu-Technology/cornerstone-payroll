@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AGENCY_NOTICE_SCOPE_CUE,
@@ -35,13 +35,19 @@ vi.mock('@/contexts/CompanyContext', () => ({
 }));
 
 vi.mock('@/components/layout/Header', () => ({
-  Header: ({ title, description }: { title: string; description?: string }) => (
+  Header: ({ title, description, actions }: { title: string; description?: string; actions?: React.ReactNode }) => (
     <header>
       <h1>{title}</h1>
       {description && <p>{description}</p>}
+      {actions}
     </header>
   ),
 }));
+
+function LocationSearchProbe() {
+  const location = useLocation();
+  return <output data-testid="location-search">{location.search}</output>;
+}
 
 const sampleQueue: AgencyNoticeQueueResponse = {
   data: [
@@ -1383,5 +1389,98 @@ describe('AgencyNotices page', () => {
 
     await waitFor(() => expect(apiMocks.uploadDocument).toHaveBeenCalled());
     expect(fileInput.value).toBe('');
+  });
+
+  it('renders Log Agency Notice and Refresh in the page header before the routing guidance and KPI cards', async () => {
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    await screen.findByTestId('summary-overdue-count');
+    const header = screen.getByRole('banner');
+    const logButton = within(header).getByRole('button', { name: /Log Agency Notice/i });
+    const refreshButton = within(header).getByRole('button', { name: /Refresh/i });
+    const summaryKpi = screen.getByTestId('summary-overdue-count');
+
+    expect(logButton).toBeTruthy();
+    expect(refreshButton).toBeTruthy();
+    expect(refreshButton.className).toContain('min-h-11');
+    expect(
+      Boolean(logButton.compareDocumentPosition(summaryKpi) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  });
+
+  it('uses plain-English staff-only tax notice copy in the detail dialog without rendering raw tax_notice enum text', async () => {
+    const editableDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 101,
+      company_id: 10,
+      module_enabled: true,
+    };
+    apiMocks.show.mockResolvedValue({ data: editableDetail });
+
+    render(
+      <MemoryRouter initialEntries={['/app/agency-notices?notice=101']}>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByText(/staff-only tax notice documents/i)).toBeTruthy());
+    expect(within(dialog).getByText('Upload staff-only tax notice file')).toBeTruthy();
+    expect(within(dialog).getByText(/Staff-only tax notice/)).toBeTruthy();
+    expect(dialog.textContent).not.toContain('tax_notice');
+  });
+
+  it('syncs status filter and selected notice ID with URL query params across reload and dialog close', async () => {
+    apiMocks.show.mockResolvedValue({ data: { ...switchOffDetail, id: 101 } });
+
+    render(
+      <MemoryRouter initialEntries={['/app/agency-notices?status=all&notice=101']}>
+        <AgencyNotices />
+        <LocationSearchProbe />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'all', page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect((screen.getByLabelText('Status', { selector: '#notice-filter-status' }) as HTMLSelectElement).value).toBe('all');
+
+    // Initial URL ?notice=101 opens detail dialog immediately
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(apiMocks.show).toHaveBeenCalledWith(101, expect.any(AbortSignal)));
+
+    // Closing the dialog removes notice from URL while preserving status=all
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByTestId('location-search').textContent).toBe('?status=all');
+
+    // Changing status filter updates URL cleanly
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'overdue' } });
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'overdue', page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(screen.getByTestId('location-search').textContent).toBe('?status=overdue');
+
+    // Opening a notice from the queue writes notice=<id> alongside the current status filter
+    apiMocks.show.mockResolvedValue({ data: { ...switchOffDetail, id: 102 } });
+    fireEvent.click(screen.getByRole('button', { name: 'Open notice #102 (DRT-W1 for Pacific Crest Builders)' }));
+    await screen.findByRole('dialog');
+    expect(screen.getByTestId('location-search').textContent).toBe('?status=overdue&notice=102');
+
+    // Closing again removes notice, and resetting status to active clears status param
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'active' } });
+    expect(screen.getByTestId('location-search').textContent).toBe('');
   });
 });
