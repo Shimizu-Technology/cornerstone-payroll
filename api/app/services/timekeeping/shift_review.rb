@@ -9,7 +9,6 @@ module Timekeeping
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     MAX_REASON_LENGTH = Timekeeping::PhoneClock::MAX_REASON_LENGTH
     MAX_CORRECTION_SHIFT_SECONDS = Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
-    WEEKLY_OVERTIME_THRESHOLD_SECONDS = 40 * 3600
     DAILY_ALERT_THRESHOLD_SECONDS = 8 * 3600
     SHIFTS_LIMIT = 100
     CURSOR_VERSION = 1
@@ -2093,9 +2092,17 @@ module Timekeeping
 
       allocations_by_ww = {}
       midweek_change_by_ww = {}
+      effective_row_by_ww = {}
+      earliest_ww_effective_on = CompanyWorkweek.where(company_id: company.id).minimum(:effective_on)
       touched_workweeks.each do |ww_start|
-        ww_rows = (ww_start..(ww_start + 6.days)).map { |d| workweek_for.call(d)[:row] }
+        ww_rows = (ww_start..(ww_start + 6.days)).each_with_object([]) do |d, acc|
+          row = workweek_for.call(d)[:row]
+          next if row.nil? && earliest_ww_effective_on && d < earliest_ww_effective_on
+
+          acc << row
+        end
         first_ww_row = ww_rows.first
+        effective_row_by_ww[ww_start] = first_ww_row
         first_thresholds = CompanyWorkweek.overtime_thresholds_for(first_ww_row)
         ww_midweek_change = ww_rows.map { |r| r&.starts_on_weekday || 0 }.uniq.size > 1 ||
           ww_rows.any? { |r| CompanyWorkweek.overtime_thresholds_for(r) != first_thresholds }
@@ -2137,7 +2144,7 @@ module Timekeeping
         [ exact_ot, ww_start == starting_workweek ? 1 : 0 ]
       end || starting_workweek
 
-      governing_ww_row = workweek_for.call(governing_ww)[:row]
+      governing_ww_row = effective_row_by_ww[governing_ww] || workweek_for.call(governing_ww)[:row]
       governing_ww_midweek_change = midweek_change_by_ww.fetch(governing_ww, false)
       any_midweek_change = midweek_change_by_ww.values.any?
       governing_thresholds = CompanyWorkweek.overtime_thresholds_for(governing_ww_row)

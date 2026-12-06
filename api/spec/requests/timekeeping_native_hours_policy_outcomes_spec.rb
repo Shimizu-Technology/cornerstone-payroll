@@ -1025,6 +1025,127 @@ RSpec.describe "Admin timekeeping native hours preview policy outcomes (p1.07 / 
       expect(p2_emp.fetch("differences").map { |d| d["code"] }).to include("weighted_rate_boundary_true_up")
     end
 
+    it "keeps provisional boundary suppression active on ww_end and enables calculation on ww_end + 1 day" do
+      TenantScope.with_company(company.id) do
+        EmployeeCompensationChangeService.new(
+          employee: mixed_covered_worker,
+          actor: org_admin,
+          source: "admin",
+          effective_on: Date.new(2026, 12, 10),
+          pay_rate: 25.00,
+          reason: "Mid-week promotion to $25/hr"
+        ).call!
+      end
+
+      p1 = TenantScope.with_company(company.id) do
+        create(:pay_period, company: company, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 9), pay_date: Date.new(2026, 12, 15), status: "draft")
+      end
+
+      s_mon = create_completed_shift!(employee: mixed_covered_worker, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "16:00:00"))
+      approve_shift!(s_mon)
+
+      # Workweek is Sun Dec 6..Sat Dec 12 (ww_end = 2026-12-12 > p1.end_date = 2026-12-09).
+      # On ww_end itself, shifts on that final day may still be unrecorded -> stay provisionally suppressed.
+      travel_to(guam_zone.local(2026, 12, 12, 23, 0)) do
+        get "/api/v1/admin/pay_periods/#{p1.id}/native_hours_preview?employee_id=#{mixed_covered_worker.id}", headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok)
+        on_ww_end = response.parsed_body.fetch("employees").sole.fetch("pay_preview")
+        expect(on_ww_end).to include(
+          "supported" => false,
+          "rate_profile_status" => "provisional_mixed_rate_boundary_workweek",
+          "estimated_gross_pay" => nil
+        )
+      end
+
+      # On ww_end + 1 day (Sun Dec 13), the boundary workweek is closed -> calculation succeeds.
+      travel_to(guam_zone.local(2026, 12, 13, 0, 5)) do
+        get "/api/v1/admin/pay_periods/#{p1.id}/native_hours_preview?employee_id=#{mixed_covered_worker.id}", headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok)
+        after_ww_end = response.parsed_body.fetch("employees").sole.fetch("pay_preview")
+        expect(after_ww_end).to include(
+          "supported" => true,
+          "estimated_gross_pay" => 160.0
+        )
+      end
+    end
+
+    it "unifies spanning-boundary and whole-week weighted mixed-rate regular/overtime split to the exact cent when OT falls on a higher-rate period" do
+      # 30h @ $10 in Period 1 (Mon-Wed 10h each) + 15h @ $20 in Period 2 (Thu 10h, Fri 5h -> 5h weekly OT on $20 day).
+      # Weighted rate = $600 / 45h = $13.3333.../hr; OT premium = 0.5 * (40/3) * 5 = $33.33; Gross = $633.33.
+      # Unified split: OT pay = 1.5 * (40/3) * 5 = $100.00; Regular pay = $633.33 - $100.00 = $533.33.
+      TenantScope.with_company(company.id) do
+        EmployeeCompensationChangeService.new(
+          employee: mixed_covered_worker,
+          actor: org_admin,
+          source: "admin",
+          effective_on: Date.new(2026, 12, 1),
+          pay_rate: 10.00,
+          reason: "Lower rate for Period 1 days"
+        ).call!
+        EmployeeCompensationChangeService.new(
+          employee: mixed_covered_worker,
+          actor: org_admin,
+          source: "admin",
+          effective_on: Date.new(2026, 12, 10),
+          pay_rate: 20.00,
+          reason: "Higher rate for Period 2 days"
+        ).call!
+      end
+
+      p1, p2 = TenantScope.with_company(company.id) do
+        [
+          create(:pay_period, company: company, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 9), pay_date: Date.new(2026, 12, 15), status: "draft"),
+          create(:pay_period, company: company, start_date: Date.new(2026, 12, 10), end_date: Date.new(2026, 12, 23), pay_date: Date.new(2026, 12, 29), status: "draft")
+        ]
+      end
+
+      shifts = [
+        create_completed_shift!(employee: mixed_covered_worker, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "18:00:00")),
+        create_completed_shift!(employee: mixed_covered_worker, in_at: guam_ts("2026-12-08", "08:00:00"), out_at: guam_ts("2026-12-08", "18:00:00")),
+        create_completed_shift!(employee: mixed_covered_worker, in_at: guam_ts("2026-12-09", "08:00:00"), out_at: guam_ts("2026-12-09", "18:00:00")),
+        create_completed_shift!(employee: mixed_covered_worker, in_at: guam_ts("2026-12-10", "08:00:00"), out_at: guam_ts("2026-12-10", "18:00:00")),
+        create_completed_shift!(employee: mixed_covered_worker, in_at: guam_ts("2026-12-11", "08:00:00"), out_at: guam_ts("2026-12-11", "13:00:00"))
+      ]
+      shifts.each { |s| approve_shift!(s, overtime_authorization_status: "approved") }
+
+      # Whole-week preview (pay_period covers Dec 6..Dec 19)
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview?employee_id=#{mixed_covered_worker.id}", headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+      whole_pay = response.parsed_body.fetch("employees").sole.fetch("pay_preview")
+      expect(whole_pay).to include(
+        "supported" => true,
+        "rate_profile_status" => "verified_mixed_rate_weighted",
+        "estimated_straight_time_pay" => 600.0,
+        "estimated_overtime_premium_pay" => 33.33,
+        "estimated_regular_pay" => 533.33,
+        "estimated_overtime_pay" => 100.0,
+        "estimated_gross_pay" => 633.33
+      )
+
+      # Spanning Period 1 + Period 2 previews
+      get "/api/v1/admin/pay_periods/#{p1.id}/native_hours_preview?employee_id=#{mixed_covered_worker.id}", headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+      p1_pay = response.parsed_body.fetch("employees").sole.fetch("pay_preview")
+
+      get "/api/v1/admin/pay_periods/#{p2.id}/native_hours_preview?employee_id=#{mixed_covered_worker.id}", headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+      p2_pay = response.parsed_body.fetch("employees").sole.fetch("pay_preview")
+
+      expect(p1_pay).to include(
+        "estimated_regular_pay" => 300.0,
+        "estimated_overtime_pay" => 0.0,
+        "estimated_gross_pay" => 300.0
+      )
+      expect(p2_pay).to include(
+        "estimated_regular_pay" => 233.33,
+        "estimated_overtime_pay" => 100.0,
+        "estimated_gross_pay" => 333.33
+      )
+      expect((p1_pay["estimated_regular_pay"] + p2_pay["estimated_regular_pay"]).round(2)).to eq(whole_pay["estimated_regular_pay"])
+      expect((p1_pay["estimated_overtime_pay"] + p2_pay["estimated_overtime_pay"]).round(2)).to eq(whole_pay["estimated_overtime_pay"])
+      expect((p1_pay["estimated_gross_pay"] + p2_pay["estimated_gross_pay"]).round(2)).to eq(whole_pay["estimated_gross_pay"])
+    end
+
     it "does NOT blend effective_regular_rate across multi-workweek periods and conserves straight-time cents across fractional-cent period boundaries" do
       # 1. Multi-workweek verified mixed-rate period with two different workweek weighted rates
       TenantScope.with_company(company.id) do
@@ -1425,6 +1546,48 @@ RSpec.describe "Admin timekeeping native hours preview policy outcomes (p1.07 / 
       expect(unattested_pair).to be_present
       expect(unattested_pair.dig("details", "span_hours")).to eq(20.0)
       expect(unattested_pair.dig("details", "emergency_approved")).to eq(false)
+
+      # Overnight split-shift pair is deduplicated across dates and attached only to the first shift's work_date.
+      overnight_unattested_diffs = ana.fetch("differences").select { |d| d["code"] == "overnight_split_shift_over_14h_unattested" }
+      expect(overnight_unattested_diffs.size).to eq(1)
+      expect(overnight_unattested_diffs.sole["work_date"]).to eq("2026-12-07")
+    end
+
+    it "does not falsely flag pre-history days before a company's earliest non-Sunday CompanyWorkweek as a mid-week conflict in ShiftReview" do
+      TenantScope.with_company(company.id) do
+        CompanyWorkweek.where(company_id: company.id).delete_all
+        # First-ever CompanyWorkweek starts on Monday (1), effective mid-week on Wed Dec 9, with 8h daily OT.
+        CompanyWorkweek.create!(
+          company: company,
+          starts_on_weekday: 1,
+          starts_at_minutes: 0,
+          timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 12, 9),
+          weekly_overtime_threshold_hours: 40.0,
+          daily_overtime_threshold_hours: 8.0,
+          source: "operator_confirmed",
+          confirmation_status: "confirmed",
+          confirmed_by: org_admin,
+          confirmed_at: Time.current,
+          notes: "Initial Monday-start workweek configuration"
+        )
+      end
+
+      s_wed = create_completed_shift!(employee: hourly_worker, in_at: guam_ts("2026-12-09", "08:00:00"), out_at: guam_ts("2026-12-09", "18:00:00"))
+
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{s_wed.id}", headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+      sr_shift = response.parsed_body.fetch("shift")
+      expect(sr_shift.dig("pay_policy", "workweek")).to include(
+        "confirmation_status" => "confirmed",
+        "starts_on_weekday" => 1,
+        "workweek_started_on" => "2026-12-07",
+        "weekly_overtime_threshold_hours" => 40.0,
+        "daily_overtime_threshold_hours" => 8.0
+      )
+      expect(sr_shift.dig("pay_policy", "workweek")).not_to include("unconfirmed_workweek" => true)
+      expect(sr_shift.dig("compensable_time", "unconfirmed_workweek")).to eq(false)
+      expect(sr_shift.dig("compensable_time", "overtime_flagged")).to eq(true)
     end
 
     it "keeps ShiftReview threshold in the same review scope as the subtotal when an out-of-group shift crosses into another workweek" do

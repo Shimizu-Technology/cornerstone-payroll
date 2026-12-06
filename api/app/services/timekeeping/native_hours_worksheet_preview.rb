@@ -46,6 +46,10 @@ module Timekeeping
       parsed_pay_period_id = parse_required_positive_id!(pay_period_id, "invalid_pay_period_id", "Supply a valid pay period ID.")
       parsed_employee_id = parse_optional_positive_id!(employee_id, "invalid_employee_id", "Supply a valid employee ID.")
 
+      @company_workweek_cache = {}
+      @employee_work_profile_cache = {}
+      @employee_work_profiles_by_employee_id = nil
+
       Timekeeping::NativeDayProjection.with_locked_preview_company(company) do |locked_organization, locked_company, activation|
         pay_period = PayPeriod.where(company_id: locked_company.id).find_by(id: parsed_pay_period_id)
         unless pay_period
@@ -96,6 +100,13 @@ module Timekeeping
           []
         end
         employees_by_id = locked_employees.index_by(&:id)
+        @employee_work_profiles_by_employee_id = if probed_employee_ids.any?
+          EmployeeWorkProfile.where(employee_id: probed_employee_ids)
+            .order(effective_on: :desc)
+            .group_by(&:employee_id)
+        else
+          {}
+        end
 
         _fresh_actor, assigned_group_ids = Timekeeping::NativeDayProjection.authorize_preview_actor!(
           organization: locked_organization,
@@ -213,6 +224,10 @@ module Timekeeping
           "employees" => employee_rows
         }
       end
+    ensure
+      @company_workweek_cache = nil
+      @employee_work_profile_cache = nil
+      @employee_work_profiles_by_employee_id = nil
     end
 
     private
@@ -246,7 +261,7 @@ module Timekeeping
         ww_end = ww_start + 6.days
         ww_entries = projected_by_ww[ww_start].sort_by(&:first)
 
-        ww_rows = (ww_start..ww_end).map { |d| CompanyWorkweek.for_date(company.id, d) }
+        ww_rows = (ww_start..ww_end).map { |d| company_workweek_for(company.id, d) }
         first_ww_row = ww_rows.first
         workweek_confirmed = ww_rows.all? { |row| row&.confirmed? == true && row.starts_at_minutes.to_i.zero? } &&
           ww_rows.map(&:starts_on_weekday).uniq.size == 1 &&
@@ -258,7 +273,7 @@ module Timekeeping
         daily_threshold_hours = thresholds[:daily_overtime_threshold_hours]
 
         all_profiles_confirmed = ww_entries.all? { |_date, entry| entry[:work_profile_confirmed] == true }
-        ww_profile_exempt_flags = (ww_start..ww_end).filter_map { |d| EmployeeWorkProfile.for_date(employee.id, d) }
+        ww_profile_exempt_flags = (ww_start..ww_end).filter_map { |d| employee_work_profile_for(employee.id, d) }
           .select { |p| p.confirmed? && p.overtime_status != "needs_review" }
           .map(&:exempt?)
         entry_exempt_flags = ww_entries.map { |_date, entry| entry[:work_profile_exempt] == true }
@@ -620,7 +635,7 @@ module Timekeeping
         resolved_by_ww[ww_start] = []
 
         ww_entries.each do |work_date, _entry|
-          work_profile = EmployeeWorkProfile.for_date(employee.id, work_date)
+          work_profile = employee_work_profile_for(employee.id, work_date)
           unless work_profile&.confirmed? && work_profile.overtime_status != "needs_review"
             return suppressed_pay_preview(
               "unconfirmed_work_profile",
@@ -700,7 +715,7 @@ module Timekeeping
       # past pay_period.end_date is not yet complete/final, preventing partial-week drift.
       resolved_by_ww.each do |ww_start, entries|
         ww_end = ww_start + 6.days
-        next unless ww_end > pay_period.end_date && business_today < ww_end
+        next unless ww_end > pay_period.end_date && business_today <= ww_end
 
         if mixed_workweek_starts.include?(ww_start) || entries.any? { |entry| entry[:work_profile].verified_weighted_mixed_rate? }
           return suppressed_pay_preview(
@@ -829,15 +844,10 @@ module Timekeeping
           period_ww_ot_premium_d = ((before_ot_prem_r + in_ot_prem_r).to_d(12).round(2) - before_ot_prem_r.to_d(12).round(2)).round(2)
           period_ww_gross_d = (period_ww_straight_d + period_ww_ot_premium_d).round(2)
 
-          if period_ww_worked_sec == ww_worked_sec
-            period_ww_ot_pay_d = (Rational(3, 2) * ww_effective_rate_r * Rational(period_ww_ot_sec, 3600)).to_d(12).round(2)
-            period_ww_reg_pay_d = (period_ww_gross_d - period_ww_ot_pay_d).round(2)
-          else
-            before_reg_straight_r = before_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
-            in_reg_straight_r = in_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
-            period_ww_reg_pay_d = ((before_reg_straight_r + in_reg_straight_r).to_d(12).round(2) - before_reg_straight_r.to_d(12).round(2)).round(2)
-            period_ww_ot_pay_d = (period_ww_gross_d - period_ww_reg_pay_d).round(2)
-          end
+          before_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(before_ot_sec, 3600)
+          in_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(period_ww_ot_sec, 3600)
+          period_ww_ot_pay_d = ((before_ot_pay_r + in_ot_pay_r).to_d(12).round(2) - before_ot_pay_r.to_d(12).round(2)).round(2)
+          period_ww_reg_pay_d = (period_ww_gross_d - period_ww_ot_pay_d).round(2)
 
           if ww_start < pay_period.start_date && before_ot_sec.positive?
             before_worked_sec = before_entries.sum { |e| e[:worked_seconds] }
@@ -936,6 +946,7 @@ module Timekeeping
 
     def build_differences(days_payload:, workweek_summaries:, relevant_workweeks:, compensable_hours:, pay_preview:, split_shift_pairs_by_date: {})
       differences = []
+      seen_split_shift_pairs = Set.new
 
       days_payload.each do |day|
         next unless %w[approved_projected approved_unprojected].include?(day["status"])
@@ -1045,6 +1056,9 @@ module Timekeeping
         split_pairs = Array(split_shift_pairs_by_date[work_date])
         if split_pairs.any?
           split_pairs.each do |pair|
+            pair_key = [ pair["first_shift_id"], pair["second_shift_id"] ]
+            next unless seen_split_shift_pairs.add?(pair_key)
+
             span_seconds = pair["span_seconds"]
             span_hours = span_seconds ? seconds_to_hours(span_seconds) : nil
             overnight = pair["overnight"] == true
@@ -1277,8 +1291,30 @@ module Timekeeping
       }
     end
 
+    def company_workweek_for(company_id, date)
+      cache = (@company_workweek_cache ||= {})
+      key = [ company_id, date ]
+      return cache[key] if cache.key?(key)
+
+      cache[key] = CompanyWorkweek.for_date(company_id, date)
+    end
+
+    def employee_work_profile_for(employee_id, date)
+      cache = (@employee_work_profile_cache ||= {})
+      key = [ employee_id, date ]
+      return cache[key] if cache.key?(key)
+
+      cache[key] = if @employee_work_profiles_by_employee_id
+        Array(@employee_work_profiles_by_employee_id[employee_id]).find do |profile|
+          profile.effective_on <= date && (profile.ends_on.nil? || profile.ends_on >= date)
+        end
+      else
+        EmployeeWorkProfile.for_date(employee_id, date)
+      end
+    end
+
     def workweek_start_for(company_id, date)
-      ww = CompanyWorkweek.for_date(company_id, date)
+      ww = company_workweek_for(company_id, date)
       start_weekday = ww&.starts_on_weekday || 0
       date - ((date.wday - start_weekday) % 7).days
     end

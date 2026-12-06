@@ -363,7 +363,7 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                           <ul className="mt-1.5 space-y-1.5">
                             {emp.differences!.map((diff, idx) => (
                               <li
-                                key={`${diff.code}-${diff.work_date ?? diff.workweek_started_on ?? idx}`}
+                                key={`${diff.code}-${diff.work_date ?? diff.workweek_started_on ?? 'period'}-${String(diff.details?.first_shift_id ?? '')}-${String(diff.details?.second_shift_id ?? '')}-${idx}`}
                                 className={`rounded border px-2 py-1 text-[11px] ${differenceBadgeClass(diff.severity)}`}
                               >
                                 <span className="font-semibold">
