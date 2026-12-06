@@ -43,7 +43,9 @@ require "pg"
 # - Every successful call unconditionally appends an immutable
 #   `audit_logs#rehomed` row with server-generated `system_job` actor fields,
 #   `session_user`, source/destination organization ids, and the rehomed row
-#   count so no rehome can happen silently.
+#   count, so no rehome can happen silently. The guarantee is one-way: a real
+#   rehome always leaves this row, but payroll_app can INSERT audit rows, so a
+#   row with this action alone doesn't prove a rehome happened.
 module AuditLogAppendOnlyGuards
   REHOME_NAME = "rehome_company_audit_logs"
   REHOME_ARGS = "(bigint, bigint, bigint)"

@@ -74,6 +74,9 @@ class OrganizationCompanyTransfer
         ])
       )
       company.reload
+      # The move no longer goes through company.update!, so run the model's
+      # validations explicitly (the controller maps RecordInvalid to 422).
+      company.validate!
       destination.update!(primary_company: company)
       destination_book = destination.finance_books.find_by!(is_default: true)
       destination_book.update!(company: company)
