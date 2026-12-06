@@ -87,7 +87,18 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("data", "tax_role")).to eq("admin")
       expect(response.parsed_body.dig("data", "tax_user_id")).to eq(902)
-      expect(AuditLog.where(action: "tax_staff_access_grants#updated", record_id: grant_id)).to exist
+      expect(AuditLog.where(action: "tax_staff_access_grants#updated", record_id: grant_id).count).to eq(1)
+
+      # No-op updates (empty payload or identical values) do not write duplicate audit rows.
+      expect do
+        patch "/api/v1/admin/tax_staff_access_grants/#{grant_id}", params: {}
+      end.not_to change { AuditLog.where(action: "tax_staff_access_grants#updated", record_id: grant_id).count }
+      expect(response).to have_http_status(:ok)
+
+      expect do
+        patch "/api/v1/admin/tax_staff_access_grants/#{grant_id}", params: { tax_role: "admin", tax_user_id: 902 }
+      end.not_to change { AuditLog.where(action: "tax_staff_access_grants#updated", record_id: grant_id).count }
+      expect(response).to have_http_status(:ok)
 
       # Revoke.
       post "/api/v1/admin/tax_staff_access_grants/#{grant_id}/revoke", params: { revocation_reason: "Completed seasonal engagement" }
@@ -315,6 +326,15 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
 
     it "refuses changing a user's role to tax_only while they have an active portal-eligible employee link" do
       staff = create(:user, organization: organization, company: company, role: :accountant)
+      TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: staff,
+        tax_role: "employee",
+        tax_user_id: 9123,
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
       emp = create(:employee, company: company)
       link = EmployeeAccountLink.create!(user: staff, company: company, employee: emp, status: "active", activated_at: 1.day.ago)
 
@@ -349,12 +369,71 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       expect(link.reload).to be_active
     end
 
+    it "rejects stale expected_updated_at on standalone grant update with 409 stale_tax_staff_access_grant" do
+      staff = create(:user, organization: organization, company: company, role: :accountant)
+      post "/api/v1/admin/tax_staff_access_grants", params: { user_id: staff.id, tax_role: "employee", tax_user_id: 7101 }
+      expect(response).to have_http_status(:created)
+      grant_id = response.parsed_body.dig("data", "id")
+      initial_updated_at = response.parsed_body.dig("data", "updated_at")
+
+      # Another admin updates the grant first.
+      patch "/api/v1/admin/tax_staff_access_grants/#{grant_id}", params: {
+        tax_staff_access_grant: { tax_role: "admin", expected_updated_at: initial_updated_at }
+      }
+      expect(response).to have_http_status(:ok)
+      fresh_updated_at = response.parsed_body.dig("data", "updated_at")
+
+      # Stale update using initial_updated_at is rejected with 409.
+      patch "/api/v1/admin/tax_staff_access_grants/#{grant_id}", params: {
+        tax_staff_access_grant: { tax_role: "employee", expected_updated_at: initial_updated_at }
+      }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("stale_tax_staff_access_grant")
+      expect(TaxStaffAccessGrant.find(grant_id).tax_role).to eq("admin")
+
+      # Update with fresh_updated_at succeeds.
+      patch "/api/v1/admin/tax_staff_access_grants/#{grant_id}", params: {
+        tax_staff_access_grant: { tax_role: "employee", expected_updated_at: fresh_updated_at }
+      }
+      expect(response).to have_http_status(:ok)
+      expect(TaxStaffAccessGrant.find(grant_id).tax_role).to eq("employee")
+    end
+
+    it "rejects out-of-range bigint tax_user_id on create and update with 422 invalid_tax_user_id" do
+      staff = create(:user, organization: organization, company: company, role: :accountant)
+      overflow_id = "9223372036854775808"
+
+      post "/api/v1/admin/tax_staff_access_grants", params: {
+        user_id: staff.id,
+        tax_role: "employee",
+        tax_user_id: overflow_id
+      }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("invalid_tax_user_id")
+
+      post "/api/v1/admin/tax_staff_access_grants", params: {
+        user_id: staff.id,
+        tax_role: "employee",
+        tax_user_id: 7201
+      }
+      expect(response).to have_http_status(:created)
+      grant_id = response.parsed_body.dig("data", "id")
+
+      patch "/api/v1/admin/tax_staff_access_grants/#{grant_id}", params: {
+        tax_staff_access_grant: { tax_user_id: overflow_id }
+      }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("invalid_tax_user_id")
+      expect(TaxStaffAccessGrant.find(grant_id).tax_user_id).to eq(7201)
+    end
+
     it "leaves an active Tax grant intact when changing a Payroll staff user to tax_only while granting zero Payroll access" do
       staff = create(:user, organization: organization, company: company, role: :accountant, clerk_id: "user_dual_to_tax")
       grant = TaxStaffAccessGrant.create!(
         organization: organization,
         user: staff,
         tax_role: "admin",
+        tax_user_id: 9124,
         status: "active",
         granted_by: org_admin,
         granted_at: Time.current

@@ -503,7 +503,7 @@ class ApiClient {
     });
   }
 
-  async patch<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId'> = {}): Promise<T> {
+  async patch<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId' | 'headers'> = {}): Promise<T> {
     return this.request<T>(endpoint, {
       method: 'PATCH',
       body: data ? JSON.stringify(data) : undefined,
@@ -600,6 +600,8 @@ import type {
   PaginationMeta,
   User,
   ClientAccessLevel,
+  TaxStaffAccessGrantRecord,
+  TaxStaffRole,
   CheckListResponse,
   CheckPrintQueueResponse,
   CheckPrintGeneration,
@@ -962,10 +964,25 @@ export const usersApi = {
     api.get<{ data: User[] }>('/admin/users', params),
   get: (id: number) =>
     api.get<{ data: User }>(`/admin/users/${id}`),
-  create: (data: { email: string; name: string; role: User['role']; client_access_level?: ClientAccessLevel; company_ids?: number[] }) =>
+  create: (data: {
+    email: string;
+    name: string;
+    role: User['role'];
+    client_access_level?: ClientAccessLevel;
+    tax_role?: 'admin' | 'employee';
+    tax_user_id?: number | null;
+    company_ids?: number[];
+  }) =>
     api.post<UserCreateResponse>('/admin/users', { user: data }),
   update: (id: number, data: Partial<Pick<User, 'name' | 'role' | 'active'>> & {
-    client_access_level?: ClientAccessLevel; expected_client_access_level?: ClientAccessLevel; company_ids?: number[];
+    client_access_level?: ClientAccessLevel;
+    expected_client_access_level?: ClientAccessLevel;
+    company_ids?: number[];
+    tax_staff_access_grant?: {
+      tax_role?: TaxStaffRole;
+      tax_user_id?: number | null;
+      expected_updated_at?: string | null;
+    };
   }) =>
     api.patch<{ data: User }>(`/admin/users/${id}`, { user: data }),
   activate: (id: number) =>
@@ -982,6 +999,19 @@ export const usersApi = {
     api.post<Partial<UserCreateResponse> & { data: User; moved_from: { id: number; name: string } }>(`/admin/users/${id}/move_practice_copy`, data),
   delete: (id: number) =>
     api.delete(`/admin/users/${id}`),
+};
+
+export const taxStaffAccessGrantsApi = {
+  update: (
+    grantId: number,
+    data: { tax_role?: TaxStaffRole; tax_user_id?: number | null; expected_updated_at?: string | null },
+    organizationId?: number | null,
+  ) =>
+    api.patch<{ data: TaxStaffAccessGrantRecord }>(
+      `/admin/tax_staff_access_grants/${grantId}`,
+      { tax_staff_access_grant: data },
+      organizationId ? { headers: { 'X-Organization-Id': String(organizationId) } } : {},
+    ),
 };
 
 export interface OrganizationAdminSummary {
@@ -4942,6 +4972,7 @@ interface AuthApiUser {
   company_id: number | null;
   company_name: string | null;
   employee_app_url?: string | null;
+  tax_staff_entrance_url?: string | null;
   home_company_id: number | null;
   assigned_company_ids: number[];
   capabilities: string[];

@@ -7,6 +7,7 @@ module Api
         include Auditable
         include InvitationDeliveryOutcome
         include RecentVerification
+        include TaxStaffInviteWorkflow
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
         before_action :set_user, only: [ :show, :update, :destroy, :activate, :deactivate, :resend_invitation, :move_practice_copy, :lookup_clerk_id, :bind_clerk_id, :two_step_setup, :reset_two_step, :sign_out_everywhere ]
@@ -15,7 +16,7 @@ module Api
         # GET /api/v1/admin/users
         # Organization admins see users in their firm; super admins can see all firms.
         def index
-          users = manageable_users.includes(:organization, :invited_by, practice_company: :organization, company_assignments: :company, company: :organization).order(:name)
+          users = manageable_users.includes(:organization, :invited_by, :tax_staff_access_grants, practice_company: :organization, company_assignments: :company, company: :organization).order(:name)
           if params[:search].present?
             query = "%#{params[:search]}%"
             users = users.where("name ILIKE ? OR email ILIKE ?", query, query)
@@ -39,6 +40,19 @@ module Api
 
           company_ids_provided = permitted.key?(:company_ids)
           company_ids = permitted.delete(:company_ids)
+          tax_role = permitted.delete(:tax_role).presence || params[:tax_role].presence
+          tax_user_id = permitted.delete(:tax_user_id).presence || params[:tax_user_id].presence
+          tax_grant_metadata = permitted.delete(:tax_grant_metadata)
+
+          if requested_role == "tax_only"
+            return create_tax_only_user(
+              permitted: permitted,
+              company_ids: company_ids,
+              tax_role: tax_role,
+              tax_user_id: tax_user_id,
+              tax_grant_metadata: tax_grant_metadata
+            )
+          end
           # An invite that leaves out company_ids creates an explicit assignment
           # to the inviter's company when it is a live, active client company;
           # client logins never fall back to their home company without an
@@ -99,11 +113,13 @@ module Api
           clerk_result = create_clerk_invitation(user)
           invitation_delivery = invitation_delivery_response(user, clerk_result)
 
-          user = User.includes(:organization, :invited_by, company_assignments: :company).find(user.id)
+          user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(user.id)
           render json: {
             data: user_json(user),
             **invitation_delivery
           }, status: :created
+        rescue TaxStaffAccess::GrantService::Error => e
+          render json: { error: e.message, code: e.code }, status: e.status
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -112,7 +128,6 @@ module Api
         def update
           return if reject_platform_owner_mutation!
 
-          before_values = user_audit_snapshot(@user)
           permitted = user_params
           role_provided = params.dig(:user, :role).present?
           requested_role = role_provided ? requested_user_role : @user.role
@@ -120,6 +135,18 @@ module Api
 
           company_ids_provided = permitted.key?(:company_ids)
           company_ids = permitted.delete(:company_ids)
+          tax_grant_params = permitted.delete(:tax_staff_access_grant)
+          if tax_grant_params.nil? && params[:tax_staff_access_grant].is_a?(ActionController::Parameters)
+            tax_grant_params = params.require(:tax_staff_access_grant).permit(:tax_role, :tax_user_id, :expected_updated_at)
+          end
+          tax_grant_update_requested = tax_grant_params.present?
+
+          if tax_grant_update_requested && Current.view_as_grant
+            return render json: {
+              error: "Tax staff access grants cannot be managed while viewing as another user.",
+              code: "view_as_forbidden"
+            }, status: :forbidden
+          end
 
           if @user.id == current_user_id && role_changing
             return render json: { error: "Cannot change your own role" }, status: :unprocessable_entity
@@ -144,16 +171,41 @@ module Api
             user_lock: user_lock_mode
           ) do |locked_user, _locked_companies|
             @user = locked_user
+            before_values = user_audit_snapshot(@user)
             # Role and address rules are decided on the locked, freshly read
             # row, so a decision made on a stale copy can't overwrite a
-            # concurrent promotion.
+            # concurrent promotion. Lock active Tax grants in canonical order
+            # (Organization -> Company -> User -> TaxStaffAccessGrant).
             requested_role = role_provided ? requested_user_role : @user.role
             role_changing = requested_role != @user.role
             if role_changing && !role_manageable?(requested_role, from: @user.role)
               return render json: { error: "Cannot assign that role" }, status: :forbidden
             end
+            active_tax_grant = TaxStaffAccessGrant
+              .active
+              .where(organization_id: @user.organization_id, user_id: @user.id)
+              .order(:id)
+              .lock
+              .first
+            if requested_role == "tax_only" && company_ids_provided && normalize_company_ids(company_ids).any?
+              return render json: {
+                error: "Tax-only users cannot be assigned to Payroll companies.",
+                code: "tax_only_cannot_have_company_assignments"
+              }, status: :unprocessable_entity
+            end
             if role_changing && TaxStaffAccess::GrantService::INELIGIBLE_USER_ROLES.include?(requested_role) &&
-                TaxStaffAccessGrant.active.exists?(organization_id: @user.organization_id, user_id: @user.id)
+                active_tax_grant.present?
+              record_user_audit!(
+                "role_change_refused",
+                @user,
+                before_values: { "role" => @user.role },
+                after_values: { "role" => @user.role },
+                extra_metadata: {
+                  requested_role: requested_role,
+                  reason: "active_tax_staff_grant_exists",
+                  tax_staff_access_grant_id: active_tax_grant.id
+                }
+              )
               return render json: {
                 error: "Revoke this user's active Tax staff access grant before changing their role to #{requested_role}.",
                 code: "active_tax_staff_grant_exists"
@@ -164,6 +216,18 @@ module Api
               return render json: {
                 error: "Revoke this user's active employee portal links before changing their role to tax_only.",
                 code: "active_employee_links_exist"
+              }, status: :unprocessable_entity
+            end
+            if role_changing && requested_role == "tax_only" && active_tax_grant.blank?
+              return render json: {
+                error: "Grant this user active Tax staff access before changing their role to tax_only.",
+                code: "tax_grant_required"
+              }, status: :unprocessable_entity
+            end
+            if tax_grant_update_requested && active_tax_grant.blank?
+              return render json: {
+                error: "User does not have an active Tax staff access grant to update.",
+                code: "tax_grant_required"
               }, status: :unprocessable_entity
             end
             if permitted.key?(:email) && permitted[:email] != @user.email &&
@@ -205,11 +269,40 @@ module Api
             )
             @user.save!
             @user.association(:company_assignments).reset
-            record_user_audit!("updated", @user, before_values: before_values, after_values: user_audit_snapshot(@user))
+            if tax_grant_update_requested
+              TaxStaffAccess::GrantService.new(actor: current_user).apply_locked_grant_update!(
+                grant: active_tax_grant,
+                target_user: @user,
+                tax_role: tax_grant_params.key?(:tax_role) ? tax_grant_params[:tax_role] : :unset,
+                tax_user_id: tax_grant_params.key?(:tax_user_id) ? tax_grant_params[:tax_user_id].presence : :unset,
+                expected_updated_at: tax_grant_params.key?(:expected_updated_at) ? tax_grant_params[:expected_updated_at] : :unset
+              )
+            end
+            if @user.tax_only? && active_tax_grant.present? && active_tax_grant.reload.tax_user_id.blank?
+              raise TaxStaffAccess::GrantService::Error.new(
+                "Tax User ID is required when assigning a Tax-only staff role.",
+                code: "tax_user_id_required",
+                status: :unprocessable_content
+              )
+            end
+            extra_metadata = {}
+            if role_changing && active_tax_grant.present?
+              extra_metadata[:tax_staff_access_grant_id] = active_tax_grant.id
+              extra_metadata[:preserved_tax_role] = active_tax_grant.tax_role
+            end
+            record_user_audit!(
+              "updated",
+              @user,
+              before_values: before_values,
+              after_values: user_audit_snapshot(@user),
+              extra_metadata: extra_metadata
+            )
           end
 
-          @user = User.includes(:organization, :invited_by, company_assignments: :company).find(@user.id)
+          @user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(@user.id)
           render json: { data: user_json(@user) }
+        rescue TaxStaffAccess::GrantService::Error => e
+          render json: { error: e.message, code: e.code }, status: e.status
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -392,7 +485,7 @@ module Api
             invitation_delivery = refresh_practice_invitation!(@user, activate: activate)
           end
 
-          @user = User.includes(:organization, :invited_by, practice_company: :organization, company_assignments: :company).find(@user.id)
+          @user = User.includes(:organization, :invited_by, :tax_staff_access_grants, practice_company: :organization, company_assignments: :company).find(@user.id)
           render json: {
             data: user_json(@user),
             moved_from: { id: service.source_company.id, name: service.source_company.name },
@@ -642,18 +735,45 @@ module Api
         end
 
         def set_user
-          @user = manageable_users.includes(:organization, :invited_by, practice_company: :organization, company_assignments: :company).find_by(id: params[:id])
+          @user = manageable_users.includes(:organization, :invited_by, :tax_staff_access_grants, practice_company: :organization, company_assignments: :company).find_by(id: params[:id])
           return if @user
 
           render json: { error: "User not found" }, status: :not_found
         end
 
+        def create_tax_only_user(permitted:, company_ids:, tax_role:, tax_user_id:, tax_grant_metadata:)
+          outcome = perform_tax_only_invitation!(
+            organization_id: current_user.organization_id,
+            email: permitted[:email],
+            name: permitted[:name],
+            tax_role: tax_role,
+            tax_user_id: tax_user_id,
+            metadata: tax_grant_metadata,
+            company_ids: normalize_company_ids(company_ids)
+          )
+          return unless outcome
+
+          result, invitation_delivery = outcome
+          user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(result.user.id)
+          render json: {
+            data: user_json(user),
+            **invitation_delivery
+          }, status: :created
+        end
+
         def create_params
-          params.require(:user).permit(:email, :name, :client_access_level, company_ids: [])
+          params.require(:user).permit(:email, :name, :client_access_level, :tax_role, :tax_user_id, company_ids: [], tax_grant_metadata: {})
         end
 
         def user_params
-          params.require(:user).permit(:email, :name, :active, :client_access_level, company_ids: [])
+          params.require(:user).permit(
+            :email,
+            :name,
+            :active,
+            :client_access_level,
+            company_ids: [],
+            tax_staff_access_grant: [ :tax_role, :tax_user_id, :expected_updated_at ]
+          )
         end
 
         def requested_user_role
@@ -845,28 +965,35 @@ module Api
             end
           end
 
+          active_grant = active_tax_grant_for(user)
+          if active_grant
+            data[:active_tax_staff_access_grant] = {
+              id: active_grant.id,
+              tax_role: active_grant.tax_role,
+              tax_user_id: active_grant.tax_user_id,
+              status: active_grant.status,
+              granted_at: active_grant.granted_at&.iso8601,
+              updated_at: active_grant.updated_at&.iso8601(6)
+            }
+          end
+
           data
         end
 
+        def active_tax_grant_for(user)
+          if user.association(:tax_staff_access_grants).loaded?
+            user.tax_staff_access_grants.find { |grant| grant.active? && grant.organization_id == user.organization_id }
+          else
+            TaxStaffAccessGrant.active.find_by(organization_id: user.organization_id, user_id: user.id)
+          end
+        end
+
         def user_audit_snapshot(user)
-          {
-            "id" => user.id,
-            "name" => user.name,
-            "email" => user.email,
-            "role" => user.role,
-            "client_access_level" => (user.client_access_level if user.client?),
-            "active" => user.active,
-            "platform_owner" => user.platform_owner?,
-            "invitation_status" => user.invitation_status,
-            "invited_at" => user.invited_at&.iso8601,
-            "assigned_company_ids" => current_assignment_ids_for(user).sort
-          }
+          Users::AuditSnapshot.call(user)
         end
 
         def record_user_audit!(verb, target, before_values:, after_values:, extra_metadata: {})
-          changed_fields = (before_values.keys | after_values.keys).select do |field|
-            before_values[field] != after_values[field]
-          end
+          changed_fields = Users::AuditSnapshot.changed_fields(before_values, after_values)
 
           AuditLog.record!(
             user: current_user,

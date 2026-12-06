@@ -4,7 +4,9 @@ module Api
   module V1
     module Admin
       class TaxStaffAccessGrantsController < BaseController
+        include InvitationDeliveryOutcome
         include RecentVerification
+        include TaxStaffInviteWorkflow
 
         rescue_from KeyError, ActionController::ParameterMissing do |error|
           render json: { error: error.message }, status: :unprocessable_content
@@ -23,7 +25,7 @@ module Api
         end
 
         before_action :forbid_view_as!
-        before_action :forbid_write_maintenance!, only: %i[create update revoke update_settings]
+        before_action :forbid_write_maintenance!, only: %i[create invite update revoke update_settings]
 
         # GET /api/v1/admin/tax_staff_access_grants
         def index
@@ -61,6 +63,32 @@ module Api
           render json: { data: grant_json(grant) }, status: :created
         end
 
+        # POST /api/v1/admin/tax_staff_access_grants/invite
+        def invite
+          organization = resolve_target_organization
+          return unless organization
+
+          permitted = invite_params
+          outcome = perform_tax_only_invitation!(
+            organization_id: organization.id,
+            email: permitted[:email],
+            name: permitted[:name],
+            tax_role: permitted[:tax_role],
+            tax_user_id: permitted[:tax_user_id],
+            metadata: permitted[:metadata]
+          )
+          return unless outcome
+
+          result, invitation_delivery = outcome
+          user = result.user.reload
+          grant = TaxStaffAccessGrant.includes(:user, :granted_by, :revoked_by).find(result.grant.id)
+          render json: {
+            data: grant_json(grant),
+            user: invited_user_json(user),
+            **invitation_delivery
+          }, status: :created
+        end
+
         # PATCH/PUT /api/v1/admin/tax_staff_access_grants/:id
         def update
           organization = resolve_target_organization
@@ -72,7 +100,8 @@ module Api
             organization_id: organization.id,
             tax_role: permitted.key?(:tax_role) ? permitted[:tax_role] : :unset,
             tax_user_id: permitted.key?(:tax_user_id) ? permitted[:tax_user_id].presence : :unset,
-            metadata: permitted.key?(:metadata) ? (permitted[:metadata]&.to_h || {}) : :unset
+            metadata: permitted.key?(:metadata) ? (permitted[:metadata]&.to_h || {}) : :unset,
+            expected_updated_at: permitted.key?(:expected_updated_at) ? permitted[:expected_updated_at] : :unset
           )
 
           render json: { data: grant_json(grant) }
@@ -181,9 +210,30 @@ module Api
           source.permit(:user_id, :tax_role, :tax_user_id, metadata: {})
         end
 
+        def invite_params
+          source = params[:tax_staff_access_grant].is_a?(ActionController::Parameters) ? params.require(:tax_staff_access_grant) : params
+          source.permit(:email, :name, :tax_role, :tax_user_id, metadata: {})
+        end
+
         def update_params
           source = params[:tax_staff_access_grant].is_a?(ActionController::Parameters) ? params.require(:tax_staff_access_grant) : params
-          source.permit(:tax_role, :tax_user_id, metadata: {})
+          source.permit(:tax_role, :tax_user_id, :expected_updated_at, metadata: {})
+        end
+
+        def invited_user_json(user)
+          {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+            role: user.role,
+            organization_id: user.organization_id,
+            active: user.active,
+            invitation_status: user.invitation_status,
+            invitation_pending: user.invitation_pending?,
+            invite_email_status: user.invite_email_status,
+            invite_email_status_at: user.invite_email_status_at,
+            invited_at: user.invited_at&.iso8601
+          }
         end
 
         def parse_strict_boolean(value)
@@ -218,7 +268,7 @@ module Api
             revocation_reason: grant.revocation_reason,
             metadata: grant.metadata,
             created_at: grant.created_at&.iso8601,
-            updated_at: grant.updated_at&.iso8601
+            updated_at: grant.updated_at&.iso8601(6)
           }
         end
       end
