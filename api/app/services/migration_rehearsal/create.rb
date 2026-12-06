@@ -49,7 +49,7 @@ module MigrationRehearsal
       ))
 
       Company.transaction do
-        source_company.organization.lock!
+        OrganizationLock.acquire!(source_company.organization, mode: "FOR UPDATE")
         if source_company.migration_rehearsals.active.where(test_workspace_archived_at: nil).exists?
           raise ArgumentError, "Archive the existing migration rehearsal before creating another"
         end

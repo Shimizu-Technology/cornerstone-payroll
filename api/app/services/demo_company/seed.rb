@@ -432,7 +432,11 @@ module DemoCompany
 
     # Returns true when the period was committed by this run.
     def run_and_commit!(period, employees, period_spec)
-      ModuleSwitch.with_open_locks(period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+      ModuleSwitch.with_open_locks(
+        period.company,
+        ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+        organization_lock: "FOR SHARE"
+      ) do |locked|
         locked_company = locked.fetch(:company)
         period.lock!
         demo!(locked_company)

@@ -32,7 +32,7 @@ class InvoiceBillingProfile < ApplicationRecord
   scope :ordered, -> { order(Arel.sql("is_default DESC"), :name, :id) }
 
   def self.ensure_default_for!(organization, finance_book: nil)
-    organization.with_lock do
+    OrganizationLock.with_lock(organization, mode: "FOR UPDATE") do
       finance_book ||= organization.finance_books.first if organization.finance_books.one?
       raise ArgumentError, "Select a financial book" unless finance_book&.organization_id == organization.id
 

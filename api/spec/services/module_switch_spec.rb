@@ -273,6 +273,106 @@ RSpec.describe ModuleSwitch do
       end.to raise_error(described_class::Invalid, /Unsupported company lock mode/)
     end
 
+    it "supports organization_lock: 'FOR SHARE', rejects unsupported modes, and enforces nested upgrade safety" do
+      turn_on(key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+
+      queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        next if payload[:name] == "SCHEMA" || sql.start_with?("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE")
+
+        queries << sql
+      end
+
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        described_class.with_open_locks(
+          company,
+          [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ],
+          organization_lock: "FOR SHARE"
+        ) do
+          expect(OrganizationLock.held_mode(company.organization_id)).to eq("FOR SHARE")
+          # Nested equal/weaker request succeeds without issuing another organization lock query.
+          described_class.with_open_locks(
+            company,
+            [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ],
+            organization_lock: "FOR SHARE"
+          ) { :nested_equal }
+          described_class.with_open_locks(
+            company,
+            [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ],
+            organization_lock: "FOR KEY SHARE"
+          ) { :nested_weaker }
+        end
+      end
+
+      org_locks = queries.select { |sql| sql.include?('"organizations"') && sql.include?("FOR ") }
+      expect(org_locks.size).to eq(1)
+      expect(org_locks.first).to include("FOR SHARE")
+      expect(OrganizationLock.held_mode(company.organization_id)).to be_nil
+
+      # Nested weaker-to-stronger upgrade fails fast with OrganizationLock::NestedUpgradeError.
+      expect do
+        described_class.with_open_locks(company, [], organization_lock: "FOR KEY SHARE") do
+          described_class.with_open_locks(company, [], organization_lock: "FOR SHARE") { :never }
+        end
+      end.to raise_error(OrganizationLock::NestedUpgradeError, /FOR KEY SHARE to FOR SHARE/)
+
+      expect do
+        described_class.with_open_locks(company, [], organization_lock: "INVALID") { nil }
+      end.to raise_error(described_class::Invalid, /Unsupported organization lock mode/)
+    end
+
+    it "acquires Organization FOR SHARE -> Company FOR KEY SHARE before the module-switch advisory lock during transitions" do
+      queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        next if payload[:name] == "SCHEMA" || sql.start_with?("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE")
+
+        queries << sql
+      end
+
+      activation = ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        turn_on(key: "hr.checklists")
+      end
+
+      org_idx = queries.index { |sql| sql.include?('"organizations"') && sql.include?("FOR SHARE") }
+      company_idx = queries.index { |sql| sql.include?('"companies"') && sql.include?("FOR KEY SHARE") }
+      advisory_idx = queries.index { |sql| sql.include?("pg_advisory_xact_lock") }
+      switch_idx = queries.index { |sql| sql.include?('"company_module_switches"') && sql.include?("FOR UPDATE") }
+
+      expect(org_idx).not_to be_nil
+      expect(company_idx).not_to be_nil
+      expect(advisory_idx).not_to be_nil
+      expect(switch_idx).not_to be_nil
+      expect(org_idx).to be < company_idx
+      expect(company_idx).to be < advisory_idx
+      expect(advisory_idx).to be < switch_idx
+
+      queries.clear
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        turn_off(activation)
+      end
+
+      off_org_idx = queries.index { |sql| sql.include?('"organizations"') && sql.include?("FOR SHARE") }
+      off_company_idx = queries.index { |sql| sql.include?('"companies"') && sql.include?("FOR KEY SHARE") }
+      off_advisory_idx = queries.index { |sql| sql.include?("pg_advisory_xact_lock") }
+      expect(off_org_idx).not_to be_nil
+      expect(off_company_idx).not_to be_nil
+      expect(off_advisory_idx).not_to be_nil
+      expect(off_org_idx).to be < off_company_idx
+      expect(off_company_idx).to be < off_advisory_idx
+    end
+
+    it "raises OrganizationChanged during transition if the company moved organizations before locking" do
+      other_org = create(:organization)
+      stale_company = Company.find(company.id)
+      stale_company.organization_id = other_org.id
+
+      expect do
+        described_class.turn_on!(stale_company, "hr.checklists", actor: actor, expected_id: nil)
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+    end
+
     it "skips the organization lock when lock_organization: false and yields empty activations on practice copies or OFF switches" do
       company # materialize company before capturing SQL
       queries = []

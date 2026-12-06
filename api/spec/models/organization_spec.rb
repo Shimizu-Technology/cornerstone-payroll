@@ -14,7 +14,7 @@ RSpec.describe Organization, type: :model do
       organization = create(:organization, client_limit: 2)
       company = build(:company, organization: organization)
 
-      expect(organization).to receive(:with_lock).and_call_original
+      expect(OrganizationLock).to receive(:with_lock).with(organization, mode: "FOR UPDATE").and_call_original
 
       organization.save_company_within_client_limit!(company)
 
