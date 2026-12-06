@@ -225,10 +225,6 @@ class PayrollFilingEventRequestMatcher
     # Pacific/Guam (ChST, UTC+10) so same-day Guam filings before 10:00 AM ChST
     # are not treated as future UTC instants; explicit Z or ±HH:MM offsets are
     # preserved by ActiveSupport::TimeZone#parse.
-    def date_only?(raw)
-      raw.to_s.strip.match?(DATE_ONLY_PATTERN)
-    end
-
     def parse_occurred_at(raw)
       value = raw.to_s
       parts = Date._parse(value)
@@ -237,6 +233,10 @@ class PayrollFilingEventRequestMatcher
       PayrollBusinessClock.zone.parse(value)
     rescue ArgumentError
       nil
+    end
+
+    def date_only?(raw)
+      raw.to_s.strip.match?(DATE_ONLY_PATTERN)
     end
 
     def parse_requested_sequence_number(attrs)
@@ -423,16 +423,22 @@ class PayrollFilingEventRequestMatcher
       if event.request_occurred_at_omitted.nil?
         return true if raw_occurred_at.blank?
 
-        parsed = parse_occurred_at(raw_occurred_at)
-        parsed.present? && microsecond_epoch(event.occurred_at) == microsecond_epoch(parsed)
+        occurred_at_matches?(event.occurred_at, raw_occurred_at)
       elsif event.request_occurred_at_omitted
         raw_occurred_at.blank?
       else
         return false if raw_occurred_at.blank?
 
-        parsed = parse_occurred_at(raw_occurred_at)
-        parsed.present? && microsecond_epoch(event.occurred_at) == microsecond_epoch(parsed)
+        occurred_at_matches?(event.occurred_at, raw_occurred_at)
       end
+    end
+
+    def occurred_at_matches?(stored_at, raw_occurred_at)
+      parsed = parse_occurred_at(raw_occurred_at)
+      return false if parsed.blank?
+      return PayrollBusinessClock.date_for(stored_at) == PayrollBusinessClock.date_for(parsed) if date_only?(raw_occurred_at)
+
+      microsecond_epoch(stored_at) == microsecond_epoch(parsed)
     end
 
     def microsecond_epoch(time)

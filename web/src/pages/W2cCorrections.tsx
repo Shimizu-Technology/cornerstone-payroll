@@ -845,9 +845,11 @@ function SharedBaselinePanel({ batch, editable, busy, onConfirm }: {
     <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
       <h3 className="text-sm font-semibold text-neutral-900">SSA and Guam DRT originals</h3>
       <p className="text-sm text-neutral-700">
-        {shared.required || shared.attested
+        {shared.required
           ? "No accepted W-2c history shows that SSA and Guam DRT hold the same names, SSN, and Boxes 3-14. Check each agency's filed original before one combined batch corrects both."
-          : "Combined SSA and Guam DRT batches require checking each agency's filed original before verifying Previously Reported values unless accepted W-2c history already aligns both agencies."}
+          : shared.attested
+            ? "Both agencies' filed originals were confirmed for this combined batch."
+            : "Combined SSA and Guam DRT batches require checking each agency's filed original before verifying Previously Reported values unless accepted W-2c history already aligns both agencies."}
       </p>
       {shared.attested ? (
         <Alert tone="success" role="status" data-testid="shared-baseline-confirmed">

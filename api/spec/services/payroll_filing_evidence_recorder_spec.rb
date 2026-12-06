@@ -1339,15 +1339,28 @@ RSpec.describe PayrollFilingEvidenceRecorder do
         notes: "Timed submission"
       )
 
-      # Same-day date-only rejection ("2026-12-07" -> 00:00 ChST) is allowed on the same Guam calendar date
-      same_day_reject = record_event(
-        event_type: "rejected",
+      # Same-day date-only rejection ("2026-12-07" -> 00:00 ChST) is clamped to previous_at so timeline stays monotonic
+      reject_key = SecureRandom.uuid
+      reject_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+      reject_attrs = {
+        filing_type: "w1",
+        tax_year: 2026,
         quarter: 3,
+        event_type: "rejected",
         occurred_at: "2026-12-07",
         reference_number: "W1-SAME-DAY-REJECT",
-        notes: "Date-only same-day rejection"
-      )
+        preparer_name: "Payroll Admin",
+        notes: "Date-only same-day rejection",
+        idempotency_key: reject_key
+      }
+      same_day_reject = described_class.new(company: company, actor: actor, evidence_document: reject_doc, attributes: reject_attrs).call
       expect(same_day_reject.event_type).to eq("rejected")
+      expect(same_day_reject.occurred_at).to eq(Time.utc(2026, 12, 6, 14, 3, 0))
+
+      # Idempotent replay of the clamped same-day date-only event still succeeds
+      reject_replay = described_class.new(company: company, actor: actor, evidence_document: reject_doc, attributes: reject_attrs)
+      expect(reject_replay.call.id).to eq(same_day_reject.id)
+      expect(reject_replay.replayed?).to be(true)
 
       # Prior-day date-only resubmission ("2026-12-06") is still rejected
       expect do
@@ -1360,7 +1373,7 @@ RSpec.describe PayrollFilingEvidenceRecorder do
         )
       end.to raise_error(described_class::Error, "Filing date cannot be before the previous filing event")
 
-      # Same-day date-only resubmission ("2026-12-07") after same-day rejection succeeds
+      # Same-day date-only resubmission ("2026-12-07") after same-day rejection stays ordered last
       resub = record_event(
         event_type: "resubmitted",
         quarter: 3,
@@ -1369,6 +1382,10 @@ RSpec.describe PayrollFilingEvidenceRecorder do
         notes: "Date-only same-day retry"
       )
       expect(resub.event_type).to eq("resubmitted")
+      expect(resub.occurred_at).to eq(Time.utc(2026, 12, 6, 14, 3, 0))
+      reloaded_events = same_day_reject.payroll_filing_record.reload.events
+      expect(reloaded_events.map(&:event_type)).to eq(%w[submitted rejected resubmitted])
+      expect(reloaded_events.last.evidence_document_id).to eq(resub.evidence_document_id)
     end
 
     it "allows same-day date-only outcome after a pre-deploy UTC-midnight event on that Guam calendar date" do
@@ -1396,6 +1413,8 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       )
       expect(outcome_event.event_type).to eq("accepted")
       expect(prior_record.reload.status).to eq("accepted")
+      expect(prior_record.resolved_at).to eq(prior_record.submitted_at)
+      expect(prior_record.events.map(&:event_type)).to eq(%w[submitted accepted])
     end
   end
 end

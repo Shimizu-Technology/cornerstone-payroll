@@ -776,6 +776,7 @@ describe('W2cCorrections', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
     await screen.findByText('W-2c batch 2025-1', { selector: 'h2' });
+    expect(screen.queryByText('SSA and Guam DRT originals')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Confirm both originals' })).toBeNull();
     cleanup();
 

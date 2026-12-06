@@ -197,7 +197,7 @@ class PayrollFilingEvidenceRecorder
     download = submission_download!
     source = source_for(record)
     occurred_at = parse_occurred_at!
-    validate_chronology!(record, occurred_at)
+    occurred_at = validate_chronology!(record, occurred_at)
     retained_document, = retain_documents!(
       locked_company: locked_company,
       external_original_document_id: nil
@@ -309,7 +309,7 @@ class PayrollFilingEvidenceRecorder
     end
 
     ext_ref, ext_doc_id = resolve_amendment_external_origin!(head: head, retrying: false)
-    validate_chronology!(head, occurred_at)
+    occurred_at = validate_chronology!(head, occurred_at)
     retained_evidence, retained_ext_doc = retain_documents!(
       locked_company: locked_company,
       external_original_document_id: ext_doc_id
@@ -389,7 +389,7 @@ class PayrollFilingEvidenceRecorder
     end
 
     ext_ref, ext_doc_id = resolve_amendment_external_origin!(head: head, retrying: true)
-    validate_chronology!(head, occurred_at)
+    occurred_at = validate_chronology!(head, occurred_at)
     retained_evidence, retained_ext_doc = retain_documents!(
       locked_company: locked_company,
       external_original_document_id: ext_doc_id
@@ -475,7 +475,7 @@ class PayrollFilingEvidenceRecorder
       raise Error, "#{record.display_name} already has an amendment filed against it. Further corrections must proceed as a new amendment."
     end
 
-    validate_chronology!(record, occurred_at)
+    occurred_at = validate_chronology!(record, occurred_at)
     mef_rejection = normalized_mef_rejection!(occurred_at: occurred_at, record: record)
     retained_evidence, = retain_documents!(
       locked_company: locked_company,
@@ -1442,14 +1442,18 @@ class PayrollFilingEvidenceRecorder
     end
 
     previous_at = record&.events&.maximum(:occurred_at)
-    return if previous_at.blank?
+    return occurred_at if previous_at.blank?
 
     if PayrollFilingEventRequestMatcher.date_only?(attributes[:occurred_at])
       if PayrollBusinessClock.date_for(occurred_at) < PayrollBusinessClock.date_for(previous_at)
         raise Error, "Filing date cannot be before the previous filing event"
       end
+
+      [ occurred_at, previous_at ].max
     elsif occurred_at < previous_at
       raise Error, "Event date and time cannot be before the previous filing event"
+    else
+      occurred_at
     end
   end
 
