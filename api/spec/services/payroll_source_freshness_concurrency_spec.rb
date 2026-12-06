@@ -173,6 +173,64 @@ RSpec.describe "PayrollSourceFreshness concurrency", :postgres_concurrency, type
     expect(payload["changes"]).to contain_exactly(include("kind" => "correction", "change" => "added"))
   end
 
+  it "lets one of two simultaneous plans for the same change win and answers the other with payroll_source_changed_again" do
+    native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 11, 5))
+    period = calculated_native_period!(company: company, employee: employee, actor: admin)
+    TenantScope.with_company(company.id) { lifecycle(period, admin).approve! }
+    native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 11, 12))
+    digest = TenantScope.with_company(company.id) { PayrollSourceFreshness.new(period.reload).status_payload.fetch("expected_source_digest") }
+
+    first_paused = Queue.new
+    resume_first = Queue.new
+    second_pid = Queue.new
+    results = Queue.new
+    paused_once = false
+    allow(PayrollLateCorrectionDisposition).to receive(:create!).and_wrap_original do |original, **attributes|
+      row = original.call(**attributes)
+      unless paused_once
+        paused_once = true
+        first_paused << true
+        resume_first.pop
+      end
+      row
+    end
+
+    plan = lambda do |label, pid_queue = nil|
+      Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          pid_queue << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()") if pid_queue
+          TenantScope.with_company(company.id) do
+            PayrollSourceFreshness.new(PayPeriod.find(period.id)).record_disposition!(actor: User.find(admin.id),
+              expected_source_digest: digest, paying_path: "next_regular_payroll", deliver_by: "2026-12-04",
+              reason: "Pay the late shift through payroll #{label}")
+          end
+          results << [ :ok, label ]
+        rescue StandardError => e
+          results << [ :error, e ]
+        end
+      end
+    end
+
+    first = plan.call("one")
+    second = nil
+    begin
+      Timeout.timeout(5) { first_paused.pop }
+      second = plan.call("two", second_pid)
+      wait_for_database_lock!(Timeout.timeout(5) { second_pid.pop })
+      expect(second.join(0.2)).to be_nil
+    ensure
+      resume_first << true
+      [ first, second ].compact.each { |thread| Timeout.timeout(15) { thread.join } }
+    end
+
+    outcomes = 2.times.map { results.pop }
+    expect(outcomes).to include([ :ok, "one" ])
+    error = outcomes.find { |status, _| status == :error }&.last
+    expect(error).to be_a(PayrollSourceFreshness::StaleError)
+    expect(error.code).to eq("payroll_source_changed_again")
+    expect(PayrollLateCorrectionDisposition.where(pay_period_id: period.id).count).to eq(1)
+  end
+
   private
 
   def assign_reviewer!(shift)

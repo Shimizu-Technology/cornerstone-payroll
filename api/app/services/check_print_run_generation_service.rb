@@ -36,7 +36,7 @@ class CheckPrintRunGenerationService
     payroll_items = load_payroll_items(pay_period, lock: false)
     non_employee_checks = load_non_employee_checks(pay_period, lock: false)
     validate_scoped_selection!(payroll_items, non_employee_checks)
-    validate_printable_records!(payroll_items, non_employee_checks)
+    with_source_freshness(pay_period) { validate_printable_records!(payroll_items, non_employee_checks) }
     manifest = build_manifest(payroll_items, non_employee_checks)
     raise InvalidSelectionError, "Select at least one printable check" if manifest.empty?
 
@@ -131,11 +131,15 @@ class CheckPrintRunGenerationService
   end
 
   # Native time must still match the commit, or have an approved plan, before
-  # a check package is prepared. Holds the clock subjects after Company and period.
-  def verify_source_freshness!(locked_period)
-    return unless locked_period.committed? && PayrollSourceFreshness.applies?(locked_period)
-
-    PayrollSourceFreshness.new(locked_period).verify_for_release!(lock: true)
+  # a check package is prepared (p2.10). Verifies once for the block so each
+  # paycheck check inside reuses it; with fence: true it holds the clock
+  # subjects after Organization, Company and period.
+  def with_source_freshness(period, fence: false, &block)
+    if fence
+      PayrollSourceFreshness.fence_release!(period, &block)
+    else
+      PayrollSourceFreshness.check_release!(period, &block)
+    end
   rescue PayrollSourceFreshness::Error => e
     raise InvalidSelectionError, e.message
   end
@@ -233,51 +237,54 @@ class CheckPrintRunGenerationService
     run = nil
 
     PayPeriod.transaction do
-      # Company, then period, then paychecks, as every payroll change takes them.
+      # Organization, then company, then period, then paychecks, as every
+      # payroll change takes them.
+      Organization.where(id: pay_period.company.organization_id).lock("FOR KEY SHARE").load
       Company.lock.find(pay_period.company_id)
       locked_period = PayPeriod.lock.find(pay_period.id)
-      verify_source_freshness!(locked_period)
-      locked_generation = CheckPrintGeneration.lock.find(generation.id) if generation
-      locked_generation&.assert_worker_lease!(job_id: generation_worker_job_id)
-      raise InvalidSelectionError, "Checks are only available for committed pay periods" unless locked_period.committed?
+      with_source_freshness(locked_period, fence: true) do
+        locked_generation = CheckPrintGeneration.lock.find(generation.id) if generation
+        locked_generation&.assert_worker_lease!(job_id: generation_worker_job_id)
+        raise InvalidSelectionError, "Checks are only available for committed pay periods" unless locked_period.committed?
 
-      current_settings = resolve_render_settings(locked_period.company, lock_profile: true)
-      unless current_settings.calibration_digest == render_settings.calibration_digest
-        raise CheckPrintRunSelectionVerifier::StaleSelectionError,
-          "Printer calibration changed while this package was generated. Review it and generate a replacement package."
+        current_settings = resolve_render_settings(locked_period.company, lock_profile: true)
+        unless current_settings.calibration_digest == render_settings.calibration_digest
+          raise CheckPrintRunSelectionVerifier::StaleSelectionError,
+            "Printer calibration changed while this package was generated. Review it and generate a replacement package."
+        end
+
+        payroll_items = load_payroll_items(locked_period, lock: true)
+        non_employee_checks = load_non_employee_checks(locked_period, lock: true)
+        validate_scoped_selection!(payroll_items, non_employee_checks)
+        validate_printable_records!(payroll_items, non_employee_checks)
+
+        run = CheckPrintRun.create!(
+          company: locked_period.company,
+          pay_period: locked_period,
+          created_by: actor,
+          printer_profile: current_settings.printer_profile,
+          status: "prepared",
+          check_stock_type: current_settings.check_stock_type,
+          starting_slot: effective_starting_slot(current_settings.check_stock_type),
+          selected_count: manifest.size,
+          manifest: manifest,
+          calibration_snapshot: current_settings.snapshot,
+          storage_key: storage_key,
+          filename: filename,
+          sha256: sha256,
+          byte_size: byte_size,
+          generated_at: Time.current
+        )
+
+        CheckPrintRunSelectionVerifier.new(
+          run: run,
+          current_records: [ payroll_items.index_by(&:id), non_employee_checks.index_by(&:id) ]
+        ).call
+        payroll_items.each { |item| item.mark_package_prepared!(user: actor, ip_address: ip_address) }
+        non_employee_checks.each(&:mark_package_prepared!)
+        locked_generation&.complete_with!(run, job_id: generation_worker_job_id)
+        record_generation_audit!(run, payroll_items, non_employee_checks)
       end
-
-      payroll_items = load_payroll_items(locked_period, lock: true)
-      non_employee_checks = load_non_employee_checks(locked_period, lock: true)
-      validate_scoped_selection!(payroll_items, non_employee_checks)
-      validate_printable_records!(payroll_items, non_employee_checks)
-
-      run = CheckPrintRun.create!(
-        company: locked_period.company,
-        pay_period: locked_period,
-        created_by: actor,
-        printer_profile: current_settings.printer_profile,
-        status: "prepared",
-        check_stock_type: current_settings.check_stock_type,
-        starting_slot: effective_starting_slot(current_settings.check_stock_type),
-        selected_count: manifest.size,
-        manifest: manifest,
-        calibration_snapshot: current_settings.snapshot,
-        storage_key: storage_key,
-        filename: filename,
-        sha256: sha256,
-        byte_size: byte_size,
-        generated_at: Time.current
-      )
-
-      CheckPrintRunSelectionVerifier.new(
-        run: run,
-        current_records: [ payroll_items.index_by(&:id), non_employee_checks.index_by(&:id) ]
-      ).call
-      payroll_items.each { |item| item.mark_package_prepared!(user: actor, ip_address: ip_address) }
-      non_employee_checks.each(&:mark_package_prepared!)
-      locked_generation&.complete_with!(run, job_id: generation_worker_job_id)
-      record_generation_audit!(run, payroll_items, non_employee_checks)
     end
 
     run

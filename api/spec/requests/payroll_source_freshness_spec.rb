@@ -34,12 +34,24 @@ RSpec.describe "Admin payroll source freshness (p2.10 / #849)", type: :request d
     TenantScope.with_company(company.id) { lifecycle(run, admin).approve! }
   end
 
-  def staff_headers(user, target_company: company)
+  def staff_headers(user, target_company: company, **claims)
     {
       "X-Company-Id" => target_company.id.to_s,
       "X-Organization-Id" => target_company.organization_id.to_s,
       "CONTENT_TYPE" => "application/json"
-    }.merge(bearer(user.clerk_id))
+    }.merge(bearer(user.clerk_id, **claims))
+  end
+
+  def next_regular!
+    TenantScope.with_company(company.id) do
+      create(:pay_period, company: company, start_date: Date.new(2026, 11, 18), end_date: Date.new(2026, 12, 1),
+        pay_date: Date.new(2026, 12, 4), status: "draft")
+    end
+  end
+
+  def current_digest
+    get path, headers: staff_headers(admin)
+    response.parsed_body.dig("source_freshness", "expected_source_digest")
   end
 
   def path = "/api/v1/admin/pay_periods/#{period.id}/source_freshness"
@@ -162,6 +174,90 @@ RSpec.describe "Admin payroll source freshness (p2.10 / #849)", type: :request d
     get "/api/v1/admin/pay_periods/#{plain.id}/source_freshness", headers: staff_headers(cross_org_admin, target_company: other_company)
 
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body.fetch("source_freshness")).to eq("applies" => false, "state" => "not_applicable")
+    expect(response.parsed_body.fetch("source_freshness")).to eq("applies" => false, "state" => "not_applicable",
+      "accepted_corrections_awaiting_delivery" => [], "awaiting_delivery_count" => 0)
+  end
+
+  it "records the chosen paying payroll and offers it as an eligible target" do
+    change_time!
+    target = next_regular!
+    get path, headers: staff_headers(admin)
+    payload = response.parsed_body.fetch("source_freshness")
+    expect(payload["eligible_target_pay_periods"]).to contain_exactly(include("id" => target.id, "paying_path" => "next_regular_payroll"))
+
+    post "#{path}/dispositions", headers: staff_headers(admin),
+      params: plan_params(payload.fetch("expected_source_digest"), target_pay_period_id: target.id)
+
+    expect(response).to have_http_status(:created)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(PayrollLateCorrectionDisposition.last.target_pay_period_id).to eq(target.id)
+    expect(response.parsed_body.dig("source_freshness", "accepted_corrections_awaiting_delivery", 0, "target_pay_period", "id")).to eq(target.id)
+  end
+
+  it "refuses a plan from a Clerk impersonation session" do
+    change_time!
+    digest = current_digest
+
+    post "#{path}/dispositions", headers: staff_headers(admin, act: { "sub" => "user_support" }), params: plan_params(digest)
+
+    expect(response).to have_http_status(:forbidden)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(PayrollLateCorrectionDisposition.count).to eq(0)
+  end
+
+  describe "linking the paying payroll later" do
+    let(:disposition) do
+      change_time!
+      post "#{path}/dispositions", headers: staff_headers(admin), params: plan_params(current_digest)
+      PayrollLateCorrectionDisposition.find(response.parsed_body.fetch("disposition_id"))
+    end
+    let(:link_path) { "#{path}/dispositions/#{disposition.id}/deliveries" }
+
+    it "lets an admin link a payroll created after the plan, audited and not cached" do
+      target = next_regular!
+
+      post link_path, headers: staff_headers(admin), params: { target_pay_period_id: target.id }.to_json
+
+      expect(response).to have_http_status(:created)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      delivery = PayrollLateCorrectionDelivery.find(response.parsed_body.fetch("delivery_id"))
+      expect(delivery).to have_attributes(target_pay_period_id: target.id, linked_by_id: admin.id)
+      expect(response.parsed_body.dig("source_freshness", "dispositions", 0, "target_pay_period", "id")).to eq(target.id)
+      expect(AuditLog.where(action: "payroll_source.late_correction_delivery", record_id: delivery.id)).to exist
+    end
+
+    it "explains a missing or ineligible payroll" do
+      post link_path, headers: staff_headers(admin), params: {}.to_json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Choose the payroll that pays this change.")
+
+      post link_path, headers: staff_headers(admin), params: { target_pay_period_id: period.id }.to_json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(PayrollLateCorrectionDelivery.count).to eq(0)
+    end
+
+    it "refuses payroll staff without approval authority, Sign in as and Clerk impersonation" do
+      target = next_regular!
+      params = { target_pay_period_id: target.id }.to_json
+
+      post link_path, headers: staff_headers(accountant), params: params
+      expect(response).to have_http_status(:forbidden)
+
+      post link_path, headers: staff_headers(admin, act: { "sub" => "user_support" }), params: params
+      expect(response).to have_http_status(:forbidden)
+
+      allow(Current).to receive(:view_as_grant).and_return(double("ViewAsGrant", present?: true, company_id: company.id))
+      post link_path, headers: staff_headers(admin), params: params
+      expect(response).to have_http_status(:forbidden)
+      expect(PayrollLateCorrectionDelivery.count).to eq(0)
+    end
+
+    it "does not link another organization's plan" do
+      post link_path, headers: staff_headers(cross_org_admin, target_company: other_company),
+        params: { target_pay_period_id: next_regular!.id }.to_json
+
+      expect(response).to have_http_status(:not_found)
+      expect(PayrollLateCorrectionDelivery.count).to eq(0)
+    end
   end
 end

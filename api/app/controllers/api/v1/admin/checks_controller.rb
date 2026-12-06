@@ -69,7 +69,7 @@ module Api
             checks: loaded_items.map { |item| check_item_json(item) },
             direct_deposit_items: deposit_items.map do |item|
               { id: item.id, employee_id: item.employee_id, employee_name: item.employee.full_name, net_pay: item.net_pay.to_f,
-                source_payment_blocker: TimeTracking::FinancialCorrectionService.payment_blocker(item),
+                source_payment_blocker: source_payment_blocker(item),
                 payment_cancellation_sync: PaymentCancellationSyncState.for(item),
                 payment_confirmation: item.direct_deposit_payment_confirmation && {
                   settled_on: item.direct_deposit_payment_confirmation.settled_on.iso8601,
@@ -198,7 +198,6 @@ module Api
             return render json: { error: "No checks to print for this pay period (all items have $0 net pay)" }, status: :unprocessable_entity
           end
 
-          printable_items.reject(&:voided?).each(&:ensure_financial_source_payment_ready!)
           render_company = render_company_for(@pay_period.company)
           combined_pdf =
             if render_company.first_hawaiian_4up_checks?
@@ -216,24 +215,32 @@ module Api
               )
             end
 
-          # Log batch download event for each printable item in a single INSERT
+          # Verify payment readiness once under the native-time release fence
+          # (p2.10), then log a batch download event for each printable item
+          # in a single INSERT. The package is generated before the fence so
+          # rendering never holds the company lock.
           user = User.find(current_user_id)
-          now = Time.current
-          event_records = printable_items.map do |item|
-            {
-              payroll_item_id: item.id,
-              company_id: item.company_id,
-              user_id: user.id,
-              event_type: "batch_downloaded",
-              check_number: item.check_number,
-              ip_address: request.remote_ip,
-              effective_on: PayrollBusinessClock.today,
-              details: {},
-              created_at: now,
-              updated_at: now
-            }
+          ActiveRecord::Base.transaction do
+            PayrollSourceFreshness.fence_release!(@pay_period) do
+              printable_items.reject(&:voided?).each(&:ensure_financial_source_payment_ready!)
+              now = Time.current
+              event_records = printable_items.map do |item|
+                {
+                  payroll_item_id: item.id,
+                  company_id: item.company_id,
+                  user_id: user.id,
+                  event_type: "batch_downloaded",
+                  check_number: item.check_number,
+                  ip_address: request.remote_ip,
+                  effective_on: PayrollBusinessClock.today,
+                  details: {},
+                  created_at: now,
+                  updated_at: now
+                }
+              end
+              CheckEvent.insert_all!(event_records)
+            end
           end
-          CheckEvent.insert_all!(event_records)
 
           pay_date_token = @pay_period.pay_date&.strftime("%Y-%m-%d") || "undated"
           filename = "checks_#{pay_date_token}_batch.pdf"
@@ -247,7 +254,7 @@ module Api
           }, status: :unprocessable_entity
         rescue ActiveRecord::RecordNotFound
           render json: { error: "User not found" }, status: :unprocessable_entity
-        rescue ArgumentError => e
+        rescue ArgumentError, PayrollSourceFreshness::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: "Failed to record audit events: #{e.record.errors.full_messages.join(', ')}" }, status: :unprocessable_entity
@@ -267,16 +274,19 @@ module Api
           count = 0
 
           ActiveRecord::Base.transaction do
-            items.each do |item|
-              item.mark_printed!(user: user, ip_address: request.remote_ip)
-              count += 1
+            # One fenced native-time verification covers every check (p2.10).
+            PayrollSourceFreshness.fence_release!(@pay_period) do
+              items.each do |item|
+                item.mark_printed!(user: user, ip_address: request.remote_ip)
+                count += 1
+              end
             end
           end
 
           render json: { marked_printed: count }
         rescue ActiveRecord::RecordNotFound
           render json: { error: "User not found" }, status: :unprocessable_entity
-        rescue ArgumentError => e
+        rescue ArgumentError, PayrollSourceFreshness::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: "Failed to record audit event: #{e.record.errors.full_messages.join(', ')}" }, status: :unprocessable_entity
@@ -287,7 +297,9 @@ module Api
         # Download a single check PDF.
         # -----------------------------------------------------------------------
         def show
-          @payroll_item.ensure_financial_source_payment_ready! unless @payroll_item.voided?
+          unless @payroll_item.voided?
+            PayrollItem.transaction { @payroll_item.with_source_release_fence { @payroll_item.ensure_financial_source_payment_ready! } }
+          end
           unless @payroll_item.pay_period.committed?
             return render json: { error: "Check PDF is only available for committed pay periods" }, status: :unprocessable_entity
           end
@@ -384,20 +396,21 @@ module Api
           confirmation = nil
           already_confirmed = false
           PayrollItem.transaction do
-            @payroll_item.fence_source_release!
-            @payroll_item.lock!
-            confirmation = @payroll_item.direct_deposit_payment_confirmation
-            if confirmation
-              already_confirmed = true
-            else
-              confirmation = @payroll_item.create_direct_deposit_payment_confirmation!(
-                user: user,
-                settled_on: Date.iso8601(params.require(:settled_on).to_s),
-                bank_reference: params.require(:bank_reference).to_s.strip,
-                note: params[:note].to_s.strip.presence,
-                ip_address: request.remote_ip
-              ) if ActiveModel::Type::Boolean.new.cast(params[:attestation])
-              raise ArgumentError, "Confirm that the bank transfer was completed" unless confirmation
+            @payroll_item.with_source_release_fence do
+              @payroll_item.lock!
+              confirmation = @payroll_item.direct_deposit_payment_confirmation
+              if confirmation
+                already_confirmed = true
+              else
+                confirmation = @payroll_item.create_direct_deposit_payment_confirmation!(
+                  user: user,
+                  settled_on: Date.iso8601(params.require(:settled_on).to_s),
+                  bank_reference: params.require(:bank_reference).to_s.strip,
+                  note: params[:note].to_s.strip.presence,
+                  ip_address: request.remote_ip
+                ) if ActiveModel::Type::Boolean.new.cast(params[:attestation])
+                raise ArgumentError, "Confirm that the bank transfer was completed" unless confirmation
+              end
             end
           end
           render json: {
@@ -472,58 +485,62 @@ module Api
           new_check_number = nil
 
           ActiveRecord::Base.transaction do
-            # Share the company -> period -> item order with payment-method
-            # changes and check replacement, before reserving a new number.
+            # Share the organization -> company -> period -> item order with
+            # payment-method changes and check replacement, before reserving a
+            # new number. The native-time release fence verifies once (p2.10).
+            Organization.where(id: company.organization_id).lock("FOR KEY SHARE").load
             company.lock!
             period.lock!
-            @payroll_item.lock!
-            raise ArgumentError, "Check actions are only available for committed pay periods" unless period.committed?
-            raise ArgumentError, "Cannot reissue: paycheck has been reversed" unless @payroll_item.payroll_included?
-            raise ArgumentError, "Review the linked source accounting correction before reissuing" if @payroll_item.source_accounting_correction_linked?
-            raise ArgumentError, "Review the duplicate check reconciliation before reissuing" if @payroll_item.duplicate_check_linked?
-            if (blocker = TimeTracking::PaymentCancellationBridge.blocker_for(@payroll_item))
-              raise ArgumentError, blocker
+            @payroll_item.with_source_release_fence do
+              @payroll_item.lock!
+              raise ArgumentError, "Check actions are only available for committed pay periods" unless period.committed?
+              raise ArgumentError, "Cannot reissue: paycheck has been reversed" unless @payroll_item.payroll_included?
+              raise ArgumentError, "Review the linked source accounting correction before reissuing" if @payroll_item.source_accounting_correction_linked?
+              raise ArgumentError, "Review the duplicate check reconciliation before reissuing" if @payroll_item.duplicate_check_linked?
+              if (blocker = TimeTracking::PaymentCancellationBridge.blocker_for(@payroll_item))
+                raise ArgumentError, blocker
+              end
+              if CheckReconciliationStatus.for(@payroll_item) == "cleared"
+                raise ArgumentError, "Reverse the clearing evidence before reissuing this check"
+              end
+              raise ArgumentError, "Cannot reissue: no check number assigned" if @payroll_item.check_number.blank?
+
+              original_check_number = @payroll_item.check_number
+
+              cancel_payment = PayrollPaymentMethodEligibility.new(@payroll_item).check_has_activity?
+              # Step 1: Void the old physical check (audit trail only — item itself stays active)
+              @payroll_item.check_events.create!(
+                user: user,
+                event_type: "voided",
+                check_number: original_check_number,
+                reason: reason,
+                evidence_reference: reason.first(200),
+                details: { payroll_obligation_retained: true, payment_delivery_change: cancel_payment, original_check_cancelled: cancel_payment },
+                ip_address: request.remote_ip
+              ) unless @payroll_item.voided?
+
+              # Step 2: Reserve or validate the replacement check number
+              new_check_number = requested_check_number.present? ? reserve_requested_reissue_check_number!(company, requested_check_number, original_check_number) : company.next_check_number!
+
+              # Step 3 & 4 & 5: Reassign in-place
+              @payroll_item.update!(
+                reprint_of_check_number: original_check_number,
+                check_number:    new_check_number,
+                check_printed_at: nil,
+                check_print_count: 0,
+                voided: false, voided_at: nil, voided_by_user_id: nil, void_reason: nil,
+                check_prepared_at: nil, check_prepared_source_updated_at: nil
+              )
+
+              # Step 6: Log the reprint event
+              @payroll_item.check_events.create!(
+                user: user,
+                event_type: "reprinted",
+                check_number: new_check_number,
+                reason: "Reissued replacement for voided check ##{original_check_number}: #{reason}",
+                ip_address: request.remote_ip
+              )
             end
-            if CheckReconciliationStatus.for(@payroll_item) == "cleared"
-              raise ArgumentError, "Reverse the clearing evidence before reissuing this check"
-            end
-            raise ArgumentError, "Cannot reissue: no check number assigned" if @payroll_item.check_number.blank?
-
-            original_check_number = @payroll_item.check_number
-
-            cancel_payment = PayrollPaymentMethodEligibility.new(@payroll_item).check_has_activity?
-            # Step 1: Void the old physical check (audit trail only — item itself stays active)
-            @payroll_item.check_events.create!(
-              user: user,
-              event_type: "voided",
-              check_number: original_check_number,
-              reason: reason,
-              evidence_reference: reason.first(200),
-              details: { payroll_obligation_retained: true, payment_delivery_change: cancel_payment, original_check_cancelled: cancel_payment },
-              ip_address: request.remote_ip
-            ) unless @payroll_item.voided?
-
-            # Step 2: Reserve or validate the replacement check number
-            new_check_number = requested_check_number.present? ? reserve_requested_reissue_check_number!(company, requested_check_number, original_check_number) : company.next_check_number!
-
-            # Step 3 & 4 & 5: Reassign in-place
-            @payroll_item.update!(
-              reprint_of_check_number: original_check_number,
-              check_number:    new_check_number,
-              check_printed_at: nil,
-              check_print_count: 0,
-              voided: false, voided_at: nil, voided_by_user_id: nil, void_reason: nil,
-              check_prepared_at: nil, check_prepared_source_updated_at: nil
-            )
-
-            # Step 6: Log the reprint event
-            @payroll_item.check_events.create!(
-              user: user,
-              event_type: "reprinted",
-              check_number: new_check_number,
-              reason: "Reissued replacement for voided check ##{original_check_number}: #{reason}",
-              ip_address: request.remote_ip
-            )
           end
 
           render json: {
@@ -941,6 +958,19 @@ module Api
         # JSON helpers
         # -----------------------------------------------------------------------
 
+        # A connected time-tracking blocker, else the pay run's native-time
+        # release hold (p2.10), so the list matches what release enforces.
+        def source_payment_blocker(item)
+          blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item)
+          return blocker if blocker || item.voided?
+
+          @source_freshness_blockers ||= {}
+          unless @source_freshness_blockers.key?(item.pay_period_id)
+            @source_freshness_blockers[item.pay_period_id] = PayrollSourceFreshness.release_blocker(item.pay_period)
+          end
+          @source_freshness_blockers[item.pay_period_id]
+        end
+
         def check_item_json(item)
           {
             id: item.id,
@@ -953,7 +983,7 @@ module Api
             net_pay: item.net_pay,
             gross_pay: item.gross_pay,
             check_status: item.check_status,
-            source_payment_blocker: TimeTracking::FinancialCorrectionService.payment_blocker(item),
+            source_payment_blocker: source_payment_blocker(item),
             reconciliation_status: CheckReconciliationStatus.for(item),
             payment_cancellation_sync: PaymentCancellationSyncState.for(item),
             aire_linked: item.time_tracking_entry_allocations.any?,

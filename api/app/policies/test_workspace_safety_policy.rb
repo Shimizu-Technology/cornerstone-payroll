@@ -13,7 +13,7 @@ class TestWorkspaceSafetyPolicy
       commit void reopen_unpaid create_correction_run correct_pay_date generate_fit_check corrective_paychecks
     ],
     "api/v1/admin/time_tracking_imports" => %w[correction_confirm correction_delivery_retry],
-    "api/v1/admin/payroll_source_freshness" => %w[create_disposition],
+    "api/v1/admin/payroll_source_freshness" => %w[create_disposition create_delivery],
     "api/v1/admin/check_numbers" => %w[update],
     "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],
@@ -48,7 +48,7 @@ class TestWorkspaceSafetyPolicy
     # services, so nothing reaches the firm's ledger or a provider.
     "api/v1/admin/pay_periods" => %w[commit void reopen_unpaid create_correction_run correct_pay_date corrective_paychecks],
     # A late-correction plan decides which demo payroll pays a native time change.
-    "api/v1/admin/payroll_source_freshness" => %w[create_disposition],
+    "api/v1/admin/payroll_source_freshness" => %w[create_disposition create_delivery],
     # Plain-paper checks only; preprinted bank stock refuses a demo.
     "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],

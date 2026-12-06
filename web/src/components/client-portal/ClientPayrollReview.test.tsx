@@ -75,6 +75,25 @@ it.each(['approve', 'changes', 'preview'])('reloads stale %s and asks for a fres
   expect(screen.getByLabelText('Note for Cornerstone (required to request changes)')).toHaveProperty('value', 'Add two hours');
 });
 
+it('explains changed employee time in plain words without reloading or asking the client to fix it', async () => {
+  const message = 'Employee time changed after this payroll was prepared. Cornerstone needs to recheck the updated time before you can approve it.';
+  vi.mocked(clientPayPeriodsApi.approveReview).mockRejectedValueOnce(
+    Object.assign(new Error(message), { status: 409, data: { code: 'payroll_time_changed', error: message } }),
+  );
+  render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
+  fireEvent.change(screen.getByLabelText('Note for Cornerstone (required to request changes)'), { target: { value: 'Looks right' } });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve this revision' }));
+
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('This payroll was updated. Review the latest preview.')).toBeNull();
+  expect(screen.queryByText(/recalculate|late-correction/i)).toBeNull();
+  expect(onDone).not.toHaveBeenCalled();
+  expect(clientPayPeriodsApi.approveReview).toHaveBeenCalledOnce();
+  expect(screen.getByRole('checkbox')).toHaveProperty('checked', false);
+  expect(screen.getByLabelText('Note for Cornerstone (required to request changes)')).toHaveProperty('value', 'Looks right');
+});
+
 it('shows no review card for an unpublished internal revision after setting-off payroll commits', () => {
   const { container } = render(<ClientPayrollReview payPeriod={{ ...period, status: 'committed', client_payroll_approval_required: false,
     payroll_review: { ...period.payroll_review!, published_at: null }, payroll_review_history: [] }} companyId={3} onDone={onDone} />);

@@ -16,6 +16,7 @@ class PayrollLateCorrectionDisposition < ApplicationRecord
   belongs_to :payroll_source_seal
   belongs_to :target_pay_period, class_name: "PayPeriod", optional: true
   belongs_to :approved_by, class_name: "User"
+  has_many :deliveries, -> { order(:id) }, class_name: "PayrollLateCorrectionDelivery", dependent: :restrict_with_error
 
   validates :paying_path, inclusion: { in: PAYING_PATHS }
   validates :base_source_digest, :observed_source_digest, format: { with: PayrollSourceSeal::DIGEST_PATTERN }
@@ -30,8 +31,21 @@ class PayrollLateCorrectionDisposition < ApplicationRecord
     persisted?
   end
 
+  # The payroll that pays this plan: the latest linked delivery, else the
+  # payroll chosen when the plan was approved.
+  def effective_target_pay_period
+    deliveries.last&.target_pay_period || target_pay_period
+  end
+
+  # Paid only once a real payroll that carries the change is committed. A
+  # voided or parallel-run payroll pays nothing, so the plan is owed again.
   def delivered?
-    target_pay_period&.committed? == true
+    target = effective_target_pay_period
+    target.present? && target.committed? && !target.voided? && !target.parallel_run?
+  end
+
+  def overdue?(today = PayrollBusinessClock.today)
+    !delivered? && deliver_by < today
   end
 
   private

@@ -22,12 +22,13 @@ RSpec.describe "Payroll source seal RLS isolation (p2.10)", :rls, type: :model d
     enforce_as_runtime_role!
   end
 
-  it "registers both tables as direct company-protected tables with the append-only guards" do
-    %w[payroll_source_seals payroll_late_correction_dispositions].each do |table|
+  it "registers every table as a direct company-protected table with the append-only guards" do
+    %w[payroll_source_seals payroll_late_correction_dispositions payroll_late_correction_deliveries].each do |table|
       expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
       expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key(table)
     end
-    expect(DatabaseIntegrity.snapshot_sql).to include("payroll_source_seals_append_only", "payroll_late_correction_dispositions_append_only")
+    expect(DatabaseIntegrity.snapshot_sql).to include("payroll_source_seals_append_only", "payroll_late_correction_dispositions_append_only",
+      "payroll_late_correction_deliveries_append_only", "payroll_late_correction_deliveries_no_truncate")
   end
 
   it "isolates seals and late-correction plans by company and refuses a cross-company seal" do
@@ -43,18 +44,24 @@ RSpec.describe "Payroll source seal RLS isolation (p2.10)", :rls, type: :model d
       disposition = service.record_disposition!(actor: admin_a,
         expected_source_digest: service.status_payload.fetch("expected_source_digest"), paying_path: "next_regular_payroll",
         deliver_by: "2026-12-04", reason: "Pay the late shift on the next regular payroll")
-      { seal: disposition.payroll_source_seal_id, disposition: disposition.id }
+      target = create(:pay_period, company: company_a, start_date: Date.new(2026, 11, 18), end_date: Date.new(2026, 12, 1),
+        pay_date: Date.new(2026, 12, 4), status: "draft")
+      delivery = PayrollSourceFreshness.new(period.reload).link_delivery!(actor: admin_a, disposition_id: disposition.id,
+        target_pay_period_id: target.id)
+      { seal: disposition.payroll_source_seal_id, disposition: disposition.id, delivery: delivery.id }
     end
 
     TenantScope.with_company(company_b.id) do
       expect(PayrollSourceSeal.count).to eq(0)
       expect(PayrollLateCorrectionDisposition.count).to eq(0)
+      expect(PayrollLateCorrectionDelivery.count).to eq(0)
       expect(PayrollSourceSeal.find_by(id: ids[:seal])).to be_nil
     end
 
     TenantScope.with_company(company_a.id) do
       expect(PayrollSourceSeal.count).to eq(1)
       expect(PayrollLateCorrectionDisposition.count).to eq(1)
+      expect(PayrollLateCorrectionDelivery.count).to eq(1)
       expect {
         ActiveRecord::Base.transaction(requires_new: true) do
           connection.execute("UPDATE payroll_late_correction_dispositions SET reason = 'tampered with' WHERE id = #{ids[:disposition]}")

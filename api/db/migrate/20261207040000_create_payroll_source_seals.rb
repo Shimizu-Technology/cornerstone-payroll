@@ -5,8 +5,9 @@ require_relative "support/payroll_source_seal_guards"
 # p2.10: staff and client approvals, commit and payment release bind to the
 # payable revision and the native time evidence across the spanning workweek.
 # A late time change is paid by one approved path, recorded as a disposition.
+# The payroll that pays it can be linked later, as an append-only delivery.
 class CreatePayrollSourceSeals < ActiveRecord::Migration[8.1]
-  TABLES = %w[payroll_source_seals payroll_late_correction_dispositions].freeze
+  TABLES = %w[payroll_source_seals payroll_late_correction_dispositions payroll_late_correction_deliveries].freeze
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -73,6 +74,7 @@ class CreatePayrollSourceSeals < ActiveRecord::Migration[8.1]
       t.index %i[payroll_source_seal_id base_source_digest], unique: true,
         name: :idx_payroll_late_corrections_single_payer
       t.index %i[company_id pay_period_id id], name: :idx_payroll_late_corrections_period
+      t.index %i[id company_id pay_period_id], unique: true, name: :idx_payroll_late_corrections_tenant_period_key
       t.index :target_pay_period_id, where: "target_pay_period_id IS NOT NULL",
         name: :idx_payroll_late_corrections_target
 
@@ -94,6 +96,28 @@ class CreatePayrollSourceSeals < ActiveRecord::Migration[8.1]
       column: %i[target_pay_period_id company_id], primary_key: %i[id company_id],
       name: :fk_payroll_late_corrections_target_period, on_delete: :restrict
 
+    create_table :payroll_late_correction_deliveries do |t|
+      t.references :company, null: false, foreign_key: { on_delete: :restrict }, index: false
+      t.bigint :pay_period_id, null: false
+      t.bigint :payroll_late_correction_disposition_id, null: false
+      t.bigint :target_pay_period_id, null: false
+      t.references :linked_by, null: false, foreign_key: { to_table: :users, on_delete: :restrict }, index: true
+      t.datetime :linked_at, null: false
+      t.datetime :created_at, null: false
+
+      t.index %i[payroll_late_correction_disposition_id id], name: :idx_payroll_late_correction_deliveries_disposition
+      t.index %i[company_id target_pay_period_id], name: :idx_payroll_late_correction_deliveries_target
+
+      t.check_constraint "target_pay_period_id <> pay_period_id", name: :payroll_late_correction_deliveries_target_check
+    end
+
+    add_foreign_key :payroll_late_correction_deliveries, :payroll_late_correction_dispositions,
+      column: %i[payroll_late_correction_disposition_id company_id pay_period_id], primary_key: %i[id company_id pay_period_id],
+      name: :fk_payroll_late_correction_deliveries_disposition, on_delete: :restrict
+    add_foreign_key :payroll_late_correction_deliveries, :pay_periods,
+      column: %i[target_pay_period_id company_id], primary_key: %i[id company_id],
+      name: :fk_payroll_late_correction_deliveries_target_period, on_delete: :restrict
+
     execute PayrollSourceSealGuards.schema_sql
     install_rls_policies
   end
@@ -107,6 +131,7 @@ class CreatePayrollSourceSeals < ActiveRecord::Migration[8.1]
         "Payroll approval source evidence must be retained. Roll back the application code and keep these tables."
     end
 
+    drop_table :payroll_late_correction_deliveries
     drop_table :payroll_late_correction_dispositions
     drop_table :payroll_source_seals
     execute "DROP FUNCTION IF EXISTS prevent_payroll_source_seal_mutation()"

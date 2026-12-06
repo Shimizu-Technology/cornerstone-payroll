@@ -9,6 +9,9 @@ import { formatCurrency } from '@/lib/utils';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import type { PayPeriod } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { apiErrorCode } from '@/lib/api-error-code';
+
+const TIME_CHANGED_MESSAGE = 'Employee time changed after this payroll was prepared. Cornerstone needs to recheck the updated time before you can approve it.';
 
 export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
   payPeriod: PayPeriod; companyId: number; onDone: () => Promise<void>;
@@ -29,8 +32,15 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
 
   const handleFailure = async (cause: unknown, fallback: string) => {
     if (!active.current) return;
-    const stale = cause instanceof Error && 'data' in cause && !!cause.data && typeof cause.data === 'object' &&
-      'code' in cause.data && cause.data.code === 'stale_payroll_review_revision';
+    const code = apiErrorCode(cause);
+    // Employee time changed after Cornerstone prepared this payroll. Cornerstone
+    // rechecks it; reloading here would only show the same preview again.
+    if (code === 'payroll_time_changed') {
+      setConfirmed(false);
+      setError(cause instanceof Error && cause.message ? cause.message : TIME_CHANGED_MESSAGE);
+      return;
+    }
+    const stale = code === 'stale_payroll_review_revision';
     if (stale) {
       setConfirmed(false); setArtifact(null);
       setError('This payroll was updated. Review the latest preview.');

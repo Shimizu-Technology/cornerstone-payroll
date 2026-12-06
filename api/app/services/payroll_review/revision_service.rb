@@ -6,6 +6,19 @@ module PayrollReview
     class Error < StandardError; end
     class StaleRevisionError < Error; end
 
+    # Native time changed after Cornerstone approved (p2.10). Staff recheck
+    # the time; the client portal shows CLIENT_MESSAGE, never staff steps.
+    class TimeChangedError < Error
+      CODE = "payroll_time_changed"
+      CLIENT_MESSAGE = "Employee time changed after this payroll was prepared. Cornerstone needs to recheck " \
+        "the updated time before you can approve it."
+      STAFF_GUIDANCE = "Open the time check on this pay run's Payroll tab to review the changes."
+
+      def code = CODE
+
+      def staff_message = "#{message} #{STAFF_GUIDANCE}"
+    end
+
     def initialize(pay_period:, actor: nil)
       @pay_period = pay_period
       @actor = actor
@@ -207,8 +220,13 @@ module PayrollReview
 
     attr_reader :pay_period, :actor
 
+    # Organization (FOR KEY SHARE) before Company (FOR UPDATE), the order every
+    # payroll change uses, so audit and notification inserts never invert it.
     def with_decision_lock
-      Company.find(pay_period.company_id).with_lock(requires_new: true) do
+      company = Company.find(pay_period.company_id)
+      Company.transaction(requires_new: true) do
+        Organization.where(id: company.organization_id).lock("FOR KEY SHARE").load
+        company.lock!
         pay_period.with_lock { yield }
       end
     end
@@ -218,7 +236,7 @@ module PayrollReview
     def verify_source_freshness!
       PayrollSourceFreshness.new(pay_period).verify_for_client_approval!
     rescue PayrollSourceFreshness::StaleError => e
-      raise StaleRevisionError, e.message
+      raise TimeChangedError, e.message
     end
 
     def seal_source_freshness!(package)

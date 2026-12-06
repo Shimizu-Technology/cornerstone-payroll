@@ -3151,12 +3151,25 @@ export type PayrollSourceFreshnessState =
 
 export interface PayrollSourceChange {
   key: string;
-  kind: 'shift' | 'break' | 'correction' | 'review' | 'daily_record';
+  kind: 'shift' | 'break' | 'correction' | 'review' | 'daily_record' | 'exception' | 'workweek';
   label: string;
   change: 'added' | 'changed' | 'removed';
   employee_id: number | null;
   employee_name: string | null;
   work_date: string | null;
+}
+
+// A payroll that pays a late-correction plan: a later regular payroll, or a
+// corrective paycheck issued for this run.
+export interface PayrollLateCorrectionTarget {
+  id: number;
+  paying_path: 'next_regular_payroll' | 'corrective_paycheck';
+  start_date: string | null;
+  end_date: string | null;
+  pay_date: string | null;
+  status: string;
+  committed: boolean;
+  voided: boolean;
 }
 
 export interface PayrollLateCorrectionDisposition {
@@ -3168,18 +3181,25 @@ export interface PayrollLateCorrectionDisposition {
   approved_by_name: string | null;
   approved_at: string;
   target_pay_period_id: number | null;
+  target_pay_period?: PayrollLateCorrectionTarget | null;
   delivered: boolean;
+  overdue?: boolean;
+  superseded?: boolean;
   changes: PayrollSourceChange[];
 }
 
 export interface PayrollCorrectionAwaitingDelivery {
   source: 'native_late_correction' | 'connected_time_tracking';
   id: number;
+  disposition_id?: number;
   label: string;
+  paying_path?: PayrollLateCorrectionDisposition['paying_path'];
   paying_path_label?: string;
   deliver_by?: string;
+  overdue?: boolean;
+  target_pay_period?: PayrollLateCorrectionTarget | null;
   change_count?: number;
-  status?: string;
+  status?: 'pending' | 'error' | 'confirmed' | string;
   employee_names: string[];
 }
 
@@ -3201,8 +3221,10 @@ export interface PayrollSourceFreshness {
   spanning_ended_on?: string;
   material_ended_on?: string;
   expected_source_digest?: string;
+  today?: string;
   latest_deliver_by?: string;
   paying_paths?: { key: PayrollLateCorrectionDisposition['paying_path']; label: string }[];
+  eligible_target_pay_periods?: PayrollLateCorrectionTarget[];
   changes?: PayrollSourceChange[];
   dispositions?: PayrollLateCorrectionDisposition[];
   accepted_corrections_awaiting_delivery?: PayrollCorrectionAwaitingDelivery[];
