@@ -93,7 +93,7 @@ RSpec.describe "Schema database targeting" do
         end
       end
     ensure
-      ActiveRecord::Base.connection_pool.with_connection { |connection| connection.execute("DROP SCHEMA IF EXISTS #{namespace} CASCADE") }
+      ActiveRecord::Base.connection_pool.with_connection { |connection| SpecSchemaCleanup.drop_schema_cascade!(connection, namespace) }
     end
     expect(DatabaseIntegrity.verify!).to eq(true)
     expect(ActiveRecord::Base.connection_pool.with_connection { |connection| connection.select_values("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname") }).to eq(original_guards)
@@ -139,6 +139,6 @@ RSpec.describe "Schema database targeting" do
       end
     end
   ensure
-    ActiveRecord::Base.connection_pool.with_connection { |connection| connection.execute("DROP SCHEMA IF EXISTS #{namespace} CASCADE") } if namespace
+    ActiveRecord::Base.connection_pool.with_connection { |connection| SpecSchemaCleanup.drop_schema_cascade!(connection, namespace) } if namespace
   end
 end
