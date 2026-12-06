@@ -104,6 +104,13 @@ module Api
             return if performed?
           end
 
+          if requested_entitlements[:entitlements_invalid]
+            return render json: { error: "Entitlements must be an object" }, status: :unprocessable_entity
+          end
+          if requested_entitlements[:limits_invalid]
+            return render json: { error: "Limits must be an object" }, status: :unprocessable_entity
+          end
+
           company = Company.new(company_params)
           company.organization = current_user.organization unless current_user.super_admin? && company.organization.present?
 
@@ -339,7 +346,8 @@ module Api
             normalize_company_check_layout_config!(update_params, company)
             company.assign_attributes(update_params)
             if company.live_payroll? && !company.active_in_database && company.active?
-              locked_organization ||= OrganizationLock.acquire!(company.organization_id, mode: "FOR NO KEY UPDATE")
+              raise "OrganizationLock must be acquired before locking Company for activation" if locked_organization.nil?
+
               if locked_organization.client_limit.present? &&
                   PlatformEntitlements::Capacity.active_live_payroll_client_count(locked_organization) >= locked_organization.client_limit
                 company.errors.add(:base, Organization::CLIENT_LIMIT_REACHED_MESSAGE)
@@ -429,10 +437,16 @@ module Api
 
         def requested_company_entitlement_params
           raw_company = params[:company].is_a?(ActionController::Parameters) ? params[:company] : ActionController::Parameters.new
-          nested = if raw_company[:entitlements].is_a?(ActionController::Parameters)
+          raw_nested = if raw_company.key?(:entitlements)
             raw_company[:entitlements]
-          elsif params[:entitlements].is_a?(ActionController::Parameters)
+          elsif params.key?(:entitlements)
             params[:entitlements]
+          end
+          entitlements_invalid = !(raw_nested.nil? || raw_nested.is_a?(ActionController::Parameters) || raw_nested.is_a?(Hash))
+          nested = if raw_nested.is_a?(ActionController::Parameters)
+            raw_nested
+          elsif raw_nested.is_a?(Hash)
+            ActionController::Parameters.new(raw_nested)
           else
             ActionController::Parameters.new
           end
@@ -455,6 +469,7 @@ module Api
 
           limits_present = nested.key?(:limits) || raw_company.key?(:limits)
           raw_limits = nested.key?(:limits) ? nested[:limits] : raw_company[:limits]
+          limits_invalid = !(raw_limits.nil? || raw_limits.is_a?(ActionController::Parameters) || raw_limits.is_a?(Hash))
           limits = if raw_limits.is_a?(ActionController::Parameters)
             raw_limits.to_unsafe_h.stringify_keys.transform_values { |value| coerce_integer_limit(value) }
           elsif raw_limits.is_a?(Hash)
@@ -464,12 +479,14 @@ module Api
           end
 
           {
+            entitlements_invalid: entitlements_invalid,
             plan_key: (nested[:plan_key].presence || raw_company[:plan_key].presence || params[:plan_key].presence)&.to_s,
             addon_module_keys_present: addon_present,
             addon_module_keys: addon_module_keys,
             payer_type: (nested[:payer_type].presence || raw_company[:payer_type].presence || params[:payer_type].presence)&.to_s,
             enforcement_mode: (nested[:enforcement_mode].presence || raw_company[:enforcement_mode].presence || params[:enforcement_mode].presence)&.to_s,
             limits_present: limits_present,
+            limits_invalid: limits_invalid,
             limits: limits,
             reason: (nested[:reason] || raw_company[:entitlement_reason] || raw_company[:reason] || params[:entitlement_reason] || params[:reason]).to_s.strip.presence
           }

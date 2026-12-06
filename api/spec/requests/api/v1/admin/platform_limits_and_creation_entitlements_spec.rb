@@ -313,6 +313,40 @@ RSpec.describe "Platform active live client limits, creation entitlements & bill
       expect(view.enforcement_mode).to eq("advisory")
       expect(view.enforced?).to be(false)
     end
+
+    it "returns 422 when super_admin sends non-object limits or entitlements during company creation" do
+      assign_org_entitlement!(organization: firm_org, enforcement_mode: "enforced", limits: { client_limit: 10 })
+
+      expect {
+        post "/api/v1/admin/companies",
+          params: {
+            company: {
+              name: "Bad Limits Client",
+              pay_frequency: "biweekly",
+              entitlements: { limits: "bad" }
+            }
+          },
+          headers: fresh_2fa_headers(firm_super_admin),
+          as: :json
+      }.not_to change(Company, :count)
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to eq("Limits must be an object")
+
+      expect {
+        post "/api/v1/admin/companies",
+          params: {
+            company: {
+              name: "Bad Entitlements Client",
+              pay_frequency: "biweekly",
+              entitlements: "bad"
+            }
+          },
+          headers: fresh_2fa_headers(firm_super_admin),
+          as: :json
+      }.not_to change(Company, :count)
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to eq("Entitlements must be an object")
+    end
   end
 
   describe "Active live_payroll client limits across summary, creation, and reactivation" do
@@ -571,6 +605,20 @@ RSpec.describe "Platform active live client limits, creation entitlements & bill
         params: { user: { email: "override-no-reason@example.com", name: "No Reason" }, override_seat_limit: true, override_reason: "" },
         headers: fresh_2fa_headers(super_admin),
         as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("staff_seat_limit_reached")
+
+      # super_admin with non-affirmative override_seat_limit ("no") does NOT override even with a reason.
+      expect {
+        post "/api/v1/admin/organizations/#{firm_org.id}/admin_users",
+          params: {
+            user: { email: "override-no-string@example.com", name: "No Override" },
+            override_seat_limit: "no",
+            override_reason: "Approved emergency payroll coverage"
+          },
+          headers: fresh_2fa_headers(super_admin),
+          as: :json
+      }.not_to change(User, :count)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("staff_seat_limit_reached")
 
