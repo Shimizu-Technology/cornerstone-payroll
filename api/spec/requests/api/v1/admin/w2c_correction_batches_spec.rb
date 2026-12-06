@@ -341,6 +341,58 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
     expect(response).to have_http_status(:not_found)
   end
 
+  it "redacts an SSN-shaped confirmation number on a linked in-app original in the detail JSON and summary PDF" do
+    original = w2c_original_record(company, agency: "ssa", confirmation: "123-45-6789")
+    post base, params: { tax_year: 2025, target_agencies: %w[ssa], ssa_original_filing_record_id: original.id }, as: :json
+    expect(response).to have_http_status(:created), response.body
+    batch = add_item(response.parsed_body.fetch("data"))
+
+    get "#{base}/#{batch['id']}"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("data", "originals", "ssa", "filing_record", "confirmation_number")).to eq("[REDACTED]")
+    expect(response.body).not_to include("123-45-6789", "45-6789")
+
+    get "#{base}/#{batch['id']}/summary_pdf"
+    expect(response).to have_http_status(:ok)
+    text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+    expect(text).to include("confirmation [REDACTED]")
+    expect(text).not_to include("123-45-6789")
+  end
+
+  it "redacts SSN-shaped proof file names in proof history, linkable files, and audit metadata" do
+    batch = create_batch
+    ssn_upload = Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain",
+      original_filename: "123-45-6789.txt")
+    post "#{base}/#{batch['id']}/external_original_evidence", params: { agency: "ssa", file: ssn_upload, lock_version: batch["lock_version"] }
+    expect(response).to have_http_status(:created), response.body
+    batch = response.parsed_body["data"]
+    uploaded = ClientDocument.find(batch.dig("originals", "ssa", "external_document", "id"))
+    expect(uploaded.file_name).to eq("[REDACTED].txt")
+    expect(uploaded.file_key).not_to include("123-45-6789", "123_45_6789")
+
+    # An existing client file named after an SSN is linked as Guam DRT proof.
+    existing = create(:client_document, company: company, uploaded_by: org_admin, scan_status: "clean", visible_to_client: false,
+      title: "Original 123 45 6789", file_name: "123-45-6789.pdf")
+    get "#{base}/linkable_documents"
+    expect(response.parsed_body["data"].find { |doc| doc["id"] == existing.id }).to include("title" => "Original [REDACTED]", "file_name" => "[REDACTED].pdf")
+    expect(response.body).not_to include("45-6789", "45 6789")
+
+    post "#{base}/#{batch['id']}/external_original_evidence", params: { agency: "drt", client_document_id: existing.id, lock_version: batch["lock_version"] }
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body.dig("data", "originals", "drt", "external_document")).to include("title" => "Original [REDACTED]", "file_name" => "[REDACTED].pdf")
+    expect(response.parsed_body.dig("data", "evidence_history").map { |entry| entry["file_name"] }).to eq([ "[REDACTED].txt", "[REDACTED].pdf" ])
+    expect(response.body).not_to include("45-6789", "45 6789")
+
+    get "#{base}/#{batch['id']}/evidence/#{uploaded.id}/download"
+    expect(response).to have_http_status(:ok), response.body
+    audits = AuditLog.where(record_id: [ batch["id"], uploaded.id ], action: [ W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION, "w2c_correction_batches#download_evidence" ])
+    expect(audits.count).to eq(3)
+    audits.each do |audit|
+      expect([ audit.metadata.to_json, audit.subject_name.to_s ].join).not_to include("45-6789", "45 6789")
+    end
+    expect(audits.where(action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).map { |audit| audit.metadata["file_name"] }).to contain_exactly("[REDACTED].txt", "[REDACTED].pdf")
+  end
+
   it "keeps recorded batches, items, proof history, and the PDF readable after switch-off while refusing writes" do
     batch = add_item(create_batch)
     item_id = batch["items"].first["id"]

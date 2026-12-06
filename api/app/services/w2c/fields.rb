@@ -54,9 +54,11 @@ module W2c
     # SSN-shaped text: 123-45-6789, 123 45 6789, or 9 digits in a row
     # anywhere in the text ("SSN was 123456789").
     SSN_TEXT_PATTERN = /(?<!\d)\d{3}[-\s]\d{2}[-\s]\d{4}(?!\d)|(?:\A|[^0-9])\d{9}(?:[^0-9]|\z)/
-    # Canonical stored money ("123456789.00"). Box amounts inside JSONB
-    # values are not free text, so they are exempt from the 9-digit check.
+    # Canonical stored money ("123456789.00"). Only a box amount (a money
+    # field or a Box 12 code amount) is exempt from the 9-digit check; free
+    # text such as names, reasons, and confirmation numbers never is.
     CANONICAL_MONEY_PATTERN = /\A-?\d+\.\d{2}\z/
+    SSN_REDACTION = "[REDACTED]"
     MONEY_TEXT_PATTERN = /\A-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\z/
 
     module_function
@@ -135,14 +137,64 @@ module W2c
       value.is_a?(String) && value.match?(SSN_TEXT_PATTERN)
     end
 
+    # Replaces SSN-shaped text with a fixed token, for values this system
+    # did not validate (filing confirmation numbers, proof file names).
+    def redact_ssn_text(value)
+      return value unless value.is_a?(String)
+
+      value.gsub(/(?<!\d)(?:\d{3}[-\s]\d{2}[-\s]\d{4}|\d{9})(?!\d)/, SSN_REDACTION)
+    end
+
     # True when any string or key at any depth looks like an SSN. Keys are
-    # checked as text too, so an SSN cannot hide in a key name.
+    # checked as text too, so an SSN cannot hide in a key name. Free text has
+    # no money exemption.
     def contains_ssn?(value)
       case value
-      when Hash then value.any? { |key, entry| key.to_s.match?(FORBIDDEN_KEY_PATTERN) || ssn_text?(key.to_s) || contains_ssn?(entry) }
+      when Hash then value.any? { |key, entry| ssn_key?(key) || contains_ssn?(entry) }
       when Array then value.any? { |entry| contains_ssn?(entry) }
-      else ssn_text?(value) && !value.match?(CANONICAL_MONEY_PATTERN)
+      else ssn_text?(value)
       end
+    end
+
+    # contains_ssn? for W-2c box values (Previously Reported, Correct, delta,
+    # or an adjustment's partial values): a canonical amount is allowed only
+    # directly under a money field or a Box 12 code. Mirrors the database
+    # checks in 20261206010000.
+    def box_values_contain_ssn?(values)
+      return contains_ssn?(values) unless values.is_a?(Hash)
+
+      values.any? do |key, entry|
+        next true if ssn_key?(key)
+
+        case key.to_s
+        when *MONEY_FIELDS then !money_amount?(entry) && contains_ssn?(entry)
+        when "box12"
+          next contains_ssn?(entry) unless entry.is_a?(Hash)
+
+          entry.any? { |code, amount| ssn_key?(code) || (!money_amount?(amount) && contains_ssn?(amount)) }
+        else contains_ssn?(entry)
+        end
+      end
+    end
+
+    # Recorded baseline adjustments: only each adjustment's "values" holds
+    # box amounts; its reason, proof reference, and dates are free text.
+    def baseline_adjustments_contain_ssn?(adjustments)
+      return contains_ssn?(adjustments) unless adjustments.is_a?(Array)
+
+      adjustments.any? do |entry|
+        next contains_ssn?(entry) unless entry.is_a?(Hash)
+
+        entry.any? { |key, value| ssn_key?(key) || (key.to_s == "values" ? box_values_contain_ssn?(value) : contains_ssn?(value)) }
+      end
+    end
+
+    def ssn_key?(key)
+      key.to_s.match?(FORBIDDEN_KEY_PATTERN) || ssn_text?(key.to_s)
+    end
+
+    def money_amount?(value)
+      value.is_a?(String) && value.match?(CANONICAL_MONEY_PATTERN)
     end
 
     def missing_required_names(values)
@@ -215,8 +267,13 @@ module W2c
       text.length <= 40 && !text.match?(/\d{3}\D?\d{2}\D?\d{4}/) ? text : "(value hidden)"
     end
 
+    # Also labels resolver leaves: "box12.AA", "box13.retirement_plan".
     def label(field)
-      BOX_LABELS.fetch(field.to_s, field.to_s.humanize)
+      field = field.to_s
+      return "Box 12 code #{field.delete_prefix('box12.')}" if field.start_with?("box12.")
+      return "Box 13 #{field.delete_prefix('box13.').humanize(capitalize: false)}" if field.start_with?("box13.")
+
+      BOX_LABELS.fetch(field, field.humanize)
     end
 
     def checked_keys(raw)

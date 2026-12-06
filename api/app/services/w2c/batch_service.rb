@@ -409,13 +409,16 @@ module W2c
       end
       precheck_switch!(batch.company)
 
+      # Proof file names reach JSON, the audit trail, and storage keys, so
+      # SSN-shaped digits in them are redacted before anything is stored.
+      file_name = W2c::Fields.redact_ssn_text(file.original_filename.to_s)
       content_type = begin
         ClientDocumentFileValidator.new(file).validate!
       rescue ClientDocumentFileValidator::InvalidFile => e
-        raise ValidationError, "#{file.original_filename}: #{e.message}"
+        raise ValidationError, "#{file_name}: #{e.message}"
       end
 
-      file_key = upload_file_key(batch.company_id, file.original_filename)
+      file_key = upload_file_key(batch.company_id, file_name)
       storage = R2StorageService.new
       uploaded = false
       committed = false
@@ -427,9 +430,9 @@ module W2c
           document = ClientDocument.create!(
             company: locked_company,
             uploaded_by: @actor,
-            title: title.to_s.strip.presence || "#{fresh.display_name} #{agency.upcase} original proof — #{file.original_filename}",
+            title: W2c::Fields.redact_ssn_text(title.to_s.strip).presence || "#{fresh.display_name} #{agency.upcase} original proof — #{file_name}",
             category: "filing_evidence",
-            file_name: file.original_filename,
+            file_name: file_name,
             file_key: file_key,
             content_type: content_type,
             file_size: file.size,
@@ -527,7 +530,7 @@ module W2c
         agency: agency,
         previous_document_id: previous_id,
         new_document_id: document.id,
-        file_name: document.file_name,
+        file_name: W2c::Fields.redact_ssn_text(document.file_name),
         source: source
       })
     end
@@ -558,7 +561,7 @@ module W2c
           agency: agency,
           previous_document_id: previous_id,
           new_document_id: nil,
-          file_name: document&.file_name,
+          file_name: W2c::Fields.redact_ssn_text(document&.file_name),
           source: "switched_to_in_app"
         }
       end
@@ -662,7 +665,7 @@ module W2c
       resolver = W2c::CumulativeBaselineResolver.new(company_id: batch.company_id, tax_year: batch.tax_year, excluding_batch_id: batch.id)
       if batch.combined?
         divergent = items.filter_map do |item|
-          fields = resolver.divergent_shared_fields(item: item)
+          fields = resolver.divergent_shared_leaves(item: item)
           "#{item.employee.full_name} (#{fields.map { |f| W2c::Fields.label(f) }.join(', ')})" if fields.any?
         end
         if divergent.any?

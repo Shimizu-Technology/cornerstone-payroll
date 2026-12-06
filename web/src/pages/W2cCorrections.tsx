@@ -23,6 +23,7 @@ import {
   deltaRows,
   fieldLabel,
   formatMoney,
+  redactSsnText,
   type W2cAgency,
   type W2cDrtSiblingStatus,
   type W2cFurnishingMethod,
@@ -554,7 +555,7 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
       <h3 className="text-sm font-semibold text-neutral-900">{label} original W-2GU / W-3SS</h3>
       {original?.filing_record && (
         <p className="text-sm text-neutral-800">
-          In-app filing · confirmation {original.filing_record.confirmation_number} · {original.filing_record.status.replace(/_/g, ' ')}
+          In-app filing · confirmation {redactSsnText(original.filing_record.confirmation_number)} · {original.filing_record.status.replace(/_/g, ' ')}
         </p>
       )}
       {original?.source === 'external' && original.external_reference && (
@@ -583,7 +584,7 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
                 <option value="">Choose the original filing</option>
                 {records.map((record) => (
                   <option key={record.id} value={record.id}>
-                    {record.tax_year} · {record.agency.toUpperCase()} · {record.confirmation_number} ({record.status.replace(/_/g, ' ')})
+                    {record.tax_year} · {record.agency.toUpperCase()} · {redactSsnText(record.confirmation_number)} ({record.status.replace(/_/g, ' ')})
                   </option>
                 ))}
               </Select>
@@ -635,7 +636,7 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
         <div className="space-y-2 border-t border-neutral-200 pt-3">
           <p className="text-sm font-medium text-neutral-900">Proof of the original</p>
           {original?.external_document ? (
-            <p className="text-sm text-neutral-800">Current: {original.external_document.file_name}</p>
+            <p className="text-sm text-neutral-800">Current: {redactSsnText(original.external_document.file_name)}</p>
           ) : (
             <p className="text-sm text-neutral-600">{history.length > 0 ? 'No current proof file. Earlier proof stays on record.' : 'No proof file yet.'}</p>
           )}
@@ -650,7 +651,7 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
                 <Label htmlFor={`proof-link-${agency}`}>Or link an existing client file</Label>
                 <Select id={`proof-link-${agency}`} value={linkDocumentId} onChange={(event) => setLinkDocumentId(event.target.value)}>
                   <option value="">Choose a file</option>
-                  {documents.map((document) => <option key={document.id} value={document.id}>{document.title}</option>)}
+                  {documents.map((document) => <option key={document.id} value={document.id}>{redactSsnText(document.title)}</option>)}
                 </Select>
               </div>
               <Button variant="outline" size="sm" disabled={!linkDocumentId || busy !== null} loading={busy === `link:${agency}`}
@@ -665,10 +666,10 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
               {history.map((entry) => (
                 <li key={`${entry.document_id}-${entry.linked_at}`} className="flex flex-wrap items-center justify-between gap-2 text-sm">
                   <span className="min-w-0 text-neutral-800">
-                    {entry.file_name} · {entry.active ? 'current' : 'replaced'} · linked {formatDate(entry.linked_at)}{entry.linked_by_name ? ` by ${entry.linked_by_name}` : ''}
+                    {redactSsnText(entry.file_name)} · {entry.active ? 'current' : 'replaced'} · linked {formatDate(entry.linked_at)}{entry.linked_by_name ? ` by ${entry.linked_by_name}` : ''}
                   </span>
                   <Button variant="ghost" size="sm" disabled={busy !== null}
-                    onClick={() => void download(`proof:${entry.document_id}`, () => w2cCorrectionsApi.downloadEvidence(companyId, batch.id, entry.document_id), entry.file_name)}>
+                    onClick={() => void download(`proof:${entry.document_id}`, () => w2cCorrectionsApi.downloadEvidence(companyId, batch.id, entry.document_id), redactSsnText(entry.file_name))}>
                     <Download className="mr-1 h-4 w-4" aria-hidden="true" />
                     Download
                   </Button>

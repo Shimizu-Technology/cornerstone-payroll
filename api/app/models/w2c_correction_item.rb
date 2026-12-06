@@ -112,7 +112,7 @@ class W2cCorrectionItem < ApplicationRecord
     rescue W2c::Fields::InvalidValue => e
       errors.add(attribute, e.message)
     end
-    if [ before_values, after_values, delta_values ].any? { |hash| W2c::Fields.contains_ssn?(hash) }
+    if [ before_values, after_values, delta_values ].any? { |hash| W2c::Fields.box_values_contain_ssn?(hash) }
       errors.add(:base, "SSNs cannot be stored in W-2c box values")
     end
     if W2c::Fields.ssn_text?(correction_reason)

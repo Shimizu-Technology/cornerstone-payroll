@@ -70,4 +70,42 @@ RSpec.describe "W-2c request log filtering" do
     expect(request.filtered_path).to include("reference=[FILTERED]", "page=2")
     expect(request.filtered_path).not_to include("6789")
   end
+
+  it "masks a nine-digit JSON number but keeps IDs, counts, versions, years, and cents" do
+    filtered = filter.filter(
+      "reference" => 123_456_789, "drt" => { "notes" => [ 123_456_789 ] }, "float_reference" => 123_456_789.0,
+      "id" => 123_456_789, "employee_id" => 123_456_789, "employee_ids" => [ 123_456_789 ], "lock_version" => 123_456_789,
+      "tax_year" => 2025, "sequence_number" => 123_456_789, "item_count" => 123_456_789, "amount_cents" => 123_456_789,
+      "short" => 12_345_678, "long" => 1_234_567_890
+    )
+
+    expect(filtered).to include(
+      "reference" => "[FILTERED]", "drt" => { "notes" => [ "[FILTERED]" ] }, "float_reference" => "[FILTERED]",
+      "id" => 123_456_789, "employee_id" => 123_456_789, "employee_ids" => [ 123_456_789 ], "lock_version" => 123_456_789,
+      "tax_year" => 2025, "sequence_number" => 123_456_789, "item_count" => 123_456_789, "amount_cents" => 123_456_789,
+      "short" => 12_345_678, "long" => 1_234_567_890
+    )
+  end
+
+  it "masks a nine-digit JSON number in request parameters" do
+    environment = Rails.application.env_config.merge(Rack::MockRequest.env_for(
+      "/api/v1/admin/w2c_correction_batches/1", method: "PATCH", "CONTENT_TYPE" => "application/json",
+      input: { reference: 123_456_789, lock_version: 3 }.to_json
+    ))
+    request = ActionDispatch::Request.new(environment)
+
+    expect(request.filtered_parameters).to include("reference" => "[FILTERED]", "lock_version" => 3)
+  end
+
+  it "masks a percent-encoded SSN in the query string and parsed parameters" do
+    environment = Rails.application.env_config.merge(
+      Rack::MockRequest.env_for("/api/v1/admin/w2c_correction_batches/1?reference=123%2D45%2D6789&lower=123%2d45%2d6789&spaced=123%2045%206789&keep=keep")
+    )
+    request = ActionDispatch::Request.new(environment)
+
+    expect(request.filtered_path).to include("reference=[FILTERED]", "lower=[FILTERED]", "spaced=[FILTERED]", "keep=keep")
+    expect(request.filtered_path).not_to include("6789")
+    expect(request.filtered_parameters).to include("reference" => "[FILTERED]", "lower" => "[FILTERED]", "keep" => "keep")
+    expect(request.query_parameters.fetch("reference")).to eq("123-45-6789")
+  end
 end

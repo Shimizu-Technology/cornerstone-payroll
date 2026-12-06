@@ -63,7 +63,8 @@ RSpec.describe W2cCorrectionBatch, type: :model do
       expect(described_class.normalize_partial("box12" => { "w" => "0" }, "box13" => { "retirement_plan" => "true" }))
         .to eq("box12" => { "W" => "0.00" }, "box13" => { "retirement_plan" => true })
       expect(described_class.contains_ssn?({ "a" => [ { "Employee_SSN" => 1 } ] })).to be(true)
-      expect(described_class.contains_ssn?({ "social_security_wages" => "123456789.00", "settings" => "x" })).to be(false)
+      expect(described_class.box_values_contain_ssn?({ "social_security_wages" => "123456789.00", "box13" => { "retirement_plan" => true } })).to be(false)
+      expect(described_class.contains_ssn?({ "confirmation_number" => "123456789.00" })).to be(true)
       expect(described_class.contains_ssn?({ "notes" => { "deep" => [ "SSN was 123456789" ] } })).to be(true)
       expect(described_class.contains_ssn?({ "123-45-6789" => "x" })).to be(true)
       expect(described_class.ssn_text?("Receipt 1234567890 and 12345678")).to be(false)
@@ -177,6 +178,74 @@ RSpec.describe W2cCorrectionBatch, type: :model do
       expect { sql.call(%(UPDATE w2c_correction_items SET after_values = '{"social_security_wages": "123456789.00"}' WHERE id = #{item.id})) }.not_to raise_error
       expect { sql.call(%(UPDATE w2c_correction_batches SET drt_external_original_reference = '{"confirmation_number": "GT-1234567890"}' WHERE id = #{batch.id})) }
         .not_to raise_error
+    end
+
+    it "allows a money-shaped nine-digit amount only in money fields and Box 12 amounts, in Ruby and at the database" do
+      money = "123456789.00"
+      # Ruby: box values exempt only money positions.
+      expect(W2c::Fields.box_values_contain_ssn?({ "social_security_wages" => money, "box12" => { "AA" => money } })).to be(false)
+      expect(W2c::Fields.box_values_contain_ssn?({ "box12" => { "AA" => "-#{money}" }, "changed_fields" => %w[box12] })).to be(false)
+      [ { "first_name" => money }, { "suffix" => money }, { "box14b" => [ money ] }, { "box12" => [ money ] },
+        { "social_security_wages" => { "x" => money } }, { "first_name" => { "AA" => money } } ].each do |values|
+        expect(W2c::Fields.box_values_contain_ssn?(values)).to be(true), values.to_s
+      end
+      expect(W2c::Fields.contains_ssn?({ "confirmation_number" => money })).to be(true)
+      expect(W2c::Fields.baseline_adjustments_contain_ssn?([ { "values" => { "box12" => { "D" => money } }, "reason" => "x" } ])).to be(false)
+      expect(W2c::Fields.baseline_adjustments_contain_ssn?([ { "values" => { "last_name" => money } } ])).to be(true)
+      expect(W2c::Fields.baseline_adjustments_contain_ssn?([ { "proof_reference" => money } ])).to be(true)
+
+      # Model validations: free text never gets the money exemption.
+      %i[ssa_external_original_reference drt_external_original_reference].each do |attribute|
+        %w[confirmation_number provider_label notes].each do |key|
+          expect(build_batch(attribute => w2c_external_reference(key => money))).not_to be_valid, "#{attribute}.#{key}"
+        end
+      end
+      expect(build_batch(drt_sibling_tracking: { "reference" => money })).not_to be_valid
+      expect(build_batch(shared_baseline_attestation: { "reference_or_note" => money })).not_to be_valid
+      expect(build_batch(ssa_original_complete_metadata: { "reference_or_note" => money })).not_to be_valid
+      expect(build_batch(baseline_adjustments: [ { "reason" => money } ])).not_to be_valid
+      expect(build_batch(reason_summary: money)).not_to be_valid
+      expect(item_for(batch, correction_reason: money)).not_to be_valid
+      expect(item_for(batch, after_values: w2c_values("social_security_wages" => money))).to be_valid
+
+      # Database: single SQL statements bypassing validations.
+      item = item_for(batch).tap(&:save!)
+      sql = ->(statement) { W2cCorrectionItem.transaction(requires_new: true) { W2cCorrectionItem.connection.execute(statement) } }
+      {
+        %(UPDATE w2c_correction_batches SET ssa_external_original_reference = '{"confirmation_number": "#{money}"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET drt_external_original_reference = '{"notes": "#{money}"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET drt_sibling_tracking = '{"reference": "#{money}"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET ssa_original_complete_metadata = '{"reference_or_note": "#{money}"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET shared_baseline_attestation = '{"reference_or_note": "#{money}"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET reason_summary = '#{money}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET baseline_adjustments = '[{"proof_reference": "#{money}"}]' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET baseline_adjustments = '[{"values": {"last_name": "#{money}"}}]' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET correction_reason = '#{money}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET before_values = '{"first_name": "#{money}"}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET after_values = '{"suffix": "#{money}"}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET after_values = '{"social_security_wages": ["#{money}"]}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET after_values = '{"box12": [{"AA": "#{money}"}]}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET delta_values = '{"changed_fields": ["#{money}"]}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/
+      }.each do |statement, constraint|
+        expect { sql.call(statement) }.to raise_error(ActiveRecord::StatementInvalid, constraint), statement
+      end
+      [
+        %(UPDATE w2c_correction_items SET after_values = '{"social_security_wages": "#{money}", "box12": {"AA": "#{money}"}}' WHERE id = #{item.id}),
+        %(UPDATE w2c_correction_items SET delta_values = '{"box12": {"AA": "-#{money}"}, "changed_fields": ["box12"]}' WHERE id = #{item.id}),
+        %(UPDATE w2c_correction_batches SET baseline_adjustments = '[{"values": {"social_security_wages": "#{money}"}, "reason": "x"}]' WHERE id = #{batch.id})
+      ].each { |statement| expect { sql.call(statement) }.not_to raise_error, statement }
+    end
+
+    it "keeps the external original digest in SSA Complete metadata even when the hex holds nine digits in a row" do
+      digest = "ab123456789cd#{'f' * 51}"
+      saved = build_batch(ssa_original_complete_metadata: { "reference_or_note" => "BSO", "external_reference_fingerprint" => digest }).tap(&:save!)
+      expect(saved.reload.ssa_original_complete_metadata["external_reference_fingerprint"]).to eq(digest)
+      expect(build_batch(ssa_original_complete_metadata: { "external_reference_fingerprint" => "123456789" })).not_to be_valid
+      expect do
+        described_class.transaction(requires_new: true) do
+          saved.update_column(:ssa_original_complete_metadata, { "external_reference_fingerprint" => "123-45-6789" })
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /w2c_batches_no_ssn_text_check/)
     end
 
     it "records furnishing method with actor and time together" do

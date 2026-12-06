@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deltaRows, duplicateBox12Codes, emptyValues, formatCents, formatMoney, isValidSsnInput, parseCents } from './w2c-corrections';
+import { deltaRows, duplicateBox12Codes, emptyValues, formatCents, formatMoney, isValidSsnInput, parseCents, redactSsnText } from './w2c-corrections';
 
 describe('w2c-corrections helpers', () => {
   it('parses dollars into integer cents without float drift', () => {
@@ -13,6 +13,14 @@ describe('w2c-corrections helpers', () => {
     expect(parseCents('100,00')).toBeNull();
     expect(parseCents('1,0000')).toBeNull();
     expect(parseCents('1,000.00')).toBe(100000);
+  });
+
+  it('redacts SSN-shaped digits in unvalidated text but keeps longer numbers', () => {
+    expect(redactSsnText('123-45-6789.pdf')).toBe('[REDACTED].pdf');
+    expect(redactSsnText('Original 123 45 6789 copy')).toBe('Original [REDACTED] copy');
+    expect(redactSsnText('ACK123456789')).toBe('ACK[REDACTED]');
+    expect(redactSsnText('GT-1234567890')).toBe('GT-1234567890');
+    expect(redactSsnText(null)).toBe('');
   });
 
   it('finds duplicate normalized Box 12 codes', () => {

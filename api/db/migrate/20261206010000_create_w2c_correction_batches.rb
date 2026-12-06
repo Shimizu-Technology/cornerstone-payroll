@@ -17,6 +17,14 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
   SSN_KEY_REGEX = "^(.*_)?(ssn|tin)(_.*)?$|social_security_number|taxpayer_identification_number"
   SSN_TEXT_REGEX = "(^|[^0-9])[0-9]{3}[-[:space:]][0-9]{2}[-[:space:]][0-9]{4}([^0-9]|$)|(^|[^0-9])[0-9]{9}([^0-9]|$)"
   CANONICAL_MONEY_REGEX = "^-?[0-9]+[.][0-9]{2}$"
+  # W2c::Fields::MONEY_FIELDS: the only keys (with Box 12 codes) whose
+  # canonical amounts may look like nine digits.
+  MONEY_KEY_REGEX = "^(wages_tips_other_comp|guam_income_tax_withheld|social_security_wages|social_security_tax_withheld|" \
+    "medicare_wages_tips|medicare_tax_withheld|social_security_tips|nonqualified_plans)$"
+  SSN_STRING_FILTER = %((@.type() == "string" && @ like_regex "#{SSN_TEXT_REGEX}"))
+  MONEY_STRING_FILTER = %((@.type() == "string" && @ like_regex "#{CANONICAL_MONEY_REGEX}"))
+  # SHA-256 hex digest binding SSA Complete to an external original.
+  DIGEST_PAIR_FILTER = %((@.key == "external_reference_fingerprint" && @.value.type() == "string" && @.value like_regex "^[0-9a-f]{64}$"))
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -26,6 +34,11 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
   end
 
   def down
+    if connection.select_value("SELECT 1 FROM schema_migrations WHERE version = '20261206010100'")
+      raise ActiveRecord::IrreversibleMigration,
+        "Roll back 20261206010100_protect_w2c_retained_documents before rolling back 20261206010000_create_w2c_correction_batches"
+    end
+
     execute "SET LOCAL lock_timeout = '5s'"
     execute "SET LOCAL row_security = off"
     execute "LOCK TABLE #{TABLES.join(', ')} IN ACCESS EXCLUSIVE MODE"
@@ -44,9 +57,55 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
     %(NOT jsonb_path_exists(#{column}, 'lax $.** ? (@.type() == "object").keyvalue() ? (@.key like_regex "#{SSN_KEY_REGEX}" flag "i" || @.key like_regex "#{SSN_TEXT_REGEX}")'))
   end
 
-  # Canonical money strings ("123456789.00") are box amounts, not free text.
+  # Free text: no SSN-shaped string at any depth, with no money exemption.
   def no_nested_ssn_text_sql(column)
-    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? (@.type() == "string" && @ like_regex "#{SSN_TEXT_REGEX}" && !(@ like_regex "#{CANONICAL_MONEY_REGEX}"))'))
+    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? #{SSN_STRING_FILTER}'))
+  end
+
+  def no_ssn_text_paths_sql(column, paths)
+    paths.map { |path| %(NOT jsonb_path_exists(#{column}, 'strict #{path}')) }.join(" AND ")
+  end
+
+  # Strict-mode paths (no array unwrapping) finding SSN-shaped text in W-2c
+  # box values reached by +object_path+. A canonical amount is allowed only
+  # directly under a money field or a Box 12 code; everything else (names,
+  # Box 13, Box 14b, changed_fields, nested values) is free text.
+  def box_values_ssn_paths(object_path)
+    pairs = "#{object_path} ? (@.type() == \"object\").keyvalue()"
+    money_key = %(@.key like_regex "#{MONEY_KEY_REGEX}")
+    [
+      "#{object_path} ? (@.type() != \"object\").** ? #{SSN_STRING_FILTER}",
+      %(#{pairs} ? (!(#{money_key} || @.key == "box12")).value.** ? #{SSN_STRING_FILTER}),
+      "#{pairs} ? (#{money_key}).value ? (!#{MONEY_STRING_FILTER}).** ? #{SSN_STRING_FILTER}",
+      %(#{pairs} ? (@.key == "box12").value ? (@.type() != "object").** ? #{SSN_STRING_FILTER}),
+      %(#{pairs} ? (@.key == "box12").value ? (@.type() == "object").* ? (!#{MONEY_STRING_FILTER}).** ? #{SSN_STRING_FILTER})
+    ]
+  end
+
+  def box_values_no_ssn_text_sql(column)
+    no_ssn_text_paths_sql(column, box_values_ssn_paths("$"))
+  end
+
+  # Only each adjustment's "values" holds box amounts; its reason, proof
+  # reference, and dates are free text.
+  def baseline_adjustments_no_ssn_text_sql(column)
+    entries = %($ ? (@.type() == "array")[*])
+    pairs = %(#{entries} ? (@.type() == "object").keyvalue())
+    no_ssn_text_paths_sql(column, [
+      %($ ? (@.type() != "array").** ? #{SSN_STRING_FILTER}),
+      %(#{entries} ? (@.type() != "object").** ? #{SSN_STRING_FILTER}),
+      %(#{pairs} ? (@.key != "values").value.** ? #{SSN_STRING_FILTER}),
+      *box_values_ssn_paths(%(#{pairs} ? (@.key == "values").value))
+    ])
+  end
+
+  # Free text, except the SHA-256 digest of the external original SSA
+  # Complete was confirmed against (hex can hold nine digits in a row).
+  def ssa_complete_metadata_no_ssn_text_sql(column)
+    no_ssn_text_paths_sql(column, [
+      %($ ? (@.type() != "object").** ? #{SSN_STRING_FILTER}),
+      %($ ? (@.type() == "object").keyvalue() ? (!#{DIGEST_PAIR_FILTER}).value.** ? #{SSN_STRING_FILTER})
+    ])
   end
 
   def nullable_sql(column, check)
@@ -141,9 +200,9 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
       SQL
       t.check_constraint <<~SQL.squish, name: :w2c_batches_no_ssn_text_check
         #{no_ssn_text_sql(:reason_summary)}
-        AND #{no_nested_ssn_text_sql(:baseline_adjustments)}
+        AND #{baseline_adjustments_no_ssn_text_sql(:baseline_adjustments)}
         AND #{no_nested_ssn_text_sql(:drt_sibling_tracking)}
-        AND #{no_nested_ssn_text_sql(:ssa_original_complete_metadata)}
+        AND #{ssa_complete_metadata_no_ssn_text_sql(:ssa_original_complete_metadata)}
         AND #{no_nested_ssn_text_sql(:shared_baseline_attestation)}
         AND #{nullable_sql(:ssa_external_original_reference, no_nested_ssn_text_sql(:ssa_external_original_reference))}
         AND #{nullable_sql(:drt_external_original_reference, no_nested_ssn_text_sql(:drt_external_original_reference))}
@@ -215,9 +274,9 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
       SQL
       t.check_constraint <<~SQL.squish, name: :w2c_items_values_no_ssn_text_check
         #{no_ssn_text_sql(:correction_reason)}
-        AND #{no_nested_ssn_text_sql(:before_values)}
-        AND #{no_nested_ssn_text_sql(:after_values)}
-        AND #{no_nested_ssn_text_sql(:delta_values)}
+        AND #{box_values_no_ssn_text_sql(:before_values)}
+        AND #{box_values_no_ssn_text_sql(:after_values)}
+        AND #{box_values_no_ssn_text_sql(:delta_values)}
       SQL
       t.check_constraint <<~SQL.squish, name: :w2c_items_ssn_ciphertext_check
         (before_ssn IS NULL OR before_ssn !~ #{PLAINTEXT_SSN_PATTERN_SQL})

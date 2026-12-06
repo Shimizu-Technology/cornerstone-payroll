@@ -36,6 +36,10 @@
 # A bare `reference` stays readable on other endpoints, so any parameter
 # value shaped like an SSN (123-45-6789, 123 45 6789, or exactly nine digits
 # on their own) is masked whatever its key, including one the API refused.
+# Query-string values reach the filter still percent-encoded, so they are
+# decoded before matching (`123%2D45%2D6789`). A nine-digit JSON number is
+# masked too, except under ID, count, version, year, sequence, timestamp,
+# and cents keys.
 SENSITIVE_EXACT_PARAM_NAMES = %w[
   pin
   tin contractor_ein ein company_ein employer_ein fein tax_id employer_identification_number
@@ -83,7 +87,37 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
 ].freeze
 
 # Letters count as boundaries so hex digests and UUIDs stay readable.
-SSN_SHAPED_PARAM_VALUE_PATTERN = /(?<![0-9A-Za-z])(?:\d{3}(?:[-\s+]|%20)\d{2}(?:[-\s+]|%20)\d{4}|\d{9})(?![0-9A-Za-z])/
+SSN_SHAPED_PARAM_VALUE_PATTERN = /(?<![0-9A-Za-z])(?:\d{3}(?:[-\s+]|%20|%2D)\d{2}(?:[-\s+]|%20|%2D)\d{4}|\d{9})(?![0-9A-Za-z])/i
+SSN_SHAPED_NUMBER_EXEMPT_KEY_PATTERN = /\A(?:id|.+_ids?|(?:.+_)?count|(?:lock_)?version|(?:tax_)?year|sequence_number|page|per_page|limit|offset|.+_at|.+_cents)\z/i
+
+module SsnShapedParamFilter
+  module_function
+
+  def string?(value)
+    return false unless value.is_a?(String)
+
+    value.match?(SSN_SHAPED_PARAM_VALUE_PATTERN) || URI.decode_www_form_component(value).match?(SSN_SHAPED_PARAM_VALUE_PATTERN)
+  rescue ArgumentError
+    false
+  end
+
+  def number?(key, value)
+    whole = value.is_a?(Integer) || (value.is_a?(Float) && value.finite? && value == value.floor)
+    whole && value.abs.between?(100_000_000, 999_999_999) && !key.to_s.match?(SSN_SHAPED_NUMBER_EXEMPT_KEY_PATTERN)
+  end
+
+  # ParameterFilter blocks can only mutate strings in place, so a nine-digit
+  # JSON number (`{"reference": 123456789}`) is masked after the other filters.
+  module NumberMask
+    private
+
+    def value_for_key(key, value, full_parent_key = nil, original_params = nil)
+      filtered = super
+      SsnShapedParamFilter.number?(key, filtered) ? @mask : filtered
+    end
+  end
+end
+ActiveSupport::ParameterFilter.prepend(SsnShapedParamFilter::NumberMask)
 
 SENSITIVE_NAME_PARENTS = %w[
   user emergency_contact emergency_contacts help_contacts entries actor
@@ -154,5 +188,5 @@ Rails.application.config.filter_parameters += [
   /\Apayroll_liability_obligation#{PARAM_BRACKET_OPEN}reason#{PARAM_BRACKET_CLOSE}/i,
   /\A(?:cc|bcc|recipients|reply_to)\z/i,
   /(?:\A|\.)data\.(?:to|from|cc|bcc|recipients|reply_to)\z/i,
-  ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) && value.match?(SSN_SHAPED_PARAM_VALUE_PATTERN) }
+  ->(_key, value) { value.replace("[FILTERED]") if SsnShapedParamFilter.string?(value) }
 ]

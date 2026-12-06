@@ -91,7 +91,8 @@ module Api
           end
           render json: {
             data: scope.limit(50).map do |doc|
-              { id: doc.id, title: doc.title, file_name: doc.file_name, category: doc.category, created_at: doc.created_at.iso8601 }
+              { id: doc.id, title: W2c::Fields.redact_ssn_text(doc.title), file_name: W2c::Fields.redact_ssn_text(doc.file_name),
+                category: doc.category, created_at: doc.created_at.iso8601 }
             end
           }
         end
@@ -195,8 +196,8 @@ module Api
             action: "w2c_correction_batches#download_evidence",
             record_type: "client_documents",
             record_id: document.id,
-            subject_name: document.title,
-            metadata: PortalActivity.document_metadata(document).merge(w2c_correction_batch_id: @batch.id),
+            subject_name: W2c::Fields.redact_ssn_text(document.title),
+            metadata: PortalActivity.document_metadata(document).merge(title: W2c::Fields.redact_ssn_text(document.title), w2c_correction_batch_id: @batch.id),
             ip_address: request.remote_ip,
             user_agent: request.user_agent,
             event_category: "document_access"

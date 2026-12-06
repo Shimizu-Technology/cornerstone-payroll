@@ -179,7 +179,12 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
       const { data } = await w2cCorrectionsApi.suggestions(companyId, batch.id, employee.id);
       if (generation.current !== current) return;
       setAfter(data.after_values);
-      setRows((current) => box12Rows(withBox(before, current, 'before', box14bBefore), data.after_values));
+      // Codes from the accepted agency baseline keep their fixed code and Before amount.
+      setRows((current) => box12Rows(
+        withBox(before, current, 'before', box14bBefore),
+        data.after_values,
+        current.filter((row) => row.fromBaseline).map((row) => row.code.trim().toUpperCase()),
+      ));
       setBox14bAfter(data.after_values.box14b.join(', '));
       setNotice('Correct Information was filled from committed payroll. Previously Reported was not changed. Review every value before saving.');
     } catch (failure) {

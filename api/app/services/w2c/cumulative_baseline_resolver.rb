@@ -97,23 +97,31 @@ module W2c
 
     # Shared federal / identity fields (everything except Guam Boxes 1-2,
     # including SSN) where SSA and Guam DRT baselines have diverged for the
-    # item. Each agency is checked on its own history, never against the
-    # other's. A field both agencies have verified values for diverges only
-    # when those values differ, however each agency got there. A field only
-    # one agency verified diverges when that agency changed it, because the
-    # other agency still holds the original value.
+    # item, as top-level field names. See divergent_shared_leaves.
     def divergent_shared_fields(item:)
+      divergent_shared_leaves(item: item).map { |leaf| leaf.split(".", 2).first }.uniq
+    end
+
+    # Shared fields where SSA and Guam DRT diverged, compared at leaf level:
+    # each Box 12 code ("box12.AA") and Box 13 checkbox
+    # ("box13.retirement_plan") stands alone. Each agency is checked on its
+    # own history, never against the other's. A leaf both agencies have
+    # verified values for diverges only when those values differ, however
+    # each agency got there. A leaf only one agency verified diverges when
+    # that agency changed it, because the other agency still holds the
+    # original value.
+    def divergent_shared_leaves(item:)
       ssa = shared_state("ssa", item)
       drt = shared_state("drt", item)
-      SHARED_WITH_SSN.select do |field|
-        ssa_known = ssa[:known].include?(field)
-        drt_known = drt[:known].include?(field)
+      shared_leaves(ssa[:values], drt[:values], item.canonical_before, item.canonical_after).select do |leaf|
+        ssa_known = ssa[:all] || ssa[:touched].include?(leaf)
+        drt_known = drt[:all] || drt[:touched].include?(leaf)
         if ssa_known && drt_known
-          ssa[:values][field] != drt[:values][field]
+          leaf_value(ssa[:values], leaf) != leaf_value(drt[:values], leaf)
         elsif ssa_known
-          ssa[:changed].include?(field)
+          leaf_changed?(ssa, leaf)
         elsif drt_known
-          drt[:changed].include?(field)
+          leaf_changed?(drt, leaf)
         else
           false
         end
@@ -200,35 +208,65 @@ module W2c
     end
 
     # What one agency's verified history says about the item's shared
-    # fields. With accepted W-2c history every shared field is known, and
-    # changed fields differ from the original Previously Reported on the
-    # agency's first accepted W-2c. Without it, only fields set by verified
-    # adjustments are known (and count as changed); the rest still hold the
+    # fields. With accepted W-2c history every shared leaf is known, and a
+    # leaf changed when it differs from the original Previously Reported on
+    # the agency's first accepted W-2c. Without it, only the leaves verified
+    # adjustments set are known (and count as changed): a partial adjustment
+    # to Box 12 code D says nothing about code AA. The rest still hold the
     # unverified original.
     def shared_state(agency, item)
       result = effective_for(item: item, agency: agency)
-      return { known: Set.new, changed: Set.new, values: {} } unless result
+      return { all: false, touched: Set.new, values: {} } unless result
 
       timeline = timeline(agency, item.employee_id.to_i)
       values = result.values.merge("ssn" => result.ssn_digits)
       if timeline[:base_values]
-        base = timeline[:base_values].merge("ssn" => timeline[:base_ssn])
-        { known: SHARED_WITH_SSN.to_set, changed: SHARED_WITH_SSN.reject { |field| base[field] == values[field] }.to_set, values: values }
+        { all: true, touched: Set.new, base: timeline[:base_values].merge("ssn" => timeline[:base_ssn]), values: values }
       else
-        touched = shared_touches(agency, item.employee_id)
-        { known: touched, changed: touched, values: values }
+        { all: false, touched: shared_touches(agency, item.employee_id), values: values }
       end
+    end
+
+    def leaf_changed?(state, leaf)
+      state[:all] ? leaf_value(state[:base], leaf) != leaf_value(state[:values], leaf) : state[:touched].include?(leaf)
+    end
+
+    # Every shared leaf across the given canonical value sets: one per Box 12
+    # code any of them holds, one per Box 13 checkbox, and each other field.
+    def shared_leaves(*value_sets)
+      codes = value_sets.flat_map { |values| (values["box12"] || {}).keys }.uniq.sort
+      SHARED_WITH_SSN.flat_map do |field|
+        case field
+        when "box12" then codes.map { |code| "box12.#{code}" }
+        when "box13" then W2c::Fields::BOX13_FIELDS.map { |box| "box13.#{box}" }
+        else [ field ]
+        end
+      end
+    end
+
+    def leaf_value(values, leaf)
+      field, part = leaf.split(".", 2)
+      part ? (values[field] || {})[part] : values[field]
     end
 
     def both_have_history?(item)
       timeline("ssa", item.employee_id.to_i)[:base_values].present? && timeline("drt", item.employee_id.to_i)[:base_values].present?
     end
 
-    # Shared fields (and "ssn") any verified change for the agency touched.
+    # Shared leaves (and "ssn") any verified change for the agency touched:
+    # only the Box 12 codes and Box 13 checkboxes the change names.
     def shared_touches(agency, employee_id)
       timeline(agency, employee_id.to_i)[:steps].each_with_object(Set.new) do |step, touched|
         touched << "ssn" if step[:ssn]
-        step[:changes].each_key { |field| touched << field if W2c::Fields::SHARED_FIELDS.include?(field) }
+        step[:changes].each do |field, value|
+          next unless W2c::Fields::SHARED_FIELDS.include?(field)
+
+          if field.in?(%w[box12 box13])
+            value.each_key { |part| touched << "#{field}.#{part}" }
+          else
+            touched << field
+          end
+        end
       end
     end
 

@@ -100,7 +100,8 @@ class W2cSummaryPdfGenerator
 
   def original_label(agency)
     record = batch.original_filing_record_for(agency)
-    return "In-app filing, confirmation #{record.confirmation_number} (#{record.status.humanize.downcase})" if record
+    # Confirmation numbers on in-app filings were never checked for SSNs.
+    return "In-app filing, confirmation #{W2c::Fields.redact_ssn_text(record.confirmation_number)} (#{record.status.humanize.downcase})" if record
 
     reference = batch.external_reference_for(agency)
     return "Not linked" if reference.blank?

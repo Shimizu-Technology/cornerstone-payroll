@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 module W2c
-  # JSON shapes for the staff W-2c workspace. SSNs are always masked.
+  # JSON shapes for the staff W-2c workspace. SSNs are always masked, and
+  # text this workspace did not validate (filing confirmation numbers, proof
+  # file names and titles) has SSN-shaped digits redacted.
   module Serializer
     module_function
 
@@ -141,8 +143,8 @@ module W2c
         external_reference: batch.external_reference_for(agency),
         external_document: document && {
           id: document.id,
-          title: document.title,
-          file_name: document.file_name,
+          title: W2c::Fields.redact_ssn_text(document.title),
+          file_name: W2c::Fields.redact_ssn_text(document.file_name),
           archived: document.archived?
         },
         evidence_history: evidence.select { |entry| entry[:agency] == agency }
@@ -156,7 +158,7 @@ module W2c
         tax_year: record.tax_year,
         agency: record.agency,
         status: record.status,
-        confirmation_number: record.confirmation_number,
+        confirmation_number: W2c::Fields.redact_ssn_text(record.confirmation_number),
         submitted_at: record.submitted_at&.iso8601,
         sequence_number: record.sequence_number
       }
@@ -191,8 +193,8 @@ module W2c
         {
           agency: log.metadata["agency"],
           document_id: document.id,
-          title: document.title,
-          file_name: document.file_name,
+          title: W2c::Fields.redact_ssn_text(document.title),
+          file_name: W2c::Fields.redact_ssn_text(document.file_name),
           previous_document_id: log.metadata["previous_document_id"],
           linked_at: log.created_at.iso8601,
           linked_by_name: users[log.user_id.to_i]&.name || log.actor_name,

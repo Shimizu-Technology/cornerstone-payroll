@@ -229,6 +229,11 @@ export function isValidSsnInput(value: string): boolean {
   return /^\d{9}$/.test(value.replace(/[\s-]/g, ''));
 }
 
+/** Hides SSN-shaped digits in text the W-2c workspace did not validate (proof file names, filing confirmation numbers). */
+export function redactSsnText(value: string | null | undefined): string {
+  return (value ?? '').replace(/(?<!\d)(?:\d{3}[-\s]\d{2}[-\s]\d{4}|\d{9})(?!\d)/g, '[REDACTED]');
+}
+
 export function fieldLabel(field: string): string {
   return (FIELD_LABELS as Record<string, string>)[field] ?? field.replace(/_/g, ' ');
 }

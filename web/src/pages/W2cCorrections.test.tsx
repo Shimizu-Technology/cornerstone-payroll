@@ -359,6 +359,35 @@ describe('W2cCorrections', () => {
     expect(input.after_values.box12).toEqual({ D: '0.00' });
   });
 
+  it('keeps an accepted-baseline Box 12 code locked after suggesting Correct values from payroll', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    apiMocks.employeeBaseline.mockResolvedValue({
+      data: { employee_id: 9, baselines: { ssa: { ssn_masked: 'XXX-XX-6780', baseline_fingerprint: 'c'.repeat(64), values: values({ box12: { D: '100.00' } }), source_batch_ids: [3], adjustment_count: 0 }, drt: null } },
+    });
+    apiMocks.suggestions.mockResolvedValue({
+      data: { after_values: values({ box12: { W: '300.00' } }), employee_ssn_on_file: true, employee_ssn_masked: 'XXX-XX-3456', note: '' },
+    });
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    await waitFor(() => expect(within(dialog).getAllByLabelText('Box 12 code')).toHaveLength(1));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Suggest Correct values from payroll/ }));
+    await waitFor(() => expect(within(dialog).getAllByLabelText('Box 12 code')).toHaveLength(2));
+
+    const [code, suggested] = within(dialog).getAllByLabelText('Box 12 code') as HTMLInputElement[];
+    expect(code.value).toBe('D');
+    expect(code.readOnly).toBe(true);
+    expect(within(dialog).queryByRole('button', { name: 'Remove Box 12 code D' })).toBeNull();
+    expect((within(dialog).getByLabelText('Box 12 D previously reported') as HTMLInputElement).value).toBe('100.00');
+    expect((within(dialog).getByLabelText('Box 12 D previously reported') as HTMLInputElement).disabled).toBe(true);
+    expect((within(dialog).getByLabelText('Box 12 D correct information') as HTMLInputElement).value).toBe('0.00');
+    expect(within(dialog).getByRole('button', { name: 'Set Correct to $0.00' })).toBeTruthy();
+    // A code only payroll suggested is not on the agency's baseline.
+    expect(suggested.value).toBe('W');
+    expect(suggested.readOnly).toBe(false);
+    expect(within(dialog).getByRole('button', { name: 'Remove Box 12 code W' })).toBeTruthy();
+  });
+
   it('blocks save when a Box 12 code is listed twice, even with a zero row', async () => {
     apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
     const dialog = await openEditor();
@@ -443,6 +472,29 @@ describe('W2cCorrections', () => {
     expect(within(history).getByText(/proof.pdf · replaced/)).toBeTruthy();
     fireEvent.click(within(history).getByRole('button', { name: /Download/ }));
     await waitFor(() => expect(apiMocks.downloadEvidence).toHaveBeenCalledWith(7, 41, 77));
+  });
+
+  it('never shows SSN-shaped digits from a proof file name or in-app confirmation number', async () => {
+    const entry = { agency: 'ssa' as const, document_id: 78, title: 'Proof', file_name: '123-45-6789.pdf', previous_document_id: null, linked_at: '2026-12-08T00:00:00Z', linked_by_name: 'Admin Operator', source: 'linked' as const, active: false };
+    apiMocks.show.mockResolvedValue({
+      data: detail({
+        originals: {
+          ssa: {
+            source: 'in_app', external_reference: null, external_document: null, evidence_history: [entry],
+            filing_record: { id: 3, filing_type: 'w2_gu_w3_ss', tax_year: 2025, agency: 'ssa', status: 'accepted', confirmation_number: '123 45 6789', submitted_at: null, sequence_number: 1 },
+          },
+          drt: { source: null, filing_record: null, external_reference: null, external_document: null, evidence_history: [] },
+        },
+      }),
+      meta: meta(),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+
+    const history = await screen.findByRole('list', { name: 'SSA proof history' });
+    expect(within(history).getByText(/\[REDACTED\]\.pdf · replaced/)).toBeTruthy();
+    expect(screen.getByText(/In-app filing · confirmation \[REDACTED\]/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/45.6789/);
   });
 
   it('asks staff to confirm both originals on a first combined correction', async () => {

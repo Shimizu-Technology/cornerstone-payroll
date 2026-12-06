@@ -68,6 +68,39 @@ RSpec.describe W2cSummaryPdfGenerator do
     expect(pdf).not_to include("123456789")
   end
 
+  it "prints a money-shaped nine-digit Box 3 amount but refuses it in confirmation numbers, names, suffixes, and reasons" do
+    batch = batch_with_items
+    item = batch.items.first
+    money = "123456789.00"
+    expect(batch.update(drt_external_original_reference: w2c_external_reference("confirmation_number" => money))).to be(false)
+    expect(batch.reload.update(reason_summary: money)).to be(false)
+    batch.reload
+    expect(item.update(correction_reason: money)).to be(false)
+    %w[first_name last_name suffix].each do |field|
+      expect(item.reload.update(after_values: item.canonical_after.merge(field => money))).to be(false), field
+    end
+    expect do
+      W2cCorrectionBatch.transaction(requires_new: true) do
+        batch.update_column(:ssa_external_original_reference, w2c_external_reference("confirmation_number" => money))
+      end
+    end.to raise_error(ActiveRecord::StatementInvalid, /w2c_batches_no_ssn_text_check/)
+
+    expect(item.reload.update(after_values: item.canonical_after.merge("social_security_wages" => money))).to be(true)
+    pdf = pdf_text(described_class.new(batch: batch.reload).generate)
+    expect(pdf).to include("123,456,789.00")
+    expect(pdf).not_to include("confirmation 123456789", "123456789.00")
+  end
+
+  it "redacts an SSN-shaped confirmation number on a linked in-app original" do
+    batch = batch_with_items
+    original = w2c_original_record(company, agency: "drt", confirmation: "123-45-6789")
+    batch.update!(drt_original_filing_record: original)
+
+    pdf = pdf_text(described_class.new(batch: batch.reload).generate)
+    expect(pdf).to include("In-app filing, confirmation [REDACTED]")
+    expect(pdf).not_to include("123-45-6789", "45-6789")
+  end
+
   it "totals W-3c boxes only from items whose box changed, in W3cTotals and the PDF" do
     ana = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
     ben = create(:employee, company: company, first_name: "Ben", last_name: "Cruz")

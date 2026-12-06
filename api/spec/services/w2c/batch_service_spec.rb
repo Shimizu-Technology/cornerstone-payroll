@@ -376,6 +376,56 @@ RSpec.describe W2c::BatchService do
       expect(resolver.divergent_shared_fields(item: combined.reload.items.first)).to include("ssn", "social_security_wages")
     end
 
+    it "compares Box 12 codes one by one when Guam DRT has only a partial adjustment for another code" do
+      ssa_original = w2c_original_record(company, agency: "ssa")
+      # SSA accepted Box 12 AA $125 -> $200; Guam DRT never received a W-2c.
+      w2c_filed_batch!(company, employee: employee, before: w2c_values("box12" => { "D" => "1500.00", "AA" => "125.00" }),
+        after: w2c_values("box12" => { "D" => "1500.00", "AA" => "200.00" }), before_ssn: "123456789",
+        agencies: %w[ssa], filing_records: { "ssa" => w2c_amendment_record(company, parent: ssa_original) })
+
+      combined = new_batch
+      # Guam DRT verified code D only; its AA is still the original $125.
+      service.add_baseline_adjustment!(batch: combined, attributes: { agency: "drt", employee_id: employee.id, source: "agency_examination",
+        values: { "box12" => { "D" => "1500.00" } }, reason: "DRT examination confirmed code D", proof_reference: "DRT letter 12",
+        verified_on: "2026-11-01", lock_version: combined.reload.lock_version })
+      current = w2c_values("box12" => { "D" => "1500.00", "AA" => "200.00" })
+      add_item(combined, before: current, after: current.merge("social_security_wages" => "51000.00"))
+
+      resolver = W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025, excluding_batch_id: combined.id)
+      item = combined.reload.items.first
+      expect(resolver.divergent_shared_leaves(item: item)).to eq([ "box12.AA" ])
+      expect(resolver.divergent_shared_fields(item: item)).to eq([ "box12" ])
+      expect(resolver.mismatches(item: item, agency: "ssa")).to eq([])
+      expect(resolver.mismatches(item: item, agency: "drt")).to eq([])
+      attest(combined)
+      expect { service.verify_baseline!(batch: combined, lock_version: combined.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /differ outside Guam Boxes 1-2 for Ana Reyes \(Box 12 code AA\)/)
+    end
+
+    it "compares Box 13 checkboxes one by one when Guam DRT has only a partial adjustment for another checkbox" do
+      ssa_original = w2c_original_record(company, agency: "ssa")
+      # SSA accepted Retirement plan unchecked -> checked; Guam DRT never received a W-2c.
+      w2c_filed_batch!(company, employee: employee, before: w2c_values("box13" => { "retirement_plan" => false }),
+        after: w2c_values("box13" => { "retirement_plan" => true }), before_ssn: "123456789",
+        agencies: %w[ssa], filing_records: { "ssa" => w2c_amendment_record(company, parent: ssa_original) })
+
+      combined = new_batch
+      # Guam DRT verified Statutory employee only; its Retirement plan is still unchecked.
+      service.add_baseline_adjustment!(batch: combined, attributes: { agency: "drt", employee_id: employee.id, source: "agency_examination",
+        values: { "box13" => { "statutory_employee" => false } }, reason: "DRT examination confirmed statutory status", proof_reference: "DRT letter 13",
+        verified_on: "2026-11-01", lock_version: combined.reload.lock_version })
+      current = w2c_values("box13" => { "retirement_plan" => true })
+      add_item(combined, before: current, after: current.merge("social_security_wages" => "51000.00"))
+
+      resolver = W2c::CumulativeBaselineResolver.new(company_id: company.id, tax_year: 2025, excluding_batch_id: combined.id)
+      item = combined.reload.items.first
+      expect(resolver.divergent_shared_leaves(item: item)).to eq([ "box13.retirement_plan" ])
+      expect(resolver.divergent_shared_fields(item: item)).to eq([ "box13" ])
+      attest(combined)
+      expect { service.verify_baseline!(batch: combined, lock_version: combined.reload.lock_version) }
+        .to raise_error(described_class::ValidationError, /Ana Reyes \(Box 13 retirement plan\)/)
+    end
+
     it "still requires first-combined confirmation when matching partial adjustments are the only SSA and Guam DRT history" do
       combined = new_batch
       %w[ssa drt].each do |agency|

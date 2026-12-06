@@ -288,15 +288,25 @@ class W2cCorrectionBatch < ApplicationRecord
   def free_text_has_no_ssn
     message = "cannot contain an SSN. Refer to the employee by name instead."
     errors.add(:reason_summary, message) if W2c::Fields.ssn_text?(reason_summary)
-    { drt_sibling_tracking: drt_sibling_tracking, ssa_original_complete_metadata: ssa_original_complete_metadata,
-      baseline_adjustments: baseline_adjustments, shared_baseline_attestation: shared_baseline_attestation }.each do |attribute, value|
+    { drt_sibling_tracking: drt_sibling_tracking, ssa_original_complete_metadata: metadata_without_digest,
+      shared_baseline_attestation: shared_baseline_attestation }.each do |attribute, value|
       errors.add(attribute, message) if W2c::Fields.contains_ssn?(value)
     end
+    errors.add(:baseline_adjustments, message) if W2c::Fields.baseline_adjustments_contain_ssn?(baseline_adjustments)
     # Every key and value of an external original reference, at any depth,
     # including the confirmation number.
     AGENCIES.each do |agency|
       reference = external_reference_for(agency)
       errors.add(:"#{agency}_external_original_reference", message) if W2c::Fields.contains_ssn?(reference)
     end
+  end
+
+  # The external original's SHA-256 digest is hex, which can hold nine
+  # digits in a row; it is not free text.
+  def metadata_without_digest
+    metadata = ssa_original_complete_metadata
+    return metadata unless metadata.is_a?(Hash) && metadata["external_reference_fingerprint"].to_s.match?(/\A[0-9a-f]{64}\z/)
+
+    metadata.except("external_reference_fingerprint")
   end
 end
