@@ -716,7 +716,7 @@ describe('FilingEvidencePanel', () => {
       ...submitted,
       id: 201,
       filing_type: 'federal_941',
-      display_name: 'Federal Form 941 with Schedule B',
+      display_name: 'Federal Form 941',
       quarter: 2,
       filing_kind: 'original',
       sequence_number: 1,

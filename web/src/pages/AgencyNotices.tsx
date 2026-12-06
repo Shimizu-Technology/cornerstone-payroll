@@ -581,8 +581,8 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
             <Badge variant="outline">{notice.agency_label}</Badge>
             <span className="font-mono text-xs font-semibold text-neutral-800">{notice.notice_code}</span>
             <Badge variant={statusBadgeVariant(notice.status)}>{STATUS_LABELS[notice.status]}</Badge>
-            {notice.overdue && <Badge variant="danger">Overdue (ChST)</Badge>}
-            {!notice.overdue && notice.due_soon && <Badge variant="warning">Due soon</Badge>}
+            {notice.overdue && notice.status !== 'response_sent' && <Badge variant="danger">Overdue (ChST)</Badge>}
+            {!notice.overdue && notice.due_soon && notice.status !== 'response_sent' && <Badge variant="warning">Due soon</Badge>}
             {notice.is_demo && <DemoBadge />}
             {!notice.module_enabled && <Badge variant="default">Read-only history</Badge>}
             {notice.routing_warning && (
@@ -619,7 +619,7 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
               {notice.linked_w2c_batch && (
                 <Link
                   to={w2cBatchLinkPath(notice.company_id, notice.linked_w2c_batch.id)}
-                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                   {notice.linked_w2c_batch.label}
@@ -629,7 +629,7 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
               {notice.linked_form_941x && (
                 <Link
                   to={form941xLinkPath(notice.company_id, notice.linked_form_941x.id)}
-                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                   {notice.linked_form_941x.label}
@@ -1221,6 +1221,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
   const [noteInput, setNoteInput] = useState('');
 
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadRole, setUploadRole] = useState<AgencyNoticeDocumentRole>('notice_copy');
   const [linkDocId, setLinkDocId] = useState('');
@@ -1432,6 +1433,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       mergeProofAndTimeline(res.data);
       setUploadFile(null);
       setUploadTitle('');
+      if (uploadInputRef.current) uploadInputRef.current.value = '';
       onChanged();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not upload document.');
@@ -1553,7 +1555,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
           <div className="mt-4 space-y-6">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={statusBadgeVariant(notice.status)}>{STATUS_LABELS[notice.status]}</Badge>
-              {notice.overdue && <Badge variant="danger">Overdue (ChST)</Badge>}
+              {notice.overdue && notice.status !== 'response_sent' && <Badge variant="danger">Overdue (ChST)</Badge>}
               {notice.is_demo && <DemoBadge />}
               {notice.disposition && (
                 <Badge variant="outline">Disposition: {DISPOSITION_LABELS[notice.disposition] ?? notice.disposition}</Badge>
@@ -1567,7 +1569,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                 <Link
                   to={w2cBatchLinkPath(notice.company_id, notice.linked_w2c_batch.id)}
                   data-testid="detail-linked-w2c-link"
-                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                   Linked W-2c: {notice.linked_w2c_batch.label}
@@ -1578,7 +1580,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                 <Link
                   to={form941xLinkPath(notice.company_id, notice.linked_form_941x.id)}
                   data-testid="detail-linked-form-941x-link"
-                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                   Linked 941-X: {notice.linked_form_941x.label}
@@ -1780,6 +1782,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                       Upload staff-only tax_notice file
                     </p>
                     <Input
+                      ref={uploadInputRef}
                       type="file"
                       aria-label="Upload notice file"
                       onChange={e => setUploadFile(e.target.files?.[0] ?? null)}
@@ -1817,7 +1820,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                         </Select>
                       </div>
                     </div>
-                    <Button type="submit" size="sm" disabled={!uploadFile || busyAction !== null}>
+                    <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={!uploadFile || busyAction !== null}>
                       {busyAction === 'upload' ? 'Uploading…' : 'Upload & retain'}
                     </Button>
                   </form>
@@ -1916,7 +1919,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                           </option>
                         ))}
                       </Select>
-                      <Button type="submit" size="sm" variant="outline" disabled={!linkDocId || busyAction !== null}>
+                      <Button type="submit" size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={!linkDocId || busyAction !== null}>
                         {busyAction === 'link' ? 'Linking…' : 'Link'}
                       </Button>
                     </div>
@@ -1947,6 +1950,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                             type="button"
                             size="sm"
                             variant="outline"
+                            className="min-h-11 sm:min-h-9"
                             onClick={() => void handleDownload(doc.client_document_id, doc.file_name)}
                             disabled={busyAction !== null}
                           >
@@ -1958,6 +1962,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                               type="button"
                               size="sm"
                               variant="outline"
+                              className="min-h-11 sm:min-h-9"
                               onClick={() => void handleUnlink(doc.client_document_id)}
                               disabled={busyAction !== null}
                             >
@@ -2005,6 +2010,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                           type="button"
                           size="sm"
                           variant="outline"
+                          className="min-h-11 sm:min-h-9"
                           aria-label={`Download proof ${doc.file_name}`}
                           onClick={() => void handleDownload(doc.client_document_id, doc.file_name)}
                           disabled={busyAction !== null}

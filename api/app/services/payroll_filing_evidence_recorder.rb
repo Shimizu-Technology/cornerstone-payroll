@@ -1438,7 +1438,7 @@ class PayrollFilingEvidenceRecorder
 
   def validate_chronology!(record, occurred_at)
     if occurred_at > Time.current + 5.minutes
-      raise Error, "Occurred at cannot be in the future"
+      raise Error, "Filing date and time cannot be in the future"
     end
 
     previous_at = record&.events&.maximum(:occurred_at)

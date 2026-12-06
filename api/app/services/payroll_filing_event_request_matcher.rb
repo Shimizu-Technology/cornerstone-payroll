@@ -137,7 +137,7 @@ class PayrollFilingEventRequestMatcher
       unless original_filed_on
         return invalid_or_raise!("External original filed date must be a valid YYYY-MM-DD date", strict: strict)
       end
-      if original_filed_on > Time.current.in_time_zone("Pacific/Guam").to_date
+      if original_filed_on > PayrollBusinessClock.today
         return invalid_or_raise!("External original filed date cannot be in the future", strict: strict)
       end
 
@@ -220,12 +220,16 @@ class PayrollFilingEventRequestMatcher
 
     # Requires an explicit calendar date: a time-only value such as "09:00"
     # would resolve against the current day and stop matching on replay.
+    # Date-only ("YYYY-MM-DD") and timezone-naive timestamps resolve in
+    # Pacific/Guam (ChST, UTC+10) so same-day Guam filings before 10:00 AM ChST
+    # are not treated as future UTC instants; explicit Z or ±HH:MM offsets are
+    # preserved by ActiveSupport::TimeZone#parse.
     def parse_occurred_at(raw)
       value = raw.to_s
       parts = Date._parse(value)
       return nil unless parts.key?(:year) && parts.key?(:mon) && parts.key?(:mday)
 
-      Time.zone.parse(value)
+      PayrollBusinessClock.zone.parse(value)
     rescue ArgumentError
       nil
     end

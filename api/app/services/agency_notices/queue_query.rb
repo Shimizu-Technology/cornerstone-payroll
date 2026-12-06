@@ -261,12 +261,13 @@ module AgencyNotices
     def compute_summary(company_ids_relation, today)
       due_soon_end = today + AgencyNotice::DUE_SOON_DAYS
       active_sql = "agency_notices.status IN ('open', 'in_progress', 'response_sent')"
+      response_pending_sql = "agency_notices.status IN ('open', 'in_progress')"
       live_sql = "companies.payroll_environment = 'live' AND companies.demo = FALSE"
       demo_sql = "companies.demo = TRUE"
 
       row = AgencyNotice.where(company_id: company_ids_relation).joins(:company).pick(
-        Arel.sql(sanitize("COUNT(*) FILTER (WHERE #{live_sql} AND #{active_sql} AND agency_notices.response_due_on < ?)", today)),
-        Arel.sql(sanitize("COUNT(*) FILTER (WHERE #{live_sql} AND #{active_sql} AND agency_notices.response_due_on >= ? AND agency_notices.response_due_on <= ?)", today, due_soon_end)),
+        Arel.sql(sanitize("COUNT(*) FILTER (WHERE #{live_sql} AND #{response_pending_sql} AND agency_notices.response_due_on < ?)", today)),
+        Arel.sql(sanitize("COUNT(*) FILTER (WHERE #{live_sql} AND #{response_pending_sql} AND agency_notices.response_due_on >= ? AND agency_notices.response_due_on <= ?)", today, due_soon_end)),
         Arel.sql("COUNT(*) FILTER (WHERE #{live_sql} AND #{active_sql})"),
         Arel.sql("COUNT(*) FILTER (WHERE #{demo_sql} AND #{active_sql})")
       )
@@ -306,7 +307,7 @@ module AgencyNotices
       when "closed"
         scope = scope.where(status: AgencyNotice::CLOSED_STATUSES)
       when "overdue"
-        scope = scope.where(status: AgencyNotice::ACTIVE_STATUSES).where("agency_notices.response_due_on < ?", today)
+        scope = scope.where(status: AgencyNotice::RESPONSE_PENDING_STATUSES).where("agency_notices.response_due_on < ?", today)
       when *AgencyNotice::STATUSES
         scope = scope.where(status: @params[:status].to_s)
       end
@@ -325,7 +326,7 @@ module AgencyNotices
     def order_by_urgency(scope, today)
       active_rank = "CASE WHEN agency_notices.status IN ('open', 'in_progress', 'response_sent') THEN 0 ELSE 1 END ASC"
       overdue_rank = sanitize(
-        "CASE WHEN agency_notices.status IN ('open', 'in_progress', 'response_sent') AND agency_notices.response_due_on < ? THEN 0 ELSE 1 END ASC",
+        "CASE WHEN agency_notices.status IN ('open', 'in_progress') AND agency_notices.response_due_on < ? THEN 0 ELSE 1 END ASC",
         today
       )
       due_order = "agency_notices.response_due_on ASC NULLS LAST"

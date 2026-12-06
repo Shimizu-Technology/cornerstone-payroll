@@ -1,5 +1,5 @@
-import { useState, type FormEvent, type ReactElement } from 'react';
-import { RotateCcw, Send } from 'lucide-react';
+import { useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { Download, RotateCcw, Send } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,8 @@ import { form941xApi, type Form941xDetail } from '@/services/form-941x';
 
 interface FilingSubmissionPanelProps {
   detail: Form941xDetail;
+  busyKey?: string | null;
+  onDownloadProof?: (documentId: number, filename: string) => void;
   onRecorded: () => void;
 }
 
@@ -42,13 +44,14 @@ function generateIdempotencyKey(): string {
   return `f941x-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPanelProps): ReactElement | null {
+export function FilingSubmissionPanel({ detail, busyKey, onDownloadProof, onRecorded }: FilingSubmissionPanelProps): ReactElement | null {
   const submission = detail.filing_submission;
   const [submissionOccurredAt, setSubmissionOccurredAt] = useState<string>(() => guamDateTimeLocalValue());
   const [submissionReference, setSubmissionReference] = useState<string>('');
   const [submissionPreparer, setSubmissionPreparer] = useState<string>(detail.prepared_by_name ?? '');
   const [submissionNotes, setSubmissionNotes] = useState<string>('');
   const [submissionFile, setSubmissionFile] = useState<File | null>(null);
+  const submissionFileInputRef = useRef<HTMLInputElement | null>(null);
   const [submissionIdempotencyKey, setSubmissionIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
 
   const [outcomeOccurredAt, setOutcomeOccurredAt] = useState<string>(() => guamDateTimeLocalValue());
@@ -57,6 +60,7 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
   const [outcomePreparer, setOutcomePreparer] = useState<string>(detail.prepared_by_name ?? '');
   const [outcomeNotes, setOutcomeNotes] = useState<string>('');
   const [outcomeFile, setOutcomeFile] = useState<File | null>(null);
+  const outcomeFileInputRef = useRef<HTMLInputElement | null>(null);
   const [outcomeIdempotencyKey, setOutcomeIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
   const [mefProcessingRejection, setMefProcessingRejection] = useState<boolean>(false);
   const [mefSubmissionId, setMefSubmissionId] = useState<string>('');
@@ -122,6 +126,7 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
       setSubmissionReference('');
       setSubmissionNotes('');
       setSubmissionFile(null);
+      if (submissionFileInputRef.current) submissionFileInputRef.current.value = '';
       setSubmissionOccurredAt(guamDateTimeLocalValue());
       setOutcomeOccurredAt(guamDateTimeLocalValue());
       setSubmissionIdempotencyKey(generateIdempotencyKey());
@@ -186,6 +191,7 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
       setOutcomeReference('');
       setOutcomeNotes('');
       setOutcomeFile(null);
+      if (outcomeFileInputRef.current) outcomeFileInputRef.current.value = '';
       setMefProcessingRejection(false);
       setMefSubmissionId('');
       setMefRejectCodesText('');
@@ -230,11 +236,30 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
       </div>
 
       {linked && (
-        <p className="text-xs text-neutral-700">
-          Linked filing record: confirmation <span className="font-medium text-neutral-950">{linked.confirmation_number}</span>
-          {linked.submitted_at ? ` · submitted ${linked.submitted_at.slice(0, 10)}` : ''}.
-          Agency receipt outcomes do not release the quarter hold; record the verified IRS disposition below once settled.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-neutral-700">
+            Linked filing record: confirmation <span className="font-medium text-neutral-950">{linked.confirmation_number}</span>
+            {linked.submitted_at ? ` · submitted ${linked.submitted_at.slice(0, 10)}` : ''}.
+            Agency receipt outcomes do not release the quarter hold; record the verified IRS disposition below once settled.
+          </p>
+          {linked.proof_document_id && onDownloadProof && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 sm:min-h-9"
+              loading={busyKey === `download:${linked.proof_document_id}`}
+              disabled={Boolean(busyKey)}
+              onClick={() => onDownloadProof(
+                linked.proof_document_id!,
+                linked.proof_filename || `form_941x_amendment_${linked.sequence_number}_proof.pdf`,
+              )}
+            >
+              <Download className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+              Download proof
+            </Button>
+          )}
+        </div>
       )}
 
       {canReopen && (
@@ -309,6 +334,7 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
           <div className="space-y-1.5">
             <Label htmlFor="filing-submission-file">Agency submission receipt / proof (required)</Label>
             <input
+              ref={submissionFileInputRef}
               id="filing-submission-file"
               type="file"
               className="block w-full text-sm text-neutral-700"
@@ -434,6 +460,7 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
           <div className="space-y-1.5">
             <Label htmlFor="filing-outcome-file">Agency response file (required)</Label>
             <input
+              ref={outcomeFileInputRef}
               id="filing-outcome-file"
               type="file"
               className="block w-full text-sm text-neutral-700"

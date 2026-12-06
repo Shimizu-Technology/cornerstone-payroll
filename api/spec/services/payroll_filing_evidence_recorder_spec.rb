@@ -1257,4 +1257,73 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       end.to raise_error(described_class::Conflict, /idempotency key/)
     end
   end
+
+  describe "ChST same-day filing dates before 10:00 AM Guam time" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    around { |example| travel_to(Time.utc(2026, 12, 6, 14, 5, 0)) { example.run } }
+
+    it "accepts same-day date-only and naive ChST timestamps, preserves explicit offsets, and rejects Guam tomorrow" do
+      packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 3, user: actor)
+      packet.quarterly_compliance_tasks.update_all(status: "ready_to_file")
+      expect(PayrollBusinessClock.today).to eq(Date.new(2026, 12, 7))
+
+      # Date-only same-day Guam filing at 12:05 AM ChST (14:05 UTC Dec 6) succeeds
+      date_only_key = SecureRandom.uuid
+      date_only_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+      date_only_attrs = {
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        event_type: "submitted",
+        occurred_at: "2026-12-07",
+        reference_number: "W1-CHST-DATE-ONLY",
+        preparer_name: "Payroll Admin",
+        signer_name: "Company Signer",
+        idempotency_key: date_only_key
+      }
+      submit_event = described_class.new(company: company, actor: actor, evidence_document: date_only_doc, attributes: date_only_attrs).call
+      expect(submit_event.occurred_at).to eq(Time.utc(2026, 12, 6, 14, 0, 0))
+
+      # Idempotent replay for date-only input stays deterministic
+      replay = described_class.new(company: company, actor: actor, evidence_document: date_only_doc, attributes: date_only_attrs)
+      expect(replay.call.id).to eq(submit_event.id)
+      expect(replay.replayed?).to be(true)
+
+      # Naive local datetime at 12:05 AM ChST succeeds and stays idempotent
+      naive_key = SecureRandom.uuid
+      naive_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+      naive_attrs = {
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        event_type: "accepted",
+        occurred_at: "2026-12-07T00:05",
+        reference_number: "W1-CHST-NAIVE",
+        preparer_name: "Payroll Admin",
+        idempotency_key: naive_key
+      }
+      accept_event = described_class.new(company: company, actor: actor, evidence_document: naive_doc, attributes: naive_attrs).call
+      expect(accept_event.occurred_at).to eq(Time.utc(2026, 12, 6, 14, 5, 0))
+
+      naive_replay = described_class.new(company: company, actor: actor, evidence_document: naive_doc, attributes: naive_attrs)
+      expect(naive_replay.call.id).to eq(accept_event.id)
+      expect(naive_replay.replayed?).to be(true)
+
+      # Explicit non-Guam offset preserves its exact instant
+      parsed_explicit = PayrollFilingEventRequestMatcher.parse_occurred_at("2026-12-06T09:05:00-05:00")
+      expect(parsed_explicit.utc).to eq(Time.utc(2026, 12, 6, 14, 5, 0))
+
+      # Tomorrow in Guam still fails with plain-English message
+      expect do
+        record_event(
+          event_type: "correction_needed",
+          quarter: 3,
+          occurred_at: "2026-12-08",
+          reference_number: "W1-CHST-TOMORROW",
+          notes: "Future date must fail"
+        )
+      end.to raise_error(described_class::Error, "Filing date and time cannot be in the future")
+    end
+  end
 end

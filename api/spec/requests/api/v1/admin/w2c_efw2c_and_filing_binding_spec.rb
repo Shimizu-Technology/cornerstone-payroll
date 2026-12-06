@@ -733,6 +733,18 @@ RSpec.describe "W-2c EFW2C download, channel eligibility, and transactional fili
         headers: auth_headers(admin)
       expect(response).to have_http_status(:created), response.body
       expect(batch.reload.status).to eq("filed")
+
+      # W-2c detail exposes proof_document_id and allows downloading the filing proof via the W-2c evidence endpoint
+      get "/api/v1/admin/w2c_correction_batches/#{batch.id}", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      ssa_filing = response.parsed_body.dig("data", "filing_records", "ssa")
+      expect(ssa_filing["proof_document_id"]).to be_present
+      expect(ssa_filing["proof_filename"]).to eq("fresh-download.pdf")
+
+      allow_any_instance_of(R2StorageService).to receive(:download).and_return("%PDF-1.4\nproof\n%%EOF")
+      get "/api/v1/admin/w2c_correction_batches/#{batch.id}/evidence/#{ssa_filing['proof_document_id']}/download", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.body).to include("proof")
     end
 
     it "filters Form 8508 waiver reference and approved_on in request logs without hiding bare reference elsewhere" do
