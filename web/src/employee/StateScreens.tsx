@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
-import { CircleAlert, LoaderCircle, Lock, Power, RefreshCw, ShieldCheck, Timer, WifiOff, type LucideIcon } from 'lucide-react';
+import { CircleAlert, LoaderCircle, Lock, Power, RefreshCw, ShieldCheck, Timer, UserX, WifiOff, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { askManager } from './brand';
@@ -196,6 +196,30 @@ export function UnavailableScreen({ onRetry, onSignOut }: { onRetry?: () => void
     </>}>
       <p className="emp-lead">Your pay stubs still come the usual way.</p>
       <p className="text-neutral-600">{askManager(brand, 'Questions about your pay? Ask your manager')}</p>
+    </FullScreenState>
+  );
+}
+
+export function UnlinkedAccountScreen({ onRetry, onSignOut }: { onRetry?: () => void; onSignOut?: () => void }): ReactElement {
+  const brand = useBrand();
+  return (
+    <FullScreenState icon={UserX} title="This login isn't connected here" actions={<>
+      {onSignOut && <EmpButton block onClick={onSignOut}>Sign out</EmpButton>}
+      {onRetry && (
+        <EmpButton block variant="quiet" onClick={onRetry}>
+          <RefreshCw aria-hidden="true" className="size-6" />
+          Try again
+        </EmpButton>
+      )}
+    </>}>
+      <p className="emp-lead">
+        {brand.isFallback
+          ? "This login isn't connected to a worker account."
+          : `This login isn't connected to a worker at ${brand.name}.`}
+      </p>
+      <p className="text-neutral-600">
+        Ask your manager for an invite to connect your account, or sign out to use a different login.
+      </p>
     </FullScreenState>
   );
 }
