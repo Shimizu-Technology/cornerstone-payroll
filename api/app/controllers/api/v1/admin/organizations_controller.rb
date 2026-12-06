@@ -5,6 +5,16 @@ module Api
     module Admin
       class OrganizationsController < BaseController
         include InvitationDeliveryOutcome
+        include RecentVerification
+        include StaffSeatLimitHandling
+
+        DEFAULT_INITIAL_ENTITLEMENT_REASON = "Initial organization provisioning"
+        INITIAL_ENTITLEMENT_PARAM_KEYS = %w[
+          entitlements enabled_module_keys enforcement_mode limits
+          staff_seat_limit seasonal_seat_limit seasonal_seats_active_until
+          custom_domain_limit entitlement_reason reason
+        ].freeze
+
         skip_before_action :enforce_company_access!
         before_action :require_super_admin!
         before_action :set_organization, only: [ :show, :update, :create_admin_user ]
@@ -39,6 +49,19 @@ module Api
 
         # POST /api/v1/admin/organizations
         def create
+          raw_org = params.require(:organization)
+          explicit_entitlements = explicit_initial_entitlements_requested?(raw_org)
+          if explicit_entitlements
+            require_direct_second_factor_verification!(
+              impersonation_error: "Exit Sign in as before assigning initial organization entitlements.",
+              enrollment_message: "Set up two-step sign-in on your own account before assigning initial organization entitlements."
+            )
+            return if performed?
+          end
+
+          entitlement_config = parse_initial_entitlement_config(raw_org, explicit: explicit_entitlements)
+          return unless entitlement_config
+
           permitted = create_params
           admin_attrs = permitted.delete(:admin)
           primary_company_name = permitted.delete(:primary_company_name).presence || permitted[:name]
@@ -50,6 +73,22 @@ module Api
             organization = Organization.create!(permitted)
             primary_company = build_primary_company!(organization, primary_company_name)
             organization.update!(primary_company: primary_company)
+            assigner = PlatformEntitlements::InitialAssigner.new(
+              actor: current_user,
+              reason: entitlement_config[:reason]
+            )
+            assigner.assign_organization!(
+              organization: organization,
+              enforcement_mode: entitlement_config[:enforcement_mode],
+              enabled_module_keys: entitlement_config[:enabled_module_keys],
+              limits: entitlement_config[:limits],
+              seasonal_seats_active_until: entitlement_config[:seasonal_seats_active_until]
+            )
+            assigner.assign_company!(
+              company: primary_company,
+              plan_key: PlatformPlanCatalog::DEFAULT_PLAN_KEY,
+              enforcement_mode: entitlement_config[:enforcement_mode]
+            )
             admin_user = build_org_admin!(organization, primary_company, admin_attrs) if admin_attrs.present?
           end
 
@@ -78,19 +117,48 @@ module Api
 
         # POST /api/v1/admin/organizations/:id/admin_users
         def create_admin_user
-          primary_company = @organization.primary_company
-          unless primary_company
+          admin_user = nil
+          seat_result = nil
+          missing_primary_company = false
+
+          ActiveRecord::Base.transaction do
+            locked_org = OrganizationLock.acquire!(@organization.id, mode: "FOR NO KEY UPDATE")
+            primary_company = locked_org.primary_company
+            unless primary_company
+              missing_primary_company = true
+              next
+            end
+
+            seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+              organization: locked_org,
+              actor: current_user,
+              override_seat_limit: seat_limit_override_requested?,
+              override_reason: seat_limit_override_reason
+            ).check!(
+              was_active: false,
+              was_role: nil,
+              will_be_active: true,
+              will_be_role: "org_admin"
+            )
+            admin_user = build_org_admin!(locked_org, primary_company, admin_user_params)
+            seat_result.record_override_audit!(target_user: admin_user, action_source: "organizations#create_admin_user")
+          end
+
+          if missing_primary_company
             return render json: { error: "Organization must have a primary company before admins can be invited" }, status: :unprocessable_entity
           end
 
-          admin_user = build_org_admin!(@organization, primary_company, admin_user_params)
           invitation_result = safe_invite_user(admin_user)
           invitation_delivery = invitation_delivery_response(admin_user, invitation_result)
 
-          render json: {
+          payload = {
             data: user_json(admin_user),
             **invitation_delivery
-          }, status: :created
+          }
+          payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
+          render json: payload, status: :created
+        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
+          render_staff_seat_limit_reached(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -169,6 +237,138 @@ module Api
           params.require(:user).permit(:email, :name)
         end
 
+        def explicit_initial_entitlements_requested?(raw_org)
+          return true if params.key?(:entitlements)
+          return false unless raw_org.is_a?(ActionController::Parameters)
+
+          INITIAL_ENTITLEMENT_PARAM_KEYS.any? { |key| raw_org.key?(key) }
+        end
+
+        def parse_initial_entitlement_config(raw_org, explicit:)
+          unless explicit
+            return {
+              enforcement_mode: PlatformEntitlements::ENFORCED,
+              enabled_module_keys: [],
+              limits: {},
+              seasonal_seats_active_until: nil,
+              reason: DEFAULT_INITIAL_ENTITLEMENT_REASON
+            }
+          end
+
+          raw_nested = if raw_org.is_a?(ActionController::Parameters) && raw_org.key?(:entitlements)
+            raw_org[:entitlements]
+          elsif params.key?(:entitlements)
+            params[:entitlements]
+          end
+          unless raw_nested.nil? || raw_nested.is_a?(ActionController::Parameters) || raw_nested.is_a?(Hash)
+            render json: { error: [ "Entitlements must be an object" ] }, status: :unprocessable_entity
+            return nil
+          end
+
+          nested = if raw_nested.is_a?(ActionController::Parameters)
+            raw_nested
+          elsif raw_nested.is_a?(Hash)
+            ActionController::Parameters.new(raw_nested)
+          else
+            ActionController::Parameters.new
+          end
+
+          raw_reason = nested[:reason] ||
+            (raw_org.is_a?(ActionController::Parameters) ? (raw_org[:entitlement_reason] || raw_org[:reason]) : nil) ||
+            params[:entitlement_reason] ||
+            params[:reason]
+          reason = raw_reason.is_a?(String) ? raw_reason.strip : ""
+          if reason.blank?
+            render json: { error: [ "Reason can't be blank" ], code: "entitlement_reason_required" }, status: :unprocessable_entity
+            return nil
+          end
+          if reason.length > EntitlementVersioning::REASON_MAX_LENGTH
+            render json: {
+              error: [ "Reason is too long (maximum is #{EntitlementVersioning::REASON_MAX_LENGTH} characters)" ],
+              code: "entitlement_reason_invalid"
+            }, status: :unprocessable_entity
+            return nil
+          end
+
+          enforcement_mode = (nested[:enforcement_mode].presence ||
+            (raw_org.is_a?(ActionController::Parameters) ? raw_org[:enforcement_mode].presence : nil) ||
+            PlatformEntitlements::ENFORCED).to_s
+
+          raw_modules = if nested.key?(:enabled_module_keys)
+            nested[:enabled_module_keys]
+          elsif raw_org.is_a?(ActionController::Parameters) && raw_org.key?(:enabled_module_keys)
+            raw_org[:enabled_module_keys]
+          else
+            []
+          end
+          enabled_module_keys = raw_modules.nil? ? [] : raw_modules
+
+          raw_limits = if nested.key?(:limits)
+            nested[:limits]
+          elsif raw_org.is_a?(ActionController::Parameters) && raw_org.key?(:limits)
+            raw_org[:limits]
+          end
+
+          limits = if raw_limits.nil?
+            {}
+          elsif raw_limits.is_a?(ActionController::Parameters)
+            raw_limits.to_unsafe_h.stringify_keys.transform_values { |value| coerce_integer_limit(value) }
+          elsif raw_limits.is_a?(Hash)
+            raw_limits.stringify_keys.transform_values { |value| coerce_integer_limit(value) }
+          else
+            render json: { error: [ "Limits must be an object" ] }, status: :unprocessable_entity
+            return nil
+          end
+
+          %w[staff_seat_limit seasonal_seat_limit custom_domain_limit].each do |limit_key|
+            if nested.key?(limit_key)
+              limits[limit_key] = coerce_integer_limit(nested[limit_key])
+            elsif raw_org.is_a?(ActionController::Parameters) && raw_org.key?(limit_key)
+              limits[limit_key] = coerce_integer_limit(raw_org[limit_key])
+            end
+          end
+
+          raw_until = if nested.key?(:seasonal_seats_active_until)
+            nested[:seasonal_seats_active_until]
+          elsif raw_org.is_a?(ActionController::Parameters) && raw_org.key?(:seasonal_seats_active_until)
+            raw_org[:seasonal_seats_active_until]
+          end
+          seasonal_seats_active_until = parse_optional_iso_date(raw_until, field: "seasonal_seats_active_until")
+          return nil if seasonal_seats_active_until == :invalid
+
+          {
+            enforcement_mode: enforcement_mode,
+            enabled_module_keys: enabled_module_keys,
+            limits: limits,
+            seasonal_seats_active_until: seasonal_seats_active_until,
+            reason: reason
+          }
+        end
+
+        def coerce_integer_limit(value)
+          return nil if value.nil? || value == ""
+          return value if value.is_a?(Integer)
+          return value.strip.to_i if value.is_a?(String) && value.strip.match?(/\A-?\d+\z/)
+
+          value
+        end
+
+        def parse_optional_iso_date(raw_value, field:)
+          return nil if raw_value.blank?
+          return raw_value if raw_value.is_a?(Date)
+
+          text = raw_value.to_s.strip
+          unless text.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+            render json: { error: [ "#{field.humanize} must be a YYYY-MM-DD date" ] }, status: :unprocessable_entity
+            return :invalid
+          end
+
+          Date.iso8601(text)
+        rescue Date::Error
+          render json: { error: [ "#{field.humanize} must be a valid YYYY-MM-DD date" ] }, status: :unprocessable_entity
+          :invalid
+        end
+
         def build_primary_company!(organization, name)
           Company.create!(
             organization: organization,
@@ -212,8 +412,9 @@ module Api
         def organization_json(organization, detailed: false)
           snapshot = organization_serializer_snapshot
           companies = organization.companies.sort_by(&:name)
-          # Client counts are firm totals, so a demo company is listed but not counted.
-          counted = companies.reject(&:demo?)
+          # Client counts are firm totals of live payroll clients only (excluding demos and practice copies).
+          live_companies = companies.select(&:live_payroll?)
+          active_live_companies_count = live_companies.count(&:active?)
           admins = snapshot[:admins_by_org_id].fetch(organization.id, [])
 
           payload = {
@@ -226,8 +427,8 @@ module Api
             clients_limit: organization.client_limit,
             unlimited_clients: organization.unlimited_clients?,
             primary_company_id: organization.primary_company_id,
-            companies_count: counted.size,
-            active_companies_count: counted.count(&:active),
+            companies_count: live_companies.size,
+            active_companies_count: active_live_companies_count,
             users_count: snapshot[:users_count_by_org_id].fetch(organization.id, 0),
             org_admins: admins.map { |user| user_json(user) },
             created_at: organization.created_at,

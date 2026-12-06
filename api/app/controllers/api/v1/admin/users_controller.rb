@@ -7,6 +7,7 @@ module Api
         include Auditable
         include InvitationDeliveryOutcome
         include RecentVerification
+        include StaffSeatLimitHandling
         include TaxStaffInviteWorkflow
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
@@ -103,21 +104,41 @@ module Api
             end
           end
 
+          seat_result = nil
           ActiveRecord::Base.transaction do
+            if user.organization_id.present?
+              locked_org = OrganizationLock.acquire!(user.organization_id, mode: "FOR NO KEY UPDATE")
+              seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+                organization: locked_org,
+                actor: current_user,
+                override_seat_limit: seat_limit_override_requested?,
+                override_reason: seat_limit_override_reason
+              ).check!(
+                was_active: false,
+                was_role: nil,
+                will_be_active: user.active?,
+                will_be_role: user.role
+              )
+            end
             user.save!
             sync_company_assignments!(user, company_ids: company_ids, role: user.role, company_ids_provided: company_ids_provided)
             user.association(:company_assignments).reset
             record_user_audit!("created", user, before_values: {}, after_values: user_audit_snapshot(user))
+            seat_result&.record_override_audit!(target_user: user, action_source: "users#create")
           end
 
           clerk_result = create_clerk_invitation(user)
           invitation_delivery = invitation_delivery_response(user, clerk_result)
 
           user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(user.id)
-          render json: {
+          payload = {
             data: user_json(user),
             **invitation_delivery
-          }, status: :created
+          }
+          payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
+          render json: payload, status: :created
+        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
+          render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
           render json: { error: e.message, code: e.code }, status: e.status
         rescue ActiveRecord::RecordInvalid => e
@@ -163,15 +184,21 @@ module Api
           # so pre-lock target and actor in ascending id order with FOR UPDATE on
           # email edits to prevent reciprocal-admin deadlocks with AuditLog.record!.
           user_lock_mode = permitted.key?(:email) ? "FOR UPDATE" : "FOR NO KEY UPDATE"
+          seat_check_possible = role_provided || permitted.key?(:active)
+          org_lock_mode = seat_check_possible ? "FOR NO KEY UPDATE" : "FOR KEY SHARE"
+          seat_result = nil
           UserCompanyAccessLocks.with_locks(
             user: @user,
             actor: current_user,
             user_ids: [ current_user.id, @user.id ],
             company_ids: lockable_company_ids,
-            user_lock: user_lock_mode
+            user_lock: user_lock_mode,
+            organization_lock: org_lock_mode
           ) do |locked_user, _locked_companies|
             @user = locked_user
             before_values = user_audit_snapshot(@user)
+            was_active = @user.active?
+            was_role = @user.role
             # Role and address rules are decided on the locked, freshly read
             # row, so a decision made on a stale copy can't overwrite a
             # concurrent promotion. Lock active Tax grants in canonical order
@@ -260,6 +287,19 @@ module Api
             unless @user.practice_company_id? && company_ids_provided
               raise ActiveRecord::RecordInvalid, @user unless @user.valid?
             end
+            if seat_check_possible && @user.organization.present?
+              seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+                organization: @user.organization,
+                actor: current_user,
+                override_seat_limit: seat_limit_override_requested?,
+                override_reason: seat_limit_override_reason
+              ).check!(
+                was_active: was_active,
+                was_role: was_role,
+                will_be_active: @user.active?,
+                will_be_role: @user.role
+              )
+            end
             sync_company_assignments!(
               @user,
               company_ids: company_ids,
@@ -297,10 +337,15 @@ module Api
               after_values: user_audit_snapshot(@user),
               extra_metadata: extra_metadata
             )
+            seat_result&.record_override_audit!(target_user: @user, action_source: "users#update")
           end
 
           @user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(@user.id)
-          render json: { data: user_json(@user) }
+          payload = { data: user_json(@user) }
+          payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
+          render json: payload
+        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
+          render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
           render json: { error: e.message, code: e.code }, status: e.status
         rescue ActiveRecord::RecordInvalid => e
@@ -312,8 +357,15 @@ module Api
           return if reject_closed_practice_copy!
 
           refused = false
-          ActiveRecord::Base.transaction do
-            @user.lock!
+          seat_result = nil
+          UserCompanyAccessLocks.with_locks(
+            user: @user,
+            actor: current_user,
+            user_ids: [ current_user.id, @user.id ],
+            user_lock: "FOR NO KEY UPDATE",
+            organization_lock: "FOR NO KEY UPDATE"
+          ) do |locked_user, _locked_companies|
+            @user = locked_user
             before_values = user_audit_snapshot(@user)
             restore_practice_grant!(@user)
             if @user.client? && !@user.has_effective_client_grant?
@@ -321,8 +373,23 @@ module Api
               next
             end
 
+            if @user.organization.present?
+              seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+                organization: @user.organization,
+                actor: current_user,
+                override_seat_limit: seat_limit_override_requested?,
+                override_reason: seat_limit_override_reason
+              ).check!(
+                was_active: @user.active?,
+                was_role: @user.role,
+                will_be_active: true,
+                will_be_role: @user.role
+              )
+            end
+
             @user.update!(active: true)
             record_user_audit!("activated", @user, before_values: before_values, after_values: user_audit_snapshot(@user))
+            seat_result&.record_override_audit!(target_user: @user, action_source: "users#activate")
           end
 
           if refused
@@ -332,7 +399,11 @@ module Api
             }, status: :unprocessable_entity
           end
 
-          render json: { data: user_json(@user) }
+          payload = { data: user_json(@user) }
+          payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
+          render json: payload
+        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
+          render_staff_seat_limit_reached(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -755,10 +826,12 @@ module Api
 
           result, invitation_delivery = outcome
           user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(result.user.id)
-          render json: {
+          payload = {
             data: user_json(user),
             **invitation_delivery
-          }, status: :created
+          }
+          payload[:warnings] = result.warnings if result.warnings.any?
+          render json: payload, status: :created
         end
 
         def create_params

@@ -4,7 +4,11 @@ module TaxStaffAccess
   class GrantService
     INELIGIBLE_USER_ROLES = %w[client employee].freeze
     MAX_TAX_USER_ID = (1 << 63) - 1
-    InviteResult = Data.define(:user, :grant)
+    InviteResult = Data.define(:user, :grant, :warnings) do
+      def initialize(user:, grant:, warnings: [])
+        super
+      end
+    end
 
     class Error < StandardError
       attr_reader :code, :status
@@ -25,7 +29,16 @@ module TaxStaffAccess
     # Always requires an explicit valid tax_role ("admin" or "employee") and a
     # positive integer tax_user_id, and enforces tax_user_id uniqueness before
     # committing.
-    def invite_tax_only!(organization_id:, email:, tax_role:, name: nil, tax_user_id: nil, metadata: {})
+    def invite_tax_only!(
+      organization_id:,
+      email:,
+      tax_role:,
+      name: nil,
+      tax_user_id: nil,
+      metadata: {},
+      override_seat_limit: false,
+      override_reason: nil
+    )
       normalized_tax_role = tax_role.to_s.strip
       if normalized_tax_role.blank?
         raise Error.new(
@@ -64,6 +77,18 @@ module TaxStaffAccess
         end
 
         ensure_tax_user_id_available!(parsed_tax_user_id)
+
+        seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+          organization: organization,
+          actor: @actor,
+          override_seat_limit: override_seat_limit,
+          override_reason: override_reason
+        ).check!(
+          was_active: false,
+          was_role: nil,
+          will_be_active: true,
+          will_be_role: "tax_only"
+        )
 
         now = ApplicationRecord.database_now
         user = User.create!(
@@ -119,7 +144,9 @@ module TaxStaffAccess
           after_values: audit_snapshot(grant)
         )
 
-        InviteResult.new(user: user, grant: grant)
+        seat_result.record_override_audit!(target_user: user, action_source: "tax_staff_access#invite_tax_only")
+
+        InviteResult.new(user: user, grant: grant, warnings: seat_result.warnings)
       end
     rescue ActiveRecord::RecordNotUnique => e
       raise_uniqueness_conflict!(e)
