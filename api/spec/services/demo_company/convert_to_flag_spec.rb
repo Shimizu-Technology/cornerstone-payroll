@@ -107,7 +107,7 @@ RSpec.describe DemoCompany::ConvertToFlag do
       if company_ids.any?
         c_list = company_ids.join(",")
         %w[
-          agency_notice_documents agency_notice_events agency_notices company_module_switches
+          form_941x_corrections agency_notice_documents agency_notice_events agency_notices company_module_switches
           employee_documents payroll_item_earnings payroll_item_deductions payroll_item_field_entries
           payroll_items pay_periods payroll_filing_events payroll_filing_records payroll_filing_responsibilities
           payroll_liability_entries payroll_liability_postings non_employee_checks time_tracking_sources
@@ -485,6 +485,39 @@ RSpec.describe DemoCompany::ConvertToFlag do
           )
         end
       }.to raise_error(ActiveRecord::StatementInvalid, /agency notice/)
+    end
+
+    it "blocks demo legacy revert in both the service and SQL function when Form 941-X corrections exist" do
+      result = described_class.new(organization: organization, actor: admin, company_ids: [ old_demo.id ], dry_run: false).call
+      conversion_id = result.conversion_ids.fetch(old_demo.id)
+      old_demo.reload
+
+      ModuleSwitch.turn_on_for_demo!(old_demo, Form941xCorrection::SWITCH_KEY, actor: admin, expected_id: nil)
+      Form941x::CorrectionService.new(actor: admin).create!(
+        company: old_demo,
+        attributes: {
+          tax_year: PayrollBusinessClock.today.year - 1,
+          quarter: 4,
+          process_type: "underreported",
+          line_values: { "line_8_ss_wages" => { "corrected" => "1100", "previously_reported" => "1000" } }
+        }
+      )
+
+      with_write_maintenance(true) do
+        expect {
+          DemoCompany::RevertToLegacyShape.new(
+            organization: organization, actor: admin, conversion_id: conversion_id, dry_run: false
+          ).call
+        }.to raise_error(DemoCompany::RevertToLegacyShape::Refused, /Form 941-X correction/)
+      end
+
+      expect {
+        ApplicationRecord.transaction do
+          ApplicationRecord.connection.select_value(
+            "SELECT revert_demo_company_to_legacy_shape(#{conversion_id}, #{admin.id}, true, NOW())"
+          )
+        end
+      }.to raise_error(ActiveRecord::StatementInvalid, /Form 941-X correction/)
     end
   end
 

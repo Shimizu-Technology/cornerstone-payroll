@@ -856,12 +856,14 @@ FOR EACH ROW EXECUTE FUNCTION protect_aire_payroll_cutoff_override();
 -- 20261205120200_add_evidence_retained_to_client_documents.rb
 -- 20261205130100_validate_and_swap_payroll_filing_record_lineage.rb
 -- 20261205170100_protect_agency_notice_retained_documents.rb
+-- 20261206020100_protect_form_941x_retained_documents.rb
 CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$
 BEGIN
   IF OLD.evidence_retained = true OR
     EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
     EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
-    EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
+    EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) THEN
     RAISE EXCEPTION 'Retained compliance evidence cannot be deleted';
   END IF;
   IF OLD.archived_at IS NOT NULL OR
@@ -889,7 +891,8 @@ BEGIN
       EXISTS (SELECT 1 FROM payroll_filing_events WHERE company_id = OLD.company_id AND evidence_document_id = OLD.id) OR
       EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
       EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
-      EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
+      EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) THEN
       RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
     END IF;
   END IF;
@@ -3212,3 +3215,162 @@ DROP TRIGGER IF EXISTS agency_notice_documents_immutable_update ON agency_notice
 CREATE TRIGGER agency_notice_documents_immutable_update
   BEFORE UPDATE ON agency_notice_documents
   FOR EACH ROW EXECUTE FUNCTION prevent_agency_notice_document_update();
+
+-- 20261206020000_create_form_941x_corrections.rb
+CREATE OR REPLACE FUNCTION enforce_form_941x_quarter_hold() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.irs_disposition IS DISTINCT FROM 'pending' THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'UPDATE'
+    AND OLD.irs_disposition = 'pending'
+    AND OLD.company_id = NEW.company_id
+    AND OLD.tax_year = NEW.tax_year
+    AND OLD.quarter = NEW.quarter
+    AND OLD.amendment_track = NEW.amendment_track
+    AND OLD.correction_group_id IS NOT DISTINCT FROM NEW.correction_group_id THEN
+    RETURN NEW;
+  END IF;
+
+  -- Canonical lock order is Company -> quarter advisory lock: take the
+  -- company row lock the foreign key check would take before the advisory
+  -- lock, so a direct write cannot deadlock with a Company FOR UPDATE writer.
+  PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+  PERFORM pg_advisory_xact_lock(hashtext('form_941x_quarter:' || NEW.company_id::text || ':' || NEW.tax_year::text || ':' || NEW.quarter::text));
+
+  IF EXISTS (
+    SELECT 1
+    FROM form_941x_corrections other
+    WHERE other.company_id = NEW.company_id
+      AND other.tax_year = NEW.tax_year
+      AND other.quarter = NEW.quarter
+      AND other.irs_disposition = 'pending'
+      AND other.id IS DISTINCT FROM NEW.id
+      AND (
+        NEW.correction_group_id IS NULL
+        OR other.correction_group_id IS DISTINCT FROM NEW.correction_group_id
+        OR other.amendment_track = NEW.amendment_track
+      )
+  ) THEN
+    RAISE EXCEPTION 'Another Form 941-X correction is already pending IRS disposition for this quarter'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS form_941x_corrections_quarter_hold ON form_941x_corrections;
+CREATE TRIGGER form_941x_corrections_quarter_hold
+  BEFORE INSERT OR UPDATE ON form_941x_corrections
+  FOR EACH ROW EXECUTE FUNCTION enforce_form_941x_quarter_hold();
+
+CREATE OR REPLACE FUNCTION validate_form_941x_evidence_documents() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  doc_id bigint;
+  doc_archived_at timestamp without time zone;
+  doc_scan_status varchar;
+  doc_evidence_retained boolean;
+BEGIN
+  FOREACH doc_id IN ARRAY ARRAY[NEW.external_original_document_id, NEW.statute_extension_document_id] LOOP
+    CONTINUE WHEN doc_id IS NULL;
+    CONTINUE WHEN TG_OP = 'UPDATE'
+      AND (doc_id = OLD.external_original_document_id OR doc_id = OLD.statute_extension_document_id);
+
+    SELECT archived_at, scan_status, evidence_retained
+    INTO doc_archived_at, doc_scan_status, doc_evidence_retained
+    FROM client_documents
+    WHERE id = doc_id
+      AND company_id = NEW.company_id
+    FOR UPDATE;
+
+    IF FOUND THEN
+      IF doc_archived_at IS NOT NULL THEN
+        RAISE EXCEPTION 'Form 941-X evidence document must be active and unarchived'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF doc_scan_status IN ('infected', 'error', 'pending') THEN
+        RAISE EXCEPTION 'Form 941-X evidence document cannot use a file with blocked scan status'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF doc_evidence_retained IS DISTINCT FROM true THEN
+        UPDATE client_documents
+        SET evidence_retained = true
+        WHERE id = doc_id
+          AND company_id = NEW.company_id
+          AND evidence_retained = false;
+      END IF;
+    END IF;
+  END LOOP;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS form_941x_corrections_validate_evidence ON form_941x_corrections;
+CREATE TRIGGER form_941x_corrections_validate_evidence
+  BEFORE INSERT OR UPDATE OF external_original_document_id, statute_extension_document_id ON form_941x_corrections
+  FOR EACH ROW EXECUTE FUNCTION validate_form_941x_evidence_documents();
+
+CREATE OR REPLACE FUNCTION guard_form_941x_filed_corrections() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.status = 'filed' OR OLD.amendment_filing_record_id IS NOT NULL THEN
+      RAISE EXCEPTION 'Filed Form 941-X corrections cannot be deleted'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN OLD;
+  END IF;
+
+  IF OLD.status = 'filed' OR OLD.amendment_filing_record_id IS NOT NULL THEN
+    IF NEW.company_id IS DISTINCT FROM OLD.company_id
+      OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+      OR NEW.quarter IS DISTINCT FROM OLD.quarter
+      OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
+      OR NEW.process_type IS DISTINCT FROM OLD.process_type THEN
+      RAISE EXCEPTION 'Filed Form 941-X identity cannot be changed'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.status = 'voided' THEN
+      RAISE EXCEPTION 'Filed Form 941-X corrections cannot be voided locally'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Release needs a nonblank string reference. abandoned_unfiled also
+    -- needs the explicit unfiled confirmation and a nonblank string note;
+    -- other outcomes need an ISO notice date or a nonblank string note.
+    -- Unrelated metadata is not proof. Blank means only whitespace of any
+    -- kind (tabs and newlines included).
+    IF OLD.irs_disposition = 'pending'
+      AND NEW.irs_disposition IS DISTINCT FROM 'pending'
+      AND NOT COALESCE((
+        NEW.irs_disposition_metadata IS NOT NULL
+        AND jsonb_typeof(NEW.irs_disposition_metadata -> 'reference') = 'string'
+        AND regexp_replace(NEW.irs_disposition_metadata ->> 'reference', '[[:space:]]', '', 'g') <> ''
+        AND CASE WHEN NEW.irs_disposition = 'abandoned_unfiled' THEN
+          (NEW.irs_disposition_metadata ->> 'unfiled_confirmation') = 'true'
+          AND jsonb_typeof(NEW.irs_disposition_metadata -> 'note') = 'string'
+          AND regexp_replace(NEW.irs_disposition_metadata ->> 'note', '[[:space:]]', '', 'g') <> ''
+        ELSE
+          (jsonb_typeof(NEW.irs_disposition_metadata -> 'notice_date') = 'string'
+            AND (NEW.irs_disposition_metadata ->> 'notice_date') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          OR (jsonb_typeof(NEW.irs_disposition_metadata -> 'note') = 'string'
+            AND regexp_replace(NEW.irs_disposition_metadata ->> 'note', '[[:space:]]', '', 'g') <> '')
+        END
+      ), false) THEN
+      RAISE EXCEPTION 'Filed Form 941-X corrections need verified IRS disposition proof before release'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS form_941x_corrections_filed_guard ON form_941x_corrections;
+CREATE TRIGGER form_941x_corrections_filed_guard
+  BEFORE UPDATE OR DELETE ON form_941x_corrections
+  FOR EACH ROW EXECUTE FUNCTION guard_form_941x_filed_corrections();

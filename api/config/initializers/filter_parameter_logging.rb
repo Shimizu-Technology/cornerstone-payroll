@@ -20,8 +20,10 @@
 # list endpoints, so those are filtered only inside an email provider
 # payload's `data` (Resend's webhook; that endpoint also masks its whole body).
 #
-# Personal details, compensation figures, emergency contacts, Form 500/941 tax
-# figures, and tax IDs use exact leaf names (plus bracketed/URL-encoded
+# Personal details, compensation figures, emergency contacts, Form 500/941 and
+# Form 941-X tax figures and proof (worksheet lines, IRS-applied deltas, notice
+# references, original-return confirmation numbers, statute-extension
+# authority), and tax IDs use exact leaf names (plus bracketed/URL-encoded
 # query-string forms). Generic `name`, `rate`, and `amount` are path-scoped to
 # PII/compensation containers so non-PII debugging values (`department.name`,
 # `company.name`, `tax_config.rate`, `invoice.amount`, `company_name`,
@@ -67,6 +69,10 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   emergency_contact_phone emergency_contact_relationship
   routing_number account_number bank_account bank_name bank_address iban
   compliance
+  line_values verified_applied_deltas irs_disposition_metadata part4_explanation
+  unpaid_assessment_reference prior_claim_reference irs_impermissible_notice_reference distinct_overpayment_note
+  confirmation_number statute_extension_authority external_original_reference
+  irs_disposition_reference disposition_reference
 ].freeze
 
 SENSITIVE_NAME_PARENTS = %w[
@@ -137,3 +143,41 @@ Rails.application.config.filter_parameters += [
   /\A(?:cc|bcc|recipients|reply_to)\z/i,
   /(?:\A|\.)data\.(?:to|from|cc|bcc|recipients|reply_to)\z/i
 ]
+
+# Form 941-X record_disposition takes IRS outcome proof as a top-level
+# `reference` and `disposition_date`, names other endpoints use for values
+# that stay readable. Rails::Rack::Logger writes the request-start line before
+# any controller hook runs, so these filters are added by path ahead of it.
+# Query-string keys are matched after URL-decoding, and every value sent in
+# that endpoint's query string is masked whatever its (encoded) key.
+class Form941xDispositionLogPrivacy
+  PATH = %r{/form_941x_corrections/[^/]+/record_disposition\b}
+  KEY = /\A(?:reference|disposition_date)\z/i
+  FILTERS = [
+    KEY,
+    ->(key, value) { value.replace("[FILTERED]") if value.is_a?(String) && Rack::Utils.unescape(key.to_s).match?(KEY) }
+  ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    if PATH.match?(Rack::Utils.unescape_path(env["PATH_INFO"].to_s))
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS + query_filters(env)
+    end
+    @app.call(env)
+  end
+
+  private
+
+  def query_filters(env)
+    keys = env["QUERY_STRING"].to_s.split(/[&;]/).filter_map { |part| part.split("=", 2).first.presence }
+    return [] if keys.empty?
+
+    keys = keys.to_set
+    [ ->(key, value) { value.replace("[FILTERED]") if value.is_a?(String) && keys.include?(key.to_s) } ]
+  end
+end
+
+Rails.application.config.middleware.insert_before Rails::Rack::Logger, Form941xDispositionLogPrivacy

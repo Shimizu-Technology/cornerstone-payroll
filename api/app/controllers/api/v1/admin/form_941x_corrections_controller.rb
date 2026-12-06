@@ -1,0 +1,372 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module Admin
+      # Staff-only Guam-adjusted Form 941-X corrections for the selected
+      # company. Writes need payroll.filing_corrections_and_notices; recorded
+      # corrections stay readable (and IRS outcomes recordable) after switch-off.
+      class Form941xCorrectionsController < BaseController
+        # Rails would derive "form941x_corrections"; keep policy and audit keys
+        # on the routed name.
+        def self.controller_path
+          "api/v1/admin/form_941x_corrections"
+        end
+
+        # Raw JSON keys whose numeric amounts are checked before Ruby rounds
+        # them to Float.
+        RAW_MONEY_KEYS = %w[line_values verified_applied_deltas].freeze
+        RAW_COLUMN_LABELS = {
+          "corrected" => "Column 1",
+          "previously_reported" => "Column 2",
+          "employee_share_wage_delta" => "employee share",
+          "employer_share_wage_delta" => "employer share"
+        }.freeze
+
+        rescue_from ModuleSwitch::Off do |error|
+          render json: { error: error.message, code: "module_switch_off" }, status: :forbidden
+        end
+
+        rescue_from ModuleSwitch::OrganizationChanged do
+          render json: { error: "This client workspace is unavailable or your access has changed. Your changes were not saved.",
+                         code: "company_context_unavailable" }, status: :forbidden
+        end
+
+        rescue_from ActiveRecord::StaleObjectError do
+          render json: { error: "This Form 941-X was updated by someone else. Reload it and try again.", code: "stale_object" },
+            status: :conflict
+        end
+
+        rescue_from Form941x::CorrectionService::Conflict do |error|
+          render json: { error: error.message, code: "quarter_hold" }, status: :conflict
+        end
+
+        # Declared after its Conflict superclass: later handlers match first.
+        rescue_from Form941x::CorrectionService::StaleBaseline do |error|
+          render json: { error: error.message, code: "stale_baseline" }, status: :conflict
+        end
+
+        rescue_from Form941x::CorrectionService::NotFound do |error|
+          render json: { error: error.message }, status: :not_found
+        end
+
+        rescue_from Form941x::CorrectionService::ValidationError, ClientDocumentScanner::Blocked,
+          ClientDocument::RetainedEvidenceError, R2StorageService::UploadError do |error|
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
+        rescue_from ActiveRecord::RecordInvalid do |error|
+          render json: { error: error.record.errors.full_messages.join(", ") }, status: :unprocessable_entity
+        end
+
+        before_action :require_eligible_company!
+        before_action :reject_imprecise_json_amounts!, only: %i[preview create update record_disposition]
+        before_action :set_correction, only: %i[
+          show update verify_baseline review mark_ready void record_disposition
+          external_original_evidence statute_extension_evidence download_document
+        ]
+
+        def index
+          corrections = Form941xCorrection.where(company_id: current_company.id)
+            .includes(:prepared_by)
+            .ordered
+            .to_a
+          render json: {
+            data: corrections.map { |correction| Form941x::Serializer.summary(correction) },
+            meta: meta_payload
+          }
+        end
+
+        def show
+          render json: { data: detail(@correction), meta: meta_payload }
+        end
+
+        # With correction_id, previews an edit of that correction under the
+        # same Column 2 rules as saving it.
+        def preview
+          payload = service.preview(company: current_company, attributes: correction_params(include_identity: true),
+            correction_id: params[:correction_id])
+          result = payload.fetch(:result)
+          baseline = payload.fetch(:baseline)
+          render json: {
+            data: {
+              line_values: result.line_values,
+              total_tax_correction: Form941x::Calculator.format_money(result.total_tax_correction),
+              errors: result.errors + payload.fetch(:adjustment_bar_errors),
+              readiness_blockers: result.readiness_blockers,
+              warnings: result.warnings,
+              cpa_review_reasons: result.cpa_review_reasons,
+              process_bars: payload.fetch(:process_bars),
+              baseline_previously_reported: baseline.previously_reported,
+              baseline_fingerprint: baseline.fingerprint,
+              baseline_verified: payload.fetch(:baseline_verified)
+            }
+          }
+        end
+
+        # Live payroll suggests Column 1 ("Corrected") only. Column 2 always
+        # comes from the verified IRS baseline, never from live payroll.
+        def suggest_corrected
+          suggestion = service.suggest_corrected(company: current_company, tax_year: params[:tax_year].to_i,
+            quarter: params[:quarter].to_i)
+          render json: {
+            data: {
+              column: "corrected",
+              corrected: suggestion,
+              note: "Suggested from committed payroll for Column 1 (Corrected) only. Column 2 stays the verified IRS baseline."
+            }
+          }
+        end
+
+        def create
+          correction = service.create!(company: current_company, attributes: correction_params(include_identity: true)) do |locked|
+            revalidate_current_company_write_access!(company: locked)
+          end
+          skip_default_audit_log!
+          render json: { data: detail(correction.reload) }, status: :created
+        end
+
+        def update
+          attributes = correction_params(include_identity: false).merge(lock_version: params[:lock_version])
+          correction = service.update!(correction: @correction, attributes: attributes) do |locked|
+            revalidate_current_company_write_access!(company: locked)
+          end
+          skip_default_audit_log!
+          render json: { data: detail(correction.reload) }
+        end
+
+        def verify_baseline
+          correction = service.verify_baseline!(correction: @correction, lock_version: params[:lock_version],
+            expected_baseline_fingerprint: params[:expected_baseline_fingerprint]) do |locked|
+            revalidate_current_company_write_access!(company: locked)
+          end
+          skip_default_audit_log!
+          render json: { data: detail(correction.reload) }
+        end
+
+        def review
+          transition(:review!)
+        end
+
+        def mark_ready
+          transition(:mark_ready!)
+        end
+
+        def void
+          correction = service.void!(correction: @correction, lock_version: params[:lock_version], reason: params[:reason]) do |locked|
+            revalidate_current_company_write_access!(company: locked)
+          end
+          skip_default_audit_log!
+          render json: { data: detail(correction.reload) }
+        end
+
+        # Outcome proof arrives nested in irs_disposition_metadata (reference,
+        # note, notice_date); top-level reference, note, and disposition_date
+        # stay accepted for older clients.
+        def record_disposition
+          proof = disposition_proof_params
+          correction = service.record_disposition!(
+            correction: @correction,
+            lock_version: params[:lock_version],
+            disposition: params[:irs_disposition],
+            verified_applied_deltas: params[:verified_applied_deltas],
+            reference: proof.fetch(:reference),
+            note: proof.fetch(:note),
+            disposition_date: proof.fetch(:notice_date),
+            unfiled_confirmation: params[:unfiled_confirmation]
+          ) { |locked| revalidate_current_company_write_access!(company: locked) }
+          skip_default_audit_log!
+          render json: { data: detail(correction.reload) }
+        end
+
+        def external_original_evidence
+          attach_evidence("external_original")
+        end
+
+        def statute_extension_evidence
+          attach_evidence("statute_extension")
+        end
+
+        def download_document
+          response.set_header("Cache-Control", "private, no-store")
+          response.set_header("X-Content-Type-Options", "nosniff")
+          document = Form941x::CorrectionService.downloadable_document_for(correction: @correction, document_id: params[:document_id])
+          return render json: { error: "Document not found" }, status: :not_found unless document
+
+          document.ensure_usable_for!(:download, staff_read: true)
+          data = R2StorageService.new.download(document.file_key)
+          return render json: { error: "File not found" }, status: :not_found unless data
+
+          AuditLog.record!(
+            user: current_user,
+            company_id: current_company.id,
+            organization_id: current_company.organization_id,
+            action: "form_941x_corrections#download_document",
+            record_type: "client_documents",
+            record_id: document.id,
+            subject_name: document.title,
+            metadata: PortalActivity.document_metadata(document).merge(form_941x_correction_id: @correction.id),
+            ip_address: request.remote_ip,
+            user_agent: request.user_agent,
+            event_category: "document_access"
+          )
+          skip_default_audit_log!
+          send_data data, filename: document.download_filename, type: document.content_type, disposition: "attachment"
+        end
+
+        private
+
+        # JSON numbers reach params as Float, which silently rounds
+        # 999999999999.99001 to 999999999999.99. Re-read the raw body with
+        # BigDecimal so amounts with more than two decimals or beyond
+        # decimal(14,2) are refused instead of rounded. The top-level
+        # reference stays masked in logs by Form941xDispositionLogPrivacy.
+        def reject_imprecise_json_amounts!
+          return unless request.content_type.to_s.include?("json") && request.raw_post.present?
+
+          parsed = begin
+            JSON.parse(request.raw_post, decimal_class: BigDecimal)
+          rescue JSON::ParserError
+            return
+          end
+          bad = imprecise_amount_paths(parsed)
+          return if bad.empty?
+
+          raise Form941x::CorrectionService::ValidationError,
+            bad.uniq.first(5).map { |label| "#{label} #{Form941x::Calculator::MONEY_FORMAT_MESSAGE}." }.join(" ")
+        end
+
+        def imprecise_amount_paths(node, path = [], money_key = nil)
+          case node
+          when Hash
+            node.flat_map do |key, value|
+              imprecise_amount_paths(value, path + [ key ], money_key || (RAW_MONEY_KEYS.include?(key) ? key : nil))
+            end
+          when Array
+            node.each_with_index.flat_map { |value, index| imprecise_amount_paths(value, path + [ index ], money_key) }
+          when Integer, BigDecimal, Float
+            precise = node.finite? && node == node.round(2) && node.abs <= Form941x::Calculator::MAX_MONEY
+            money_key && !precise ? [ raw_amount_label(path, money_key) ] : []
+          else
+            []
+          end
+        end
+
+        def raw_amount_label(path, money_key)
+          line_key, column = path.drop(path.index(money_key) + 1).map(&:to_s)
+          number = Form941x::Calculator::LINE_DEFINITIONS.dig(line_key, :number)
+          return "Verified deltas" if money_key == "verified_applied_deltas" && number.nil?
+          return "Verified delta for Line #{number}" if money_key == "verified_applied_deltas"
+          return "Line values" unless number
+
+          "Line #{number}: #{RAW_COLUMN_LABELS.fetch(column, column.to_s.humanize(capitalize: false))}"
+        end
+
+        def disposition_proof_params
+          nested = params[:irs_disposition_metadata]
+          if nested.nil?
+            return { reference: params[:reference], note: params[:note], notice_date: params[:disposition_date] }
+          end
+          raise Form941x::CorrectionService::ValidationError, "irs_disposition_metadata must be an object." unless nested.is_a?(ActionController::Parameters)
+
+          { reference: nested[:reference], note: nested[:note], notice_date: nested[:notice_date] }
+        end
+
+        def require_eligible_company!
+          response.headers["Cache-Control"] = "private, no-store"
+          return render json: { error: "Select a client company" }, status: :unprocessable_entity unless current_company
+          return unless current_company.practice_copy? || current_company.legacy_demo?
+
+          render json: { error: "Form 941-X corrections are not available in practice companies." }, status: :forbidden
+        end
+
+        def set_correction
+          raw = params[:id].to_s
+          @correction = Form941xCorrection.find_by(id: raw.to_i, company_id: current_company.id) if raw.match?(/\A[1-9]\d{0,18}\z/)
+          render json: { error: "Form 941-X correction not found" }, status: :not_found unless @correction
+        end
+
+        def transition(method_name)
+          correction = service.public_send(method_name, correction: @correction, lock_version: params[:lock_version]) do |locked|
+            revalidate_current_company_write_access!(company: locked)
+          end
+          skip_default_audit_log!
+          render json: { data: detail(correction.reload) }
+        end
+
+        def attach_evidence(field)
+          correction = service.attach_evidence!(
+            correction: @correction,
+            field: field,
+            lock_version: params[:lock_version],
+            file: params[:file].presence,
+            client_document_id: params[:client_document_id].presence,
+            title: params[:title],
+            external_original_reference: params[:external_original_reference],
+            statute_extension_authority: params[:statute_extension_authority]
+          ) { |locked| revalidate_current_company_write_access!(company: locked) }
+          skip_default_audit_log!
+          render json: { data: detail(correction.reload) }, status: :created
+        end
+
+        def service
+          @service ||= Form941x::CorrectionService.new(
+            actor: current_user,
+            ip_address: request.remote_ip,
+            user_agent: request.user_agent,
+            expected_organization_id: current_company.organization_id
+          )
+        end
+
+        def switch_on?
+          @switch_on = ModuleSwitch.on?(current_company, Form941xCorrection::SWITCH_KEY) unless defined?(@switch_on)
+          @switch_on
+        end
+
+        def can_write?
+          StaffRolePolicy.allowed?(current_user, :manage_filing_review, company: current_company)
+        end
+
+        def can_mark_ready?
+          StaffRolePolicy.allowed?(current_user, :manage_client_administration, company: current_company)
+        end
+
+        def detail(correction)
+          Form941x::Serializer.detail(correction, switch_on: switch_on?, can_write: can_write?, can_mark_ready: can_mark_ready?)
+        end
+
+        def meta_payload
+          {
+            switch_on: switch_on?,
+            can_write: switch_on? && can_write?,
+            can_record_disposition: can_write?,
+            can_mark_ready: switch_on? && can_mark_ready?,
+            as_of_chst: PayrollBusinessClock.today.iso8601,
+            guam_w1_guidance: Form941x::Calculator::GUAM_W1_GUIDANCE,
+            line_definitions: Form941x::Calculator::LINE_DEFINITIONS.map do |key, definition|
+              { key: key, number: definition[:number], label: definition[:label], kind: definition[:kind].to_s }
+            end,
+            original_filing_records: Form941x::CorrectionService.eligible_original_filing_records(current_company)
+              .map { |record| Form941x::Serializer.original_filing_record(record) }
+          }
+        end
+
+        def correction_params(include_identity:)
+          source = params[:form_941x_correction].is_a?(ActionController::Parameters) ? params[:form_941x_correction] : params
+          keys = Form941x::CorrectionService::EDITABLE_ATTRIBUTES.dup
+          keys += %i[tax_year quarter] if include_identity
+          permitted = source.permit(*keys).to_h.symbolize_keys
+          if source.key?(:line_values)
+            raw = source[:line_values]
+            raise Form941x::CorrectionService::ValidationError, "Line values must be an object." unless raw.is_a?(ActionController::Parameters)
+
+            permitted[:line_values] = raw.permit(
+              Form941x::Calculator::LINE_KEYS.index_with { Form941x::CorrectionService::LINE_INPUT_KEYS }
+            ).to_h
+          end
+          permitted
+        end
+      end
+    end
+  end
+end
