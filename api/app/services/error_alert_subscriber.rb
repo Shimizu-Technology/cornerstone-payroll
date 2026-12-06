@@ -1,0 +1,199 @@
+# frozen_string_literal: true
+
+require "uri"
+
+# Rails.error subscriber that sends scrubbed operational error alerts via the
+# existing Resend / StagingMailTransport path.
+#
+# Safety guarantees:
+# - No-op when ERROR_ALERT_RECIPIENTS is unset or blank.
+# - Contains ONLY exception class, scrubbed message, controller#action or job
+#   class, request id, release SHA, environment, process role, and timestamp.
+# - Never includes params, headers, bodies, user names, or record contents.
+# - Throttled per (exception class + location) fingerprint and by daily cap.
+# - Respects staging/local outbound containment via StagingMailTransport.
+# - Never raises into the caller request or job.
+class ErrorAlertSubscriber
+  REENTRANCY_KEY = :cornerstone_error_alert_subscriber_active
+  SAFE_REQUEST_ID_PATTERN = /\A[A-Za-z0-9._\-]{1,128}\z/
+  SAFE_LOCATION_PATTERN = /\A[A-Za-z0-9_:#.\-\/]{1,160}\z/
+  IGNORED_SOURCES = %w[deprecation.active_support].freeze
+
+  def initialize(
+    env: ENV,
+    throttle: nil,
+    transport: StagingMailTransport,
+    now: -> { Time.current }
+  )
+    @env = env
+    @throttle = throttle || ErrorAlertThrottle.new(env: env, now: now)
+    @transport = transport
+    @now = now
+  end
+
+  def report(error, handled:, severity:, context:, source: nil)
+    return nil if Thread.current[REENTRANCY_KEY]
+
+    Thread.current[REENTRANCY_KEY] = true
+
+    return nil if error.nil?
+    return nil if severity.to_sym == :info
+    return nil if IGNORED_SOURCES.include?(source.to_s)
+
+    recipients = parse_recipients
+    return nil if recipients.empty?
+
+    sender = from_email
+    return nil if sender.empty? || !transport_available?
+
+    exception_class = sanitize_token(error.class.name.to_s, fallback: "StandardError")
+    location = extract_location(context, source)
+    fingerprint = "#{exception_class}|#{location}"
+    return nil unless @throttle.allow?(fingerprint)
+
+    environment = extract_environment
+    release_sha = extract_release_sha
+    request_id = extract_request_id(context)
+    scrubbed_message = ErrorAlertScrubber.scrub(error.message)
+    occurred_at = @now.call.utc.iso8601
+
+    payload = {
+      from: sender,
+      to: recipients,
+      subject: build_subject(environment: environment, exception_class: exception_class, location: location),
+      text: build_body(
+        exception_class: exception_class,
+        scrubbed_message: scrubbed_message,
+        location: location,
+        request_id: request_id,
+        release_sha: release_sha,
+        environment: environment,
+        handled: handled,
+        severity: severity,
+        occurred_at: occurred_at
+      )
+    }
+
+    @transport.deliver(payload)
+  rescue StandardError => e
+    Rails.logger.error("[ErrorAlert] Failed to dispatch alert: #{e.class}")
+    nil
+  ensure
+    Thread.current[REENTRANCY_KEY] = nil
+  end
+
+  private
+
+  def parse_recipients
+    @env["ERROR_ALERT_RECIPIENTS"].to_s
+      .split(",")
+      .map { |address| address.strip.downcase }
+      .reject(&:empty?)
+      .select { |address| address.match?(URI::MailTo::EMAIL_REGEXP) }
+      .uniq
+  end
+
+  def from_email
+    (@env["ERROR_ALERT_FROM_EMAIL"].presence ||
+      @env["RESEND_FROM_EMAIL"].presence ||
+      @env["MAILER_FROM_EMAIL"].presence).to_s.strip
+  end
+
+  def transport_available?
+    return true unless @transport.respond_to?(:available?)
+
+    if @transport == StagingMailTransport
+      StagingOutboundPolicy.staging?(@env) || LocalDeployment.local?(@env) || @env["RESEND_API_KEY"].present?
+    else
+      @transport.available?
+    end
+  end
+
+  def extract_location(context, source)
+    ctx = context.is_a?(Hash) ? context : {}
+
+    controller = ctx[:controller] || ctx["controller"]
+    if controller.respond_to?(:action_name)
+      candidate = "#{controller.class.name}##{controller.action_name}"
+      return sanitize_location(candidate)
+    end
+
+    controller_action = ctx[:controller_action] || ctx["controller_action"]
+    return sanitize_location(controller_action.to_s) if controller_action.present?
+
+    job = ctx[:job] || ctx["job"]
+    return sanitize_location(job.class.name.to_s) if job && !job.is_a?(String)
+
+    job_class = ctx[:job_class] || ctx["job_class"]
+    return sanitize_location(job_class.to_s) if job_class.present?
+
+    return sanitize_location(source.to_s) if source.present?
+
+    "unknown"
+  end
+
+  def extract_request_id(context)
+    ctx = context.is_a?(Hash) ? context : {}
+    controller = ctx[:controller] || ctx["controller"]
+
+    raw = (controller.request.request_id if controller.respond_to?(:request) && controller.request.respond_to?(:request_id)) ||
+          ctx[:request_id] || ctx["request_id"] ||
+          (Current.request_id if defined?(Current) && Current.respond_to?(:request_id))
+
+    candidate = raw.to_s.strip
+    candidate.match?(SAFE_REQUEST_ID_PATTERN) ? candidate : "none"
+  rescue StandardError
+    "none"
+  end
+
+  def extract_release_sha
+    raw = (@env["RENDER_GIT_COMMIT"].presence || @env["GIT_COMMIT"].presence || "unknown").to_s.strip
+    sanitize_token(raw[0, 40], fallback: "unknown")
+  end
+
+  def extract_environment
+    raw = (@env["DEPLOYMENT_ENV"].presence || Rails.env.to_s).to_s.strip
+    sanitize_token(raw, fallback: "unknown")
+  end
+
+  def sanitize_location(value)
+    cleaned = value.to_s.strip
+    cleaned.match?(SAFE_LOCATION_PATTERN) ? cleaned : "unknown"
+  end
+
+  def sanitize_token(value, fallback:)
+    cleaned = value.to_s.gsub(/[^A-Za-z0-9_.:\/\-]/, "")
+    cleaned.empty? ? fallback : cleaned
+  end
+
+  def build_subject(environment:, exception_class:, location:)
+    raw = "[Cornerstone Payroll][#{environment}] #{exception_class} in #{location}"
+    ErrorAlertScrubber.truncate(raw.gsub(/[\r\n]+/, " "), 160)
+  end
+
+  def build_body(
+    exception_class:,
+    scrubbed_message:,
+    location:,
+    request_id:,
+    release_sha:,
+    environment:,
+    handled:,
+    severity:,
+    occurred_at:
+  )
+    <<~TEXT
+      Cornerstone Payroll Error Alert
+
+      Exception: #{exception_class}
+      Message: #{scrubbed_message.presence || '(no message)'}
+      Location: #{location}
+      Request ID: #{request_id}
+      Release: #{release_sha}
+      Environment: #{environment}
+      Process Role: #{ProcessRole.current}
+      Severity: #{severity} (#{handled ? 'handled' : 'unhandled'})
+      Occurred At: #{occurred_at}
+    TEXT
+  end
+end
