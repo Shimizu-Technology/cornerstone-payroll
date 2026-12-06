@@ -92,8 +92,7 @@ module Api
         end
 
         def linkable_documents
-          scope = ClientDocument.where(company_id: current_company.id).active
-            .where.not(scan_status: ClientDocumentScanner::BLOCKED_STATUSES).recent_first
+          scope = ClientDocumentScanner.usable(ClientDocument.where(company_id: current_company.id).active).recent_first
           if params[:search].present?
             term = "%#{ClientDocument.sanitize_sql_like(params[:search].to_s.strip.first(200))}%"
             scope = scope.where("client_documents.title ILIKE :term OR client_documents.file_name ILIKE :term", term: term)

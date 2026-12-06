@@ -39,7 +39,7 @@ const catalog: CatalogEntry[] = [
   { ...baseEntry, requires: [], id: 'employee_portal_enabled', label: 'Employee portal enabled', section: 'employee_portal', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 4 },
   { ...baseEntry, requires: ['employee_portal_enabled'], id: 'employee_portal.former_access_years',
     label: 'Former employee portal access window (years)', section: 'employee_portal', storage: 'option',
-    type: 'integer', default: 6, allowed: { min: 1, max: 10 }, locked_until_milestone: 4 },
+    type: 'integer', default: 6, allowed: { min: 1, max: 10 } },
   { ...baseEntry, requires: [], id: 'tips.default', label: 'Tips default', section: 'intake', storage: 'option', default: 'paid_in_check', allowed: ['paid_in_check', 'already_paid_out'] },
 ];
 
@@ -50,7 +50,7 @@ const version = {
 };
 const fixture: OperatingProfileResponse = {
   client_name: 'Fictional Test Client', as_of: '2026-11-23', lock_version: 0, effective: version, history: [version],
-  catalog, editable_keys: catalog.map((field) => field.id), locked_keys: ['client_portal.employee_lifecycle_mode', 'employee_portal_enabled', 'employee_portal.former_access_years'],
+  catalog, editable_keys: catalog.map((field) => field.id), locked_keys: ['client_portal.employee_lifecycle_mode', 'employee_portal_enabled'],
   available_effective_dates: ['2026-11-16', '2026-11-30'],
   offering_presets: { workforce_suite: { hours_source: 'connected_app' } }, connected_source_active: false,
 };
@@ -389,8 +389,8 @@ describe('Client operating profile editor', () => {
     expect(screen.queryByText(/Available in Milestone undefined/)).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Employee lifecycle mode' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Employee portal enabled' })).toBeNull();
-    expect(screen.queryByRole('spinbutton', { name: /Former employee/ })).toBeNull();
-    expect(screen.getByText('6 · Available in Milestone 4')).toBeTruthy();
+    // A dormant preference: editable before the employee portal launches.
+    expect((screen.getByRole('spinbutton', { name: /Former employee/ }) as HTMLInputElement).value).toBe('6');
     expect(operatingProfileApi.update).not.toHaveBeenCalled();
   });
 
@@ -624,12 +624,12 @@ describe('Employee lifecycle controls', () => {
       ...fixture,
       effective: { ...version, client_portal_enabled: true },
       history: [{ ...version, client_portal_enabled: true }],
-      locked_keys: ['employee_portal_enabled', 'employee_portal.former_access_years'],
+      locked_keys: ['employee_portal_enabled'],
       employee_lifecycle_preflight: readyPreflight,
     });
     vi.mocked(operatingProfileApi.update).mockResolvedValue({
       ...fixture,
-      locked_keys: ['employee_portal_enabled', 'employee_portal.former_access_years'],
+      locked_keys: ['employee_portal_enabled'],
       effective: saved,
       history: [saved, version],
       lock_version: 1,
@@ -662,7 +662,7 @@ describe('Employee lifecycle controls', () => {
     // Without mode-change capability (e.g., manager), the unlocked selector stays disabled while preflights remain visible.
     vi.mocked(operatingProfileApi.get).mockResolvedValue({
       ...fixture,
-      locked_keys: ['employee_portal_enabled', 'employee_portal.former_access_years'],
+      locked_keys: ['employee_portal_enabled'],
       editable_keys: fixture.editable_keys.filter(key => key !== lifecycle),
       employee_lifecycle_preflight: readyPreflight,
     });

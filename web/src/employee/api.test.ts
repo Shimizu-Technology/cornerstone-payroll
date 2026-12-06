@@ -210,8 +210,8 @@ describe('problemFor', () => {
 describe('chooseLink', () => {
   const link = (overrides: Partial<EmployeeLink>): EmployeeLink => ({ id: '1', companyName: 'A', subdomainSlug: null, status: 'active', formerAccessUntil: null, latestPayDate: null, ...overrides });
 
-  it('shows "unavailable" when there are no links', () => {
-    expect(chooseLink([], '2026-11-24', null)).toBe('unavailable');
+  it('shows "unlinked" when there are no links', () => {
+    expect(chooseLink([], '2026-11-24', null)).toBe('unlinked');
   });
 
   it('keeps former employees in until their access date, then shows "ended"', () => {
@@ -225,8 +225,8 @@ describe('chooseLink', () => {
     const other = link({ id: '2', subdomainSlug: 'pelican' });
     expect(chooseLink([other, mosas], '2026-11-24', 'mosas')).toBe(mosas);
     // Never falls back to another company's link under this company's branding.
-    expect(chooseLink([other], '2026-11-24', 'mosas')).toBe('unavailable');
-    expect(chooseLink([link({ subdomainSlug: null })], '2026-11-24', 'mosas')).toBe('unavailable');
+    expect(chooseLink([other], '2026-11-24', 'mosas')).toBe('unlinked');
+    expect(chooseLink([link({ subdomainSlug: null })], '2026-11-24', 'mosas')).toBe('unlinked');
   });
 
   it('asks which employer on a shared host, and opens the one chosen', () => {

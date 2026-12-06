@@ -46,11 +46,15 @@ module Api
             employee_links_count: links.size,
             tax_staff: !Current.view_as_grant && current_user.active_tax_staff_access_grant?
           },
-          features: current_company ? CompanyFeatures.for(current_company).summary : nil
+          features: current_company ? CompanyFeatures.for(current_company).summary : nil,
+          entitlements: PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)
         }
         if current_user.portal_employee? && !Current.view_as_grant
           url = employee_app_url
           payload[:user][:employee_app_url] = url if url
+        elsif current_user.tax_only? && !Current.view_as_grant
+          url = TaxStaffAccess::EntranceUrl.resolve
+          payload[:user][:tax_staff_entrance_url] = url if url
         end
         if @clerk_token_payload && MfaPolicy.required_for?(user: current_user)
           payload[:mfa_required] = true

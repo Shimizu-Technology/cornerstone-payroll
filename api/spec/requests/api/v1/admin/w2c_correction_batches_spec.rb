@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
+  include UploadScanHelpers
   include ActiveSupport::Testing::TimeHelpers
   include LogCapture
 
@@ -608,5 +609,18 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
     returned_ids = response.parsed_body.fetch("data").map { |row| row.fetch("id") }
     expect(returned_ids).to include(employee.id, salary_employee.id)
     expect(returned_ids).not_to include(contractor.id)
+  end
+
+  it "lists every file not held by its safety check while scanner enforcement is off, and only clean files when it is on" do
+    docs = %w[not_scanned pending clean infected error].index_with do |status|
+      create(:client_document, company: company, uploaded_by: org_admin, scan_status: status, title: "Original #{status}")
+    end
+
+    get "#{base}/linkable_documents"
+    expect(response.parsed_body["data"].map { |doc| doc["id"] }).to contain_exactly(docs["not_scanned"].id, docs["clean"].id)
+
+    enforce_upload_scans!
+    get "#{base}/linkable_documents"
+    expect(response.parsed_body["data"].map { |doc| doc["id"] }).to eq([ docs["clean"].id ])
   end
 end
