@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 class PayrollTimeAllocation < ApplicationRecord
-  SOURCES = DailyTimeRecord::SOURCES
-  LEDGER_KEYS = DailyTimeRecord::LEDGER_KEYS
+  SOURCES = DailyTimeRecord::PAYABLE_SOURCES
+  LEDGER_KEYS = DailyTimeRecord::PAYABLE_LEDGER_KEYS
 
   belongs_to :company
   belongs_to :employee

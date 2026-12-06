@@ -15,6 +15,10 @@ class SendUserInviteEmailJob < ApplicationJob
     # replaced by a resend, this link is dead and the newer invite owns the
     # status, so a stale retry neither sends nor records anything.
     return :stale unless current_invitation?(user, clerk_invitation_id)
+    # Checked on every attempt: after a database restore or duplicate queue
+    # replay, an invite already marked sent for this invitation must not send
+    # a second email.
+    return :already_sent if already_sent?(user, clerk_invitation_id)
 
     invited_by = invited_by_user_id.present? ? User.find_by(id: invited_by_user_id) : nil
     success = UserInviteEmailService.send_invite(user: user, invited_by: invited_by, invitation_url: invitation_url,
@@ -34,6 +38,12 @@ class SendUserInviteEmailJob < ApplicationJob
 
   def current_invitation?(user, clerk_invitation_id)
     return false unless user.invitation_pending?
+
+    clerk_invitation_id.blank? || user.clerk_invitation_id == clerk_invitation_id
+  end
+
+  def already_sent?(user, clerk_invitation_id)
+    return false unless user.invite_email_status == "sent"
 
     clerk_invitation_id.blank? || user.clerk_invitation_id == clerk_invitation_id
   end

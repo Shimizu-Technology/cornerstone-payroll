@@ -4,7 +4,7 @@ require "rails_helper"
 require Rails.root.join("db/migrate/20261206020000_create_form_941x_corrections")
 require Rails.root.join("db/migrate/20261206020100_protect_form_941x_retained_documents")
 require Rails.root.join("db/migrate/20261206120000_add_amendment_links_to_agency_notices")
-require Rails.root.join("db/migrate/20261206130000_add_form_941x_w2c_composite_fk")
+require Rails.root.join("db/migrate/20261206180000_add_form_941x_w2c_composite_fk")
 
 RSpec.describe CreateForm941xCorrections, :ddl do
   self.use_transactional_tests = false
@@ -31,7 +31,7 @@ RSpec.describe CreateForm941xCorrections, :ddl do
       if connection.foreign_key_exists?(:form_941x_corrections, name: AddForm941xW2cCompositeFk::FK_NAME) ||
           connection.index_exists?(:form_941x_corrections, name: AddForm941xW2cCompositeFk::INDEX_NAME)
         form_941x_w2c_fk_migration.down
-        connection.execute("DELETE FROM schema_migrations WHERE version = '20261206130000'")
+        connection.execute("DELETE FROM schema_migrations WHERE version = '20261206180000'")
       end
       if connection.column_exists?(:agency_notices, :linked_form_941x_id)
         amendment_links_migration.down
@@ -48,7 +48,7 @@ RSpec.describe CreateForm941xCorrections, :ddl do
       amendment_links_migration.up
       connection.execute("INSERT INTO schema_migrations (version) VALUES ('20261206120000')")
       form_941x_w2c_fk_migration.up
-      connection.execute("INSERT INTO schema_migrations (version) VALUES ('20261206130000') ON CONFLICT DO NOTHING")
+      connection.execute("INSERT INTO schema_migrations (version) VALUES ('20261206180000') ON CONFLICT DO NOTHING")
       expect(table_exists?).to be(true)
       expect(connection.foreign_key_exists?(:form_941x_corrections, name: AddForm941xW2cCompositeFk::FK_NAME)).to be(true)
       raise ActiveRecord::Rollback

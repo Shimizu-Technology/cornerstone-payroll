@@ -1,5 +1,6 @@
 import { apiErrorMessage } from './api';
 import { registerHoursSourcePrompt } from './hours-source-choice';
+import { nativeHoursPreviewApi } from './native-hours-preview';
 import { errorRecovery } from '@/lib/error-recovery';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,6 +38,23 @@ describe('ApiClient company identity', (): void => {
     apiClient.setActiveCompanyId(null);
     apiClient.setActiveOrganizationId(null);
     vi.restoreAllMocks();
+  });
+
+  it('reads and generates native-hours previews at the versioned payroll endpoint', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+    apiClient.setActiveCompanyId(7);
+
+    await nativeHoursPreviewApi.getPreview(42, 9);
+    await nativeHoursPreviewApi.generatePreview(42);
+
+    const calls = fetchMock.mock.calls.map(([input, options]) => {
+      const url = new URL(String(input));
+      return [options?.method, url.pathname, url.search, new Headers(options?.headers).get('X-Company-Id')];
+    });
+    expect(calls).toEqual([
+      ['GET', '/api/v1/admin/pay_periods/42/native_hours_preview', '?employee_id=9', '7'],
+      ['POST', '/api/v1/admin/pay_periods/42/native_hours_preview', '', '7'],
+    ]);
   });
 
   it('retries the original write with accumulated source decisions and the same tenant', async () => {

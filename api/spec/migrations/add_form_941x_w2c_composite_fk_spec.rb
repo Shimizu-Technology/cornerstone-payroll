@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261206130000_add_form_941x_w2c_composite_fk")
+require Rails.root.join("db/migrate/20261206180000_add_form_941x_w2c_composite_fk")
 
 RSpec.describe AddForm941xW2cCompositeFk, :ddl do
   self.use_transactional_tests = false

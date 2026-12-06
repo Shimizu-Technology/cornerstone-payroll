@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_180000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1090,15 +1090,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
     t.datetime "updated_at", null: false
     t.date "work_date", null: false
     t.date "workweek_started_on", null: false
+    t.string "projection_fingerprint", limit: 64
+    t.jsonb "projection_evidence", default: {}, null: false
     t.index ["company_id"], name: "index_daily_time_records_on_company_id"
+    t.index ["employee_id", "work_date", "ledger_key", "revision"], name: "idx_daily_time_records_revision_lineage", unique: true, where: "((ledger_key)::text = 'native_clock'::text)"
     t.index ["employee_id", "work_date", "ledger_key"], name: "idx_daily_time_records_current_day", unique: true, where: "(superseded_at IS NULL)"
     t.index ["employee_id", "workweek_started_on", "ledger_key"], name: "idx_daily_time_records_workweek"
     t.index ["employee_id"], name: "index_daily_time_records_on_employee_id"
     t.index ["employee_work_profile_id"], name: "index_daily_time_records_on_employee_work_profile_id"
     t.index ["supersedes_id"], name: "index_daily_time_records_on_supersedes_id"
-    t.check_constraint "ledger_key::text = ANY (ARRAY['authoritative'::character varying::text, 'parallel'::character varying::text, 'test'::character varying::text, 'historical'::character varying::text])", name: "daily_time_records_ledger_check"
+    t.check_constraint "ledger_key::text = 'native_clock'::text AND source::text = 'native_clock'::text AND actual_worked_hours IS NOT NULL AND projection_fingerprint IS NOT NULL AND projection_fingerprint::text ~ '^[0-9a-f]{64}$'::text OR ledger_key::text <> 'native_clock'::text AND source::text <> 'native_clock'::text AND projection_fingerprint IS NULL AND projection_evidence = '{}'::jsonb", name: "daily_time_records_native_clock_contract_check"
+    t.check_constraint "ledger_key::text = ANY (ARRAY['authoritative'::character varying, 'parallel'::character varying, 'test'::character varying, 'historical'::character varying, 'native_clock'::character varying]::text[])", name: "daily_time_records_ledger_check"
     t.check_constraint "scheduled_hours >= 0::numeric AND scheduled_hours <= 24::numeric AND (actual_worked_hours IS NULL OR actual_worked_hours >= 0::numeric AND actual_worked_hours <= 24::numeric) AND pto_hours >= 0::numeric AND holiday_hours >= 0::numeric", name: "daily_time_records_hours_check"
-    t.check_constraint "source::text = ANY (ARRAY['schedule'::character varying::text, 'import'::character varying::text, 'manual'::character varying::text, 'correction_reference'::character varying::text, 'production_backfill'::character varying::text])", name: "daily_time_records_source_check"
+    t.check_constraint "source::text = ANY (ARRAY['schedule'::character varying, 'import'::character varying, 'manual'::character varying, 'correction_reference'::character varying, 'production_backfill'::character varying, 'native_clock'::character varying]::text[])", name: "daily_time_records_source_check"
   end
 
   create_table "deduction_types", force: :cascade do |t|
@@ -4085,6 +4089,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
     t.bigint "primary_company_id"
     t.string "slug", null: false
     t.string "status", default: "active", null: false
+    t.boolean "tax_staff_shared_login_enabled", default: false, null: false
     t.datetime "updated_at", null: false
     t.index ["primary_company_id"], name: "index_organizations_on_primary_company_id"
     t.index ["slug"], name: "index_organizations_on_slug", unique: true
@@ -5898,6 +5903,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
     t.index ["created_at"], name: "index_tax_config_audit_logs_on_created_at"
   end
 
+  create_table "tax_staff_access_grants", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "user_id", null: false
+    t.string "tax_role", null: false
+    t.bigint "tax_user_id"
+    t.string "status", default: "active", null: false
+    t.bigint "granted_by_id"
+    t.datetime "granted_at", null: false
+    t.bigint "revoked_by_id"
+    t.datetime "revoked_at"
+    t.string "revocation_reason", limit: 500
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["granted_by_id"], name: "index_tax_staff_access_grants_on_granted_by_id"
+    t.index ["organization_id", "status"], name: "idx_tax_staff_access_grants_org_status"
+    t.index ["organization_id", "user_id"], name: "idx_tax_staff_access_grants_one_active_per_user", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["organization_id"], name: "index_tax_staff_access_grants_on_organization_id"
+    t.index ["revoked_by_id"], name: "index_tax_staff_access_grants_on_revoked_by_id"
+    t.index ["tax_user_id"], name: "idx_tax_staff_access_grants_one_active_per_tax_user", unique: true, where: "(((status)::text = 'active'::text) AND (tax_user_id IS NOT NULL))"
+    t.index ["tax_user_id"], name: "idx_tax_staff_access_grants_tax_user_id", where: "(tax_user_id IS NOT NULL)"
+    t.index ["user_id", "status"], name: "idx_tax_staff_access_grants_user_status"
+    t.index ["user_id"], name: "index_tax_staff_access_grants_on_user_id"
+    t.check_constraint "status::text = 'active'::text AND revoked_at IS NULL AND revoked_by_id IS NULL OR status::text = 'revoked'::text AND revoked_at IS NOT NULL", name: "tax_staff_access_grants_revoked_at_consistency"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'revoked'::character varying]::text[])", name: "tax_staff_access_grants_status_check"
+    t.check_constraint "tax_role::text = ANY (ARRAY['admin'::character varying, 'employee'::character varying]::text[])", name: "tax_staff_access_grants_tax_role_check"
+  end
+
   create_table "tax_tables", force: :cascade do |t|
     t.decimal "additional_medicare_rate", precision: 6, scale: 5, default: "0.009"
     t.decimal "additional_medicare_threshold", precision: 12, scale: 2, default: "200000.0"
@@ -7063,24 +7096,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
     t.check_constraint "role_group::text = ANY (ARRAY['staff'::character varying::text, 'client'::character varying::text, 'employee'::character varying::text])", name: "user_daily_activities_role_group_check"
   end
 
-  create_table "user_invitations", force: :cascade do |t|
-    t.datetime "accepted_at"
-    t.bigint "company_id", null: false
-    t.datetime "created_at", null: false
-    t.string "email", null: false
-    t.datetime "expires_at", null: false
-    t.datetime "invited_at", null: false
-    t.bigint "invited_by_id"
-    t.string "name"
-    t.integer "role", default: 2, null: false
-    t.string "token", null: false
-    t.datetime "updated_at", null: false
-    t.index ["company_id", "email", "accepted_at"], name: "idx_user_invitations_company_email"
-    t.index ["company_id"], name: "index_user_invitations_on_company_id"
-    t.index ["invited_by_id"], name: "index_user_invitations_on_invited_by_id"
-    t.index ["token"], name: "index_user_invitations_on_token", unique: true
-  end
-
   create_table "user_printer_profile_selections", force: :cascade do |t|
     t.string "check_stock_type", null: false
     t.datetime "created_at", null: false
@@ -7146,6 +7161,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
     t.index ["clerk_id"], name: "index_users_on_clerk_id", unique: true
     t.index ["company_id"], name: "index_users_on_company_id"
     t.index ["email"], name: "index_users_on_email", unique: true
+    t.index ["id", "organization_id"], name: "idx_users_id_organization_id", unique: true
     t.index ["last_active_at"], name: "index_users_on_last_active_at"
     t.index ["last_active_company_id"], name: "index_users_on_last_active_company_id"
     t.index ["last_active_pay_period_id"], name: "index_users_on_last_active_pay_period_id"
@@ -8294,6 +8310,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
   add_foreign_key "solid_queue_scheduled_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "tax_brackets", "filing_status_configs"
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
+  add_foreign_key "tax_staff_access_grants", "organizations", on_delete: :restrict
+  add_foreign_key "tax_staff_access_grants", "users", column: "granted_by_id", on_delete: :nullify
+  add_foreign_key "tax_staff_access_grants", "users", column: "revoked_by_id", on_delete: :nullify
+  add_foreign_key "tax_staff_access_grants", "users", column: ["user_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_staff_access_grants_user_organization", on_delete: :restrict
+  add_foreign_key "tax_staff_access_grants", "users", on_delete: :restrict
   add_foreign_key "time_tracking_category_mappings", "companies"
   add_foreign_key "time_tracking_category_mappings", "time_tracking_sources"
   add_foreign_key "time_tracking_category_mappings", "users", column: "reviewed_by_id"
@@ -8500,8 +8521,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
   add_foreign_key "transmittals", "users", column: "updated_by_id"
   add_foreign_key "user_daily_activities", "organizations", on_delete: :cascade
   add_foreign_key "user_daily_activities", "users", on_delete: :cascade
-  add_foreign_key "user_invitations", "companies"
-  add_foreign_key "user_invitations", "users", column: "invited_by_id"
   add_foreign_key "user_printer_profile_selections", "organizations", on_delete: :cascade
   add_foreign_key "user_printer_profile_selections", "printer_profiles", column: ["printer_profile_id", "organization_id", "check_stock_type"], primary_key: ["id", "organization_id", "check_stock_type"], name: "fk_user_printer_selections_profile_scope", on_delete: :cascade
   add_foreign_key "user_printer_profile_selections", "printer_profiles", on_delete: :cascade

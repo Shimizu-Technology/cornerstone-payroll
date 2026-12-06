@@ -189,8 +189,18 @@ RSpec.describe "Client subdomains", type: :request do
   end
 
   def sql_during
+    # Warm the pool connection before subscribing so an earlier spec that
+    # disconnected or reset the pool does not emit session-setup statements
+    # (e.g. `SET SESSION timezone TO 'UTC'`) inside the measured block.
+    ActiveRecord::Base.connection.verify!
     queries = []
-    listener = ->(_name, _start, _finish, _id, payload) { queries << payload[:sql] }
+    listener = lambda do |_name, _start, _finish, _id, payload|
+      sql = payload[:sql].to_s
+      next if payload[:name] == "SCHEMA" &&
+              sql.match?(/\A\s*SET\s+(?:SESSION\b|client_|standard_conforming_strings\b|intervalstyle\b)/i)
+
+      queries << sql
+    end
     ActiveSupport::Notifications.subscribed(listener, "sql.active_record") { yield }
     queries
   end

@@ -76,6 +76,10 @@ Rails.application.routes.draw do
         post :email_events, to: "email_events#create", format: false
       end if payroll_routes
 
+      namespace :internal, format: false do
+        post "tax_staff_access/verify", to: "tax_staff_access#verify"
+      end if payroll_routes
+
       # Auth - current user info (Clerk JWT verified in ApplicationController)
       get "auth/me", to: "auth#me"
       get "auth/view_as", to: "view_as_grants#show", format: false
@@ -477,6 +481,14 @@ Rails.application.routes.draw do
             post :sign_out_everywhere
           end
         end
+        resources :tax_staff_access_grants, only: [ :index, :create, :update ] do
+          collection do
+            patch :settings, action: :update_settings
+          end
+          member do
+            post :revoke
+          end
+        end
         resources :audit_logs, only: [ :index ] do
           collection do
             get :export
@@ -753,6 +765,8 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
+        get  "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#show"
+        post "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#create"
 
         post "timekeeping/shifts/:shift_id/exceptions/attest",
              to: "timekeeping_exception_attestations#create",
