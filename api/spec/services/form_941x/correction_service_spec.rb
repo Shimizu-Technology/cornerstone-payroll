@@ -715,6 +715,51 @@ RSpec.describe Form941x::CorrectionService do
     end
   end
 
+  describe "seeded lines for a correction that inherits replacement proof" do
+    it "keeps a line the inherited source never covered out of an earlier $0 denied seed on a different return" do
+      replacement_proof = proof_document
+      denied = file!(prepare_for_review(create_correction(lines: { "line_12_medicare_wages_tips" => ss_line("12000", "11000") })))
+      settle!(denied, "denied")
+
+      applied = attach_original(create_correction(lines: { "line_8_ss_wages" => ss_line("13000", "12000") }), replacement_proof)
+      applied = file!(verify!(applied))
+      settle!(applied, "applied_as_filed")
+      expect(applied.reload.verified_applied_deltas).to eq("line_8_ss_wages" => "1000.00")
+
+      inheriting = create_correction(lines: { "line_12_medicare_wages_tips" => ss_line("16000", "15000") })
+      expect(Form941x::BaselineResolver.new(inheriting).inherited_source).to eq(applied)
+      expect(inheriting.line_values["line_12_medicare_wages_tips"])
+        .to include("previously_reported" => "15000.00", "tax_correction" => "29.00")
+    end
+  end
+
+  describe "editing a verified draft after its Column 2 went stale" do
+    it "recalculates a mixed split against the live Column 2 and sends the draft back for verification" do
+      seed = file!(prepare_for_review(create_correction(lines: { "line_8_ss_wages" => ss_line("1100", "1000") })))
+      mixed = { "share_split" => "mixed", "employee_share_wage_delta" => "-40" }
+      claim = staged_claim(seed, lines: { "line_8_ss_wages" => ss_line("900", "1000", **mixed, employer_share_wage_delta: "-100") })
+      claim = verify!(attach_original(claim))
+      expect(claim.line_values.dig("baseline", "original")).to eq("line_8_ss_wages" => "1000.00")
+
+      settle!(seed, "applied_as_filed")
+      expect(Form941x::BaselineResolver.new(claim.reload).stale?).to be(true)
+      stale_lines = { "line_8_ss_wages" => ss_line("900", "1000", **mixed, employer_share_wage_delta: "-200") }
+      preview = service.preview(company: company, attributes: { line_values: stale_lines }, correction_id: claim.id)
+      expect(preview[:result].errors).to be_empty
+
+      edited = service.update!(correction: claim, attributes: { lock_version: claim.lock_version, line_values: stale_lines })
+      expect(edited.baseline_verified_at).to be_nil
+      expect(edited.baseline_verified_by_id).to be_nil
+      expect(edited.line_values).not_to have_key("baseline")
+      expect(edited.line_values["line_8_ss_wages"]).to include("previously_reported" => "1100.00", "difference" => "-200.00")
+
+      verified = verify!(edited)
+      expect(verified.baseline_verified_at).to be_present
+      expect(verified.line_values.dig("line_8_ss_wages", "previously_reported")).to eq("1100.00")
+      expect(Form941x::BaselineResolver.new(verified).stale?).to be(false)
+    end
+  end
+
   describe "staff-supplied Column 2 on a seeded line" do
     it "rejects malformed precision before the seeded Column 2 replaces it" do
       seed = file!(prepare_for_review(create_correction))

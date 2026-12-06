@@ -15,11 +15,12 @@ module Form941x
   # Seeds that share this correction's original source, or whose settlement
   # applied nonzero IRS deltas (the IRS confirmed them against the quarter),
   # govern first, earliest by sequence. Other seeds fill remaining lines only
-  # while this correction has no source of its own, or once the IRS account
-  # changed; a seed settled with $0 deltas against a different original
-  # return (for example, proof replaced after a denied correction) never
-  # governs a correction with its own source. A different original return
-  # with no IRS change since is verified on its own.
+  # while no source governs this correction, or once the IRS account changed;
+  # a seed settled with $0 deltas against a different original return (for
+  # example, proof replaced after a denied correction) never governs. A
+  # correction without a source of its own is governed by the source it
+  # inherits. A different original return with no IRS change since is
+  # verified on its own.
   class BaselineResolver
     Baseline = Struct.new(:original, :applied, keyword_init: true) do
       # Only lines with a verified filed value are governed by the baseline;
@@ -106,9 +107,7 @@ module Form941x
     def inherited_source
       return nil if @correction.original_source_fingerprint
 
-      governing_seeds(applied_deltas).find do |other|
-        other.original_filing_record_id.present? || other.external_original_document_id.present?
-      end
+      inherited_seed(snapshot_seeds, applied_deltas)
     end
 
     private
@@ -135,12 +134,17 @@ module Form941x
     end
 
     def governing_seeds(applied)
-      own_source = @correction.original_source_fingerprint
-      seeds = verified_others.select { |other| self.class.snapshot_of(other) }
+      seeds = snapshot_seeds
+      source = @correction.original_source_fingerprint
+      source ||= (inherited = inherited_seed(seeds, applied)) && self.class.snapshot_of(inherited)["source"]
+      ordered_seeds(seeds, applied, source)
+    end
+
+    def ordered_seeds(seeds, applied, source)
       preferred, rest = seeds.partition do |other|
-        applied.key?(other.id.to_s) || (own_source && self.class.snapshot_of(other)["source"] == own_source)
+        applied.key?(other.id.to_s) || (source && self.class.snapshot_of(other)["source"] == source)
       end
-      fallback = if own_source.nil?
+      fallback = if source.nil?
         rest
       elsif applied.any?
         rest.reject(&:terminal_irs_disposition?)
@@ -148,6 +152,18 @@ module Form941x
         []
       end
       preferred + fallback
+    end
+
+    # The first sourced seed among those that govern a correction with no
+    # source of its own.
+    def inherited_seed(seeds, applied)
+      ordered_seeds(seeds, applied, nil).find do |other|
+        other.original_filing_record_id.present? || other.external_original_document_id.present?
+      end
+    end
+
+    def snapshot_seeds
+      verified_others.select { |other| self.class.snapshot_of(other) }
     end
 
     def own_lines

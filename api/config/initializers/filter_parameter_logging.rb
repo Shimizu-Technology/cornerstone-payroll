@@ -148,7 +148,8 @@ Rails.application.config.filter_parameters += [
 # `reference` and `disposition_date`, names other endpoints use for values
 # that stay readable. Rails::Rack::Logger writes the request-start line before
 # any controller hook runs, so these filters are added by path ahead of it.
-# Query-string keys are matched after URL-decoding.
+# Query-string keys are matched after URL-decoding, and every value sent in
+# that endpoint's query string is masked whatever its (encoded) key.
 class Form941xDispositionLogPrivacy
   PATH = %r{/form_941x_corrections/[^/]+/record_disposition\b}
   KEY = /\A(?:reference|disposition_date)\z/i
@@ -163,9 +164,19 @@ class Form941xDispositionLogPrivacy
 
   def call(env)
     if PATH.match?(Rack::Utils.unescape_path(env["PATH_INFO"].to_s))
-      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS + query_filters(env)
     end
     @app.call(env)
+  end
+
+  private
+
+  def query_filters(env)
+    keys = env["QUERY_STRING"].to_s.split(/[&;]/).filter_map { |part| part.split("=", 2).first.presence }
+    return [] if keys.empty?
+
+    keys = keys.to_set
+    [ ->(key, value) { value.replace("[FILTERED]") if value.is_a?(String) && keys.include?(key.to_s) } ]
   end
 end
 

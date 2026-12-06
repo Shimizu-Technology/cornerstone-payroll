@@ -569,6 +569,24 @@ describe('Form941xCorrections', () => {
       }
     });
 
+    it('enables the Lines 6-7 opt-in once staff pick an in-app Form 941 over an inherited Form 941-SS source', async () => {
+      const q4Original = { id: 503, tax_year: 2023, quarter: 4, status: 'accepted', confirmation_number: 'MEF-Q4', submitted_at: '2024-01-30T00:00:00Z' };
+      apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', tax_year: 2023, quarter: 4, permissions: draftPermissions,
+        external_original_reference: null, effective_original_form_variant: '941_ss' }),
+        meta: { ...meta, original_filing_records: [...meta.original_filing_records, q4Original] } });
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+
+      const optIn = screen.getByLabelText(/Include Lines 6–7/) as HTMLInputElement;
+      expect(optIn.disabled).toBe(true);
+      fireEvent.click(screen.getByLabelText('Filed in this app'));
+      fireEvent.change(screen.getByLabelText('Accepted Form 941 original'), { target: { value: '503' } });
+
+      expect(optIn.disabled).toBe(false);
+      expect(screen.queryByText('Lines 6–7 do not apply to a Form 941-SS original.')).toBeNull();
+    });
+
     it('offers Form 941-SS as the original form only for 2023 and earlier quarters', async () => {
       for (const [taxYear, offered] of [[2026, false], [2023, true]] as const) {
         apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', tax_year: taxYear, permissions: draftPermissions }), meta });

@@ -97,6 +97,36 @@ RSpec.describe Form941xCorrection, type: :model do
       expect(filed.reload.irs_disposition).to eq("pending")
     end
 
+    it "freezes a filed correction's identity and checks the notice date and unfiled proof on release" do
+      filed = build_correction(status: "filed").tap(&:save!)
+
+      expect { ApplicationRecord.transaction(requires_new: true) { filed.update_columns(quarter: 4) } }
+        .to raise_error(ActiveRecord::CheckViolation, /Filed Form 941-X identity cannot be changed/)
+      [ "tax_year = 2025", "company_id = #{other_company.id}",
+        "process_type = 'overreported_claim', amendment_track = 'claim'" ].each do |change|
+        expect { raw_update(filed, change) }.to raise_error(ActiveRecord::CheckViolation, /identity cannot be changed/), change
+      end
+      expect(filed.reload.quarter).to eq(3)
+
+      [
+        '{"reference": "MeF rejection", "notice_date": "invalid"}',
+        '{"reference": "MeF rejection", "notice_date": "2026-12-01", "unfiled_confirmation": true}',
+        '{"reference": "MeF rejection", "note": "MeF rejected it"}'
+      ].each do |metadata|
+        expect {
+          raw_update(filed, "irs_disposition = 'abandoned_unfiled', verified_applied_deltas = '{}', irs_disposition_metadata = '#{metadata}'")
+        }.to raise_error(ActiveRecord::CheckViolation, /need verified IRS disposition proof/), metadata
+      end
+      expect {
+        raw_update(filed, "irs_disposition = 'denied', verified_applied_deltas = '{}', " \
+          "irs_disposition_metadata = '{\"reference\": \"Letter 105C\", \"notice_date\": \"invalid\"}'")
+      }.to raise_error(ActiveRecord::CheckViolation, /need verified IRS disposition proof/)
+
+      raw_update(filed, "irs_disposition = 'abandoned_unfiled', verified_applied_deltas = '{}', irs_disposition_metadata = " \
+        "'{\"reference\": \"MeF rejection\", \"unfiled_confirmation\": true, \"note\": \"MeF rejected it\"}'")
+      expect(filed.reload.irs_disposition).to eq("abandoned_unfiled")
+    end
+
     it "refuses a single-statement delete of a filed or amendment-linked correction" do
       filed = build_correction(status: "filed").tap(&:save!)
       draft = build_correction(quarter: 2).tap(&:save!)

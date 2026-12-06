@@ -255,6 +255,10 @@ class CreateForm941xCorrections < ActiveRecord::Migration[8.1]
           RETURN NEW;
         END IF;
 
+        -- Canonical lock order is Company -> quarter advisory lock: take the
+        -- company row lock the foreign key check would take before the advisory
+        -- lock, so a direct write cannot deadlock with a Company FOR UPDATE writer.
+        PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
         PERFORM pg_advisory_xact_lock(hashtext('form_941x_quarter:' || NEW.company_id::text || ':' || NEW.tax_year::text || ':' || NEW.quarter::text));
 
         IF EXISTS (
@@ -344,25 +348,39 @@ class CreateForm941xCorrections < ActiveRecord::Migration[8.1]
         END IF;
 
         IF OLD.status = 'filed' OR OLD.amendment_filing_record_id IS NOT NULL THEN
+          IF NEW.company_id IS DISTINCT FROM OLD.company_id
+            OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+            OR NEW.quarter IS DISTINCT FROM OLD.quarter
+            OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
+            OR NEW.process_type IS DISTINCT FROM OLD.process_type THEN
+            RAISE EXCEPTION 'Filed Form 941-X identity cannot be changed'
+              USING ERRCODE = 'check_violation';
+          END IF;
           IF NEW.status = 'voided' THEN
             RAISE EXCEPTION 'Filed Form 941-X corrections cannot be voided locally'
               USING ERRCODE = 'check_violation';
           END IF;
-          -- Release needs a nonblank string reference plus a nonblank string
-          -- notice date or verification note; unrelated metadata is not proof.
-          -- Blank means only whitespace of any kind (tabs and newlines included).
+          -- Release needs a nonblank string reference. abandoned_unfiled also
+          -- needs the explicit unfiled confirmation and a nonblank string note;
+          -- other outcomes need an ISO notice date or a nonblank string note.
+          -- Unrelated metadata is not proof. Blank means only whitespace of any
+          -- kind (tabs and newlines included).
           IF OLD.irs_disposition = 'pending'
             AND NEW.irs_disposition IS DISTINCT FROM 'pending'
             AND NOT COALESCE((
               NEW.irs_disposition_metadata IS NOT NULL
               AND jsonb_typeof(NEW.irs_disposition_metadata -> 'reference') = 'string'
               AND regexp_replace(NEW.irs_disposition_metadata ->> 'reference', '[[:space:]]', '', 'g') <> ''
-              AND (
+              AND CASE WHEN NEW.irs_disposition = 'abandoned_unfiled' THEN
+                (NEW.irs_disposition_metadata ->> 'unfiled_confirmation') = 'true'
+                AND jsonb_typeof(NEW.irs_disposition_metadata -> 'note') = 'string'
+                AND regexp_replace(NEW.irs_disposition_metadata ->> 'note', '[[:space:]]', '', 'g') <> ''
+              ELSE
                 (jsonb_typeof(NEW.irs_disposition_metadata -> 'notice_date') = 'string'
-                  AND regexp_replace(NEW.irs_disposition_metadata ->> 'notice_date', '[[:space:]]', '', 'g') <> '')
+                  AND (NEW.irs_disposition_metadata ->> 'notice_date') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
                 OR (jsonb_typeof(NEW.irs_disposition_metadata -> 'note') = 'string'
                   AND regexp_replace(NEW.irs_disposition_metadata ->> 'note', '[[:space:]]', '', 'g') <> '')
-              )
+              END
             ), false) THEN
             RAISE EXCEPTION 'Filed Form 941-X corrections need verified IRS disposition proof before release'
               USING ERRCODE = 'check_violation';

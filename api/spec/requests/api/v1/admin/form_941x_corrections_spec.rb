@@ -372,7 +372,7 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
       expect(response).to have_http_status(:ok), response.body
       started = output.string.lines.find { |line| line.include?("Started POST") }
       expect(started).to be_present, output.string
-      expect(started).to include("record_disposition?", "[FILTERED]", "irs_disposition=denied")
+      expect(started).to include("record_disposition?", "reference=[FILTERED]", "irs_disposition=[FILTERED]")
       expect(output.string).not_to include("DEMO-123", "DEMO-456", "2026-12-03")
       # Rack keeps the last of the repeated keys; the URL-encoded one decodes to `reference`.
       expect(json.dig("data", "irs_disposition_metadata")).to include("reference" => "DEMO-456", "notice_date" => "2026-12-03")
@@ -385,6 +385,25 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
       ensure
         Rails.logger.stop_broadcasting_to(capture)
       end
+      expect(output.string.lines.find { |line| line.include?("Started GET") }).to include("reference=keep")
+    end
+
+    it "masks every record_disposition query value, whatever the encoded key, and leaves other endpoints readable" do
+      data = create_correction
+      Form941xCorrection.find(data["id"]).update_columns(status: "filed")
+      output = StringIO.new
+      capture = ActiveSupport::Logger.new(output).tap { |logger| logger.level = :info }
+      Rails.logger.broadcast_to(capture)
+      begin
+        post "#{base}/#{data['id']}/record_disposition?%69rs_disposition_metadata%5Breference%5D=DEMO-REF&%6Eote=DEMO-NOTE",
+          params: { lock_version: data["lock_version"], irs_disposition: "denied" }, as: :json
+        get "#{base}?reference=keep"
+      ensure
+        Rails.logger.stop_broadcasting_to(capture)
+      end
+
+      expect(output.string.lines.find { |line| line.include?("Started POST") }).to include("record_disposition?", "[FILTERED]")
+      expect(output.string).not_to include("DEMO-REF", "DEMO-NOTE")
       expect(output.string.lines.find { |line| line.include?("Started GET") }).to include("reference=keep")
     end
 
@@ -484,6 +503,49 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
       expect(json["data"]).to include("baseline_verified" => false,
         "process_bars" => { "overreported_adjustment" => [], "overreported_claim" => [] })
       expect(json.dig("data", "baseline_fingerprint")).to match(/\A\h{64}\z/)
+    end
+
+    it "saves a stale verified mixed split against the live Column 2, then verifies it again" do
+      service = Form941x::CorrectionService.new(actor: org_admin)
+      document = lambda do
+        create(:client_document, company: company, uploaded_by: org_admin, category: "filing_evidence", visible_to_client: false,
+          scan_status: "clean")
+      end
+      attach = lambda do |correction|
+        service.attach_evidence!(correction: correction, field: "external_original", lock_version: correction.lock_version,
+          client_document_id: document.call.id, external_original_reference: { original_filed_on: "2026-10-30", original_form_variant: "941" })
+      end
+      verify = lambda do |correction|
+        service.verify_baseline!(correction: correction, lock_version: correction.lock_version,
+          expected_baseline_fingerprint: Form941x::CorrectionService.baseline_fingerprint(correction))
+      end
+      mixed = ->(employer) { { corrected: "900", previously_reported: "1000", share_split: "mixed", employee_share_wage_delta: "-40",
+                               employer_share_wage_delta: employer } }
+
+      seed = service.create!(company: company, attributes: create_payload.merge(line_values: {
+        line_8_ss_wages: { corrected: "1100", previously_reported: "1000" } }))
+      seed = verify.call(attach.call(seed))
+      group = SecureRandom.uuid
+      seed.update_columns(status: "filed", correction_group_id: group)
+      claim = Form941xCorrection.create!(company: company, tax_year: 2026, quarter: 3, sequence_number: 2,
+        process_type: "overreported_claim", amendment_track: "claim", correction_group_id: group,
+        overreporting_recovery_kind: "paid_refund_or_credit", part4_explanation: "Wages were overreported")
+      claim = service.update!(correction: claim, attributes: { lock_version: claim.lock_version,
+        line_values: { "line_8_ss_wages" => mixed.call("-100").stringify_keys } })
+      claim = verify.call(attach.call(claim))
+      service.record_disposition!(correction: seed.reload, lock_version: seed.lock_version, disposition: "applied_as_filed",
+        reference: "IRS transcript", note: "Checked the account transcript.")
+
+      patch "#{base}/#{claim.id}", params: { lock_version: claim.lock_version,
+        line_values: { line_8_ss_wages: mixed.call("-200") } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(json.dig("data", "baseline", "verified")).to be(false)
+      expect(json.dig("data", "line_values", "line_8_ss_wages", "previously_reported")).to eq("1100.00")
+
+      post "#{base}/#{claim.id}/verify_baseline", params: { lock_version: json.dig("data", "lock_version"),
+        expected_baseline_fingerprint: json.dig("data", "baseline", "fingerprint") }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(json.dig("data", "baseline", "verified")).to be(true)
     end
 
     it "previews process bars for a barred Adjustment and an actually-withheld Claim" do

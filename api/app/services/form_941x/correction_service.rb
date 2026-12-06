@@ -591,12 +591,15 @@ module Form941x
 
     # A verified Column 2 stays frozen (so a later IRS settlement surfaces as
     # a stale baseline at review); adding a line the frozen baseline never
-    # verified sends the form back for verification. Edit previews share
-    # this rule through resolve_lines.
+    # verified, or editing once the frozen baseline went stale, sends the
+    # form back for verification and calculates against the live baseline.
+    # Edit previews share this rule through resolve_lines.
     def resolve_lines(correction, raw_line_inputs, baseline: nil)
       inputs = normalize_line_inputs(raw_line_inputs, correction)
+      frozen = baseline.nil?
       baseline ||= BaselineResolver.frozen(correction)
-      if baseline && correction.baseline_verified_at.present? && !(inputs.keys - baseline.known_keys).empty?
+      if baseline && correction.baseline_verified_at.present? &&
+          (!(inputs.keys - baseline.known_keys).empty? || (frozen && BaselineResolver.new(correction).stale?))
         correction.baseline_verified_at = nil
         correction.baseline_verified_by = nil
         baseline = nil

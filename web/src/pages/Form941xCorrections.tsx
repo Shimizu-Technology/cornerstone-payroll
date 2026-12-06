@@ -378,7 +378,9 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
   const taxYear = existing?.tax_year ?? input.tax_year ?? today.getFullYear();
   const quarter = existing?.quarter ?? input.quarter ?? 1;
   const overreported = input.process_type !== 'underreported';
-  const form941ss = (existing?.effective_original_form_variant ?? existing?.external_original_reference?.original_form_variant) === '941_ss';
+  // The source chosen in the editor governs: an in-app original is always a Form 941.
+  const form941ss = !(sourceMode === 'in_app' && input.original_filing_record_id)
+    && (existing?.effective_original_form_variant ?? existing?.external_original_reference?.original_form_variant) === '941_ss';
   const payload = useMemo(() => payloadFor({ ...input, tax_year: taxYear, quarter }), [input, taxYear, quarter]);
   const existingId = existing?.id;
 
