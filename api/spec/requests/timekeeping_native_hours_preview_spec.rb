@@ -1110,6 +1110,15 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
         reason: "Actual clock-out was 23:59 before midnight"
       }.to_json
       expect(response).to have_http_status(:created)
+
+      # Unapproved correction MUST hold day 2 instead of clearing the approved 2h ledger row
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      unapproved_days = response.parsed_body.fetch("employees").first.fetch("days").index_by { |d| d.fetch("work_date") }
+      expect(unapproved_days.fetch(next_date)).to include("status" => "held_stale_review")
+      expect(unapproved_days.fetch(next_date).fetch("hold_reasons")).to include("stale_review_evidence")
+      expect(TenantScope.with_company(company.id) { day2_rev1.reload.superseded_at }).to be_nil
+
       approve_shift!(overnight, actor: manager_north)
 
       # Unauthorized reviewer outside North group cannot clear or inspect the stale row

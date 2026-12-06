@@ -26,6 +26,9 @@ module Timekeeping
   #   current DailyTimeRecord without superseding or incrementing revision.
   # - Revised day: changed approved evidence supersedes the current row once
   #   and inserts revision + 1 with pinned contributing revision IDs and facts.
+  #   When an approved correction removes all work from a previously projected
+  #   day, the stale current row is superseded with a traceable 0h revision;
+  #   unapproved or out-of-scope corrections hold the day instead of clearing it.
   # - Never touches PayrollItem, PayrollTimeAllocation, or any payable path.
   class NativeDayProjection
     SWITCH_KEY = Timekeeping::ShiftReview::SWITCH_KEY
@@ -305,6 +308,55 @@ module Timekeeping
         )
       end
 
+      supersede_stale_days!(
+        company: company,
+        activation: activation,
+        subject: subject,
+        employee: employee,
+        range: range,
+        shifts_by_date: shifts_by_date,
+        snapshots_by_shift_id: snapshots_by_shift_id,
+        group_id_by_shift_id: group_id_by_shift_id,
+        group_id_set: group_id_set,
+        accessible_shift_ids: accessible_shift_ids,
+        projected_days: projected_days,
+        held_days: held_days,
+        inaccessible_dates: inaccessible_dates,
+        persist: persist,
+        now: now
+      )
+
+      Result.new(
+        clock_subject_id: subject.id,
+        employee_id: employee.id,
+        projected_days: projected_days,
+        held_days: held_days,
+        inaccessible_dates: inaccessible_dates.sort,
+        accessible_shift_ids: accessible_shift_ids
+      )
+    end
+
+    private
+
+    ZERO_DAY_SLICE = Data.define(:exact_seconds, :reported_seconds).new(exact_seconds: 0r, reported_seconds: 0)
+
+    def supersede_stale_days!(
+      company:,
+      activation:,
+      subject:,
+      employee:,
+      range:,
+      shifts_by_date:,
+      snapshots_by_shift_id:,
+      group_id_by_shift_id:,
+      group_id_set:,
+      accessible_shift_ids:,
+      projected_days:,
+      held_days:,
+      inaccessible_dates:,
+      persist:,
+      now:
+    )
       stale_current_records = DailyTimeRecord.current.where(
         company_id: company.id,
         employee_id: employee.id,
@@ -318,18 +370,47 @@ module Timekeeping
           Array(stale_record.projection_evidence&.dig("cleared_shift_ids"))
         ).compact.uniq.sort
 
-        if prior_shift_ids.any?
-          prior_shifts = TimekeepingShift.where(company_id: company.id, id: prior_shift_ids).order(:id).to_a
-          prior_in_scope = prior_shifts.length == prior_shift_ids.length && prior_shifts.all? do |prior_shift|
-            group_id = group_id_by_shift_id.fetch(prior_shift.id) do
-              Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: prior_shift, lock: "FOR SHARE")
-            end
-            group_id.present? && group_id_set.include?(group_id)
+        if prior_shift_ids.empty?
+          inaccessible_dates << stale_record.work_date
+          next
+        end
+
+        prior_shifts = TimekeepingShift.where(company_id: company.id, id: prior_shift_ids).order(:id).to_a
+        prior_in_scope = prior_shifts.length == prior_shift_ids.length && prior_shifts.all? do |prior_shift|
+          group_id = group_id_by_shift_id.fetch(prior_shift.id) do
+            Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: prior_shift, lock: "FOR SHARE")
           end
-          unless prior_in_scope
-            inaccessible_dates << stale_record.work_date
-            next
+          group_id.present? && group_id_set.include?(group_id)
+        end
+        unless prior_in_scope
+          inaccessible_dates << stale_record.work_date
+          next
+        end
+
+        # Never clear an approved day based on an unapproved or stale correction.
+        prior_entries = prior_shifts.map do |prior_shift|
+          snapshot = snapshots_by_shift_id[prior_shift.id]
+          unless snapshot
+            held_days[stale_record.work_date] = {
+              work_date: stale_record.work_date,
+              status: "held_stale_review",
+              hold_reasons: [ "stale_review_evidence" ],
+              contributing_shifts: []
+            }
+            break nil
           end
+          { shift: prior_shift, snapshot: snapshot, slice: ZERO_DAY_SLICE }
+        end
+        next if prior_entries.nil?
+
+        hold_reasons = collect_hold_reasons(prior_entries)
+        if hold_reasons.any?
+          held_days[stale_record.work_date] = build_held_day(
+            work_date: stale_record.work_date,
+            entries: prior_entries,
+            hold_reasons: hold_reasons
+          )
+          next
         end
 
         projected_days[stale_record.work_date] = resolve_day_projection!(
@@ -345,18 +426,7 @@ module Timekeeping
           now: now
         )
       end
-
-      Result.new(
-        clock_subject_id: subject.id,
-        employee_id: employee.id,
-        projected_days: projected_days,
-        held_days: held_days,
-        inaccessible_dates: inaccessible_dates.sort,
-        accessible_shift_ids: accessible_shift_ids
-      )
     end
-
-    private
 
     def resolve_and_record_group!(shift:, group_id_by_shift_id:, group_id_set:, accessible_shift_ids:)
       group_id = Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE")
