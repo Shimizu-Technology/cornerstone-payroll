@@ -4,7 +4,7 @@ class ApplicationController < ActionController::API
   rescue_from StagingOutboundPolicy::Blocked do |error|
     render json: { error: error.message, staging: true }, status: :service_unavailable
   end
-  rescue_from ModuleSwitch::OrganizationChanged do
+  rescue_from ModuleSwitch::OrganizationChanged, PayPeriod::OrganizationChanged do
     render json: {
       error: "This company's organization changed while your request was being processed. Refresh and retry.",
       code: "organization_changed"

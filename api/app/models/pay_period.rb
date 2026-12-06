@@ -3,6 +3,9 @@
 class PayPeriod < ApplicationRecord
   include TracksRecordCreation
 
+  # The company moved to another organization while with_financial_lock waited.
+  class OrganizationChanged < StandardError; end
+
   belongs_to :created_by, class_name: "User", optional: true
 
   # Retired: tax_sync_status, tax_sync_attempts, tax_sync_last_error,
@@ -464,7 +467,7 @@ class PayPeriod < ApplicationRecord
       OrganizationLock.acquire!(organization_id, mode: "FOR SHARE")
       locked_company = Company.lock(lock).find(company_id)
       if locked_company.organization_id != organization_id
-        raise ModuleSwitch::OrganizationChanged,
+        raise OrganizationChanged,
           "Company ##{company_id} organization changed from #{organization_id} to #{locked_company.organization_id} while acquiring locks"
       end
       lock!(lock)
