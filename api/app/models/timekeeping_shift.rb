@@ -14,12 +14,53 @@ class TimekeepingShift < ApplicationRecord
   has_many :shift_exceptions, class_name: "TimekeepingShiftException", foreign_key: :shift_id, dependent: :restrict_with_error
   has_many :recovery_events, class_name: "TimekeepingRecoveryEvent", foreign_key: :shift_id, dependent: :restrict_with_error
   has_many :clock_actions, class_name: "TimekeepingClockAction", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_many :corrections, class_name: "TimekeepingShiftCorrection", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_many :review_decisions, class_name: "TimekeepingShiftReviewDecision", foreign_key: :shift_id, dependent: :restrict_with_error
   has_one :work_choice_record, class_name: "TimekeepingWorkChoiceRecord", foreign_key: :shift_id, dependent: :restrict_with_error
 
   scope :active, -> { where(status: ACTIVE_STATUSES) }
   scope :recent_first, -> { order(clocked_in_at: :desc, id: :desc) }
   scope :overlapping_interval, ->(starts_at, ends_at) do
     where("tsrange(clocked_in_at, clocked_out_at, '[)') && tsrange(?, ?, '[)')", starts_at, ends_at)
+  end
+  scope :with_latest_correction_bounds, -> do
+    joins(
+      "LEFT JOIN LATERAL (" \
+      "  SELECT c.corrected_clocked_in_at, c.corrected_clocked_out_at " \
+      "  FROM timekeeping_shift_corrections c " \
+      "  WHERE c.company_id = timekeeping_shifts.company_id " \
+      "    AND c.shift_id = timekeeping_shifts.id " \
+      "  ORDER BY c.revision_number DESC, c.id DESC " \
+      "  LIMIT 1" \
+      ") latest_corr ON TRUE"
+    )
+  end
+  # Shared effective interval overlap query using PostgreSQL half-open tsrange
+  # '[)' semantics (matching the raw DB exclusion constraint): touching edges
+  # [a,b) and [b,c) do not overlap, empty intervals [a,a) never overlap, and
+  # NULL end bounds represent unbounded active intervals [a, +infinity).
+  scope :overlapping_effective_interval, ->(starts_at, ends_at) do
+    with_latest_correction_bounds.where(
+      "tsrange(COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at), " \
+      "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at), '[)') " \
+      "&& tsrange(?, ?, '[)')",
+      starts_at,
+      ends_at
+    )
+  end
+  # Checks BOTH raw append-only shift intervals (enforced by DB exclusion) AND
+  # latest reviewer-corrected effective intervals under the same tsrange '[)'
+  # half-open/touching, unbounded-active, and empty-interval semantics.
+  scope :overlapping_raw_or_effective_interval, ->(starts_at, ends_at) do
+    with_latest_correction_bounds.where(
+      "(tsrange(timekeeping_shifts.clocked_in_at, timekeeping_shifts.clocked_out_at, '[)') && tsrange(?, ?, '[)')) " \
+      "OR (tsrange(COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at), " \
+      "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at), '[)') && tsrange(?, ?, '[)'))",
+      starts_at,
+      ends_at,
+      starts_at,
+      ends_at
+    )
   end
 
   validates :status, inclusion: { in: STATUSES }
