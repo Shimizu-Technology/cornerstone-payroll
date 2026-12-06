@@ -3,7 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261206020000_create_form_941x_corrections")
 require Rails.root.join("db/migrate/20261206020100_protect_form_941x_retained_documents")
-require Rails.root.join("db/migrate/20261206040000_add_amendment_links_to_agency_notices")
+require Rails.root.join("db/migrate/20261206120000_add_amendment_links_to_agency_notices")
 
 RSpec.describe CreateForm941xCorrections, :ddl do
   self.use_transactional_tests = false
@@ -28,7 +28,7 @@ RSpec.describe CreateForm941xCorrections, :ddl do
     ApplicationRecord.transaction do
       if connection.column_exists?(:agency_notices, :linked_form_941x_id)
         amendment_links_migration.down
-        connection.execute("DELETE FROM schema_migrations WHERE version = '20261206040000'")
+        connection.execute("DELETE FROM schema_migrations WHERE version = '20261206120000'")
       end
       retention_migration.down
       connection.execute("DELETE FROM schema_migrations WHERE version = '20261206020100'")
@@ -39,7 +39,7 @@ RSpec.describe CreateForm941xCorrections, :ddl do
       retention_migration.up
       connection.execute("INSERT INTO schema_migrations (version) VALUES ('20261206020100')")
       amendment_links_migration.up
-      connection.execute("INSERT INTO schema_migrations (version) VALUES ('20261206040000')")
+      connection.execute("INSERT INTO schema_migrations (version) VALUES ('20261206120000')")
       expect(table_exists?).to be(true)
       raise ActiveRecord::Rollback
     end

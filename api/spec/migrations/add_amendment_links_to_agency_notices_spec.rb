@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261206040000_add_amendment_links_to_agency_notices")
+require Rails.root.join("db/migrate/20261206120000_add_amendment_links_to_agency_notices")
 
 RSpec.describe AddAmendmentLinksToAgencyNotices, :ddl do
   self.use_transactional_tests = false

@@ -5,7 +5,7 @@ require Rails.root.join("db/migrate/20261205170000_create_agency_notices")
 require Rails.root.join("db/migrate/20261205170100_protect_agency_notice_retained_documents")
 require Rails.root.join("db/migrate/20261206020100_protect_form_941x_retained_documents")
 require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
-require Rails.root.join("db/migrate/20261206040000_add_amendment_links_to_agency_notices")
+require Rails.root.join("db/migrate/20261206120000_add_amendment_links_to_agency_notices")
 
 RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl do
   self.use_transactional_tests = false
@@ -95,7 +95,7 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
       expect(company.reload).to have_attributes(demo: true, payroll_environment: "live")
     end
 
-    # Roll down 20261206040000, 20261206030100, and 20261206020100, then BOTH 20261205170100 and 20261205170000 so agency_notices is dropped
+    # Roll down 20261206120000, 20261206030100, and 20261206020100, then BOTH 20261205170100 and 20261205170000 so agency_notices is dropped
     run_transactional(amendment_links_migration, :down) if ApplicationRecord.connection.column_exists?(:agency_notices, :linked_w2c_batch_id)
     run_transactional(w2c_protect_migration, :down) if ApplicationRecord.connection.table_exists?(:w2c_correction_batches)
     run_transactional(form_941x_retention_migration, :down) if ApplicationRecord.connection.table_exists?(:form_941x_corrections)

@@ -72,6 +72,9 @@ class Form941xCorrection < ApplicationRecord
   validates :schedule_b_mode, inclusion: { in: SCHEDULE_B_MODES }, allow_nil: true
   validates :correction_group_id, length: { maximum: 36 }, allow_nil: true
   validates :overpayment_category_key, length: { maximum: 100 }, allow_nil: true
+  validates :interest_free_exclusion_reason, inclusion: { in: Form941x::StatuteEngine::INTEREST_FREE_EXCLUSIONS.keys },
+    allow_nil: true
+  validate :postmark_proof_is_object
 
   validate :company_eligible
   validate :track_matches_process_type
@@ -176,6 +179,12 @@ class Form941xCorrection < ApplicationRecord
     return unless new_record? || will_save_change_to_company_id?
 
     errors.add(:company, "is not eligible for Form 941-X corrections") if company.practice_copy? || company.legacy_demo?
+  end
+
+  def postmark_proof_is_object
+    return if qualifying_postmark_proof.nil? || qualifying_postmark_proof.is_a?(Hash)
+
+    errors.add(:qualifying_postmark_proof, "must be an object")
   end
 
   def track_matches_process_type

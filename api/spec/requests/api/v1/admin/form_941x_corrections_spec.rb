@@ -796,4 +796,220 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
     expect(json.dig("data", "linked_agency_notices")).to match_array(expected_notices)
     expect(response.body).not_to include("123-45-6789", "987654321")
   end
+
+  describe "statute evaluation" do
+    let(:claim_payload) do
+      {
+        tax_year: 2022, quarter: 4, process_type: "overreported_claim", overreporting_recovery_kind: "paid_refund_or_credit",
+        part4_explanation: "Social security wages were overstated.", overpayment_paid_on: "2025-01-24",
+        lookback_eligible_payment_total: "124.00",
+        line_values: { line_8_ss_wages: { corrected: "9000.00", previously_reported: "10000.00", share_split: "both_shares" } }
+      }
+    end
+
+    it "returns the structured statute evaluation on preview, and bars the Adjustment inside 90 days when filing date is known" do
+      late_original = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2022, quarter: 4,
+        status: "accepted", submitted_at: Time.utc(2024, 1, 24, 2, 0, 0), confirmation_number: "MEF-2022Q4-PREV",
+        source_fingerprint: "d" * 64)
+
+      post "#{base}/preview", params: claim_payload.merge(process_type: "overreported_adjustment",
+        original_filing_record_id: late_original.id), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      data = json.fetch("data")
+      evaluation = data.fetch("statute_evaluation")
+
+      expect(evaluation).to include("effective_filing_date" => "2026-12-10", "filing_date_basis" => "current_chst_date",
+        "deemed_filing_date" => "2023-04-15", "two_year_payment_expires_on" => "2027-01-25",
+        "refund_statute_expires_on" => "2027-01-25", "remaining_refund_days" => 46, "adjustment_blocked_90_day" => true,
+        "refund_statute_expired" => false, "original_filed_on" => "2024-01-24", "three_year_expires_on" => "2027-01-25",
+        "governing_cap_basis" => "section_6511b2_three_year_lookback", "lookback_start_date" => "2023-12-10",
+        "recoverable_cap" => "124.00", "requested_refund" => "124.00", "cap_exceeded" => false,
+        "section_7502_proof_required" => false, "manual_cpa_review_required" => false)
+      expect(evaluation["adjustment_blocking_reasons"].join).to include("Only 46 days remain")
+      expect(data.dig("process_bars", "overreported_adjustment").join).to include("Only 46 days remain")
+      expect(data["errors"].join).to include("Only 46 days remain")
+      expect(data.dig("process_bars", "overreported_claim")).to eq([])
+    end
+
+    it "persists statute inputs and exposes stored dates and the live evaluation on detail" do
+      post base, params: claim_payload, as: :json
+      expect(response).to have_http_status(:created), response.body
+      created = json.fetch("data")
+
+      patch "#{base}/#{created['id']}", params: {
+        lock_version: created["lock_version"], expected_filing_date: "2026-12-20",
+        qualifying_postmark_proof: { relies_on_section_7502: true, proof_type: "certified_registered_mail", postmark_date: "2026-12-09",
+                                     carrier_or_channel: "USPS Certified Mail", tracking_or_receipt_reference: "TRACK-0001" },
+        has_statute_consent_agreement: false, statute_extension_recoverable_cap: "50.00"
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      data = json.fetch("data")
+
+      expect(data).to include("overpayment_paid_on" => "2025-01-24", "lookback_eligible_payment_total" => "124.00",
+        "expected_filing_date" => "2026-12-20", "statute_extension_recoverable_cap" => "50.00",
+        "has_statute_consent_agreement" => false)
+      expect(data["qualifying_postmark_proof"]).to include("relies_on_section_7502" => true, "postmark_date" => "2026-12-09")
+      expect(data["stored_statute_dates"]).to include("two_year_payment_expires_on" => "2027-01-25",
+        "refund_statute_expires_on" => "2027-01-25")
+      expect(data["statute_evaluation"]).to include("effective_filing_date" => "2026-12-09", "filing_date_basis" => "section_7502_postmark",
+        "section_7502_proof_required" => true, "section_7502_proof_valid" => true, "remaining_refund_days" => 47)
+    end
+
+    it "refuses imprecise payment totals and malformed 7502 proof" do
+      post base, params: claim_payload.merge(lookback_eligible_payment_total: 124.005), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("Lookback-eligible payment total must be a dollar amount")
+
+      post base, params: claim_payload.merge(qualifying_postmark_proof: "mailed"), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("Section 7502 proof must be an object")
+    end
+
+    it "keeps 7502 proof, payment references, and lookback totals out of request logs" do
+      log, params = logged_request do
+        post base, params: claim_payload.merge(
+          qualifying_postmark_proof: { proof_type: "usps_postmark", tracking_or_receipt_reference: "TRACK-77123" },
+          underpayment_payment_reference: "EFTPS-55190", statute_extension_recoverable_cap: "88.12"
+        ), as: :json
+      end
+      expect(response).to have_http_status(:created), response.body
+      expect(params.values_at("qualifying_postmark_proof", "underpayment_payment_reference", "lookback_eligible_payment_total",
+        "statute_extension_recoverable_cap")).to all(eq("[FILTERED]"))
+      expect(log).not_to include("TRACK-77123", "EFTPS-55190", "88.12")
+    end
+
+    it "refuses creating an overreported Adjustment inside 90 days once the filing date is known" do
+      late_original = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2022, quarter: 4,
+        status: "accepted", submitted_at: Time.utc(2024, 1, 24, 2, 0, 0), confirmation_number: "MEF-2022Q4-BAR",
+        source_fingerprint: "e" * 64)
+
+      post base, params: claim_payload.merge(process_type: "overreported_adjustment",
+        original_filing_record_id: late_original.id), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("Only 46 days remain", "file an overreported Claim instead")
+      expect(Form941xCorrection.count).to eq(0)
+    end
+
+    it "allows creating a 2022 Adjustment draft claiming consent before attaching proof, then enforces consent at review" do
+      original_2022 = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2022, quarter: 4,
+        status: "accepted", submitted_at: Time.utc(2023, 1, 31, 2, 0, 0), confirmation_number: "MEF-2022Q4-REQ",
+        source_fingerprint: "f" * 64)
+      consent_payload = claim_payload.merge(
+        process_type: "overreported_adjustment",
+        original_filing_record_id: original_2022.id,
+        overpayment_paid_on: "2023-01-31",
+        has_statute_consent_agreement: true,
+        consent_executed_on: "2025-12-01",
+        consent_assessment_expires_on: "2028-04-15",
+        consent_refund_expires_on: "2028-10-15",
+        statute_extension_authority: "Signed Form SS-10 consent",
+        statute_extension_recoverable_cap: "124.00"
+      )
+
+      post base, params: consent_payload, as: :json
+      expect(response).to have_http_status(:created), response.body
+      draft = json.fetch("data")
+      expect(draft["status"]).to eq("draft")
+
+      post "#{base}/#{draft['id']}/verify_baseline", params: {
+        lock_version: draft["lock_version"], expected_baseline_fingerprint: draft.dig("baseline", "fingerprint")
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      verified = json.fetch("data")
+
+      post "#{base}/#{verified['id']}/review", params: { lock_version: verified["lock_version"] }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("signed consent agreement file")
+
+      consent_doc = create(:client_document, company: company, uploaded_by: org_admin, category: "filing_evidence", scan_status: "clean")
+      post "#{base}/#{verified['id']}/statute_extension_evidence", params: {
+        lock_version: verified["lock_version"], client_document_id: consent_doc.id
+      }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      attached = json.fetch("data")
+
+      post "#{base}/#{attached['id']}/review", params: { lock_version: attached["lock_version"] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      reviewed = json.fetch("data")
+
+      post "#{base}/#{reviewed['id']}/mark_ready", params: { lock_version: reviewed["lock_version"] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(json.dig("data", "status")).to eq("ready_to_file")
+    end
+
+    it "allows creating an external-original 2022 Adjustment draft without original_filed_on and blocks review until verified" do
+      post base, params: claim_payload.merge(process_type: "overreported_adjustment", overpayment_paid_on: "2025-06-01"), as: :json
+      expect(response).to have_http_status(:created), response.body
+      draft = json.fetch("data")
+      expect(draft["status"]).to eq("draft")
+
+      post "#{base}/#{draft['id']}/review", params: { lock_version: draft["lock_version"] }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("Record when the original Form 941 was filed")
+    end
+
+    it "retains and audits a linked statute extension document and refuses cross-company or archived documents" do
+      post base, params: claim_payload, as: :json
+      expect(response).to have_http_status(:created), response.body
+      created = json.fetch("data")
+      path = "#{base}/#{created['id']}/statute_extension_evidence"
+
+      other_company = create(:company, organization: organization, name: "Island Marine Co")
+      foreign = create(:client_document, company: other_company, uploaded_by: org_admin, category: "filing_evidence", scan_status: "clean")
+      post path, params: { lock_version: created["lock_version"], client_document_id: foreign.id }, as: :json
+      expect(response).to have_http_status(:not_found)
+
+      archived = create(:client_document, company: company, uploaded_by: org_admin, category: "filing_evidence", scan_status: "clean",
+        archived_at: Time.current)
+      post path, params: { lock_version: created["lock_version"], client_document_id: archived.id }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("Archived files")
+
+      valid_doc = create(:client_document, company: company, uploaded_by: org_admin, category: "filing_evidence", scan_status: "clean")
+      post path, params: {
+        lock_version: created["lock_version"], client_document_id: valid_doc.id,
+        statute_extension_authority: "Signed Form SS-10 consent"
+      }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      data = json.fetch("data")
+      expect(data["has_statute_consent_agreement"]).to be(true)
+      expect(data.dig("evidence", "statute_extension", "id")).to eq(valid_doc.id)
+      expect(valid_doc.reload.evidence_retained).to be(true)
+      log = AuditLog.find_by!(action: Form941xCorrection::EVIDENCE_AUDIT_ACTION, record_id: created["id"])
+      expect(log.metadata).to include("field" => "statute_extension", "new_document_id" => valid_doc.id)
+    end
+
+    it "surfaces 4-part interest-free checks and routes exclusions to manual CPA review" do
+      post base, params: create_payload.merge(
+        discovery_date: "2026-11-20", expected_filing_date: "2026-12-15",
+        underpayment_paid_on: "2026-12-10", underpayment_payment_reference: "EFTPS-0001",
+        interest_free_exclusion_reason: "irs_notice_and_demand"
+      ), as: :json
+      expect(response).to have_http_status(:created), response.body
+      data = json.fetch("data")
+      evaluation = data.fetch("statute_evaluation")
+
+      expect(evaluation["discovery_due_date"]).to eq("2027-02-01")
+      expect(evaluation["timely_by_discovery_due_date"]).to be(true)
+      expect(evaluation["interest_free_eligible"]).to be(false)
+      expect(evaluation["interest_free_checks"].map { |c| [ c["key"], c["status"] ] }).to eq([
+        [ "open_assessment_period", "pass" ],
+        [ "timely_by_discovery_due_date", "pass" ],
+        [ "full_payment_by_filing", "pass" ],
+        [ "no_statutory_exclusion", "fail" ]
+      ])
+      expect(data["manual_cpa_review_required"]).to be(true)
+      expect(data["manual_cpa_review_reasons"].join).to include("IRS notice and demand")
+    end
+
+    it "does not leak another company's original filing date on preview" do
+      other_company = create(:company, organization: organization, name: "Lagoon Parts Co")
+      foreign_original = PayrollFilingRecord.create!(company: other_company, filing_type: "federal_941", tax_year: 2022, quarter: 4,
+        status: "accepted", submitted_at: Time.utc(2025, 2, 1, 2, 0, 0), confirmation_number: "MEF-OTHER", source_fingerprint: "c" * 64)
+
+      post "#{base}/preview", params: claim_payload.merge(original_filing_record_id: foreign_original.id), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(json.dig("data", "statute_evaluation", "original_filed_on")).to be_nil
+    end
+  end
 end

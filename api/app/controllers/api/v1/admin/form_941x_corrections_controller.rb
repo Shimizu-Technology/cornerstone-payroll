@@ -15,7 +15,7 @@ module Api
 
         # Raw JSON keys whose numeric amounts are checked before Ruby rounds
         # them to Float.
-        RAW_MONEY_KEYS = %w[line_values verified_applied_deltas].freeze
+        RAW_MONEY_KEYS = %w[line_values verified_applied_deltas lookback_eligible_payment_total statute_extension_recoverable_cap].freeze
         RAW_COLUMN_LABELS = {
           "corrected" => "Column 1",
           "previously_reported" => "Column 2",
@@ -87,15 +87,17 @@ module Api
           payload = service.preview(company: current_company, attributes: correction_params(include_identity: true),
             correction_id: params[:correction_id])
           result = payload.fetch(:result)
+          statute = payload.fetch(:statute)
           baseline = payload.fetch(:baseline)
           render json: {
             data: {
               line_values: result.line_values,
               total_tax_correction: Form941x::Calculator.format_money(result.total_tax_correction),
               errors: result.errors + payload.fetch(:adjustment_bar_errors),
-              readiness_blockers: result.readiness_blockers,
-              warnings: result.warnings,
-              cpa_review_reasons: result.cpa_review_reasons,
+              readiness_blockers: (result.readiness_blockers + statute.blocking_reasons).uniq,
+              warnings: (result.warnings + statute.warnings).uniq,
+              cpa_review_reasons: Form941x::CorrectionService.cpa_review_reasons(result, statute),
+              statute_evaluation: statute.payload,
               process_bars: payload.fetch(:process_bars),
               baseline_previously_reported: baseline.previously_reported,
               baseline_fingerprint: baseline.fingerprint,
@@ -255,6 +257,8 @@ module Api
         def raw_amount_label(path, money_key)
           line_key, column = path.drop(path.index(money_key) + 1).map(&:to_s)
           number = Form941x::Calculator::LINE_DEFINITIONS.dig(line_key, :number)
+          statute_label = Form941x::CorrectionService::STATUTE_MONEY_LABELS[money_key.to_sym]
+          return statute_label if statute_label
           return "Verified deltas" if money_key == "verified_applied_deltas" && number.nil?
           return "Verified delta for Line #{number}" if money_key == "verified_applied_deltas"
           return "Line values" unless number
@@ -353,9 +357,10 @@ module Api
 
         def correction_params(include_identity:)
           source = params[:form_941x_correction].is_a?(ActionController::Parameters) ? params[:form_941x_correction] : params
-          keys = Form941x::CorrectionService::EDITABLE_ATTRIBUTES.dup
+          keys = Form941x::CorrectionService::EDITABLE_ATTRIBUTES - %i[qualifying_postmark_proof]
           keys += %i[tax_year quarter] if include_identity
           permitted = source.permit(*keys).to_h.symbolize_keys
+          permitted[:qualifying_postmark_proof] = postmark_proof_param(source[:qualifying_postmark_proof]) if source.key?(:qualifying_postmark_proof)
           if source.key?(:line_values)
             raw = source[:line_values]
             raise Form941x::CorrectionService::ValidationError, "Line values must be an object." unless raw.is_a?(ActionController::Parameters)
@@ -365,6 +370,13 @@ module Api
             ).to_h
           end
           permitted
+        end
+
+        def postmark_proof_param(raw)
+          return nil if raw.blank?
+          raise Form941x::CorrectionService::ValidationError, "Section 7502 proof must be an object." unless raw.is_a?(ActionController::Parameters)
+
+          raw.permit(*Form941x::StatuteEngine::POSTMARK_KEYS).to_h
         end
       end
     end

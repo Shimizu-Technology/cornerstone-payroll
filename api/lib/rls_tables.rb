@@ -93,7 +93,7 @@ module RlsTables
     operational_queue_probes solid_queue_blocked_executions solid_queue_claimed_executions
     solid_queue_failed_executions solid_queue_jobs solid_queue_pauses solid_queue_processes
     solid_queue_ready_executions solid_queue_recurring_executions solid_queue_recurring_tasks
-    solid_queue_scheduled_executions solid_queue_semaphores tax_brackets tax_config_audit_logs tax_tables w9_ceremony_versions
+    solid_queue_scheduled_executions solid_queue_semaphores storage_backup_runs tax_brackets tax_config_audit_logs tax_tables w9_ceremony_versions
   ].freeze
 
   # Provisioned independently of the primary Rails schema.

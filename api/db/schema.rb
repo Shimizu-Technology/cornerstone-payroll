@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_040000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -5841,6 +5841,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_040000) do
     t.index ["expires_at"], name: "index_solid_queue_semaphores_on_expires_at"
     t.index ["key", "value"], name: "index_solid_queue_semaphores_on_key_and_value"
     t.index ["key"], name: "index_solid_queue_semaphores_on_key", unique: true
+  end
+
+  create_table "storage_backup_runs", force: :cascade do |t|
+    t.string "backup_bucket"
+    t.bigint "bytes_copied", default: 0, null: false
+    t.integer "copied_count", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.integer "duration_ms", default: 0, null: false
+    t.text "error_summary"
+    t.integer "failed_count", default: 0, null: false
+    t.datetime "finished_at", null: false
+    t.string "reason"
+    t.integer "scanned_count", default: 0, null: false
+    t.integer "skipped_count", default: 0, null: false
+    t.string "source_bucket"
+    t.datetime "started_at", null: false
+    t.string "status", null: false
+    t.boolean "truncated", default: false, null: false
+    t.datetime "updated_at", null: false
+    t.index ["started_at"], name: "index_storage_backup_runs_on_started_at"
+    t.index ["status", "finished_at"], name: "index_storage_backup_runs_on_status_and_finished_at"
+    t.check_constraint "scanned_count >= 0 AND copied_count >= 0 AND skipped_count >= 0 AND failed_count >= 0 AND bytes_copied >= 0 AND duration_ms >= 0", name: "storage_backup_runs_counts_nonnegative"
+    t.check_constraint "status::text = ANY (ARRAY['succeeded'::character varying, 'partial'::character varying, 'failed'::character varying, 'skipped'::character varying]::text[])", name: "storage_backup_runs_status_allowed"
   end
 
   create_table "tax_brackets", force: :cascade do |t|
