@@ -99,7 +99,9 @@ class ClientDocument < ApplicationRecord
       PayrollFilingEvent.where(company_id: company_id, evidence_document_id: id).exists? ||
       PayrollFilingRecord.where(company_id: company_id, external_original_document_id: id).exists? ||
       AgencyNoticeDocument.where(company_id: company_id, client_document_id: id).exists? ||
-      AgencyNoticeEvent.where(company_id: company_id, client_document_id: id).exists?
+      AgencyNoticeEvent.where(company_id: company_id, client_document_id: id).exists? ||
+      Form941xCorrection.where(company_id: company_id)
+        .where("external_original_document_id = :id OR statute_extension_document_id = :id", id: id).exists?
   end
 
   def retained_evidence?

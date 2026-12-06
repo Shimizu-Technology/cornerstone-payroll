@@ -34,6 +34,7 @@ module Api
         @w4_signed_form_uploads_company_ids = w4_signed_form_uploads_enabled_company_ids(companies)
         @w9_signed_form_uploads_company_ids = w9_signed_form_uploads_enabled_company_ids(companies)
         @hr_checklists_company_ids = hr_checklists_enabled_company_ids(companies)
+        @form_941x_company_ids = form_941x_workspace_company_ids(companies)
 
         render json: {
           companies: companies.map do |company|
@@ -120,6 +121,7 @@ module Api
         summary[:w4_signed_form_uploads_enabled] = true if @w4_signed_form_uploads_company_ids&.include?(company.id)
         summary[:w9_signed_form_uploads_enabled] = true if @w9_signed_form_uploads_company_ids&.include?(company.id)
         summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
+        summary[:form_941x_workspace_available] = true if @form_941x_company_ids&.include?(company.id)
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -236,6 +238,20 @@ module Api
         return Set.new if w9_ids.blank?
 
         CompanyModuleSwitch.open.where(company_id: w9_ids.to_a, key: EmployeeSignedFormUpload::SWITCH_KEY).distinct.pluck(:company_id).to_set
+      end
+
+      # Staff see the Form 941-X workspace while the switch is on, and keep
+      # read-only access to recorded corrections after switch-off.
+      def form_941x_workspace_company_ids(companies)
+        return Set.new if current_user.client? || Current.view_as_grant
+        return Set.new unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+
+        eligible = companies.reject { |company| company.practice_copy? || company.legacy_demo? }
+        return Set.new if eligible.empty?
+
+        enabled = ModuleSwitch.enabled_company_ids(eligible, Form941xCorrection::SWITCH_KEY)
+        recorded = Form941xCorrection.where(company_id: eligible.map(&:id)).distinct.pluck(:company_id)
+        (enabled + recorded).to_set
       end
 
       def hr_checklists_enabled_company_ids(companies)

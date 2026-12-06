@@ -24,6 +24,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/app/client-inbox' },
   { path: '/app/remittance-queue' },
   { path: '/app/agency-notices' },
+  { path: '/app/form-941x' },
   { path: '/app/sign-in-as' },
   { path: '/support-access' },
   { path: '/messages' },

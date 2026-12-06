@@ -2933,6 +2933,110 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_110000) do
     t.check_constraint "tax_year >= 2000 AND tax_year <= 2200", name: "form_1099_filing_readinesses_year_check"
   end
 
+  create_table "form_941x_corrections", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.integer "tax_year", null: false
+    t.integer "quarter", null: false
+    t.integer "sequence_number", null: false
+    t.string "process_type", null: false
+    t.string "amendment_track", null: false
+    t.string "status", default: "draft", null: false
+    t.string "irs_disposition", default: "pending", null: false
+    t.jsonb "verified_applied_deltas"
+    t.jsonb "irs_disposition_metadata", default: {}, null: false
+    t.datetime "irs_disposition_recorded_at"
+    t.bigint "irs_disposition_recorded_by_id"
+    t.bigint "original_filing_record_id"
+    t.jsonb "external_original_reference"
+    t.bigint "external_original_document_id"
+    t.bigint "amendment_filing_record_id"
+    t.bigint "linked_w2c_batch_id"
+    t.bigint "paired_941x_correction_id"
+    t.string "correction_group_id", limit: 36
+    t.date "discovery_date"
+    t.date "expected_filing_date"
+    t.jsonb "qualifying_postmark_proof"
+    t.string "overreporting_recovery_kind"
+    t.text "unpaid_assessment_reference"
+    t.boolean "prior_claim_for_same_overpayment", default: false, null: false
+    t.text "prior_claim_reference"
+    t.string "overpayment_category_key"
+    t.text "distinct_overpayment_note"
+    t.boolean "irs_adjustment_impermissible_notice", default: false, null: false
+    t.text "irs_impermissible_notice_reference"
+    t.date "overpayment_paid_on"
+    t.decimal "lookback_eligible_payment_total", precision: 14, scale: 2
+    t.date "underpayment_paid_on"
+    t.text "underpayment_payment_reference"
+    t.string "interest_free_exclusion_reason"
+    t.date "three_year_expires_on"
+    t.date "two_year_payment_expires_on"
+    t.date "refund_statute_expires_on"
+    t.date "assessment_statute_expires_on"
+    t.boolean "has_statute_consent_agreement", default: false, null: false
+    t.date "consent_executed_on"
+    t.date "consent_assessment_expires_on"
+    t.date "consent_refund_expires_on"
+    t.text "statute_extension_authority"
+    t.bigint "statute_extension_document_id"
+    t.decimal "statute_extension_recoverable_cap", precision: 14, scale: 2
+    t.boolean "includes_us_fit_withholding", default: false, null: false
+    t.boolean "irc_3509_applicable", default: false, null: false
+    t.boolean "manual_cpa_review_required", default: false, null: false
+    t.jsonb "manual_cpa_review_reasons", default: [], null: false
+    t.jsonb "line_values", default: {}, null: false
+    t.decimal "total_tax_correction", precision: 14, scale: 2, default: "0.0", null: false
+    t.datetime "baseline_verified_at"
+    t.bigint "baseline_verified_by_id"
+    t.string "schedule_b_mode"
+    t.jsonb "amended_schedule_b"
+    t.text "part4_explanation"
+    t.jsonb "part2_certifications", default: {}, null: false
+    t.jsonb "cawr_w2_certification", default: {}, null: false
+    t.string "inputs_fingerprint"
+    t.bigint "prepared_by_id"
+    t.bigint "reviewed_by_id"
+    t.datetime "reviewed_at"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "baseline_verified_by_id" ], name: "index_form_941x_corrections_on_baseline_verified_by_id"
+    t.index [ "company_id", "amendment_filing_record_id" ], name: "idx_form_941x_corrections_amendment_filing", unique: true, where: "(amendment_filing_record_id IS NOT NULL)"
+    t.index [ "company_id", "correction_group_id" ], name: "idx_form_941x_corrections_group", where: "(correction_group_id IS NOT NULL)"
+    t.index [ "company_id", "external_original_document_id" ], name: "idx_form_941x_corrections_external_original_document", where: "(external_original_document_id IS NOT NULL)"
+    t.index [ "company_id", "original_filing_record_id" ], name: "idx_form_941x_corrections_original_filing", where: "(original_filing_record_id IS NOT NULL)"
+    t.index [ "company_id", "paired_941x_correction_id" ], name: "idx_form_941x_corrections_paired", where: "(paired_941x_correction_id IS NOT NULL)"
+    t.index [ "company_id", "statute_extension_document_id" ], name: "idx_form_941x_corrections_statute_extension_document", where: "(statute_extension_document_id IS NOT NULL)"
+    t.index [ "company_id", "tax_year", "quarter", "amendment_track" ], name: "idx_form_941x_corrections_pending_quarter_track", unique: true, where: "((irs_disposition)::text = 'pending'::text)"
+    t.index [ "company_id", "tax_year", "quarter", "sequence_number" ], name: "idx_form_941x_corrections_quarter_sequence", unique: true
+    t.index [ "id", "company_id" ], name: "idx_form_941x_corrections_tenant_key", unique: true
+    t.index [ "irs_disposition_recorded_by_id" ], name: "index_form_941x_corrections_on_irs_disposition_recorded_by_id"
+    t.index [ "prepared_by_id" ], name: "index_form_941x_corrections_on_prepared_by_id"
+    t.index [ "reviewed_by_id" ], name: "index_form_941x_corrections_on_reviewed_by_id"
+    t.check_constraint "(irs_disposition::text <> ALL (ARRAY['denied'::character varying, 'withdrawn_or_resolved'::character varying, 'abandoned_unfiled'::character varying]::text[])) OR verified_applied_deltas = '{}'::jsonb", name: "form_941x_corrections_zero_delta_dispositions_check"
+    t.check_constraint "NOT (status::text = 'voided'::text AND irs_disposition::text = 'pending'::text)", name: "form_941x_corrections_voided_requires_disposition_check"
+    t.check_constraint "amendment_track::text = ANY (ARRAY['adjustment'::character varying, 'claim'::character varying]::text[])", name: "form_941x_corrections_amendment_track_check"
+    t.check_constraint "external_original_reference IS NULL OR jsonb_typeof(external_original_reference) = 'object'::text", name: "form_941x_corrections_external_reference_type_check"
+    t.check_constraint "irs_disposition::text = 'pending'::text OR verified_applied_deltas IS NOT NULL", name: "form_941x_corrections_terminal_requires_deltas_check"
+    t.check_constraint "irs_disposition::text = ANY (ARRAY['pending'::character varying, 'applied_as_filed'::character varying, 'partially_allowed'::character varying, 'denied'::character varying, 'withdrawn_or_resolved'::character varying, 'abandoned_unfiled'::character varying]::text[])", name: "form_941x_corrections_irs_disposition_check"
+    t.check_constraint "jsonb_typeof(cawr_w2_certification) = 'object'::text", name: "form_941x_corrections_cawr_type_check"
+    t.check_constraint "jsonb_typeof(irs_disposition_metadata) = 'object'::text", name: "form_941x_corrections_disposition_metadata_type_check"
+    t.check_constraint "jsonb_typeof(line_values) = 'object'::text", name: "form_941x_corrections_line_values_type_check"
+    t.check_constraint "jsonb_typeof(manual_cpa_review_reasons) = 'array'::text", name: "form_941x_corrections_cpa_reasons_type_check"
+    t.check_constraint "jsonb_typeof(part2_certifications) = 'object'::text", name: "form_941x_corrections_part2_type_check"
+    t.check_constraint "overreporting_recovery_kind IS NULL OR (overreporting_recovery_kind::text = ANY (ARRAY['paid_refund_or_credit'::character varying, 'unpaid_abatement'::character varying, 'mixed_or_uncertain'::character varying]::text[]))", name: "form_941x_corrections_recovery_kind_check"
+    t.check_constraint "paired_941x_correction_id IS NULL OR paired_941x_correction_id <> id", name: "form_941x_corrections_not_self_paired_check"
+    t.check_constraint "process_type::text = 'overreported_claim'::text AND amendment_track::text = 'claim'::text OR (process_type::text = ANY (ARRAY['underreported'::character varying, 'overreported_adjustment'::character varying]::text[])) AND amendment_track::text = 'adjustment'::text", name: "form_941x_corrections_process_track_alignment_check"
+    t.check_constraint "process_type::text = ANY (ARRAY['underreported'::character varying, 'overreported_adjustment'::character varying, 'overreported_claim'::character varying]::text[])", name: "form_941x_corrections_process_type_check"
+    t.check_constraint "quarter >= 1 AND quarter <= 4", name: "form_941x_corrections_quarter_check"
+    t.check_constraint "schedule_b_mode IS NULL OR (schedule_b_mode::text = ANY (ARRAY['not_applicable_monthly'::character varying, 'omitted_timely_increase'::character varying, 'omitted_decrease_no_ftd_penalty'::character varying, 'reconciled_amended_schedule_b'::character varying, 'manual_cpa_schedule_b'::character varying]::text[]))", name: "form_941x_corrections_schedule_b_mode_check"
+    t.check_constraint "sequence_number >= 1", name: "form_941x_corrections_sequence_check"
+    t.check_constraint "status::text <> 'ready_to_file'::text OR manual_cpa_review_required = false", name: "form_941x_corrections_ready_requires_no_cpa_review_check"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'reviewed'::character varying, 'ready_to_file'::character varying, 'filed'::character varying, 'voided'::character varying]::text[])", name: "form_941x_corrections_status_check"
+    t.check_constraint "tax_year >= 2000 AND tax_year <= 2100", name: "form_941x_corrections_tax_year_check"
+    t.check_constraint "verified_applied_deltas IS NULL OR jsonb_typeof(verified_applied_deltas) = 'object'::text", name: "form_941x_corrections_verified_deltas_type_check"
+  end
+
   create_table "general_transmittal_artifacts", force: :cascade do |t|
     t.bigint "byte_size", null: false
     t.bigint "company_id", null: false
@@ -7680,6 +7784,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_110000) do
   add_foreign_key "form500_filings", "users", column: "updated_by_id"
   add_foreign_key "form_1099_filing_readinesses", "companies"
   add_foreign_key "form_1099_filing_readinesses", "users", column: "marked_ready_by_id", on_delete: :nullify
+  add_foreign_key "form_941x_corrections", "client_documents", column: [ "external_original_document_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_form_941x_corrections_external_document_tenant", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "client_documents", column: [ "statute_extension_document_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_form_941x_corrections_statute_document_tenant", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "companies", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "form_941x_corrections", column: [ "paired_941x_correction_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_form_941x_corrections_paired_tenant", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "payroll_filing_records", column: [ "amendment_filing_record_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_form_941x_corrections_amendment_filing_tenant", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "payroll_filing_records", column: [ "original_filing_record_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_form_941x_corrections_original_filing_tenant", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "users", column: "baseline_verified_by_id", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "users", column: "irs_disposition_recorded_by_id", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "users", column: "prepared_by_id", on_delete: :restrict
+  add_foreign_key "form_941x_corrections", "users", column: "reviewed_by_id", on_delete: :restrict
   add_foreign_key "general_transmittal_artifacts", "companies"
   add_foreign_key "general_transmittal_artifacts", "general_transmittals"
   add_foreign_key "general_transmittal_artifacts", "users", column: "created_by_id"

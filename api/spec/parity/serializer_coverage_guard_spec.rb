@@ -45,6 +45,7 @@ module Parity
 
     # Non-controller surfaces explicitly outside the paycheck/report parity boundary.
     EXEMPT_SURFACES = {
+      "app/services/form_941x/serializer.rb" => "Staff Form 941-X correction worksheet JSON (quarter-level Column 1-4 line amounts entered and verified by staff against the filed return; no per-employee paycheck figures)",
       "app/services/deductions_contributions_report_pdf_generator.rb" => "Operational deductions/contributions workbook PDF (outside paycheck statement parity boundary)",
       "app/services/non_employee_check_generator.rb" => "Non-employee / FIT deposit vendor check PDF",
       "app/services/paycheck_history_pdf_generator.rb" => "QuickBooks-style paycheck history ledger PDF (outside paycheck statement parity boundary)",
@@ -58,6 +59,7 @@ module Parity
     # Entire operational/setup/import controllers outside the paycheck/report parity boundary.
     EXEMPT_CONTROLLERS = {
       "app/controllers/api/v1/admin/employee_bulk_imports_controller.rb" => "Admin employee bulk CSV import setup",
+      "app/controllers/api/v1/admin/form_941x_corrections_controller.rb" => "Staff Form 941-X correction intake (Column 1 suggestions come from Form941GuAggregator, whose 941-GU endpoints carry the payroll parity boundary)",
       "app/controllers/api/v1/admin/employee_tax_forms_controller.rb" => "Admin W-2GU posting/mailing workflow (official PDFs covered via W2GuPdfExtractor)",
       "app/controllers/api/v1/admin/employee_w4_paper_entries_controller.rb" => "Admin paper Form W-4 election input setup (additional_withholding is a W-4 input, not a calculated paycheck result)",
       "app/controllers/api/v1/admin/historical_imports_controller.rb" => "Admin historical import ingestion/preview",
