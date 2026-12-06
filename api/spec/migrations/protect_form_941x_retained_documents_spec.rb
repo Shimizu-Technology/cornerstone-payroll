@@ -2,14 +2,22 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261206020100_protect_form_941x_retained_documents")
+require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
 
 RSpec.describe ProtectForm941xRetainedDocuments, :ddl do
   self.use_transactional_tests = false
 
   let(:migration) { described_class.new.tap { |m| m.verbose = false } }
+  let(:w2c_retention_migration) { ProtectW2cRetainedDocuments.new.tap { |m| m.verbose = false } }
 
   def run_transactional(direction)
     ApplicationRecord.transaction { migration.public_send(direction) }
+  end
+
+  def restore_w2c_retention!
+    return unless ApplicationRecord.connection.table_exists?(:w2c_correction_batches)
+
+    ApplicationRecord.transaction { w2c_retention_migration.up }
   end
 
   def retention_function_source
@@ -52,8 +60,10 @@ RSpec.describe ProtectForm941xRetainedDocuments, :ddl do
 
     run_transactional(:up)
     expect(retention_function_source).to include("form_941x_corrections")
+    restore_w2c_retention!
     expect(DatabaseIntegrity.verify!).to be(true)
   ensure
     run_transactional(:up)
+    restore_w2c_retention!
   end
 end
