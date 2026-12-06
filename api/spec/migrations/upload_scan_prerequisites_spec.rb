@@ -153,6 +153,13 @@ RSpec.describe "Upload scan prerequisite migrations" do
 
         described_class.new.up
         described_class.new.up
+        # An interrupted concurrent build leaves an invalid index; a rerun rebuilds it.
+        connection.execute(<<~SQL)
+          UPDATE pg_index SET indisvalid = false
+          WHERE indexrelid = '#{schema}.#{described_class.index_name(:timecards)}'::regclass
+        SQL
+        expect(connection.indexes(:timecards).sole.valid?).to be(false)
+        described_class.new.up
 
         described_class::COLUMNS.each do |table, column|
           expect(connection.indexes(table).sole).to have_attributes(

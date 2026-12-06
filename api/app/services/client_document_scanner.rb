@@ -6,8 +6,11 @@
 # Enforcement is the single switch for every scan gate. Off (the default, and
 # the Nov 22 pilot decision) keeps today's behavior: a gate refuses only
 # pending, infected and error files, so not_scanned files stay usable. On, a
-# gate and every list of usable files accept only clean files. Turn it on only
-# with an adapter that actually scans, or every upload stays blocked.
+# gate and every list of usable files accept only clean files. Some readers
+# have no gate yet (timecard OCR, invoice assistant images, intake and
+# historical import parsing, logo serving); PR #967 lists them as switch-on
+# work. Turn it on only with an adapter that actually scans, or every upload
+# stays blocked.
 class ClientDocumentScanner
   class Blocked < StandardError; end
   class Noop

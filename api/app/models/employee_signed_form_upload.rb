@@ -87,8 +87,11 @@ class EmployeeSignedFormUpload < ApplicationRecord
     ClientDocumentScanner.ensure_allowed!(self, purpose: purpose)
   end
 
-  # The latest scanner result, or the status recorded at upload.
+  # The latest scanner result, or the status recorded at upload. A not_scanned
+  # upload never gets a scan state row, so it skips the lookup.
   def upload_scan_status
+    return scan_status if scan_status == "not_scanned"
+
     scan_state&.scan_status || scan_status
   end
 

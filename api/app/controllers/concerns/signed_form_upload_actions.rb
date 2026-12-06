@@ -31,9 +31,12 @@ module SignedFormUploadActions
 
     uploads = EmployeeSignedFormUpload
       .where(company_id: current_company_id, employee_id: @upload_employee.id, form_kind: allowed_kinds)
-      .includes(:uploaded_by, :employee_w4_election, :employee_i9_record, :scan_state)
+      .includes(:uploaded_by, :employee_w4_election, :employee_i9_record)
       .recent_first
       .to_a
+    # Only uploads recorded as scannable have a scan state row to load.
+    scannable = uploads.reject { |item| item.scan_status == "not_scanned" }
+    ActiveRecord::Associations::Preloader.new(records: scannable, associations: :scan_state).call if scannable.any?
 
     replaced_by = {}
     uploads.each do |item|
