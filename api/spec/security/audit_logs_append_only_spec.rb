@@ -221,13 +221,12 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
             expect(stray_audit.reload.organization_id).to eq(other_org.id)
             expect(AuditLog.where(action: "audit_logs#rehomed", company_id: payroll_company.id)).not_to exist
 
-            # Updating companies.organization_id externally before calling rehome also fails.
+            # The runtime role can't update companies.organization_id externally at all (#950).
             expect do
               connection.transaction(requires_new: true) do
                 payroll_company.update!(organization: other_org)
-                connection.select_value("SELECT rehome_company_audit_logs(#{payroll_company.id}, #{source_org.id}, #{other_org.id})")
               end
-            end.to raise_error(ActiveRecord::StatementInvalid, /does not belong to source organization/)
+            end.to raise_error(ActiveRecord::StatementInvalid, /companies\.organization_id can only change through rehome_company_audit_logs/)
             expect(payroll_company.reload.organization_id).to eq(source_org.id)
 
             # Legitimate OrganizationCompanyTransfer#transfer! succeeds as the runtime role.
