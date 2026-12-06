@@ -8,6 +8,9 @@ module ClientOperatingProfiles
 
     AUDIT_ACTION = "client_operating_profile.update"
     PROFILE_SWITCH_IDS = (OperatingProfileCatalog::M4_TO_M6_TOGGLE_IDS | EmployeeAppSwitch::KEYS).freeze
+    # Profile flags that turn on a plan-gated module (Portals & HR).
+    ENTITLEMENT_GATED_IDS = ([ EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL ] | EmployeeAppSwitch::KEYS).freeze
+    LIFECYCLE_MODE = "client_portal.employee_lifecycle_mode"
 
     def initialize(company:, actor:, effective_on:, changes:, reason:, lock_version:)
       @company = company
@@ -20,7 +23,11 @@ module ClientOperatingProfiles
 
     def call
       validate_request!
-      @company.with_lock(requires_new: true) do
+      Company.transaction(requires_new: true) do
+        # Organization FOR SHARE before the company, matching the entitlement
+        # writers, so the re-read in save_profile! sees a committed plan.
+        OrganizationLock.acquire!(@company.organization_id, mode: "FOR SHARE")
+        @company.lock!
         reload_actor!
         authorize!
         previous = @company.client_operating_profiles.history_order.first
@@ -115,6 +122,7 @@ module ClientOperatingProfiles
       before = OperatingProfileCatalog.values_for(previous, on: @effective_on)
       base = amend ? before : BaselineSplit.values(company: @company, baseline: previous, values: before, on: @effective_on)
       after = base.merge(@changes)
+      require_entitled!(before, after)
       apply_workbook_overtime_defaults(previous, after)
       # A switch the Employee app switch turned on (M4-9d) may stay on through
       # an ordinary profile edit; every other forthcoming switch stays at its locked default.
@@ -162,6 +170,20 @@ module ClientOperatingProfiles
         metadata: metadata
       )
       profile
+    end
+
+    # Turning the client portal (or an employee app part) on, today or in a
+    # scheduled version, needs Portals & HR while the plan is enforced, and so
+    # does switching to client-managed lifecycle mode, even where the portal
+    # stayed on through a downgrade. Turning things off, or editing other
+    # settings around a flag that's already on, never does.
+    def require_entitled!(before, after)
+      ENTITLEMENT_GATED_IDS.each do |key|
+        PlatformEntitlements.require_switch!(@company, key) if after[key] == true && before[key] != true
+      end
+      if after[LIFECYCLE_MODE] == "client_managed" && before[LIFECYCLE_MODE] != "client_managed"
+        PlatformEntitlements.require_switch!(@company, EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL)
+      end
     end
 
     def intake_rules_format(values)
@@ -218,11 +240,15 @@ module ClientOperatingProfiles
         }
       end
 
+      activating = @effective_on <= PayrollBusinessClock.today
+      # Activating inline skips LifecycleModeActivationService, so re-check
+      # its entitlement guard here (a retry after a blocked activation, say).
+      PlatformEntitlements.require_switch!(@company, EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL) if activating
       preflight = LifecycleModePreflight.evaluate(@company)
       raise Invalid, preflight.error_messages.join(" ") unless preflight.passed?
 
       {
-        lifecycle_mode_activated_at: (@effective_on <= PayrollBusinessClock.today ? Time.current : nil),
+        lifecycle_mode_activated_at: (activating ? Time.current : nil),
         lifecycle_mode_activation_failed_at: nil,
         lifecycle_mode_activation_blockers: {}
       }
