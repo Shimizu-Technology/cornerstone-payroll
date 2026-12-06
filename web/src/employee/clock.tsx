@@ -491,6 +491,12 @@ function usePhoneClock(refreshOnEntry = false) {
         reportError(error);
         return;
       }
+      if (error instanceof EmployeeApiError && error.kind === 'employee_app_unavailable') {
+        // Refused before anything is written, so the punch definitely did not
+        // save. Keep the pending attempt so Retry stays duplicate-safe.
+        setErrorNotice(`Your punch was not saved. ${EMPLOYEE_APP_UNAVAILABLE_MESSAGE} Tap Retry when it's back.`);
+        return;
+      }
       if (isRetryableClockError(error)) {
         setErrorNotice(
           error instanceof EmployeeApiError && error.kind === 'offline'
@@ -593,6 +599,9 @@ function usePhoneClock(refreshOnEntry = false) {
       if (isSessionError(error)) {
         if (isCurrent()) reportError(error);
         return { ok: false, error: 'Your session expired. Sign in again.' };
+      }
+      if (error instanceof EmployeeApiError && error.kind === 'employee_app_unavailable') {
+        return { ok: false, error: `This record was not saved. ${EMPLOYEE_APP_UNAVAILABLE_MESSAGE} Tap Retry when it's back.` };
       }
       if (isRetryableClockError(error)) {
         return { ok: false, error: "We couldn't confirm whether this record saved. Tap Retry to send the same request safely." };
