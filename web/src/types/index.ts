@@ -3138,3 +3138,73 @@ export interface AirePaymentEvidenceReview {
   resolution_access?: boolean;
   payment_resolutions?: ReportedPaymentResolution[];
 }
+
+// p2.10: whether a pay run's native time still matches what was approved or committed.
+export type PayrollSourceFreshnessState =
+  | 'not_applicable'
+  | 'awaiting_approval'
+  | 'awaiting_client_approval'
+  | 'fresh'
+  | 'covered'
+  | 'stale'
+  | 'unsealed';
+
+export interface PayrollSourceChange {
+  key: string;
+  kind: 'shift' | 'break' | 'correction' | 'review' | 'daily_record';
+  label: string;
+  change: 'added' | 'changed' | 'removed';
+  employee_id: number | null;
+  employee_name: string | null;
+  work_date: string | null;
+}
+
+export interface PayrollLateCorrectionDisposition {
+  id: number;
+  paying_path: 'next_regular_payroll' | 'corrective_paycheck';
+  paying_path_label: string;
+  deliver_by: string;
+  reason: string;
+  approved_by_name: string | null;
+  approved_at: string;
+  target_pay_period_id: number | null;
+  delivered: boolean;
+  changes: PayrollSourceChange[];
+}
+
+export interface PayrollCorrectionAwaitingDelivery {
+  source: 'native_late_correction' | 'connected_time_tracking';
+  id: number;
+  label: string;
+  paying_path_label?: string;
+  deliver_by?: string;
+  change_count?: number;
+  status?: string;
+  employee_names: string[];
+}
+
+export interface PayrollSourceFreshness {
+  applies: boolean;
+  state: PayrollSourceFreshnessState;
+  code?: string | null;
+  message?: string;
+  stage?: 'staff_approval' | 'client_approval' | 'commit';
+  stage_label?: string;
+  commit_allowed?: boolean;
+  release_allowed?: boolean;
+  disposition_allowed?: boolean;
+  sealed_at?: string | null;
+  sealed_by_name?: string | null;
+  sealed_watermark_at?: string | null;
+  current_watermark_at?: string | null;
+  spanning_started_on?: string;
+  spanning_ended_on?: string;
+  material_ended_on?: string;
+  expected_source_digest?: string;
+  latest_deliver_by?: string;
+  paying_paths?: { key: PayrollLateCorrectionDisposition['paying_path']; label: string }[];
+  changes?: PayrollSourceChange[];
+  dispositions?: PayrollLateCorrectionDisposition[];
+  accepted_corrections_awaiting_delivery?: PayrollCorrectionAwaitingDelivery[];
+  awaiting_delivery_count?: number;
+}

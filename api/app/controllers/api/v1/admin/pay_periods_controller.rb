@@ -771,7 +771,7 @@ module Api
           @acknowledged_verification_items = service.acknowledged_verification_items
           render json: { pay_period: pay_period_json(@pay_period) }
         rescue PayPeriodLifecycleService::CommitConflict => e
-          render json: { error: e.message, code: e.code }, status: :conflict
+          render json: { error: e.message, code: e.code, details: e.details.presence }.compact, status: :conflict
         rescue PayPeriodCorrectionService::CorrectionError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue PayrollLiabilityPostingService::Error => e
