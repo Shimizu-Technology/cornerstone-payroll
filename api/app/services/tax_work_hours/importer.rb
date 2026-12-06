@@ -76,7 +76,7 @@ module TaxWorkHours
         # Same lock order as WorkHourImport.reserve!: the organization row
         # (FOR NO KEY UPDATE), then the import row. A refresh reserved during
         # this save waits on the organization row instead of deadlocking.
-        organization = Organization.lock(WorkHourImport::ORGANIZATION_LOCK).find(@import.organization_id)
+        organization = OrganizationLock.acquire!(@import.organization_id, mode: WorkHourImport::ORGANIZATION_LOCK)
         # Entitlement writes lock the same organization row, so Firm
         # Operations revoked while this import was fetching is seen here.
         raise Error, PlatformEntitlements::FirmOperations::ERROR_CODE unless PlatformEntitlements::FirmOperations.permits?(organization)

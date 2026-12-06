@@ -634,6 +634,7 @@ module PayrollIntake
           filename: snapshot[:filename],
           content_type: snapshot[:content_type],
           storage_reference: key,
+          scan_status: ClientDocumentScanner.adapter.initial_status,
           byte_size: snapshot[:data].bytesize,
           sha256: snapshot[:sha256],
           verification_status: "verified",
