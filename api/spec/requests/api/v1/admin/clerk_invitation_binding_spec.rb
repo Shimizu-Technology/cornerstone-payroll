@@ -303,10 +303,13 @@ RSpec.describe "Payroll Clerk invitation administration", type: :request do
   end
 
   it "retires the old email invitation endpoint without queueing a legacy invite" do
+    expect(ActiveRecord::Base.connection.table_exists?(:user_invitations)).to be(false)
+
     expect do
       post "/api/v1/admin/user_invitations", headers: headers, params: { invitation: { email: "legacy@example.test" } }
-    end.not_to change(UserInvitation, :count)
+    end.not_to change(User, :count)
 
     expect(response).to have_http_status(:gone)
+    expect(response.parsed_body["error"]).to include("Settings → Users")
   end
 end

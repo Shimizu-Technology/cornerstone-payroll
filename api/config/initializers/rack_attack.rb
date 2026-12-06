@@ -27,6 +27,8 @@ class Rack::Attack
   # The one auth route a client subdomain calls (the employee app's /auth/me).
   TENANT_AUTH_PATH = %r{\A/api/v1/auth/me/?\z}
   EMPLOYEE_PATH = %r{\A/api/v1/employee(?:/|\.[^/]+\z|\z)}
+  INTERNAL_PATH = %r{\A/api/v1/internal(?:/|\z)}
+  INTERNAL_TAX_STAFF_VERIFY_PATH = %r{\A/api/v1/internal/tax_staff_access/verify/?\z}
   CLERK_SESSION_PATTERN = /\Asess_[A-Za-z0-9]{1,64}\z/
   BEARER_TOKEN = /\ABearer ([A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,4096}\.[A-Za-z0-9_-]{1,2048})\z/
 
@@ -85,10 +87,18 @@ class Rack::Attack
   throttle("api/ip", limit: ENV.fetch("API_THROTTLE_LIMIT", 300).to_i, period: 1.minute) do |request|
     path = throttle_path(request)
     if (path == "/api" || path.start_with?("/api/")) &&
+        !INTERNAL_PATH.match?(path) &&
         !employee_session_traffic?(request) &&
         !public_install_asset_path?(path)
       throttle_ip(request)
     end
+  end
+
+  # Server-to-server Tax staff verification (#866): Tax calls from one outbound
+  # IP, so /api/v1/internal/ bypasses api/ip (300/min) and uses a generous
+  # internal ceiling instead.
+  throttle("internal_tax_staff_verify/ip", limit: ENV.fetch("INTERNAL_TAX_STAFF_VERIFY_THROTTLE_LIMIT", 3000).to_i, period: 1.minute) do |request|
+    throttle_ip(request) if INTERNAL_TAX_STAFF_VERIFY_PATH.match?(throttle_path(request))
   end
 
   # The early, unauthenticated backstop for every session-keyed employee and

@@ -1,6 +1,7 @@
 
 
 import { NamedLoanInputs } from '@/components/payroll/NamedLoanInputs';
+import { NativeHoursWorksheetPreview } from '@/components/payroll/NativeHoursWorksheetPreview';
 
 import { Fragment, useContext, type MouseEvent } from 'react';
 
@@ -665,5 +666,9 @@ export function PayRunHoursWorksheet({
             )}
           </Card>
         )}
-  </>);
+        {(isDraft || isCalculated) && payPeriod.native_hours_preview_available && (
+          <NativeHoursWorksheetPreview payPeriodId={payPeriod.id} />
+        )}
+    </>
+  );
 }

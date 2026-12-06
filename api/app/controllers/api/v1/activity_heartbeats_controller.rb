@@ -12,7 +12,7 @@ module Api
       def create
         return render json: { error: "Not authenticated" }, status: :unauthorized unless current_user
         return head :no_content if view_as_requested? || Current.view_as_grant
-        return head :no_content if current_user.employee? || current_user.portal_employee?
+        return head :no_content if current_user.employee? || current_user.portal_employee? || current_user.tax_only?
         return head :no_content if WriteMaintenance.enabled?
 
         area = ActivityPresence::Areas.normalize(params[:area], client: current_user.client?)

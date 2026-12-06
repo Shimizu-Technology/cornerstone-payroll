@@ -79,7 +79,6 @@ class Company < ApplicationRecord
   has_many :deduction_types, dependent: :destroy
   has_many :company_ytd_totals, dependent: :destroy
   has_many :users, dependent: :destroy
-  has_many :user_invitations, dependent: :destroy
   has_many :non_employee_checks, dependent: :destroy
   has_many :check_print_runs, dependent: :restrict_with_error
   has_many :check_print_generations, dependent: :restrict_with_error

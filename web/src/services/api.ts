@@ -978,21 +978,6 @@ export const usersApi = {
     api.delete(`/admin/users/${id}`),
 };
 
-export interface UserInvitationResponse {
-  id: number;
-  email: string;
-  name?: string | null;
-  role: User['role'];
-  invited_at: string;
-  expires_at: string;
-  invite_url: string;
-}
-
-export const userInvitationsApi = {
-  create: (data: { email: string; name?: string; role: User['role'] }) =>
-    api.post<{ data: UserInvitationResponse }>('/admin/user_invitations', { invitation: data }),
-};
-
 export interface OrganizationAdminSummary {
   id: number;
   email: string;

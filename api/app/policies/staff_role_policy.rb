@@ -57,6 +57,8 @@ class StaffRolePolicy
     # Lift the Milestone 4 lock for one company's employee app (M4-9d), set
     # demo early access, and use the demo kill switch.
     manage_employee_app_switch: %w[super_admin org_admin],
+    # Organization-level Tax staff shared login feature gate (#866).
+    manage_tax_staff_shared_login: %w[super_admin org_admin],
     manage_platform: %w[super_admin]
   }.freeze
 
@@ -93,6 +95,7 @@ class StaffRolePolicy
     reveal_hidden_employee_notes: "Only super admins and organization admins can view hidden staff notes",
     start_view_as: "Support view permission required",
     manage_employee_app_switch: "Only organization admins can change the employee app switch",
+    manage_tax_staff_shared_login: "Only organization admins can change Tax staff shared login settings",
     manage_platform: "Super admin access required"
   }.freeze
 
@@ -114,6 +117,7 @@ class StaffRolePolicy
     "api/v1/admin/organizations" => :manage_platform,
     "api/v1/admin/employee_app_switches" => :manage_employee_app_switch,
     "api/v1/admin/users" => :manage_organization,
+    "api/v1/admin/tax_staff_access_grants" => :manage_organization,
     "api/v1/admin/user_invitations" => :manage_organization,
     "api/v1/admin/company_assignments" => :manage_organization,
     "api/v1/admin/audit_logs" => :view_audit_history,
@@ -122,6 +126,7 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_assignments" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosks" => :manage_client_administration,
     "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
     "api/v1/admin/payroll_submission_periods" => :payroll_operations,
     "api/v1/admin/record_activities" => :view_record_activity,
@@ -406,6 +411,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_contact_hygiene#mark_placeholder_email" => :manage_organization,
     "api/v1/admin/employee_contact_hygiene#unmark_placeholder_email" => :manage_organization,
     "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization,
+    "api/v1/admin/tax_staff_access_grants#update_settings" => :manage_tax_staff_shared_login,
     "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness
   }.freeze
 

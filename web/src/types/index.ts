@@ -1578,6 +1578,7 @@ export interface UnverifiedEmployeeChange {
 
 export interface PayPeriod {
   hours_sources?: import('@/services/hours-source-choice').HoursSources | null;
+  native_hours_preview_available?: boolean;
   rollback_review_required?: boolean;
   rollback_review_id?: string | null;
   can_retry_payroll_job?: boolean;
