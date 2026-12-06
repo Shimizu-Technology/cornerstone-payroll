@@ -269,6 +269,24 @@ describe('employee app shell', () => {
     expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
   });
 
+  it('tells a signed-in user with no worker link that this login is not connected rather than showing an outage', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [] }),
+    }));
+    render(<EmployeeApp />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: "This login isn't connected here" })).toBeTruthy();
+    expect(screen.getByText(/This login isn't connected to a worker/)).toBeTruthy();
+    expect(screen.getByText(/Ask your manager for an invite/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByText(/isn't available right now/i)).toBeNull();
+    expect(screen.queryByText(/pay stubs still come the usual way/i)).toBeNull();
+    expect(document.querySelector('main')?.textContent).not.toMatch(/Cornerstone/);
+    expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
+  });
+
   it('sends a login that needs two-step sign-in to the Sign-in & security page, and back', async () => {
     signedIn();
     vi.stubGlobal('fetch', respond({

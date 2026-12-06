@@ -15,7 +15,7 @@ import { EmployeeSessionProvider } from './employee/SessionProvider';
 import { EmployeeShell } from './employee/Shell';
 import { SignOutProvider } from './employee/SignOut';
 import {
-  AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TemporarilyUnavailableState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen,
+  AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TemporarilyUnavailableState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen, UnlinkedAccountScreen,
 } from './employee/StateScreens';
 import { HelpTab } from './employee/help';
 import { ClockScreen } from './employee/clock';
@@ -83,7 +83,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
 
   if (viewAs && state.status === 'problem') return (
     <EmployeeShell viewAs={viewAs} showNav={false}>
-      {state.problem === 'ended' || state.problem === 'unavailable'
+      {state.problem === 'ended' || state.problem === 'unavailable' || state.problem === 'unlinked'
         ? <p role="status" className="p-4">This support view is unavailable or has ended.</p>
         : state.problem === 'employee_app_unavailable'
           ? <TemporarilyUnavailableState onRetry={retry} onSignOut={signOut} />
@@ -91,6 +91,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
     </EmployeeShell>
   );
   if (state.status === 'problem' && state.problem === 'unavailable') return <UnavailableScreen onRetry={retry} onSignOut={signOut} />;
+  if (state.status === 'problem' && state.problem === 'unlinked') return <UnlinkedAccountScreen onRetry={retry} onSignOut={signOut} />;
   if (state.status === 'problem' && state.problem === 'ended') return <AccessEndedScreen onSignOut={signOut} />;
   if (state.status === 'problem' && state.problem === 'signed_out') return <BootScreen />;
   if (state.status === 'problem' && state.problem === 'mfa_setup') return <TwoStepScreen kind="setup" onRetry={retry} onSignOut={signOut} />;
