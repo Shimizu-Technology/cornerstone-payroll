@@ -916,8 +916,15 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       post path, headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("employees").first.fetch("pay_preview")).to include(
-        "supported" => false, "rate_profile_status" => "unsupported_mixed_rate"
+        "supported" => true,
+        "rate_profile_status" => "verified_mixed_rate_weighted",
+        "calculation_method" => "weighted_average_29_cfr_778_115",
+        "effective_regular_rate" => 22.5,
+        "estimated_straight_time_pay" => 200.0,
+        "estimated_overtime_premium_pay" => 0.0,
+        "estimated_gross_pay" => 200.0
       )
+      expect(response.parsed_body.dig("manifest", "manifest_digest")).not_to eq(refreshed_manifest.fetch("manifest_digest"))
     end
 
     it "fails closed when an earlier held day pushes a later visible approved day over 40h" do

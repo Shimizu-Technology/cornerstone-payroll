@@ -499,6 +499,8 @@ module Timekeeping
         "workweek_started_on" => workweek_started_on.iso8601,
         "workweek_starts_on_weekday" => start_weekday,
         "workweek_confirmation_status" => workweek_row&.confirmation_status || "needs_confirmation",
+        "workweek_weekly_overtime_threshold_hours" => (workweek_row&.effective_weekly_overtime_threshold_hours || CompanyWorkweek::DEFAULT_WEEKLY_OVERTIME_THRESHOLD_HOURS).to_s("F"),
+        "workweek_daily_overtime_threshold_hours" => workweek_row&.daily_overtime_threshold_hours&.to_d&.to_s("F"),
         "exact_worked_seconds_rational" => "#{exact_seconds.numerator}/#{exact_seconds.denominator}",
         "worked_seconds" => worked_seconds,
         "worked_hours_decimal" => worked_hours.to_s("F"),

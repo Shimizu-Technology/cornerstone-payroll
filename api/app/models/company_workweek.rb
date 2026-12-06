@@ -3,6 +3,7 @@
 class CompanyWorkweek < ApplicationRecord
   SOURCES = CompanyPaySchedule::SOURCES
   CONFIRMATION_STATUSES = CompanyPaySchedule::CONFIRMATION_STATUSES
+  DEFAULT_WEEKLY_OVERTIME_THRESHOLD_HOURS = BigDecimal("40")
 
   belongs_to :company
   belongs_to :confirmed_by, class_name: "User", optional: true
@@ -14,6 +15,12 @@ class CompanyWorkweek < ApplicationRecord
   validates :source, inclusion: { in: SOURCES }
   validates :confirmation_status, inclusion: { in: CONFIRMATION_STATUSES }
   validates :timezone, :effective_on, presence: true
+  validates :weekly_overtime_threshold_hours,
+            presence: true,
+            numericality: { greater_than: 0, less_than_or_equal_to: 168 }
+  validates :daily_overtime_threshold_hours,
+            numericality: { greater_than: 0, less_than_or_equal_to: 24 },
+            allow_nil: true
   validates :confirmed_by, :confirmed_at, presence: true, if: :confirmed?
   validates :notes, presence: true, length: { minimum: 5 }, if: :confirmed?
   validate :ends_on_not_before_effective_on
@@ -36,6 +43,25 @@ class CompanyWorkweek < ApplicationRecord
     starts_on_weekday == other.starts_on_weekday &&
       starts_at_minutes == other.starts_at_minutes &&
       timezone == other.timezone
+  end
+
+  def effective_weekly_overtime_threshold_hours
+    (weekly_overtime_threshold_hours || DEFAULT_WEEKLY_OVERTIME_THRESHOLD_HOURS).to_d
+  end
+
+  def weekly_overtime_threshold_seconds_rational
+    effective_weekly_overtime_threshold_hours.to_r * 3600
+  end
+
+  def daily_overtime_threshold_seconds_rational
+    return nil if daily_overtime_threshold_hours.blank?
+
+    daily_overtime_threshold_hours.to_d.to_r * 3600
+  end
+
+  def same_overtime_thresholds_as?(other)
+    effective_weekly_overtime_threshold_hours == other.effective_weekly_overtime_threshold_hours &&
+      daily_overtime_threshold_hours&.to_d == other.daily_overtime_threshold_hours&.to_d
   end
 
   private

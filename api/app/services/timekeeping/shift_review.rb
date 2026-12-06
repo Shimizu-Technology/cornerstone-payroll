@@ -2055,6 +2055,8 @@ module Timekeeping
       # workweek in which each portion was worked.
       rationals_by_workweek = Hash.new(0r)
       reported_by_workweek = Hash.new(0r)
+      day_exact_by_ww = Hash.new { |h, k| h[k] = Hash.new(0r) }
+      day_reported_by_ww = Hash.new { |h, k| h[k] = Hash.new(0r) }
       contributing_dates = []
       subject_shifts.each do |other|
         other_latest = other.id == shift.id ? latest_correction : other.corrections.max_by { |c| [ c.revision_number, c.id ] }
@@ -2074,26 +2076,56 @@ module Timekeeping
           )
           rationals_by_workweek[ww_start] += slice.exact_seconds
           reported_by_workweek[ww_start] += slice.reported_seconds
+          day_exact_by_ww[ww_start][date] += slice.exact_seconds
+          day_reported_by_ww[ww_start][date] += slice.reported_seconds
         end
       end
 
       work_profile = employee_id ? EmployeeWorkProfile.for_date(employee_id, effective[:clock_in_work_date]) : nil
       # Only a confirmed exempt work profile may suppress overtime evidence.
       exempt = work_profile&.confirmed? == true && work_profile.exempt? == true
-      weekly_threshold = exempt ? nil : WEEKLY_OVERTIME_THRESHOLD_SECONDS
+
+      allocations_by_ww = {}
+      touched_workweeks.each do |ww_start|
+        ww_row = workweek_for.call(ww_start)[:row]
+        ww_weekly_threshold_r = ww_row ? ww_row.weekly_overtime_threshold_seconds_rational : WEEKLY_OVERTIME_THRESHOLD_SECONDS.to_r
+        ww_daily_threshold_r = ww_row&.daily_overtime_threshold_seconds_rational
+        day_entries = day_exact_by_ww[ww_start].keys.sort.map do |work_date|
+          {
+            work_date: work_date,
+            exact_seconds: day_exact_by_ww[ww_start][work_date],
+            reported_seconds: day_reported_by_ww[ww_start][work_date]
+          }
+        end
+        allocations_by_ww[ww_start] = Timekeeping::PolicyEvaluator.allocate_workweek_overtime(
+          day_entries: day_entries,
+          weekly_threshold_seconds: ww_weekly_threshold_r,
+          daily_threshold_seconds: ww_daily_threshold_r,
+          exempt: exempt
+        )
+      end
 
       starting_workweek = effective[:workweek_started_on]
       governing_ww = touched_workweeks.max_by do |ww_start|
-        exact_ot = exempt ? 0r : [ rationals_by_workweek[ww_start] - WEEKLY_OVERTIME_THRESHOLD_SECONDS, 0r ].max
+        exact_ot = allocations_by_ww.fetch(ww_start)[:exact_overtime_seconds]
         [ exact_ot, ww_start == starting_workweek ? 1 : 0 ]
       end || starting_workweek
 
+      governing_ww_row = workweek_for.call(governing_ww)[:row]
+      weekly_threshold = if exempt
+        nil
+      else
+        (governing_ww_row ? governing_ww_row.weekly_overtime_threshold_seconds_rational.round : WEEKLY_OVERTIME_THRESHOLD_SECONDS)
+      end
+      daily_threshold = exempt ? nil : governing_ww_row&.daily_overtime_threshold_seconds_rational&.round
+
       workweek_breakdown = touched_workweeks.each_with_object({}) do |ww_start, breakdown|
-        ww_worked = reported_by_workweek[ww_start].round
-        ww_ot = exempt ? 0 : [ ww_worked - WEEKLY_OVERTIME_THRESHOLD_SECONDS, 0 ].max
+        alloc = allocations_by_ww.fetch(ww_start)
         breakdown[ww_start.iso8601] = {
-          "worked_seconds" => ww_worked,
-          "overtime_seconds" => ww_ot
+          "worked_seconds" => reported_by_workweek[ww_start].round,
+          "overtime_seconds" => alloc[:overtime_seconds],
+          "daily_overtime_seconds" => alloc[:daily_overtime_seconds],
+          "weekly_overtime_seconds" => alloc[:weekly_overtime_seconds]
         }
       end
       governing_totals = workweek_breakdown.fetch(governing_ww.iso8601, {})
@@ -2108,17 +2140,21 @@ module Timekeeping
           entry[:started_on].iso8601,
           row&.id,
           row&.starts_on_weekday || 0,
-          row&.confirmation_status || "needs_confirmation"
+          row&.confirmation_status || "needs_confirmation",
+          row&.effective_weekly_overtime_threshold_hours&.to_s("F") || CompanyWorkweek::DEFAULT_WEEKLY_OVERTIME_THRESHOLD_HOURS.to_s("F"),
+          row&.daily_overtime_threshold_hours&.to_d&.to_s("F")
         ]
       end
       workweek_overtime_crossed = touched_workweeks.sort.map do |ww_start|
-        [ ww_start.iso8601, !exempt && rationals_by_workweek[ww_start] > WEEKLY_OVERTIME_THRESHOLD_SECONDS ]
+        [ ww_start.iso8601, !exempt && allocations_by_ww.fetch(ww_start)[:exact_overtime] ]
       end
 
       {
         weekly_worked_seconds: governing_totals.fetch("worked_seconds", 0),
         weekly_overtime_threshold_seconds: weekly_threshold,
+        daily_overtime_threshold_seconds: daily_threshold,
         weekly_overtime_seconds: governing_totals.fetch("overtime_seconds", 0),
+        daily_overtime_seconds: governing_totals.fetch("daily_overtime_seconds", 0),
         overtime_flagged: workweek_overtime_crossed.any?(&:last),
         workweek_breakdown: workweek_breakdown,
         touched_workweeks: touched_workweeks,
@@ -2129,7 +2165,9 @@ module Timekeeping
           "starts_on_weekday" => workweek_row&.starts_on_weekday || 0,
           "timezone" => PayrollBusinessClock::TIME_ZONE,
           "confirmation_status" => workweek_row&.confirmation_status || "needs_confirmation",
-          "workweek_started_on" => governing_ww.iso8601
+          "workweek_started_on" => governing_ww.iso8601,
+          "weekly_overtime_threshold_hours" => (workweek_row&.effective_weekly_overtime_threshold_hours || CompanyWorkweek::DEFAULT_WEEKLY_OVERTIME_THRESHOLD_HOURS).to_f,
+          "daily_overtime_threshold_hours" => workweek_row&.daily_overtime_threshold_hours&.to_f
         },
         work_profile: work_profile ? {
           "pay_basis" => work_profile.pay_basis,

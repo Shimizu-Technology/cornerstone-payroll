@@ -4,6 +4,7 @@ import { formatCurrency } from '@/lib/utils';
 import {
   nativeHoursPreviewApi,
   type NativeHoursDayTrace,
+  type NativeHoursPreviewDifference,
   type NativeHoursWorksheetPreviewResponse,
 } from '@/services/native-hours-preview';
 
@@ -34,6 +35,25 @@ function mealWaiverLabel(day: NativeHoursDayTrace): string | null {
     default:
       return 'Meal waiver recorded (incomplete)';
   }
+}
+
+function differenceBadgeClass(severity: NativeHoursPreviewDifference['severity']): string {
+  switch (severity) {
+    case 'exception':
+      return 'border-danger-200 bg-danger-50 text-danger-800';
+    case 'warning':
+      return 'border-amber-300 bg-amber-50 text-amber-900';
+    default:
+      return 'border-indigo-200 bg-indigo-50 text-indigo-900';
+  }
+}
+
+function formatHourlyRate(rate: number): string {
+  const rounded2 = Number(rate.toFixed(2));
+  if (Math.abs(rate - rounded2) < 0.00005) {
+    return formatCurrency(rate);
+  }
+  return `$${rate.toFixed(4)}`;
 }
 
 export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorksheetPreviewProps) {
@@ -102,6 +122,8 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
               {data.manifest.pending_projection_day_count > 0 &&
                 ` · ${data.manifest.pending_projection_day_count} pending projection`}
               {data.manifest.held_day_count > 0 && ` · ${data.manifest.held_day_count} held ${data.manifest.held_day_count === 1 ? 'day' : 'days'}`}
+              {(data.manifest.difference_count ?? 0) > 0 &&
+                ` · ${data.manifest.difference_count} policy ${data.manifest.difference_count === 1 ? 'difference' : 'differences'}`}
             </p>
           )}
         </div>
@@ -159,6 +181,12 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                             </span>
                             <span>
                               <strong>Compensable OT:</strong> {emp.compensable_hours.overtime_hours.toFixed(2)}h
+                              {(emp.compensable_hours.daily_overtime_hours ?? 0) > 0 && (
+                                <span className="text-neutral-600">
+                                  {' '}
+                                  ({(emp.compensable_hours.daily_overtime_hours ?? 0).toFixed(2)}h daily, {(emp.compensable_hours.weekly_overtime_hours ?? 0).toFixed(2)}h weekly · counted once)
+                                </span>
+                              )}
                             </span>
                           </>
                         ) : (
@@ -173,13 +201,23 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
 
                       <div className="text-xs">
                         {emp.pay_preview.supported && emp.pay_preview.estimated_gross_pay != null ? (
-                          <span className="text-neutral-800">
-                            <strong>Preview pay estimate:</strong> {formatCurrency(emp.pay_preview.estimated_gross_pay)}
-                            {' '}
-                            <span className="text-neutral-600">
-                              ({formatCurrency(emp.pay_preview.pay_rate ?? 0)}/hr · Reg {formatCurrency(emp.pay_preview.estimated_regular_pay ?? 0)}, OT {formatCurrency(emp.pay_preview.estimated_overtime_pay ?? 0)})
+                          emp.pay_preview.rate_profile_status === 'verified_mixed_rate_weighted' ? (
+                            <span className="text-neutral-800">
+                              <strong>Preview pay estimate:</strong> {formatCurrency(emp.pay_preview.estimated_gross_pay)}
+                              {' '}
+                              <span className="text-neutral-600">
+                                (Weighted avg {formatHourlyRate(emp.pay_preview.effective_regular_rate ?? 0)}/hr · 29 CFR §778.115 · Straight-time {formatCurrency(emp.pay_preview.estimated_straight_time_pay ?? 0)}, 0.5x OT premium {formatCurrency(emp.pay_preview.estimated_overtime_premium_pay ?? 0)})
+                              </span>
                             </span>
-                          </span>
+                          ) : (
+                            <span className="text-neutral-800">
+                              <strong>Preview pay estimate:</strong> {formatCurrency(emp.pay_preview.estimated_gross_pay)}
+                              {' '}
+                              <span className="text-neutral-600">
+                                ({formatCurrency(emp.pay_preview.pay_rate ?? 0)}/hr · Reg {formatCurrency(emp.pay_preview.estimated_regular_pay ?? 0)}, OT {formatCurrency(emp.pay_preview.estimated_overtime_pay ?? 0)})
+                              </span>
+                            </span>
+                          )
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded bg-warning-50 px-2 py-0.5 text-warning-900 border border-warning-200">
                             Pay preview suppressed: {emp.pay_preview.suppression_reason}
@@ -210,6 +248,11 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                             Unauthorized OT flagged (compensable OT still traced)
                           </span>
                         )}
+                        {(emp.differences?.length ?? 0) > 0 && (
+                          <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-indigo-800 border border-indigo-200">
+                            {emp.differences!.length} policy {emp.differences!.length === 1 ? 'difference' : 'differences'}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -233,9 +276,63 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                               <li key={ww.workweek_started_on}>
                                 Week {ww.workweek_started_on} to {ww.workweek_ended_on}: {ww.worked_hours.toFixed(2)}h total
                                 {ww.allocation_complete && ww.regular_hours != null && ww.overtime_hours != null
-                                  ? ` (${ww.regular_hours.toFixed(2)}h reg, ${ww.overtime_hours.toFixed(2)}h OT)`
+                                  ? ` (${ww.regular_hours.toFixed(2)}h reg, ${ww.overtime_hours.toFixed(2)}h OT${
+                                      (ww.daily_overtime_hours ?? 0) > 0
+                                        ? ` [${(ww.daily_overtime_hours ?? 0).toFixed(2)}h daily + ${(ww.weekly_overtime_hours ?? 0).toFixed(2)}h weekly]`
+                                        : ''
+                                    })`
                                   : ' (OT split incomplete)'}
+                                {ww.daily_overtime_threshold_hours != null
+                                  ? ` · thresholds: ${ww.daily_overtime_threshold_hours}h daily / ${ww.weekly_overtime_threshold_hours ?? 40}h weekly (OT counted once)`
+                                  : ww.weekly_overtime_threshold_hours != null && ww.weekly_overtime_threshold_hours !== 40
+                                    ? ` · threshold: ${ww.weekly_overtime_threshold_hours}h weekly`
+                                    : ''}
                                 {ww.crosses_period_boundary && ' · spans pay period boundary'}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {emp.pay_preview.supported &&
+                        emp.pay_preview.rate_profile_status === 'verified_mixed_rate_weighted' &&
+                        (emp.pay_preview.rate_segments?.length ?? 0) > 0 && (
+                          <div
+                            className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 text-xs text-neutral-800"
+                            aria-label="Mixed-rate weighted average breakdown"
+                          >
+                            <p className="font-semibold text-indigo-950">
+                              29 CFR §778.115 weighted regular rate breakdown
+                            </p>
+                            <ul className="mt-1 space-y-1 text-[11px] text-neutral-700">
+                              {emp.pay_preview.rate_segments!.map((seg) => (
+                                <li key={`${seg.workweek_started_on}-${seg.rate}-${seg.label}`}>
+                                  Week {seg.workweek_started_on} · {seg.label} at {formatCurrency(seg.rate)}/hr:{' '}
+                                  {seg.workweek_worked_hours.toFixed(2)}h workweek ({formatCurrency(seg.workweek_straight_time_pay)} straight-time)
+                                  {seg.period_worked_hours !== seg.workweek_worked_hours &&
+                                    ` · ${seg.period_worked_hours.toFixed(2)}h in period (${formatCurrency(seg.period_straight_time_pay)})`}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                      {(emp.differences?.length ?? 0) > 0 && (
+                        <div
+                          className="rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-xs"
+                          aria-label="Policy differences and exceptions"
+                        >
+                          <p className="font-semibold text-neutral-800">Policy differences &amp; exceptions</p>
+                          <ul className="mt-1.5 space-y-1.5">
+                            {emp.differences!.map((diff, idx) => (
+                              <li
+                                key={`${diff.code}-${diff.work_date ?? diff.workweek_started_on ?? idx}`}
+                                className={`rounded border px-2 py-1 text-[11px] ${differenceBadgeClass(diff.severity)}`}
+                              >
+                                <span className="font-semibold">
+                                  {diff.work_date ?? diff.workweek_started_on ?? 'Period'}:
+                                </span>{' '}
+                                {diff.summary}
                               </li>
                             ))}
                           </ul>
@@ -273,7 +370,11 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                                   <span className="tabular-nums text-neutral-800">
                                     {day.worked_hours.toFixed(2)}h
                                     {day.regular_hours != null && day.overtime_hours != null
-                                      ? ` (${day.regular_hours.toFixed(2)}h reg, ${day.overtime_hours.toFixed(2)}h OT)`
+                                      ? ` (${day.regular_hours.toFixed(2)}h reg, ${day.overtime_hours.toFixed(2)}h OT${
+                                          (day.daily_overtime_hours ?? 0) > 0
+                                            ? ` [${(day.daily_overtime_hours ?? 0).toFixed(2)}h daily, ${(day.weekly_overtime_hours ?? 0).toFixed(2)}h weekly]`
+                                            : ''
+                                        })`
                                       : ' (OT split pending complete workweek)'}
                                   </span>
                                 )}
@@ -328,6 +429,11 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                                   {day.overtime_disposition?.any_pending && (
                                     <span className="rounded bg-amber-50 px-1.5 py-0.5 border border-amber-300 text-amber-900">
                                       OT disposition: pending
+                                    </span>
+                                  )}
+                                  {day.overtime_disposition?.any_denied_unauthorized && (
+                                    <span className="rounded bg-danger-50 px-1.5 py-0.5 border border-danger-200 text-danger-800">
+                                      OT disposition: denied (unauthorized · still compensable)
                                     </span>
                                   )}
                                 </div>

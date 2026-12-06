@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1034,6 +1034,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
     t.datetime "confirmed_at"
     t.bigint "confirmed_by_id"
     t.datetime "created_at", null: false
+    t.decimal "daily_overtime_threshold_hours", precision: 5, scale: 2
     t.date "effective_on", null: false
     t.date "ends_on"
     t.text "notes"
@@ -1042,15 +1043,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
     t.integer "starts_on_weekday", default: 0, null: false
     t.string "timezone", default: "Pacific/Guam", null: false
     t.datetime "updated_at", null: false
+    t.decimal "weekly_overtime_threshold_hours", precision: 5, scale: 2, default: "40.0", null: false
     t.index ["company_id", "effective_on"], name: "idx_company_workweeks_effective", unique: true
     t.index ["company_id"], name: "idx_company_workweeks_one_current", unique: true, where: "(ends_on IS NULL)"
     t.index ["company_id"], name: "index_company_workweeks_on_company_id"
     t.index ["confirmed_by_id"], name: "index_company_workweeks_on_confirmed_by_id"
     t.check_constraint "confirmation_status::text = ANY (ARRAY['confirmed'::character varying::text, 'needs_confirmation'::character varying::text])", name: "company_workweeks_confirmation_check"
+    t.check_constraint "daily_overtime_threshold_hours IS NULL OR daily_overtime_threshold_hours > 0::numeric AND daily_overtime_threshold_hours <= 24::numeric", name: "company_workweeks_daily_ot_threshold_check"
     t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "company_workweeks_dates_check"
     t.check_constraint "source::text = ANY (ARRAY['operator_confirmed'::character varying::text, 'production_inferred'::character varying::text, 'legacy_system_default'::character varying::text])", name: "company_workweeks_source_check"
     t.check_constraint "starts_at_minutes >= 0 AND starts_at_minutes <= 1439", name: "company_workweeks_time_check"
     t.check_constraint "starts_on_weekday >= 0 AND starts_on_weekday <= 6", name: "company_workweeks_weekday_check"
+    t.check_constraint "weekly_overtime_threshold_hours > 0::numeric AND weekly_overtime_threshold_hours <= 168::numeric", name: "company_workweeks_weekly_ot_threshold_check"
   end
 
   create_table "company_ytd_totals", force: :cascade do |t|
