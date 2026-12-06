@@ -49,7 +49,7 @@ module W2c
       ssn before_ssn after_ssn social_security_number employee_ssn ssn_encrypted tin taxpayer_identification_number
     ].freeze
     # Any key naming an SSN or TIN, at any depth. Mirrors the database checks
-    # in 20261206010000 so a rejected value never reaches the column.
+    # in 20261206030000 so a rejected value never reaches the column.
     FORBIDDEN_KEY_PATTERN = /\A(?:.*_)?(?:ssn|tin)(?:_.*)?\z|social_security_number|taxpayer_identification_number/i
     # SSN-shaped text: 123-45-6789, 123 45 6789, or 9 digits in a row
     # anywhere in the text ("SSN was 123456789").
@@ -160,7 +160,7 @@ module W2c
     # contains_ssn? for W-2c box values (Previously Reported, Correct, delta,
     # or an adjustment's partial values): a canonical amount is allowed only
     # directly under a money field or a valid Box 12 code. Mirrors the database
-    # checks in 20261206010000.
+    # checks in 20261206030000.
     def box_values_contain_ssn?(values)
       return contains_ssn?(values) unless values.is_a?(Hash)
 

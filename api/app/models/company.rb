@@ -118,6 +118,7 @@ class Company < ApplicationRecord
   has_many :agency_notices, dependent: :restrict_with_error
   has_many :agency_notice_events, dependent: :restrict_with_error
   has_many :agency_notice_documents, dependent: :restrict_with_error
+  has_many :form_941x_corrections, dependent: :restrict_with_error
   has_many :w2c_correction_batches, dependent: :restrict_with_error
   has_many :w2c_correction_items, dependent: :restrict_with_error
   has_many :historical_import_batches, dependent: :restrict_with_error

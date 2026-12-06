@@ -40,23 +40,28 @@ module DemoShapeMigrationFunctions
     "#{PG::Connection.quote_ident(schema)}.#{REVERT_SIGNATURE}"
   end
 
-  def self.schema_sql(schema, include_agency_notices: false, include_w2c: false)
+  def self.schema_sql(schema, include_agency_notices: false, include_form_941x: false, include_w2c: false)
     target = PG::Connection.quote_ident(schema)
     agency_notices_check = if include_agency_notices
       "\n          OR EXISTS (SELECT 1 FROM #{target}.agency_notices WHERE company_id = v_conv.company_id)"
     else
       ""
     end
-    if include_w2c
-      agency_notices_check += "\n          OR EXISTS (SELECT 1 FROM #{target}.w2c_correction_batches WHERE company_id = v_conv.company_id)"
-    end
-    blocked_entities = if include_w2c
-      "filing, liability, non-employee check, agency notice, or W-2c correction"
-    elsif include_agency_notices
-      "filing, liability, non-employee check, or agency notice"
+    form_941x_check = if include_form_941x
+      "\n          OR EXISTS (SELECT 1 FROM #{target}.form_941x_corrections WHERE company_id = v_conv.company_id)"
     else
-      "filing, liability, or non-employee check"
+      ""
     end
+    w2c_check = if include_w2c
+      "\n          OR EXISTS (SELECT 1 FROM #{target}.w2c_correction_batches WHERE company_id = v_conv.company_id)"
+    else
+      ""
+    end
+    entity_names = [ "filing", "liability", "non-employee check" ]
+    entity_names << "agency notice" if include_agency_notices
+    entity_names << "Form 941-X correction" if include_form_941x
+    entity_names << "W-2c correction" if include_w2c
+    blocked_entities = "#{entity_names[0..-2].join(', ')}, or #{entity_names.last}"
     <<~SQL
       CREATE OR REPLACE FUNCTION #{CONVERT_NAME}(
         p_company_id bigint,
@@ -303,7 +308,7 @@ module DemoShapeMigrationFunctions
           OR EXISTS (SELECT 1 FROM #{target}.payroll_filing_events WHERE company_id = v_conv.company_id)
           OR EXISTS (SELECT 1 FROM #{target}.payroll_liability_postings WHERE company_id = v_conv.company_id)
           OR EXISTS (SELECT 1 FROM #{target}.payroll_liability_entries WHERE company_id = v_conv.company_id)
-          OR EXISTS (SELECT 1 FROM #{target}.non_employee_checks WHERE company_id = v_conv.company_id)#{agency_notices_check} THEN
+          OR EXISTS (SELECT 1 FROM #{target}.non_employee_checks WHERE company_id = v_conv.company_id)#{agency_notices_check}#{form_941x_check}#{w2c_check} THEN
           RAISE EXCEPTION 'company % has post-conversion #{blocked_entities} rows and cannot revert to legacy shape', v_conv.company_id
             USING ERRCODE = 'check_violation';
         END IF;

@@ -74,6 +74,7 @@ const clientNavigation: NavItem[] = [
   { name: 'Home', href: '/app', icon: <LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Client Inbox', href: '/app/client-inbox', icon: <Files className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Agency Notices', href: '/app/agency-notices', icon: <FileWarning className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Form 941-X', href: '/app/form-941x', icon: <ReceiptText className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employees', href: '/employees', icon: <Users className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employee app', href: '/employee-app/rollout', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employee app status', href: '/employee-app/status', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
@@ -341,6 +342,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     return item;
   }).filter((item) => {
     if (item.href === '/app/agency-notices') return !isClient && hasCapability('payroll_operations');
+    if (item.href === '/app/form-941x') return !isClient && hasCapability('payroll_operations') && activeCompany?.form_941x_workspace_available === true;
     if (item.href === '/app/w2c-corrections') return w2cCorrectionsAvailable;
     return item.href !== '/employee-app/rollout' && item.href !== '/employee-app/status';
   });

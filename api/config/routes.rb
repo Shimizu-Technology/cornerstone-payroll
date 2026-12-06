@@ -327,6 +327,22 @@ Rails.application.routes.draw do
             get "documents/:document_id/download", action: :download_document, as: :download_document
           end
         end
+        resources :form_941x_corrections, only: %i[index show create update] do
+          collection do
+            post :preview
+            get :suggest_corrected
+          end
+          member do
+            post :verify_baseline
+            post :review
+            post :mark_ready
+            post :void
+            post :record_disposition
+            post :external_original_evidence
+            post :statute_extension_evidence
+            get "documents/:document_id/download", action: :download_document, as: :download_document
+          end
+        end
         resources :w2c_correction_batches, only: %i[index show create update] do
           collection do
             get :original_filing_records

@@ -39,9 +39,9 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
   end
 
   def down
-    if connection.select_value("SELECT 1 FROM schema_migrations WHERE version = '20261206010100'")
+    if connection.select_value("SELECT 1 FROM schema_migrations WHERE version = '20261206030100'")
       raise ActiveRecord::IrreversibleMigration,
-        "Roll back 20261206010100_protect_w2c_retained_documents before rolling back 20261206010000_create_w2c_correction_batches"
+        "Roll back 20261206030100_protect_w2c_retained_documents before rolling back 20261206030000_create_w2c_correction_batches"
     end
 
     execute "SET LOCAL lock_timeout = '5s'"

@@ -8,7 +8,8 @@ require Rails.root.join("db/migrate/20261205130100_validate_and_swap_payroll_fil
 require Rails.root.join("db/migrate/20261205160050_add_payroll_filing_event_correction_record_index")
 require Rails.root.join("db/migrate/20261205160100_validate_payroll_filing_event_idempotency_binding")
 require Rails.root.join("db/migrate/20261205170100_protect_agency_notice_retained_documents")
-require Rails.root.join("db/migrate/20261206010100_protect_w2c_retained_documents")
+require Rails.root.join("db/migrate/20261206020100_protect_form_941x_retained_documents")
+require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
 
 RSpec.describe SeparateAnnualFilingAgencies, :ddl do
   self.use_transactional_tests = false
@@ -20,6 +21,7 @@ RSpec.describe SeparateAnnualFilingAgencies, :ddl do
   let(:amendment_indexes) { AddPayrollFilingEventCorrectionRecordIndex.new.tap { |m| m.verbose = false } }
   let(:validate_idempotency) { ValidatePayrollFilingEventIdempotencyBinding.new.tap { |m| m.verbose = false } }
   let(:agency_notice_retention_migration) { ProtectAgencyNoticeRetainedDocuments.new.tap { |m| m.verbose = false } }
+  let(:form_941x_retention_migration) { ProtectForm941xRetainedDocuments.new.tap { |m| m.verbose = false } }
   let(:w2c_retention_migration) { ProtectW2cRetainedDocuments.new.tap { |m| m.verbose = false } }
 
   def run_transactional(mig, direction)
@@ -40,6 +42,7 @@ RSpec.describe SeparateAnnualFilingAgencies, :ddl do
     amendment_indexes.up
     run_transactional(validate_idempotency, :up)
     run_transactional(agency_notice_retention_migration, :up) if connection.table_exists?(:agency_notices)
+    run_transactional(form_941x_retention_migration, :up) if connection.table_exists?(:form_941x_corrections)
     run_transactional(w2c_retention_migration, :up) if connection.table_exists?(:w2c_correction_batches)
   end
 
@@ -65,6 +68,7 @@ RSpec.describe SeparateAnnualFilingAgencies, :ddl do
     amendment_indexes.up
     run_transactional(validate_idempotency, :up)
     run_transactional(agency_notice_retention_migration, :up) if ApplicationRecord.connection.table_exists?(:agency_notices)
+    run_transactional(form_941x_retention_migration, :up) if ApplicationRecord.connection.table_exists?(:form_941x_corrections)
     run_transactional(w2c_retention_migration, :up) if ApplicationRecord.connection.table_exists?(:w2c_correction_batches)
 
     PayrollFilingRecord.reset_column_information

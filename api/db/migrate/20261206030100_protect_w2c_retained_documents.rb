@@ -10,7 +10,7 @@ class ProtectW2cRetainedDocuments < ActiveRecord::Migration[8.1]
   # records the current (#up) versions of updated functions last.
   def down
     execute "SET LOCAL lock_timeout = '5s'"
-    # Same guard as 20261206010000#down: restoring the pre-W-2c trigger and
+    # Same guard as 20261206030000#down: restoring the pre-W-2c trigger and
     # demo-shape functions would leave recorded W-2c proof unprotected.
     execute "SET LOCAL row_security = off"
     execute "LOCK TABLE w2c_correction_batches IN ACCESS EXCLUSIVE MODE"
@@ -25,7 +25,8 @@ class ProtectW2cRetainedDocuments < ActiveRecord::Migration[8.1]
         IF OLD.evidence_retained = true OR
           EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
           EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
-          EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
+          EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+          EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) THEN
           RAISE EXCEPTION 'Retained compliance evidence cannot be deleted';
         END IF;
         IF OLD.archived_at IS NOT NULL OR
@@ -50,7 +51,8 @@ class ProtectW2cRetainedDocuments < ActiveRecord::Migration[8.1]
             EXISTS (SELECT 1 FROM payroll_filing_events WHERE company_id = OLD.company_id AND evidence_document_id = OLD.id) OR
             EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
             EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
-            EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
+            EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+            EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) THEN
             RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
           END IF;
         END IF;
@@ -62,7 +64,7 @@ class ProtectW2cRetainedDocuments < ActiveRecord::Migration[8.1]
       $$ LANGUAGE plpgsql;
     SQL
 
-    execute DemoShapeMigrationFunctions.schema_sql(current_schema, include_agency_notices: true)
+    execute DemoShapeMigrationFunctions.schema_sql(current_schema, include_agency_notices: true, include_form_941x: true)
   end
 
   def up
@@ -75,6 +77,7 @@ class ProtectW2cRetainedDocuments < ActiveRecord::Migration[8.1]
           EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
           EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
           EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+          EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) OR
           EXISTS (SELECT 1 FROM w2c_correction_batches WHERE company_id = OLD.company_id AND (ssa_external_original_document_id = OLD.id OR drt_external_original_document_id = OLD.id)) THEN
           RAISE EXCEPTION 'Retained compliance evidence cannot be deleted';
         END IF;
@@ -101,6 +104,7 @@ class ProtectW2cRetainedDocuments < ActiveRecord::Migration[8.1]
             EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
             EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
             EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+            EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) OR
             EXISTS (SELECT 1 FROM w2c_correction_batches WHERE company_id = OLD.company_id AND (ssa_external_original_document_id = OLD.id OR drt_external_original_document_id = OLD.id)) THEN
             RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
           END IF;
@@ -113,6 +117,6 @@ class ProtectW2cRetainedDocuments < ActiveRecord::Migration[8.1]
       $$ LANGUAGE plpgsql;
     SQL
 
-    execute DemoShapeMigrationFunctions.schema_sql(current_schema, include_agency_notices: true, include_w2c: true)
+    execute DemoShapeMigrationFunctions.schema_sql(current_schema, include_agency_notices: true, include_form_941x: true, include_w2c: true)
   end
 end

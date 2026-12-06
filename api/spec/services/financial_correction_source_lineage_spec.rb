@@ -353,7 +353,7 @@ RSpec.describe "Concurrent correction Source catch-up", :postgres_concurrency do
     if cleanup[:unfinished].any?
       raise Timeout::Error, "Correction workers did not stop; retained schema #{schema}. #{correction_worker_details(cleanup[:unfinished])}"
     end
-    connection.execute("DROP SCHEMA IF EXISTS #{schema} CASCADE") if schema
+    SpecSchemaCleanup.drop_schema_cascade!(connection, schema) if schema
   end
 
   def join_correction_workers(timeout:)

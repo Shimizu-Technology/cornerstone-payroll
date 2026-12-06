@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261206010000_create_w2c_correction_batches")
-require Rails.root.join("db/migrate/20261206010100_protect_w2c_retained_documents")
+require Rails.root.join("db/migrate/20261206030000_create_w2c_correction_batches")
+require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
 
 RSpec.describe "W-2c correction batch migrations", :ddl do
   self.use_transactional_tests = false
@@ -12,11 +12,11 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
   let(:connection) { ApplicationRecord.connection }
 
   # Records each migration's version like the migrator does, so the
-  # 20261206010000 rollback order guard sees what is applied.
+  # 20261206030000 rollback order guard sees what is applied.
   def run_transactional(migration, direction)
     ApplicationRecord.transaction do
       migration.suppress_messages { migration.public_send(direction) }
-      version = migration.is_a?(ProtectW2cRetainedDocuments) ? "20261206010100" : "20261206010000"
+      version = migration.is_a?(ProtectW2cRetainedDocuments) ? "20261206030100" : "20261206030000"
       if direction == :down
         connection.execute("DELETE FROM schema_migrations WHERE version = '#{version}'")
       else
@@ -37,26 +37,30 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
   end
 
   it "omits W-2c from DemoShapeMigrationFunctions by default while DatabaseIntegrity includes it" do
-    expect(DemoShapeMigrationFunctions.schema_sql("public", include_agency_notices: true)).not_to include("w2c_correction_batches")
-    included = DemoShapeMigrationFunctions.schema_sql("public", include_agency_notices: true, include_w2c: true)
-    expect(included).to include("agency_notices", "w2c_correction_batches", "W-2c correction rows")
-    expect(DatabaseIntegrity.snapshot_sql).to include("w2c_correction_batches")
+    expect(DemoShapeMigrationFunctions.schema_sql("public", include_agency_notices: true, include_form_941x: true)).not_to include("w2c_correction_batches")
+    included = DemoShapeMigrationFunctions.schema_sql("public", include_agency_notices: true, include_form_941x: true, include_w2c: true)
+    expect(included).to include("agency_notices", "form_941x_corrections", "w2c_correction_batches", "W-2c correction rows")
+    expect(DatabaseIntegrity.snapshot_sql).to include("w2c_correction_batches", "form_941x_corrections")
   end
 
-  it "refuses to roll back the tables while 20261206010100 is still applied" do
+  it "refuses to roll back the tables while 20261206030100 is still applied" do
     expect { run_transactional(create_migration, :down) }.to raise_error(
-      ActiveRecord::IrreversibleMigration, /Roll back 20261206010100_protect_w2c_retained_documents before/
+      ActiveRecord::IrreversibleMigration, /Roll back 20261206030100_protect_w2c_retained_documents before/
     )
     expect(connection.table_exists?(:w2c_correction_batches)).to be(true)
     expect(function_source("protect_retained_client_documents")).to include("w2c_correction_batches")
   end
 
-  it "rolls both migrations down and up cleanly, restoring the 20261205170100 guards in between" do
+  it "rolls both migrations down and up cleanly, restoring the 20261206020100 Form 941-X guards in between" do
     run_transactional(protect_migration, :down)
-    { "protect_retained_client_documents" => "agency_notice_events", "protect_hard_retained_client_documents_update" => "agency_notice_documents",
-      "revert_demo_company_to_legacy_shape" => "agency_notices" }.each do |name, kept|
-      expect(function_source(name)).to include(kept)
-      expect(function_source(name)).not_to include("w2c_correction_batches")
+    {
+      "protect_retained_client_documents" => %w[agency_notice_events form_941x_corrections],
+      "protect_hard_retained_client_documents_update" => %w[agency_notice_documents form_941x_corrections],
+      "revert_demo_company_to_legacy_shape" => %w[agency_notices form_941x_corrections]
+    }.each do |name, kept_terms|
+      source = function_source(name)
+      kept_terms.each { |kept| expect(source).to include(kept) }
+      expect(source).not_to include("w2c_correction_batches")
     end
 
     run_transactional(create_migration, :down)
@@ -65,8 +69,8 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
 
     run_transactional(create_migration, :up)
     run_transactional(protect_migration, :up)
-    expect(function_source("protect_retained_client_documents")).to include("w2c_correction_batches", "agency_notice_events", "payroll_filing_records")
-    expect(function_source("revert_demo_company_to_legacy_shape")).to include("w2c_correction_batches", "agency_notices")
+    expect(function_source("protect_retained_client_documents")).to include("w2c_correction_batches", "form_941x_corrections", "agency_notice_events", "payroll_filing_records")
+    expect(function_source("revert_demo_company_to_legacy_shape")).to include("w2c_correction_batches", "form_941x_corrections", "agency_notices")
     expect(connection.select_value("SELECT relrowsecurity FROM pg_class WHERE oid = 'w2c_correction_items'::regclass")).to eq(
       connection.select_value("SELECT relrowsecurity FROM pg_class WHERE oid = 'non_employee_checks'::regclass")
     )
@@ -84,15 +88,15 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
     expect(function_source("protect_retained_client_documents")).to include("w2c_correction_batches")
     expect(function_source("revert_demo_company_to_legacy_shape")).to include("w2c_correction_batches")
 
-    expect { run_transactional(create_migration, :down) }.to raise_error(ActiveRecord::IrreversibleMigration, /Roll back 20261206010100/)
-    # Even with 20261206010100 no longer recorded, rows block the rollback.
+    expect { run_transactional(create_migration, :down) }.to raise_error(ActiveRecord::IrreversibleMigration, /Roll back 20261206030100/)
+    # Even with 20261206030100 no longer recorded, rows block the rollback.
     expect do
       ApplicationRecord.transaction do
-        connection.execute("DELETE FROM schema_migrations WHERE version = '20261206010100'")
+        connection.execute("DELETE FROM schema_migrations WHERE version = '20261206030100'")
         create_migration.suppress_messages { create_migration.down }
       end
     end.to raise_error(ActiveRecord::IrreversibleMigration, /must be kept/)
-    expect(connection.select_value("SELECT 1 FROM schema_migrations WHERE version = '20261206010100'")).to eq(1)
+    expect(connection.select_value("SELECT 1 FROM schema_migrations WHERE version = '20261206030100'")).to eq(1)
     expect(connection.table_exists?(:w2c_correction_batches)).to be(true)
   ensure
     if company

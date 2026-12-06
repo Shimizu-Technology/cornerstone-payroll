@@ -74,7 +74,8 @@ module DatabaseIntegrity
   def self.snapshot_sql(connection = ActiveRecord::Base.connection)
     schema = connection.select_value("SELECT current_schema()")
     File.read(PATH) + M3_7ChildCompanies.schema_sql + LoginLinkDecisionFunction.schema_sql(schema) +
-      LoginEligibleLinkFunction.schema_sql(schema) + DemoShapeMigrationFunctions.schema_sql(schema, include_agency_notices: true, include_w2c: true) +
+      LoginEligibleLinkFunction.schema_sql(schema) +
+      DemoShapeMigrationFunctions.schema_sql(schema, include_agency_notices: true, include_form_941x: true, include_w2c: true) +
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql +
       TimekeepingBreaksAndRecoveryGuards.schema_sql +
       TimekeepingAssignmentGuards.schema_sql +
