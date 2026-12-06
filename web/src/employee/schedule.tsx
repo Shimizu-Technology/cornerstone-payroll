@@ -75,7 +75,11 @@ export function ScheduleScreen(): ReactElement {
     load,
     { refreshOnEntry: true },
   );
-  const current = dataState.status === 'ready' ? dataState.data : null;
+  // Keep the last loaded week on screen while another week loads or fails,
+  // so week navigation never blanks the page or strands the worker.
+  const [shown, setShown] = useState<WorkerScheduleState | null>(null);
+  if (dataState.status === 'ready' && dataState.data !== shown) setShown(dataState.data);
+  const current = dataState.status === 'ready' ? dataState.data : shown;
 
   if (!enabled) {
     return (
@@ -111,8 +115,11 @@ export function ScheduleScreen(): ReactElement {
         </div>
       </div>
 
-      {dataState.status === 'error' ? (
-        <LoadProblem kind={dataState.kind} onRetry={retry} what="your schedule" />
+      {dataState.status === 'error' && !current ? (
+        <div className="space-y-2">
+          <LoadProblem kind={dataState.kind} onRetry={retry} what="your schedule" />
+          {weekStart && <EmpButton variant="quiet" onClick={() => setWeekStart(undefined)}>Back to this week</EmpButton>}
+        </div>
       ) : !current ? (
         <Card title="Loading schedule"><SkeletonRows rows={4} label="Loading your schedule" /></Card>
       ) : (
@@ -120,7 +127,13 @@ export function ScheduleScreen(): ReactElement {
           <UpcomingShiftsCard shifts={current.upcomingShifts} />
 
           {current.mySchedule && (
-            <MyScheduleCard week={current.mySchedule} onWeekChange={setWeekStart} loading={dataState.status !== 'ready'} />
+            <MyScheduleCard
+              week={current.mySchedule}
+              onWeekChange={setWeekStart}
+              loading={dataState.status === 'loading'}
+              loadFailed={dataState.status === 'error'}
+              onRetry={retry}
+            />
           )}
 
           <Card title="Assigned schedule">

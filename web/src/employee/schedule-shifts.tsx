@@ -36,7 +36,7 @@ function ShiftStatus({ shift }: { shift: WorkerScheduledShift }): ReactElement |
     return <Chip tone={shift.attendanceStatus === 'late' ? 'warn' : 'good'}>{ATTENDANCE_TEXT[shift.attendanceStatus]}</Chip>;
   }
   if (shift.state === 'in_progress') return <Chip tone="brand">Now</Chip>;
-  if (shift.state === 'past') return <Chip tone="neutral">Not clocked</Chip>;
+  if (shift.state === 'past') return <Chip tone="neutral">No clock-in recorded</Chip>;
   return null;
 }
 
@@ -74,30 +74,58 @@ export function UpcomingShiftsCard({ shifts }: { shifts: WorkerScheduledShift[] 
   );
 }
 
+/**
+ * One Guam week. While another week loads, this one stays on screen with an
+ * inline note, and the arrows keep focus (aria-disabled, not disabled). A
+ * failed week load keeps the arrows and offers a way back to this week.
+ */
 export function MyScheduleCard({
   week,
   onWeekChange,
   loading,
+  loadFailed = false,
+  onRetry,
 }: {
   week: MyScheduleWeek;
-  onWeekChange: (weekStart: string) => void;
+  onWeekChange: (weekStart: string | undefined) => void;
   loading: boolean;
+  loadFailed?: boolean;
+  onRetry?: () => void;
 }): ReactElement {
   const total = week.days.reduce((sum, day) => sum + day.shifts.reduce((inner, shift) => inner + shift.durationSeconds, 0), 0);
+  const showingThisWeek = week.today >= week.weekStart && week.today <= week.weekEnd;
+  const go = (target: string | undefined) => {
+    if (!loading) onWeekChange(target);
+  };
   return (
     <Card title="My schedule">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <EmpButton variant="quiet" aria-label="Previous week" disabled={loading} onClick={() => onWeekChange(week.previousWeekStart)}>
+        <EmpButton variant="quiet" aria-label="Previous week" aria-disabled={loading || undefined} onClick={() => go(week.previousWeekStart)}>
           <ChevronLeft aria-hidden="true" className="size-5" />
         </EmpButton>
-        <p className="text-center text-sm font-semibold" aria-live="polite">
+        <p className="text-center text-sm font-semibold">
           {dayLabel(week.weekStart, { month: 'short', day: 'numeric' })} – {dayLabel(week.weekEnd, { month: 'short', day: 'numeric' })}
           <span className="emp-muted block text-xs font-normal">{hoursLabel(total)} scheduled</span>
         </p>
-        <EmpButton variant="quiet" aria-label="Next week" disabled={loading} onClick={() => onWeekChange(week.nextWeekStart)}>
+        <EmpButton variant="quiet" aria-label="Next week" aria-disabled={loading || undefined} onClick={() => go(week.nextWeekStart)}>
           <ChevronRight aria-hidden="true" className="size-5" />
         </EmpButton>
       </div>
+      <p className="emp-muted min-h-5 text-center text-xs" role="status">{loading ? 'Loading that week…' : ''}</p>
+      {loadFailed && (
+        <div className="mb-2 space-y-2">
+          <FormMessage tone="bad">We couldn&apos;t load that week. This is still the week shown above.</FormMessage>
+          <div className="flex flex-wrap gap-2">
+            {onRetry && <EmpButton variant="secondary" onClick={onRetry}>Try again</EmpButton>}
+            {!showingThisWeek && <EmpButton variant="quiet" onClick={() => go(undefined)}>Back to this week</EmpButton>}
+          </div>
+        </div>
+      )}
+      {!loadFailed && !showingThisWeek && (
+        <div className="mb-2 flex justify-center">
+          <EmpButton variant="quiet" onClick={() => go(undefined)}>Back to this week</EmpButton>
+        </div>
+      )}
       <ul className="divide-y divide-[var(--border)]">
         {week.days.map((day) => (
           <li key={day.date} className="py-2">
@@ -119,14 +147,21 @@ export function MyScheduleCard({
   );
 }
 
+function windowHeading(window: ClockScheduleWindow): string {
+  const range = (shift: WorkerScheduledShift) => `${clockTime(shift.startsAt)} – ${clockTime(shift.endsAt)}`;
+  // A shift open right now (including last night's overnight shift) comes first.
+  if (window.matchedShift) return `Your shift: ${range(window.matchedShift)}`;
+  if (window.nextShift) return `Next shift: ${dayLabel(window.nextShift.workDate)}, ${range(window.nextShift)}`;
+  const lastToday = window.todayShifts[window.todayShifts.length - 1];
+  if (lastToday) return `Today's shift: ${range(lastToday)}`;
+  return 'No shift scheduled today';
+}
+
 /** What a clock-in right now would do, from the clock status's schedule window. */
 export function ScheduleWindowNote({ window }: { window: ClockScheduleWindow }): ReactElement {
-  const shift = window.todayShifts.find((item) => item.id === window.nextShift?.id) ?? window.nextShift;
   return (
     <FormMessage tone="info">
-      <span className="block font-semibold">
-        {shift ? `Next shift: ${dayLabel(shift.workDate)}, ${clockTime(shift.startsAt)} – ${clockTime(shift.endsAt)}` : 'No shift scheduled today'}
-      </span>
+      <span className="block font-semibold">{windowHeading(window)}</span>
       <span className="block">{window.message}</span>
     </FormMessage>
   );

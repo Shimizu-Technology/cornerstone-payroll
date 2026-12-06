@@ -322,6 +322,7 @@ describe('ClockScreen schedule window', () => {
     flexibleHours: false,
     todayShifts: [makeShift()],
     nextShift: makeShift(),
+    matchedShift: null,
   };
 
   it('shows the next shift and the early window before clocking in', async () => {

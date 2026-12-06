@@ -64,7 +64,7 @@ export interface ScheduledShiftSummary {
 
 export interface AttendanceSummary {
   status: AttendanceStatus;
-  capture_channel: 'phone' | 'staff_assisted';
+  capture_channel: 'phone' | 'staff_assisted' | 'worker_recovery';
   flexible_hours: boolean;
   unscheduled_review_required: boolean;
   scheduled_shift_id: string | null;
@@ -91,7 +91,7 @@ export interface WorkingRow {
 export interface NotClockedInRow {
   employee_id: number;
   full_name: string;
-  state: 'late' | 'missed' | 'upcoming';
+  state: 'starting' | 'late' | 'missed' | 'upcoming';
   scheduled_shift: ScheduledShiftSummary;
 }
 
@@ -102,7 +102,14 @@ export interface WhosWorking {
   work_date: string;
   working: WorkingRow[];
   scheduled_not_clocked_in: NotClockedInRow[];
-  summary: { working_count: number; on_break_count: number; late_count: number; missed_count: number; upcoming_count: number };
+  summary: {
+    working_count: number;
+    on_break_count: number;
+    starting_count: number;
+    late_count: number;
+    missed_count: number;
+    upcoming_count: number;
+  };
 }
 
 export interface ActivityWorker {
@@ -147,6 +154,7 @@ export interface TeamActivity {
     late_count: number;
     review_flag_count: number;
     refused_clock_in_count: number;
+    refused_clock_ins_truncated: boolean;
   };
 }
 
@@ -169,16 +177,27 @@ export interface StaffAssistedEntryResult {
   attendance: AttendanceSummary | null;
 }
 
+export interface PresetInput {
+  name: string;
+  start_time_minutes: number;
+  end_time_minutes: number;
+  crosses_midnight: boolean;
+  early_clock_in_minutes: number;
+}
+
+export interface ScheduleConflict {
+  employee_id: number;
+  full_name: string;
+  work_date: string;
+  existing_scheduled_shift_id: number;
+}
+
 export const timekeepingScheduleApi = {
   getBoard: (weekStart?: string) =>
     api.get<ScheduleBoard>('/admin/timekeeping_schedule_board', weekStart ? { week_start: weekStart } : undefined),
-  createPreset: (payload: {
-    name: string;
-    start_time_minutes: number;
-    end_time_minutes: number;
-    crosses_midnight: boolean;
-    early_clock_in_minutes: number;
-  }) => api.post<{ preset: SchedulePreset }>('/admin/timekeeping_schedule_board/presets', payload),
+  createPreset: (payload: PresetInput) => api.post<{ preset: SchedulePreset }>('/admin/timekeeping_schedule_board/presets', payload),
+  updatePreset: (id: number, payload: Partial<PresetInput>) =>
+    api.patch<{ preset: SchedulePreset }>(`/admin/timekeeping_schedule_board/presets/${id}`, payload),
   archivePreset: (id: number) =>
     api.post<{ preset: SchedulePreset }>(`/admin/timekeeping_schedule_board/presets/${id}/archive`, {}),
   createShifts: (payload: { preset_id: number; employee_ids: number[]; work_dates: string[] }) =>

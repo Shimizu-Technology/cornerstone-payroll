@@ -107,6 +107,8 @@ export interface ClockScheduleWindow {
   flexibleHours: boolean;
   todayShifts: WorkerScheduledShift[];
   nextShift: WorkerScheduledShift | null;
+  /** The shift a clock-in right now would count toward, when one is open. */
+  matchedShift: WorkerScheduledShift | null;
 }
 
 export interface WorkerScheduleState {
@@ -349,6 +351,7 @@ export function parseScheduleWindow(raw: unknown): ClockScheduleWindow | null {
     flexibleHours: row.flexible_hours === true,
     todayShifts: parseShiftList(row.today_shifts),
     nextShift: parseScheduledShift(row.next_shift),
+    matchedShift: parseScheduledShift(row.matched_shift),
   };
 }
 

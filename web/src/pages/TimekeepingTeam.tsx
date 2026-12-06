@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -7,7 +8,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
 import {
-  ATTENDANCE_LABELS,
   formatBoardDay,
   formatGuamTime,
   formatHours,
@@ -15,7 +15,6 @@ import {
   guamLocalToIso,
   isoToGuamLocal,
   timekeepingScheduleApi,
-  type AttendanceSummary,
   type RecoverySource,
   type RefusedClockIn,
   type TeamActivity,
@@ -24,8 +23,19 @@ import {
 
 const REFRESH_MS = 30_000;
 
-const NOT_CLOCKED_IN_LABELS = { late: 'Not clocked in', missed: 'Missed', upcoming: 'Upcoming' } as const;
+const NOT_CLOCKED_IN_LABELS = { starting: 'Starting now', late: 'Late, not clocked in', missed: 'Missed', upcoming: 'Upcoming' } as const;
 const REFUSAL_LABELS = { clock_in_too_early: 'Too early', scheduled_shift_ended: 'After shift' } as const;
+const SMALL_BUTTON = 'min-h-11 sm:min-h-9';
+
+// What the reviewer needs to know about a refused clock-in. The stored
+// message is addressed to the worker ("Ask your manager…"), so it is not shown.
+function refusalDescription(refusal: RefusedClockIn): string {
+  const shift = refusal.scheduled_shift;
+  const range = shift ? ` the ${formatShiftRange(shift.starts_at, shift.ends_at)} shift` : ' the scheduled shift';
+  return refusal.code === 'clock_in_too_early'
+    ? `Tried to clock in before the early window for${range}.`
+    : `Tried to clock in after${range} ended.`;
+}
 
 function errorCode(err: unknown): string | null {
   if (!(err instanceof ApiError) || !err.data || typeof err.data !== 'object') return null;
@@ -38,16 +48,6 @@ function accessMessage(err: unknown, fallback: string): string {
   if (code === 'reviewer_scope_required') return 'You are not assigned to a timekeeping review group for this company, so team activity is hidden.';
   if (code === 'review_unauthorized') return 'You are not authorized to view team timekeeping activity for this company.';
   return err instanceof Error ? err.message : fallback;
-}
-
-function AttendanceBadge({ attendance }: { attendance: AttendanceSummary | null }) {
-  if (!attendance) return null;
-  if (attendance.status === 'unscheduled') {
-    return attendance.unscheduled_review_required
-      ? <Badge variant="warning">Unscheduled – needs review</Badge>
-      : <Badge variant="outline">Unscheduled – flexible hours</Badge>;
-  }
-  return <Badge variant={attendance.status === 'late' ? 'danger' : 'success'}>{ATTENDANCE_LABELS[attendance.status]}</Badge>;
 }
 
 function newActionKey(): string {
@@ -78,6 +78,10 @@ export default function TimekeepingTeam() {
   const [recordSaving, setRecordSaving] = useState(false);
   const actionKeyRef = useRef('');
   const seqRef = useRef(0);
+  // Where focus goes when the Record work dialog closes: the opener, or the
+  // status banner after a save removes the opener.
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async (targetWeek?: string, quiet = false) => {
     const seq = ++seqRef.current;
@@ -109,10 +113,19 @@ export default function TimekeepingTeam() {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void load(weekStart, true);
     }, REFRESH_MS);
-    return () => window.clearInterval(timer);
+    // Catch up as soon as the tab is visible again instead of waiting for the next tick.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load(weekStart, true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [load, weekStart]);
 
   function openRecord(target: RecordTarget) {
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     actionKeyRef.current = newActionKey();
     const start = target.refusal ? isoToGuamLocal(target.refusal.attempted_at) : '';
     setRecordStart(start);
@@ -145,10 +158,17 @@ export default function TimekeepingTeam() {
       });
       const review = result.attendance?.unscheduled_review_required ? ' It is flagged as unscheduled work for review.' : '';
       setFeedback(`Recorded ${formatHours(result.shift.worked_seconds)} for ${recordTarget.name}. It goes to shift review.${review}`);
+      returnFocusRef.current = statusRef.current;
       setRecordTarget(null);
       await load(weekStart, true);
     } catch (err) {
-      setRecordError(err instanceof Error ? err.message : 'Could not record the time.');
+      // A refusal saved nothing, so the next attempt gets a fresh key (edited
+      // details would otherwise collide with this one). Network and server
+      // errors keep the key so a retry stays duplicate-safe.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
+      setRecordError(errorCode(err) === 'action_key_conflict'
+        ? 'This entry was already submitted with different details. Check the times and reason, then record it again.'
+        : err instanceof Error ? err.message : 'Could not record the time.');
     } finally {
       setRecordSaving(false);
     }
@@ -184,16 +204,20 @@ export default function TimekeepingTeam() {
       </div>
 
       {error && <Alert tone="error">{error}</Alert>}
-      {feedback && <Alert tone="success">{feedback}</Alert>}
+      <div ref={statusRef} tabIndex={-1} className="outline-none">
+        {feedback && <Alert tone="success">{feedback}</Alert>}
+      </div>
 
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle>Who&apos;s working</CardTitle>
-            <Button variant="outline" size="sm" onClick={() => void load(weekStart, true)}>Refresh</Button>
+            <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => void load(weekStart, true)}>Refresh</Button>
           </div>
-          <p className="text-sm text-neutral-600" aria-live="polite">
-            As of {formatGuamTime(working.as_of)} · {working.summary.working_count} working · {working.summary.on_break_count} on break · {working.summary.late_count} not clocked in
+          {/* Not a live region: it changes every 30 seconds. */}
+          <p className="text-sm text-neutral-600">
+            As of {formatGuamTime(working.as_of)} · {working.summary.working_count} working · {working.summary.on_break_count} on break
+            {' · '}{working.summary.late_count} late · {working.summary.missed_count} missed · {working.summary.starting_count + working.summary.upcoming_count} still to start
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -230,7 +254,7 @@ export default function TimekeepingTeam() {
                       <span className="font-medium">{row.full_name}</span>{' '}
                       <span className="text-neutral-600">{formatShiftRange(row.scheduled_shift.starts_at, row.scheduled_shift.ends_at)}</span>
                     </span>
-                    <Badge variant={row.state === 'upcoming' ? 'outline' : 'warning'}>{NOT_CLOCKED_IN_LABELS[row.state]}</Badge>
+                    <Badge variant={row.state === 'upcoming' || row.state === 'starting' ? 'outline' : 'warning'}>{NOT_CLOCKED_IN_LABELS[row.state]}</Badge>
                   </li>
                 ))}
               </ul>
@@ -244,9 +268,9 @@ export default function TimekeepingTeam() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle>Team activity, week of {formatBoardDay(activity.week_start)}</CardTitle>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => setWeekStart(activity.previous_week_start)}>Previous week</Button>
-              <Button variant="outline" size="sm" onClick={() => setWeekStart(undefined)}>This week</Button>
-              <Button variant="outline" size="sm" onClick={() => setWeekStart(activity.next_week_start)}>Next week</Button>
+              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(activity.previous_week_start)}>Previous week</Button>
+              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(undefined)}>This week</Button>
+              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(activity.next_week_start)}>Next week</Button>
             </div>
           </div>
           <p className="text-sm text-neutral-600">
@@ -277,14 +301,17 @@ export default function TimekeepingTeam() {
                       <th scope="row" className="py-2 pr-3 text-left font-medium">{row.full_name}</th>
                       <td className="py-2 pr-3">{formatHours(row.scheduled_seconds)}</td>
                       <td className="py-2 pr-3">{formatHours(row.worked_seconds)}</td>
-                      <td className="py-2 pr-3">{row.early_count} / {row.on_time_count} / {row.late_count}</td>
+                      <td className="py-2 pr-3">
+                        <span aria-hidden="true">{row.early_count} / {row.on_time_count} / {row.late_count}</span>
+                        <span className="sr-only">{row.early_count} early, {row.on_time_count} on time, {row.late_count} late</span>
+                      </td>
                       <td className="py-2 pr-3">
                         {row.unscheduled_count}
                         {row.review_flag_count > 0 && <span className="text-amber-800"> ({row.review_flag_count} for review)</span>}
                       </td>
                       <td className="py-2 pr-3">{row.currently === 'off' ? 'Off' : row.currently === 'on_break' ? 'On break' : 'Working'}</td>
                       <td className="py-2 pr-3 text-right">
-                        <Button variant="outline" size="sm" onClick={() => openRecord({ employeeId: row.employee_id, name: row.full_name, refusal: null })}>
+                        <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openRecord({ employeeId: row.employee_id, name: row.full_name, refusal: null })}>
                           Record work
                         </Button>
                       </td>
@@ -303,6 +330,9 @@ export default function TimekeepingTeam() {
           <p className="text-sm text-neutral-600">
             When the clock refuses a punch, record the time the worker actually worked. Each entry keeps your name and reason and goes to shift review.
           </p>
+          {activity.summary.refused_clock_ins_truncated && (
+            <p className="text-sm text-neutral-600">Showing the latest {activity.refused_clock_ins.length} refused clock-ins this week.</p>
+          )}
         </CardHeader>
         <CardContent>
           {activity.refused_clock_ins.length === 0 ? (
@@ -315,7 +345,7 @@ export default function TimekeepingTeam() {
                     <span className="font-medium">{refusal.full_name}</span>{' '}
                     <Badge variant="outline">{REFUSAL_LABELS[refusal.code]}</Badge>{' '}
                     <span className="text-neutral-600">{formatBoardDay(isoToGuamLocal(refusal.attempted_at).slice(0, 10))}, {formatGuamTime(refusal.attempted_at)}</span>
-                    <span className="block text-neutral-600">{refusal.message}</span>
+                    <span className="block text-neutral-600">{refusalDescription(refusal)}</span>
                   </span>
                   {refusal.work_recorded ? (
                     <Badge variant="success">Work recorded</Badge>
@@ -323,6 +353,7 @@ export default function TimekeepingTeam() {
                     <Button
                       variant="outline"
                       size="sm"
+                      className={SMALL_BUTTON}
                       onClick={() => openRecord({ employeeId: refusal.employee_id, name: refusal.full_name ?? 'Worker', refusal })}
                     >
                       Record work
@@ -335,7 +366,11 @@ export default function TimekeepingTeam() {
         </CardContent>
       </Card>
 
-      <Dialog open={recordTarget !== null} onOpenChange={(open) => { if (!open && !recordSaving) setRecordTarget(null); }}>
+      <Dialog
+        open={recordTarget !== null}
+        onOpenChange={(open) => { if (!open && !recordSaving) setRecordTarget(null); }}
+        returnFocusRef={returnFocusRef}
+      >
         <DialogContent className="w-full max-w-lg">
           <DialogHeader>
             <DialogTitle>Record work for {recordTarget?.name}</DialogTitle>
@@ -363,7 +398,7 @@ export default function TimekeepingTeam() {
             </div>
             <label className="block text-sm">
               <span className="mb-1 block font-medium">Why the clock could not record it</span>
-              <select className="min-h-11 w-full rounded border px-3 py-2 text-sm" value={recordSource} onChange={(e) => setRecordSource(e.target.value as RecoverySource)}>
+              <select className="min-h-11 w-full rounded border px-3 py-2 text-base sm:text-sm" value={recordSource} onChange={(e) => setRecordSource(e.target.value as RecoverySource)}>
                 <option value="missed_punch">Clock refused or punch missed</option>
                 <option value="outage">Outage</option>
                 <option value="device_offline">Device offline</option>
@@ -373,6 +408,9 @@ export default function TimekeepingTeam() {
               <span className="mb-1 block font-medium">Reason</span>
               <Input value={recordReason} onChange={(e) => setRecordReason(e.target.value)} maxLength={1000} required />
             </label>
+            {!recordSaving && (recordReason.trim() === '' || !recordStart || !recordEnd) && (
+              <p className="text-xs text-neutral-600">Enter when the worker started and stopped, and your reason, to record the time.</p>
+            )}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={recordSaving} onClick={() => setRecordTarget(null)}>Cancel</Button>
               <Button type="submit" disabled={recordSaving || recordReason.trim() === '' || !recordStart || !recordEnd}>Record work</Button>
