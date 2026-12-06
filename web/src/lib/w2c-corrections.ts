@@ -6,6 +6,7 @@ export type W2cStatus = 'draft' | 'reviewed' | 'ready_to_file' | 'filed' | 'void
 export type W2cFurnishingMethod = 'pending' | 'paper_handed' | 'paper_mailed' | 'portal';
 export type W2cDrtSiblingStatus = 'not_started' | 'prepared' | 'submitted' | 'accepted' | 'rejected';
 export type W2cDrtSiblingChannel = 'guamtax_upload' | 'paper_drt' | 'in_person_drt';
+export type W2cSsaChannel = 'efw2c_upload' | 'bso_direct_entry' | 'paper_ssa' | 'not_applicable_guam_only';
 
 export const NAME_FIELDS = ['first_name', 'middle_name', 'last_name', 'suffix'] as const;
 export const MONEY_FIELDS = [
@@ -105,6 +106,13 @@ export const DRT_SIBLING_CHANNEL_LABELS: Record<W2cDrtSiblingChannel, string> = 
   guamtax_upload: 'GuamTax upload',
   paper_drt: 'Paper to Guam DRT',
   in_person_drt: 'In person at Guam DRT',
+};
+
+export const SSA_CHANNEL_LABELS: Record<W2cSsaChannel, string> = {
+  efw2c_upload: 'EFW2C Upload (1,024-byte SSA file)',
+  bso_direct_entry: 'BSO Direct Entry (W-2c Online, up to 25 forms)',
+  paper_ssa: 'Paper SSA (Form W-2c / W-3c)',
+  not_applicable_guam_only: 'Not applicable (Guam DRT only)',
 };
 
 export function emptyValues(): W2cValues {

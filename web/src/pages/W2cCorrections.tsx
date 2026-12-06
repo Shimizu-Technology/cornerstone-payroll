@@ -18,6 +18,7 @@ import {
   DRT_SIBLING_STATUS_LABELS,
   FURNISHING_LABELS,
   MONEY_FIELDS,
+  SSA_CHANNEL_LABELS,
   STATUS_LABELS,
   TARGET_OPTIONS,
   deltaRows,
@@ -27,6 +28,7 @@ import {
   type W2cAgency,
   type W2cDrtSiblingStatus,
   type W2cFurnishingMethod,
+  type W2cSsaChannel,
   type W2cStatus,
 } from '@/lib/w2c-corrections';
 import {
@@ -307,12 +309,24 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
     }
   };
 
-  const download = async (key: string, action: () => Promise<{ blob: Blob; filename?: string }>, fallbackName: string) => {
+  const reloadDetail = useCallback(async () => {
+    const response = await w2cCorrectionsApi.show(companyId, batchId);
+    setBatch(response.data);
+    onListChanged();
+  }, [companyId, batchId, onListChanged]);
+
+  const download = async (
+    key: string,
+    action: () => Promise<{ blob: Blob; filename?: string }>,
+    fallbackName: string,
+    refreshAfter = false,
+  ) => {
     setBusy(key);
     setError(null);
     try {
       const { blob, filename } = await action();
       saveBlob(blob, redactSsnText(filename) || fallbackName);
+      if (refreshAfter) await reloadDetail();
     } catch (failure) {
       setError(errorMessage(failure, 'Could not download the file.'));
     } finally {
@@ -417,6 +431,30 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
       {batch.target_agencies.includes('ssa') && (
         <SsaCompletePanel batch={batch} writable={writable} busy={busy}
           onConfirm={(verifiedOn, note) => void run('ssa', () => w2cCorrectionsApi.confirmSsaComplete(companyId, batch.id, { lock_version: batch.lock_version, verified_on: verifiedOn, reference_or_note: note }), 'Could not confirm SSA Complete.')} />
+      )}
+      {batch.target_agencies.includes('ssa') && batch.channel_eligibility && (
+        <SsaChannelPanel
+          batch={batch}
+          companyId={companyId}
+          editable={editable}
+          writable={writable}
+          busy={busy}
+          onSaveChannel={(channel) => void run('channel', () => w2cCorrectionsApi.update(companyId, batch.id, { lock_version: batch.lock_version, ssa_submission_channel: channel }), 'Could not save the SSA submission channel.')}
+          onSaveWaiver={(input) => void run('waiver', () => w2cCorrectionsApi.recordForm8508Waiver(companyId, batch.id, { lock_version: batch.lock_version, ...input }), 'Could not save the Form 8508 waiver.')}
+          onAttestManualReview={(input) => void run('manual_review', () => w2cCorrectionsApi.attestManualSsaReview(companyId, batch.id, { lock_version: batch.lock_version, ...input }), 'Could not save manual SSA review sign-off.')}
+          onDownloadEfw2c={() => void download('efw2c', () => w2cCorrectionsApi.efw2cDownload(companyId, batch.id), `w2c_${batch.tax_year}_${batch.sequence_number}_efw2c.txt`, true)}
+        />
+      )}
+      {(batch.status === 'ready_to_file' || batch.status === 'filed') && (
+        <FilingBindingPanel
+          batch={batch}
+          companyId={companyId}
+          writable={writable}
+          busy={busy}
+          setBusy={setBusy}
+          onError={setError}
+          onRecorded={() => void reloadDetail()}
+        />
       )}
       {batch.drt_sibling_tracking && (
         <DrtSiblingPanel batch={batch} writable={writable && batch.status !== 'voided'} busy={busy}
@@ -766,6 +804,454 @@ function SsaCompletePanel({ batch, writable, busy, onConfirm }: { batch: W2cBatc
         </div>
       ) : (
         <p className="text-sm text-neutral-600">Not confirmed.</p>
+      )}
+    </div>
+  );
+}
+
+function SsaChannelPanel({
+  batch,
+  editable,
+  writable,
+  busy,
+  onSaveChannel,
+  onSaveWaiver,
+  onAttestManualReview,
+  onDownloadEfw2c,
+}: {
+  batch: W2cBatchDetail;
+  companyId: number;
+  editable: boolean;
+  writable: boolean;
+  busy: string | null;
+  onSaveChannel: (channel: W2cSsaChannel) => void;
+  onSaveWaiver: (input: { reference?: string; approved_on?: string; notes?: string; select_paper_ssa?: boolean; clear?: boolean }) => void;
+  onAttestManualReview: (input: { reviewed_on: string; exception_proof_reference: string; notes?: string }) => void;
+  onDownloadEfw2c: () => void;
+}) {
+  const eligibility = batch.channel_eligibility!;
+  const [channel, setChannel] = useState<W2cSsaChannel>(
+    eligibility.effective_channel ?? eligibility.recommended_channel ?? 'efw2c_upload',
+  );
+  const [waiverRef, setWaiverRef] = useState(eligibility.form_8508_waiver?.reference ?? '');
+  const [waiverDate, setWaiverDate] = useState(eligibility.form_8508_waiver?.approved_on ?? '');
+  const [waiverNotes, setWaiverNotes] = useState(eligibility.form_8508_waiver?.notes ?? '');
+  const [selectPaper, setSelectPaper] = useState(true);
+  const [reviewDate, setReviewDate] = useState('');
+  const [reviewProof, setReviewProof] = useState('');
+  const [reviewNotes, setReviewNotes] = useState('');
+
+  useEffect(() => {
+    const next = eligibility.effective_channel ?? eligibility.recommended_channel;
+    if (next) setChannel(next);
+  }, [eligibility.effective_channel, eligibility.recommended_channel]);
+
+  const canEditWaiver = writable && ['draft', 'reviewed'].includes(batch.status);
+  const canAttestManual = Boolean(batch.permissions.can_attest_manual_ssa_review) && ['draft', 'reviewed'].includes(batch.status);
+  const efw2cReady =
+    ['ready_to_file', 'filed'].includes(batch.status) &&
+    eligibility.effective_channel === 'efw2c_upload' &&
+    eligibility.eligible &&
+    batch.ssa_complete.verified;
+  const blockedEntries = Object.entries(eligibility.blocked_channels) as [W2cSsaChannel, string][];
+
+  return (
+    <div className="space-y-4 rounded-xl border border-neutral-200 p-4" data-testid="ssa-channel-panel">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold text-neutral-900">SSA submission channel &amp; IRS eligibility</h3>
+          <p className="text-xs text-neutral-600">
+            Required filing year {eligibility.required_filing_year} · IRS threshold {eligibility.threshold_applied}{' '}
+            ({eligibility.required_filing_year >= 2024 ? 'aggregate returns, T.D. 9972' : 'per return type, pre-2024'}) ·{' '}
+            {eligibility.ssa_reportable_count} SSA-reportable employee{eligibility.ssa_reportable_count === 1 ? '' : 's'}
+            {eligibility.guam_only_excluded_count > 0
+              ? ` · ${eligibility.guam_only_excluded_count} Guam-only Box 1-2 employee${eligibility.guam_only_excluded_count === 1 ? '' : 's'} excluded from all SSA channels`
+              : ''}
+          </p>
+        </div>
+        {eligibility.effective_channel && (
+          <Badge variant="info">{SSA_CHANNEL_LABELS[eligibility.effective_channel]}</Badge>
+        )}
+      </div>
+
+      <p className="text-xs text-neutral-600">
+        Guam territorial income-tax Boxes 1 and 2 are excluded from all SSA W-2c channels (EFW2C upload, BSO Direct Entry, and Paper SSA) and tracked on Guam DRT W-2cGU.
+      </p>
+
+      {editable && (
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[16rem] flex-1">
+            <Label htmlFor="w2c-ssa-channel">SSA filing channel</Label>
+            <Select
+              id="w2c-ssa-channel"
+              value={channel}
+              onChange={(event) => setChannel(event.target.value as W2cSsaChannel)}
+            >
+              {(['efw2c_upload', 'bso_direct_entry', 'paper_ssa'] as W2cSsaChannel[]).map((option) => (
+                <option
+                  key={option}
+                  value={option}
+                  disabled={!eligibility.allowed_channels.includes(option)}
+                >
+                  {SSA_CHANNEL_LABELS[option]}
+                  {!eligibility.allowed_channels.includes(option) ? ' (Blocked)' : ''}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy !== null || !eligibility.allowed_channels.includes(channel)}
+            loading={busy === 'channel'}
+            onClick={() => onSaveChannel(channel)}
+          >
+            Save SSA channel
+          </Button>
+        </div>
+      )}
+
+      {blockedEntries.length > 0 && (
+        <div className="space-y-1 rounded-lg bg-neutral-50 p-3 text-xs text-neutral-700" data-testid="ssa-blocked-channels">
+          <p className="font-semibold text-neutral-900">Channel restrictions</p>
+          <ul className="list-disc space-y-1 pl-4">
+            {blockedEntries.map(([key, reason]) => (
+              <li key={key}>
+                <span className="font-medium">{SSA_CHANNEL_LABELS[key]}:</span> {reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {eligibility.wage_reduction_outside_window && (
+        <Alert tone="warning" data-testid="ssa-wage-reduction-warning">
+          SSA wage reduction is past SSA&apos;s 3-year, 3-month, 15-day statutory correction cutoff ({formatDate(eligibility.wage_reduction_cutoff_date)}). Manual SSA/CPA review sign-off with documented exception proof is required before marking ready to file.
+        </Alert>
+      )}
+
+      <div className="space-y-2 border-t border-neutral-100 pt-3">
+        <p className="text-sm font-medium text-neutral-900">IRS Form 8508 corrections-only waiver</p>
+        {eligibility.form_8508_waiver ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-neutral-800">
+            <span>
+              Waiver {eligibility.form_8508_waiver.reference} approved {formatDate(eligibility.form_8508_waiver.approved_on)}
+              {eligibility.form_8508_waiver.notes ? ` — ${eligibility.form_8508_waiver.notes}` : ''}
+            </span>
+            {canEditWaiver && (
+              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => onSaveWaiver({ clear: true })}>
+                Remove waiver
+              </Button>
+            )}
+          </div>
+        ) : canEditWaiver ? (
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <Label htmlFor="w2c-waiver-ref">Form 8508 reference</Label>
+                <Input id="w2c-waiver-ref" value={waiverRef} onChange={(event) => setWaiverRef(event.target.value)} />
+              </div>
+              <div>
+                <Label htmlFor="w2c-waiver-date">Approved on</Label>
+                <Input id="w2c-waiver-date" type="date" value={waiverDate} onChange={(event) => setWaiverDate(event.target.value)} />
+              </div>
+              <div>
+                <Label htmlFor="w2c-waiver-notes">Notes</Label>
+                <Input id="w2c-waiver-notes" value={waiverNotes} onChange={(event) => setWaiverNotes(event.target.value)} />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-xs text-neutral-700">
+                <input type="checkbox" checked={selectPaper} onChange={() => setSelectPaper((value) => !value)} />
+                Switch channel to Paper SSA
+              </label>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!waiverRef.trim() || !waiverDate || busy !== null}
+                loading={busy === 'waiver'}
+                onClick={() => onSaveWaiver({ reference: waiverRef, approved_on: waiverDate, notes: waiverNotes || undefined, select_paper_ssa: selectPaper })}
+              >
+                Save Form 8508 waiver
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-neutral-600">No Form 8508 waiver recorded.</p>
+        )}
+      </div>
+
+      {eligibility.manual_ssa_review_required && (
+        <div className="space-y-2 border-t border-neutral-100 pt-3" data-testid="manual-ssa-review-section">
+          <p className="text-sm font-semibold text-neutral-900">Manual SSA / CPA review sign-off</p>
+          <ul className="list-disc pl-5 text-xs text-neutral-700">
+            {eligibility.manual_ssa_review_reasons.map((reason) => <li key={reason}>{reason}</li>)}
+          </ul>
+          {eligibility.manual_ssa_review_attested && eligibility.manual_ssa_review ? (
+            <Alert tone="success">
+              Manual SSA review attested {formatDate(eligibility.manual_ssa_review.reviewed_on)}
+              {eligibility.manual_ssa_review.reviewed_by_name ? ` by ${eligibility.manual_ssa_review.reviewed_by_name}` : ''}:{' '}
+              {eligibility.manual_ssa_review.exception_proof_reference}
+            </Alert>
+          ) : canAttestManual ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <Label htmlFor="w2c-manual-review-date">Reviewed on</Label>
+                <Input id="w2c-manual-review-date" type="date" value={reviewDate} onChange={(event) => setReviewDate(event.target.value)} />
+              </div>
+              <div>
+                <Label htmlFor="w2c-manual-review-proof">Exception proof reference</Label>
+                <Input id="w2c-manual-review-proof" value={reviewProof} onChange={(event) => setReviewProof(event.target.value)} />
+              </div>
+              <div>
+                <Label htmlFor="w2c-manual-review-notes">Notes</Label>
+                <Input id="w2c-manual-review-notes" value={reviewNotes} onChange={(event) => setReviewNotes(event.target.value)} />
+              </div>
+              <div>
+                <Button
+                  size="sm"
+                  disabled={!reviewDate || !reviewProof.trim() || busy !== null}
+                  loading={busy === 'manual_review'}
+                  onClick={() => onAttestManualReview({ reviewed_on: reviewDate, exception_proof_reference: reviewProof, notes: reviewNotes || undefined })}
+                >
+                  Record manual SSA review sign-off
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-neutral-600">A client administrator must record manual SSA/CPA review sign-off before this batch can be marked ready to file.</p>
+          )}
+        </div>
+      )}
+
+      <div className="space-y-2 border-t border-neutral-100 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-sm font-medium text-neutral-900">SSA EFW2C file (1,024-byte CRLF)</p>
+            {batch.efw2c_download?.recorded ? (
+              <p className="text-xs text-neutral-700" data-testid="efw2c-download-recorded">
+                Downloaded {formatDate(batch.efw2c_download.downloaded_at)}
+                {batch.efw2c_download.downloaded_by_name ? ` by ${batch.efw2c_download.downloaded_by_name}` : ''} · SHA-256{' '}
+                <code className="font-mono">{batch.efw2c_download.latest_digest?.slice(0, 12)}…</code>
+              </p>
+            ) : (
+              <p className="text-xs text-neutral-600">
+                {eligibility.effective_channel === 'efw2c_upload'
+                  ? 'Download the EFW2C file on the current ready batch before recording an EFW2C upload filing.'
+                  : 'EFW2C file download applies only when the SSA channel is EFW2C Upload.'}
+              </p>
+            )}
+          </div>
+          {batch.permissions.can_download_efw2c ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy !== null || !efw2cReady}
+              loading={busy === 'efw2c'}
+              onClick={onDownloadEfw2c}
+            >
+              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              Download SSA EFW2C (1,024-byte)
+            </Button>
+          ) : batch.permissions.demo_efw2c_blocked ? (
+            <span className="text-xs text-neutral-600" data-testid="efw2c-demo-blocked">
+              EFW2C download is disabled for demo companies outside local environments.
+            </span>
+          ) : (
+            <span className="text-xs text-neutral-600" data-testid="efw2c-admin-only">
+              Client administration access is required to download SSA EFW2C files.
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FilingBindingPanel({
+  batch,
+  companyId,
+  writable,
+  busy,
+  setBusy,
+  onError,
+  onRecorded,
+}: {
+  batch: W2cBatchDetail;
+  companyId: number;
+  writable: boolean;
+  busy: string | null;
+  setBusy: (key: string | null) => void;
+  onError: (message: string | null) => void;
+  onRecorded: () => void;
+}) {
+  return (
+    <div className="space-y-4 rounded-xl border border-neutral-200 p-4" data-testid="w2c-filing-binding-panel">
+      <div>
+        <h3 className="text-sm font-semibold text-neutral-900">W-2c agency filing evidence</h3>
+        <p className="text-xs text-neutral-600">
+          Record SSA W-2c and Guam DRT W-2cGU submission receipts directly against this batch.
+        </p>
+      </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {batch.target_agencies.map((agency) => (
+          <AgencyFilingForm
+            key={agency}
+            agency={agency}
+            batch={batch}
+            companyId={companyId}
+            writable={writable}
+            busy={busy}
+            setBusy={setBusy}
+            onError={onError}
+            onRecorded={onRecorded}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AgencyFilingForm({
+  agency,
+  batch,
+  companyId,
+  writable,
+  busy,
+  setBusy,
+  onError,
+  onRecorded,
+}: {
+  agency: W2cAgency;
+  batch: W2cBatchDetail;
+  companyId: number;
+  writable: boolean;
+  busy: string | null;
+  setBusy: (key: string | null) => void;
+  onError: (message: string | null) => void;
+  onRecorded: () => void;
+}) {
+  const linked = batch.filing_records?.[agency] ?? null;
+  const chain = batch.amendment_chains?.[agency];
+  const original = batch.originals[agency];
+  const label = agency === 'ssa' ? 'SSA W-2c' : 'Guam DRT W-2cGU';
+  const [referenceNumber, setReferenceNumber] = useState('');
+  const [preparerName, setPreparerName] = useState(batch.prepared_by_name ?? '');
+  const [occurredAt, setOccurredAt] = useState('');
+  const [notes, setNotes] = useState(batch.reason_summary ?? '');
+  const [file, setFile] = useState<File | null>(null);
+  const canSubmit = writable && (chain ? chain.can_record_submission : !linked || linked.status === 'rejected');
+  const eventType = chain?.event_type ?? (linked?.status === 'rejected' ? 'resubmitted' : 'submitted');
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!file) return;
+    setBusy(`filing:${agency}`);
+    onError(null);
+    try {
+      const idempotencyKey =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `w2c-${batch.id}-${agency}-${Date.now()}`;
+      const needsExternalOrigin = !chain?.chain_head_id && original?.source === 'external' && original.external_reference;
+      await w2cCorrectionsApi.recordAmendmentFiling(companyId, {
+        tax_year: batch.tax_year,
+        agency,
+        correction_record_id: batch.id,
+        event_type: eventType,
+        expected_head_id: chain?.chain_head_id ?? null,
+        expected_effective_baseline_id: chain?.effective_baseline_id ?? null,
+        external_original_reference: needsExternalOrigin ? original.external_reference : null,
+        external_original_document_id: needsExternalOrigin ? (original.external_document?.id ?? null) : null,
+        reference_number: referenceNumber.trim(),
+        preparer_name: preparerName.trim(),
+        occurred_at: occurredAt,
+        notes: notes.trim(),
+        idempotency_key: idempotencyKey,
+        file,
+      });
+      setReferenceNumber('');
+      setFile(null);
+      onRecorded();
+    } catch (failure) {
+      onError(errorMessage(failure, `Could not record ${label} filing evidence.`));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/50 p-3" data-testid={`w2c-filing-${agency}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-semibold text-neutral-900">{label} filing</p>
+        {linked ? (
+          <Badge variant={linked.status === 'rejected' ? 'danger' : 'success'}>
+            {linked.status.replace(/_/g, ' ')}
+          </Badge>
+        ) : (
+          <Badge variant="outline">Not recorded</Badge>
+        )}
+      </div>
+      {linked && (
+        <p className="text-xs text-neutral-700">
+          Record #{linked.id} · confirmation {redactSsnText(linked.confirmation_number)} · submitted {formatDate(linked.submitted_at)}
+        </p>
+      )}
+      {canSubmit && (
+        <form onSubmit={(event) => void submit(event)} className="space-y-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div>
+              <Label htmlFor={`filing-ref-${agency}`}>Confirmation / receipt number</Label>
+              <Input
+                id={`filing-ref-${agency}`}
+                value={referenceNumber}
+                onChange={(event) => setReferenceNumber(event.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor={`filing-date-${agency}`}>Filing date</Label>
+              <Input
+                id={`filing-date-${agency}`}
+                type="date"
+                value={occurredAt}
+                onChange={(event) => setOccurredAt(event.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor={`filing-preparer-${agency}`}>Preparer name</Label>
+              <Input
+                id={`filing-preparer-${agency}`}
+                value={preparerName}
+                onChange={(event) => setPreparerName(event.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor={`filing-file-${agency}`}>Receipt / filing PDF</Label>
+              <input
+                id={`filing-file-${agency}`}
+                type="file"
+                className="block w-full text-xs text-neutral-700"
+                onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+              />
+            </div>
+          </div>
+          <div>
+            <Label htmlFor={`filing-notes-${agency}`}>Filing notes</Label>
+            <Input
+              id={`filing-notes-${agency}`}
+              value={notes}
+              onChange={(event) => setNotes(event.target.value)}
+            />
+          </div>
+          <Button
+            type="submit"
+            size="sm"
+            loading={busy === `filing:${agency}`}
+            disabled={busy !== null || !referenceNumber.trim() || !preparerName.trim() || !occurredAt || !notes.trim() || !file}
+          >
+            {eventType === 'resubmitted' ? `Retry ${label} filing` : `Record ${label} filing`}
+          </Button>
+        </form>
       )}
     </div>
   );

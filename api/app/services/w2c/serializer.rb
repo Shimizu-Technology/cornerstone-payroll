@@ -20,6 +20,10 @@ module W2c
         item_count: items.size,
         furnished_count: items.count(&:furnished?),
         ssa_original_complete_verified: batch.ssa_original_complete_verified,
+        ssa_submission_channel: batch.ssa_submission_channel,
+        manual_ssa_review_required: batch.manual_ssa_review_required,
+        ssa_filing_record_id: batch.ssa_filing_record_id,
+        drt_filing_record_id: batch.drt_filing_record_id,
         baseline_verified: batch.baseline_verified_at.present?,
         prepared_by_name: batch.prepared_by&.name,
         lock_version: batch.lock_version,
@@ -31,8 +35,10 @@ module W2c
     def detail(batch, writable:, switch_on:, can_mark_ready: false)
       items = batch.items.includes(:employee, :furnished_by).to_a
       resolver = W2c::CumulativeBaselineResolver.new(company_id: batch.company_id, tax_year: batch.tax_year, excluding_batch_id: batch.id)
+      eligibility = W2c::ChannelEligibility.evaluate(batch)
       users = users_by_id(batch)
       evidence = evidence_history(batch, users)
+      latest_download = batch.latest_efw2c_download_audit
 
       summary(batch).merge(
         company_id: batch.company_id,
@@ -47,7 +53,22 @@ module W2c
           original_source: batch.ssa_original_complete_metadata["original_source"]
         },
         ssa_submission_channel: batch.ssa_submission_channel,
-        manual_ssa_review_required: batch.manual_ssa_review_required,
+        manual_ssa_review_required: batch.manual_ssa_review_required || eligibility.manual_ssa_review_required,
+        channel_eligibility: channel_eligibility_payload(eligibility, users),
+        ssa_channel_payload: batch.targets?("ssa") ? W2c::ChannelEligibility.ssa_channel_payload(batch) : [],
+        efw2c_download: {
+          recorded: latest_download.present?,
+          latest_digest: latest_download&.metadata&.dig("file_digest"),
+          downloaded_at: latest_download&.created_at&.iso8601,
+          downloaded_by_name: latest_download&.actor_name || users[latest_download&.user_id.to_i]&.name,
+          rcw_count: latest_download&.metadata&.dig("rcw_count"),
+          rco_count: latest_download&.metadata&.dig("rco_count")
+        },
+        filing_records: {
+          ssa: batch.ssa_filing_record && filing_record(batch.ssa_filing_record),
+          drt: batch.drt_filing_record && filing_record(batch.drt_filing_record)
+        },
+        amendment_chains: amendment_chains(batch),
         drt_sibling_tracking: drt_sibling(batch, users),
         baseline: {
           verified_at: batch.baseline_verified_at&.iso8601,
@@ -78,7 +99,10 @@ module W2c
           writable: writable,
           switch_on: switch_on,
           editable: writable && batch.editable?,
-          can_mark_ready: writable && can_mark_ready
+          can_mark_ready: writable && can_mark_ready,
+          can_download_efw2c: can_mark_ready && !batch.company.practice_copy? && (!batch.company.demo? || LocalDeployment.local?),
+          demo_efw2c_blocked: batch.company.demo? && !LocalDeployment.local?,
+          can_attest_manual_ssa_review: writable && can_mark_ready
         }
       )
     end
@@ -204,12 +228,65 @@ module W2c
       end
     end
 
+    def channel_eligibility_payload(eligibility, users)
+      payload = eligibility.to_h
+      if payload[:form_8508_waiver].is_a?(Hash)
+        payload[:form_8508_waiver] = payload[:form_8508_waiver].merge(
+          "recorded_by_name" => users[payload[:form_8508_waiver]["recorded_by_id"].to_i]&.name
+        )
+      end
+      if payload[:manual_ssa_review].is_a?(Hash)
+        payload[:manual_ssa_review] = payload[:manual_ssa_review].merge(
+          "reviewed_by_name" => users[payload[:manual_ssa_review]["reviewed_by_id"].to_i]&.name
+        )
+      end
+      payload
+    end
+
+    def amendment_chains(batch)
+      pre_2026 = batch.tax_year.to_i < YearEnd::Checklist::FIRST_TAX_YEAR
+      agencies = pre_2026 ? (batch.target_agencies + %w[legacy]).uniq : batch.target_agencies
+      records = PayrollFilingRecord.where(
+        company_id: batch.company_id,
+        filing_type: "w2_gu_w3_ss",
+        tax_year: batch.tax_year,
+        quarter: nil,
+        agency: agencies
+      ).order(:sequence_number, :id).to_a
+      legacy_originals = pre_2026 ? records.select { |row| row.agency == "legacy" && row.original? } : []
+
+      batch.target_agencies.index_with do |agency|
+        agency_records = records.select { |row| row.agency == agency }
+        state = PayrollFilingRecord.amendment_chain_state(
+          records: agency_records,
+          amendment_track: "",
+          legacy_originals: legacy_originals
+        )
+        linked = batch.agency_filing_record_for(agency)
+        {
+          chain_head_id: state[:chain_head]&.id,
+          effective_baseline_id: state[:effective_baseline]&.id,
+          in_flight_amendment_id: state[:in_flight_amendment]&.id,
+          linked_filing_record_id: linked&.id,
+          linked_status: linked&.status,
+          can_record_submission: batch.status.in?(%w[ready_to_file filed]) && (linked.nil? || linked.status == "rejected") && state[:in_flight_amendment].nil?,
+          event_type: linked&.status == "rejected" ? "resubmitted" : "submitted"
+        }
+      end
+    end
+
     def users_by_id(batch)
-      ids = [ batch.ssa_original_complete_metadata["verified_by_id"], (batch.drt_sibling_tracking || {})["updated_by_id"],
-        batch.shared_baseline_attestation["verified_by_id"] ]
+      meta = batch.ssa_original_complete_metadata || {}
+      ids = [
+        meta["verified_by_id"],
+        meta.dig("form_8508_waiver", "recorded_by_id"),
+        meta.dig("manual_ssa_review", "reviewed_by_id"),
+        (batch.drt_sibling_tracking || {})["updated_by_id"],
+        batch.shared_baseline_attestation["verified_by_id"]
+      ]
       ids += Array(batch.baseline_adjustments).map { |entry| entry["verified_by_id"] }
       ids += AuditLog.where(company_id: batch.company_id, record_type: "w2c_correction_batches", record_id: batch.id,
-        action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).pluck(:user_id)
+        action: [ W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION, W2cCorrectionBatch::EFW2C_DOWNLOAD_AUDIT_ACTION ]).pluck(:user_id)
       User.where(id: ids.compact.map(&:to_i).uniq).index_by(&:id)
     end
   end

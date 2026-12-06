@@ -359,6 +359,9 @@ Rails.application.routes.draw do
             post :verify_baseline
             post :review
             post :ssa_complete, action: :confirm_ssa_complete
+            post :form_8508_waiver, action: :record_form_8508_waiver
+            post :manual_ssa_review, action: :attest_manual_ssa_review
+            get :efw2c_download
             post :shared_baseline_attestation, action: :attest_shared_baseline
             post :ready, action: :mark_ready
             post :void

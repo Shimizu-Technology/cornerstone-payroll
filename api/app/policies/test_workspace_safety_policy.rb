@@ -29,6 +29,7 @@ class TestWorkspaceSafetyPolicy
       w2_gu_copy_1_drt form_1099_nec_payer_record
     ],
     "api/v1/admin/year_end" => %w[form_1099_mark_ready],
+    "api/v1/admin/w2c_correction_batches" => %w[efw2c_download],
     "api/v1/admin/payroll_filing_records" => %w[create_event],
     "api/v1/admin/invoices" => %w[create update destroy issue record_delivery import update_status generate_pdf],
     "api/v1/admin/invoice_payments" => %w[create reverse],
@@ -75,7 +76,8 @@ class TestWorkspaceSafetyPolicy
 
   # Electronic filing upload files a demo never produces outside DEPLOYMENT_ENV=local.
   DEMO_LOCAL_ONLY_EFILE_ACTIONS = {
-    "api/v1/admin/reports" => %w[w2_gu_efw2 form_1099_pub1220 quarterly_compliance_packet_swica_ascii]
+    "api/v1/admin/reports" => %w[w2_gu_efw2 form_1099_pub1220 quarterly_compliance_packet_swica_ascii],
+    "api/v1/admin/w2c_correction_batches" => %w[efw2c_download]
   }.freeze
 
   # Electronic filing files a demo never produces outside local mode, plus

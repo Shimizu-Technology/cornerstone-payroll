@@ -12,14 +12,25 @@ module W2c
       blockers << "Describe the reason for these corrections." if batch.reason_summary.blank?
       blockers << "Verify the Previously Reported values." if batch.baseline_verified_at.nil?
       batch.target_agencies.each { |agency| blockers.concat(original_blockers(batch, agency)) }
-      blockers
+      if batch.targets?("ssa") && batch.items.any?
+        eligibility = W2c::ChannelEligibility.evaluate(batch)
+        # During review, surface channel/Guam-only blockers but allow batches
+        # requiring manual SSA review to reach "reviewed" so a client admin can
+        # record manual review sign-off before mark_ready.
+        channel_blockers = eligibility.blockers.reject { |msg| msg.start_with?("Manual SSA/CPA review sign-off") }
+        blockers.concat(channel_blockers)
+      end
+      blockers.uniq
     end
 
     def ready_blockers(batch)
       blockers = review_blockers(batch)
       blockers.concat(drt_original_blockers(batch)) if batch.targets?("drt")
-      blockers.concat(ssa_complete_blockers(batch)) if batch.targets?("ssa")
-      blockers
+      if batch.targets?("ssa")
+        blockers.concat(ssa_complete_blockers(batch))
+        blockers.concat(W2c::ChannelEligibility.evaluate(batch).blockers)
+      end
+      blockers.uniq
     end
 
     # The linked in-app Guam DRT original must still be the agency's active,

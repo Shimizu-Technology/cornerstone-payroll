@@ -355,20 +355,35 @@ RSpec.describe W2cCorrectionBatch, type: :model do
   end
 
   describe ".ready_for_filing_amendment?" do
-    it "stays closed in p1.04 even for a fingerprint-current ready batch" do
+    it "validates readiness, channel eligibility, and matching efw2c#download for SSA and DRT" do
       batch = build_batch(reason_summary: "Box 3", ssa_external_original_reference: w2c_external_reference,
-        drt_external_original_reference: w2c_external_reference)
+        drt_external_original_reference: w2c_external_reference.except("efile_required_for_original"),
+        ssa_submission_channel: "efw2c_upload")
       batch.save!
       item_for(batch).save!
       batch.assign_attributes(status: "ready_to_file", baseline_verified_at: Time.current, baseline_verified_by: admin, reviewed_at: Time.current,
         reviewed_by: admin, ssa_original_complete_verified: true,
-        ssa_original_complete_metadata: { "verified_on" => "2026-12-01", "reference_or_note" => "BSO" })
+        ssa_original_complete_metadata: { "verified_on" => "2026-12-01", "reference_or_note" => "BSO", "external_reference_fingerprint" => batch.ssa_external_reference_fingerprint })
       batch.inputs_fingerprint = batch.compute_inputs_fingerprint
       batch.save!
 
       args = { filing_type: "w2_gu_w3_ss", tax_year: 2025, quarter: nil, agency: "ssa", amendment_track: "" }
+      # SSA efw2c_upload requires a matching efw2c#download audit log for the current inputs_fingerprint
       expect(described_class.ready_for_filing_amendment?(batch, **args)).to be(false)
-      expect(described_class.ready_for_filing_amendment?(batch, **args, agency: "drt")).to be(false)
+      # DRT requires no EFW2C download and is ready once baseline & original are verified
+      expect(described_class.ready_for_filing_amendment?(batch, **args, agency: "drt")).to be(true)
+
+      AuditLog.record!(
+        user: admin,
+        company_id: company.id,
+        organization_id: company.organization_id,
+        action: W2cCorrectionBatch::EFW2C_DOWNLOAD_AUDIT_ACTION,
+        record_type: "w2c_correction_batches",
+        record_id: batch.id,
+        subject_name: batch.display_name,
+        metadata: { batch_id: batch.id, batch_fingerprint: batch.inputs_fingerprint, file_digest: "a" * 64 }
+      )
+      expect(described_class.ready_for_filing_amendment?(batch, **args)).to be(true)
       expect(described_class.ready_for_filing_amendment?(Object.new, **args)).to be(false)
     end
   end

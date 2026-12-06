@@ -85,6 +85,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   compliance
   correction_reason reason_summary reference_or_note proof_reference
   confirmation_number provider_label attestation_note void_reason
+  form_8508_waiver exception_proof_reference
   drt_sibling_tracking ssa_external_original_reference drt_external_original_reference
   line_values verified_applied_deltas irs_disposition_metadata part4_explanation
   unpaid_assessment_reference prior_claim_reference irs_impermissible_notice_reference distinct_overpayment_note
