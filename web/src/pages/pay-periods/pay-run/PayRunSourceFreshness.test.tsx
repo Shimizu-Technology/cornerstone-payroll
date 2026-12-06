@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PayrollSourceFreshness } from '@/types';
+import { PAYROLL_SOURCE_FRESHNESS_EVENT } from '@/lib/payroll-source-freshness-event';
 import { PayRunSourceFreshness } from './PayRunSourceFreshness';
 
 const apiMocks = vi.hoisted(() => ({
@@ -376,6 +377,56 @@ describe('PayRunSourceFreshness', () => {
     expect(await screen.findByText(/Paid when Nov 18 - Dec 1, 2026 payroll · pays Dec 4, 2026 is committed/)).toBeTruthy();
     expect(screen.queryByText(/No later regular payroll exists yet/)).toBeNull();
     expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('lets an admin link another payroll when the linked payroll was committed and then voided', async () => {
+    const voidedTarget = { ...nextRegular, status: 'committed', committed: true, voided: true };
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: {
+      ...coveredAfterPlan, stage: 'commit', release_allowed: true,
+      eligible_target_pay_periods: [{ ...nextRegular, id: 53 }],
+      accepted_corrections_awaiting_delivery: [{ ...awaitingRow, target_pay_period: voidedTarget }],
+    } });
+    render(<PayRunSourceFreshness payPeriod={committed} canApprovePlan placement="release" />);
+
+    expect(await screen.findByLabelText('Link a different paying payroll')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Link payroll' })).toBeTruthy();
+  });
+
+  it('does not offer to link another payroll once a real committed payroll pays the correction', async () => {
+    const paidTarget = { ...nextRegular, status: 'committed', committed: true, voided: false };
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: {
+      ...coveredAfterPlan, stage: 'commit', release_allowed: true,
+      eligible_target_pay_periods: [{ ...nextRegular, id: 53 }],
+      accepted_corrections_awaiting_delivery: [{ ...awaitingRow, target_pay_period: paidTarget }],
+    } });
+    render(<PayRunSourceFreshness payPeriod={committed} canApprovePlan placement="release" />);
+
+    expect(await screen.findByText('Accepted corrections awaiting delivery (1)')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Link payroll' })).toBeNull();
+  });
+
+  it('forgets a chosen payroll that disappears from the refreshed target list', async () => {
+    const stillThere = { ...nextRegular, id: 53, start_date: '2026-12-02', end_date: '2026-12-15', pay_date: '2026-12-04' };
+    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: {
+      ...coveredAfterPlan, stage: 'commit', release_allowed: true, eligible_target_pay_periods: [nextRegular, stillThere],
+    } });
+    render(<PayRunSourceFreshness payPeriod={committed} canApprovePlan placement="release" />);
+
+    fireEvent.change(await screen.findByLabelText('Link the paying payroll'), { target: { value: '52' } });
+    expect((screen.getByLabelText('Link the paying payroll') as HTMLSelectElement).value).toBe('52');
+
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: {
+      ...coveredAfterPlan, stage: 'commit', release_allowed: true, eligible_target_pay_periods: [stillThere],
+    } });
+    act(() => { window.dispatchEvent(new CustomEvent(PAYROLL_SOURCE_FRESHNESS_EVENT)); });
+
+    await waitFor(() => {
+      const options = Array.from((screen.getByLabelText('Link the paying payroll') as HTMLSelectElement).options).map((option) => option.value);
+      expect(options).toEqual(['', '53']);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Link payroll' }));
+    expect(await screen.findByText('Choose the payroll that pays this change.')).toBeTruthy();
+    expect(apiMocks.linkLateCorrectionPayroll).not.toHaveBeenCalled();
   });
 
   it('flags an overdue correction clearly', async () => {

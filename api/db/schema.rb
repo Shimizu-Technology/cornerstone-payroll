@@ -8344,7 +8344,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_040000) do
   add_foreign_key "payroll_review_packages", "users", column: "generated_by_id", on_delete: :nullify
   add_foreign_key "payroll_run_receipts", "companies", on_delete: :restrict
   add_foreign_key "payroll_run_receipts", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_payroll_run_receipts_pay_period_tenant", on_delete: :restrict
-  add_foreign_key "payroll_late_correction_dispositions", "payroll_source_seals", column: ["payroll_source_seal_id", "company_id", "pay_period_id"], primary_key: ["id", "company_id", "pay_period_id"], name: "fk_payroll_late_corrections_seal", on_delete: :restrict
   add_foreign_key "payroll_source_seals", "companies", on_delete: :restrict
   add_foreign_key "payroll_source_seals", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_payroll_source_seals_pay_period", on_delete: :restrict
   add_foreign_key "payroll_source_seals", "payroll_review_packages", column: ["payroll_review_package_id", "company_id", "pay_period_id"], primary_key: ["id", "company_id", "pay_period_id"], name: "fk_payroll_source_seals_review_package", on_delete: :restrict

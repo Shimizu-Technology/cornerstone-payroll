@@ -193,9 +193,91 @@ RSpec.describe PayrollSourceFreshness, "late-correction delivery" do
       regular = next_regular!
 
       expect { record_plan!(path: "corrective_paycheck", target: wrong_worker) }
-        .to raise_error(described_class::InvalidDisposition, /issued for a worker in this plan/)
+        .to raise_error(described_class::InvalidDisposition, /pays every worker in this plan/)
       expect { record_plan!(path: "corrective_paycheck", target: regular) }
         .to raise_error(described_class::InvalidDisposition, /corrective paycheck issued for this payroll/)
+    end
+  end
+
+  describe "hardening corrective-paycheck targets" do
+    def corrective_error(message)
+      raise_error(described_class::InvalidDisposition, message)
+    end
+
+    it "refuses a one-worker corrective paycheck for a two-worker plan" do
+      approve!
+      other = native_employee!(company, first_name: "Lani", last_name: "Other")
+      native_shift!(company: company, subject: clock_subject!(company, other), activation: activation, work_date: Date.new(2026, 11, 12))
+      change_time!
+      expect(status.fetch("changes").filter_map { |row| row["employee_id"] }.uniq.size).to eq(2)
+      one_worker = corrective_for!
+
+      expect { record_plan!(path: "corrective_paycheck", target: one_worker) }.to corrective_error(/pays every worker in this plan/)
+
+      both = corrective_for!
+      TenantScope.with_company(company.id) do
+        both.payroll_items.create!(company: company, employee: other, employment_type: "hourly", pay_rate: 20, hours_worked: 8)
+      end
+      expect(record_plan!(path: "corrective_paycheck", target: both).target_pay_period_id).to eq(both.id)
+    end
+
+    it "refuses a corrective paycheck whose pay was voided or reversed" do
+      approve!
+      change_time!
+      voided = corrective_for!
+      voided.payroll_items.update_all(voided: true)
+      reversed = corrective_for!
+      reversed.payroll_items.update_all(payroll_reversed_at: Time.current, payroll_reversed_by_id: admin.id,
+        payroll_reversal_reason: "Reversed for the test")
+
+      expect { record_plan!(path: "corrective_paycheck", target: voided) }.to corrective_error(/pays every worker in this plan/)
+      expect { record_plan!(path: "corrective_paycheck", target: reversed) }.to corrective_error(/pays every worker in this plan/)
+      expect(status.fetch("eligible_target_pay_periods").map { |row| row["id"] }).not_to include(voided.id, reversed.id)
+    end
+
+    it "refuses a corrective paycheck for a company-wide change with no single worker" do
+      workweek = TenantScope.with_company(company.id) do
+        CompanyWorkweek.create!(company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 1, 1), confirmation_status: "confirmed", confirmed_by: admin, confirmed_at: Time.current,
+          notes: "Verified test workweek")
+      end
+      approve!
+      workweek.update_columns(weekly_overtime_threshold_hours: 36, updated_at: Time.current)
+      expect(status.fetch("changes")).to contain_exactly(include("kind" => "workweek", "employee_id" => nil))
+      corrective = corrective_for!
+
+      expect { record_plan!(path: "corrective_paycheck", target: corrective) }.to corrective_error(/company-wide change/)
+      expect { record_plan!(path: "corrective_paycheck") }.to corrective_error(/company-wide change/)
+      expect(record_plan!(path: "next_regular_payroll")).to be_persisted
+    end
+
+    it "refuses a corrective paycheck committed before the change was found" do
+      approve!
+      early = travel_to(Time.find_zone!("Pacific/Guam").local(2026, 11, 18, 8)) { corrective_for! }
+      change_time!
+
+      expect { record_plan!(path: "corrective_paycheck", target: early) }.to corrective_error(/issued before this change was found/)
+      expect(status.fetch("eligible_target_pay_periods").map { |row| row["id"] }).not_to include(early.id)
+
+      disposition = record_plan!(path: "corrective_paycheck")
+      expect { link!(disposition, early) }.to corrective_error(/issued before this change was found/)
+    end
+
+    it "refuses a corrective paycheck that already pays another plan on this payroll" do
+      approve!
+      change_time!
+      corrective = corrective_for!
+      first = record_plan!(path: "corrective_paycheck", target: corrective)
+      expect(first.effective_target_pay_period).to eq(corrective)
+      commit_target = status.fetch("eligible_target_pay_periods").map { |row| row["id"] }
+      expect(commit_target).not_to include(corrective.id)
+
+      change_time!(Date.new(2026, 11, 13))
+      expect { record_plan!(path: "corrective_paycheck", target: corrective) }.to corrective_error(/already pays another plan/)
+
+      second = record_plan!(path: "corrective_paycheck")
+      expect { link!(second, corrective) }.to corrective_error(/already pays another plan/)
+      expect(link!(second, corrective_for!)).to be_present
     end
   end
 

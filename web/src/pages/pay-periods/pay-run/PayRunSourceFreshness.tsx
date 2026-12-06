@@ -432,7 +432,7 @@ function NativeAwaitingRow({ row, freshness, disposition, canApprovePlan, payPer
       )}
       {disposition && <p className="text-neutral-700">Approved by {disposition.approved_by_name ?? 'an admin'} on {formatDate(disposition.approved_at)}.</p>}
       <p>{targetStatus(row.target_pay_period)}</p>
-      {canApprovePlan && row.disposition_id && row.paying_path && !row.target_pay_period?.committed && (
+      {canApprovePlan && row.disposition_id && row.paying_path && (!row.target_pay_period?.committed || row.target_pay_period.voided) && (
         <LinkPayrollForm freshness={freshness} row={row} payPeriod={payPeriod} onLinked={onLinked} />
       )}
     </div>
@@ -453,6 +453,12 @@ function LinkPayrollForm({ freshness, row, payPeriod, onLinked }: {
   const [error, setError] = useState('');
   const submitting = useRef(false);
 
+  // A refreshed target list can drop the payroll that was chosen (it got
+  // committed, linked elsewhere or voided); never submit a stale choice.
+  useEffect(() => {
+    if (targetId && !targets.some((target) => String(target.id) === targetId)) setTargetId('');
+  }, [targetId, targets]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current || !payPeriod.company_id || !row.disposition_id) return;
@@ -465,6 +471,7 @@ function LinkPayrollForm({ freshness, row, payPeriod, onLinked }: {
     setError('');
     try {
       const response = await payPeriodsApi.linkLateCorrectionPayroll(payPeriod.id, payPeriod.company_id, row.disposition_id, Number(targetId));
+      setTargetId('');
       onLinked(response.source_freshness);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not link the paying payroll.');

@@ -25,8 +25,8 @@ require "digest"
 #
 # Lock order (callers already hold the earlier locks):
 #   Organization (FOR KEY SHARE) -> Company (FOR UPDATE) -> module switches
-#   -> PayPeriod (FOR UPDATE) -> TimekeepingClockSubject (FOR SHARE, ascending id)
-#   -> acting User (FOR SHARE, late-correction plans only)
+#   -> PayPeriod (FOR UPDATE) -> acting User (FOR SHARE, late-correction plans only)
+#   -> TimekeepingClockSubject (FOR SHARE, ascending id)
 # Native writers take Organization and Company FOR SHARE, then lock the clock
 # subject FOR UPDATE before changing a shift, break, correction, review
 # decision or worksheet day. The guarded action's Company FOR UPDATE and its
@@ -412,7 +412,8 @@ class PayrollSourceFreshness
       end
       changes = uncovered_changes(seal, current)
       raise InvalidDisposition, "No time changes need a plan." if changes.empty?
-      target = resolve_target!(target_pay_period_id, path, due, employee_ids: changes.filter_map { |row| row["employee_id"] })
+      target = resolve_target!(target_pay_period_id, path, due, employee_ids: changes.filter_map { |row| row["employee_id"] },
+        observed_watermark_at: current.source_watermark_at)
 
       disposition = PayrollLateCorrectionDisposition.create!(
         company_id: pay_period.company_id,
@@ -462,8 +463,10 @@ class PayrollSourceFreshness
       raise InvalidDisposition, "Choose the payroll that pays this change." if target_pay_period_id.blank?
 
       target = resolve_target!(target_pay_period_id, disposition.paying_path, disposition.deliver_by,
-        employee_ids: Array(disposition.changes_summary).filter_map { |row| row["employee_id"] }, allow_late: disposition.overdue?)
-      raise InvalidDisposition, "This plan is already linked to that payroll." if disposition.effective_target_pay_period&.id == target.id
+        employee_ids: Array(disposition.changes_summary).filter_map { |row| row["employee_id"] }, allow_late: disposition.overdue?,
+        observed_watermark_at: disposition.observed_watermark_at, except_disposition: disposition)
+      previous_target_id = disposition.effective_target_pay_period&.id
+      raise InvalidDisposition, "This plan is already linked to that payroll." if previous_target_id == target.id
 
       delivery = PayrollLateCorrectionDelivery.create!(
         company_id: pay_period.company_id,
@@ -478,7 +481,7 @@ class PayrollSourceFreshness
         record_type: "PayrollLateCorrectionDelivery", record_id: delivery.id,
         metadata: { pay_period_id: pay_period.id, disposition_id: disposition.id, paying_path: disposition.paying_path,
           deliver_by: disposition.deliver_by.iso8601, target_pay_period_id: target.id,
-          previous_target_pay_period_id: disposition.effective_target_pay_period&.id, overdue: disposition.overdue? })
+          previous_target_pay_period_id: previous_target_id, overdue: disposition.overdue? })
     end
     delivery
   rescue ActiveRecord::RecordInvalid => e
@@ -753,8 +756,36 @@ class PayrollSourceFreshness
       .where.not(status: %w[committed retired_history]).where("start_date > ?", pay_period.end_date)
       .order(:start_date, :id).limit(6)
     corrective = company_periods.where(cycle: "supplemental", corrects_pay_period_id: pay_period.id, status: "committed")
-      .where("correction_status IS NULL OR correction_status <> 'voided'").order(:id).limit(10)
-    regular.to_a + corrective.to_a
+      .where("correction_status IS NULL OR correction_status <> 'voided'").order(:id).limit(10).to_a
+    floor = eligible_watermark_floor
+    corrective = corrective.select do |target|
+      !corrective_consumed?(target) && corrective_paid_workers(target).any? && !committed_before?(target, floor)
+    end
+    regular.to_a + corrective
+  end
+
+  # The earliest evidence time an open plan was approved against, so the list
+  # keeps every corrective paycheck that could still pay some open plan.
+  def eligible_watermark_floor
+    marks = dispositions.select { |row| lineage?(row) && !row.delivered? }.map(&:observed_watermark_at)
+    marks << evidence.source_watermark_at
+    marks.any?(&:nil?) ? nil : marks.min
+  end
+
+  def committed_before?(target, watermark)
+    watermark.present? && target.committed_at.present? && target.committed_at < watermark
+  end
+
+  def corrective_paid_workers(target)
+    PayrollItem.where(pay_period_id: target.id, voided: false, payroll_reversed_at: nil).distinct.pluck(:employee_id)
+  end
+
+  # A corrective paycheck already pays another active plan on this payroll.
+  def corrective_consumed?(target, except_disposition: nil)
+    dispositions.any? do |row|
+      row != except_disposition && lineage?(row) && row.paying_path == "corrective_paycheck" &&
+        row.effective_target_pay_period&.id == target.id
+    end
   end
 
   def employee_names
@@ -852,6 +883,8 @@ class PayrollSourceFreshness
   def next_regular_payday
     following = PayPeriod.where(company_id: pay_period.company_id, cycle: "regular", run_purpose: "regular",
       correction_status: nil, parallel_run: false)
+      .where("test_workspace_role IS NULL OR test_workspace_role <> 'baseline'")
+      .where.not(status: "retired_history")
       .where("start_date > ?", pay_period.end_date).order(:start_date, :id).first
     return following.pay_date if following&.pay_date
 
@@ -868,7 +901,12 @@ class PayrollSourceFreshness
   # committed yet; it is paid when that payroll commits. A corrective-paycheck
   # plan names a corrective paycheck already issued for this payroll, since
   # corrective paychecks are committed when issued.
-  def resolve_target!(target_id, path, due, employee_ids: [], allow_late: false)
+  def resolve_target!(target_id, path, due, employee_ids: [], allow_late: false, observed_watermark_at: nil, except_disposition: nil)
+    unique_ids = employee_ids.uniq
+    if path == "corrective_paycheck" && unique_ids.empty?
+      raise InvalidDisposition,
+        "A company-wide change has no single-worker corrective paycheck. Pay it on the next regular payroll."
+    end
     return nil if target_id.blank?
 
     target = PayPeriod.where(company_id: pay_period.company_id).find_by(id: target_id.to_s)
@@ -887,8 +925,14 @@ class PayrollSourceFreshness
       unless target.supplemental? && target.corrects_pay_period_id == pay_period.id && target.committed?
         raise InvalidDisposition, "Choose a corrective paycheck issued for this payroll."
       end
-      if employee_ids.any? && !PayrollItem.where(pay_period_id: target.id, employee_id: employee_ids.uniq).exists?
-        raise InvalidDisposition, "Choose the corrective paycheck issued for a worker in this plan."
+      unless (unique_ids - corrective_paid_workers(target)).empty?
+        raise InvalidDisposition, "Choose a corrective paycheck that pays every worker in this plan."
+      end
+      if committed_before?(target, observed_watermark_at)
+        raise InvalidDisposition, "That corrective paycheck was issued before this change was found. Choose a later one."
+      end
+      if corrective_consumed?(target, except_disposition: except_disposition)
+        raise InvalidDisposition, "That corrective paycheck already pays another plan for this payroll."
       end
     end
     if target.pay_date && target.pay_date > due && !allow_late
