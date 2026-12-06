@@ -50,6 +50,20 @@ RSpec.describe DemoCompany::Entitlements do
       described_class.ensure!(company, actor: admin)
       expect(view(company)).to have_attributes(plan_key: "workforce_suite", addon_module_keys: %w[company.register_import])
     end
+
+    it "takes Organization FOR SHARE then Company FOR UPDATE before reading the plan it carries over" do
+      enforce_organization!
+      company = create_demo
+      assigner.assign_company!(company: company, plan_key: "base", enforcement_mode: "enforced", addon_module_keys: %w[company.register_import])
+      expect(OrganizationLock).to receive(:acquire!).with(organization.id, mode: "FOR SHARE").ordered.and_call_original
+      expect(Company).to receive(:lock).with("FOR UPDATE").ordered.and_call_original
+      expect(PlatformEntitlements).to receive(:for_organization).at_least(:once).ordered.and_call_original
+      allow(OrganizationLock).to receive(:acquire!).and_call_original
+      allow(Company).to receive(:lock).and_call_original
+
+      described_class.ensure!(company, actor: admin)
+      expect(view(company)).to have_attributes(plan_key: "workforce_suite", addon_module_keys: %w[company.register_import])
+    end
   end
 
   describe "DemoCompany::Seed" do

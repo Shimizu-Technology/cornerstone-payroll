@@ -12,6 +12,7 @@
 module PlatformEntitlements
   ADVISORY = "advisory"
   ENFORCED = "enforced"
+  CLIENT_PORTAL_MODULE = "company.portals_and_hr"
 
   # Raised by a shared write layer that refuses to turn on (or write to) a
   # module its owning scope is enforced without. Controllers answer 403 with
@@ -68,6 +69,18 @@ module PlatformEntitlements
       return view if view.permits?(module_key)
 
       raise ModuleNotEntitled.new(module_key: module_key)
+    end
+
+    # The company lock chain for a portal write that staff and client users
+    # share. A client write takes Organization FOR SHARE and re-checks the
+    # client portal inside the lock; a staff write keeps the default chain.
+    def with_portal_write_locks(company, actor:, expected_organization_id:, &)
+      return ModuleSwitch.with_open_locks(company, [], expected_organization_id: expected_organization_id, &) unless actor&.client?
+
+      ModuleSwitch.with_open_locks(company, [], expected_organization_id: expected_organization_id, organization_lock: "FOR SHARE") do |locks|
+        require_module!(locks.fetch(:company), CLIENT_PORTAL_MODULE)
+        yield locks
+      end
     end
   end
 end

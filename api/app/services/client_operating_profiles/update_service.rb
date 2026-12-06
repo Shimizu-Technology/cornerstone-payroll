@@ -10,6 +10,7 @@ module ClientOperatingProfiles
     PROFILE_SWITCH_IDS = (OperatingProfileCatalog::M4_TO_M6_TOGGLE_IDS | EmployeeAppSwitch::KEYS).freeze
     # Profile flags that turn on a plan-gated module (Portals & HR).
     ENTITLEMENT_GATED_IDS = ([ EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL ] | EmployeeAppSwitch::KEYS).freeze
+    LIFECYCLE_MODE = "client_portal.employee_lifecycle_mode"
 
     def initialize(company:, actor:, effective_on:, changes:, reason:, lock_version:)
       @company = company
@@ -172,12 +173,16 @@ module ClientOperatingProfiles
     end
 
     # Turning the client portal (or an employee app part) on, today or in a
-    # scheduled version, needs Portals & HR while the plan is enforced.
-    # Turning it off, or editing other settings around a flag that's
-    # already on, never does.
+    # scheduled version, needs Portals & HR while the plan is enforced, and so
+    # does switching to client-managed lifecycle mode, even where the portal
+    # stayed on through a downgrade. Turning things off, or editing other
+    # settings around a flag that's already on, never does.
     def require_entitled!(before, after)
       ENTITLEMENT_GATED_IDS.each do |key|
         PlatformEntitlements.require_switch!(@company, key) if after[key] == true && before[key] != true
+      end
+      if after[LIFECYCLE_MODE] == "client_managed" && before[LIFECYCLE_MODE] != "client_managed"
+        PlatformEntitlements.require_switch!(@company, EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL)
       end
     end
 
@@ -235,11 +240,15 @@ module ClientOperatingProfiles
         }
       end
 
+      activating = @effective_on <= PayrollBusinessClock.today
+      # Activating inline skips LifecycleModeActivationService, so re-check
+      # its entitlement guard here (a retry after a blocked activation, say).
+      PlatformEntitlements.require_switch!(@company, EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL) if activating
       preflight = LifecycleModePreflight.evaluate(@company)
       raise Invalid, preflight.error_messages.join(" ") unless preflight.passed?
 
       {
-        lifecycle_mode_activated_at: (@effective_on <= PayrollBusinessClock.today ? Time.current : nil),
+        lifecycle_mode_activated_at: (activating ? Time.current : nil),
         lifecycle_mode_activation_failed_at: nil,
         lifecycle_mode_activation_blockers: {}
       }
