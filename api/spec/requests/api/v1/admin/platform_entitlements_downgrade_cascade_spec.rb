@@ -549,6 +549,37 @@ RSpec.describe "Typed four-surface downgrade preview & atomic revocation cascade
           # ParityChecker passes on both today and future date!
           expect(ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: today)).to be_passed
           expect(ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: today + 14)).to be_passed
+
+          # Subsequent future-dated UpdateService save allocates v5 cleanly via maximum(:version) + 1
+          # (ahead of v3) and keeps ParityChecker green across all dates.
+          create(:pay_period, company: company, status: "draft",
+            start_date: today + 28, end_date: today + 41, pay_date: today + 46)
+          v5_future = ClientOperatingProfiles::UpdateService.new(
+            company: company,
+            actor: super_admin,
+            effective_on: (today + 28).iso8601,
+            changes: { "year_end.contact.name" => "Post-Downgrade Contact" },
+            reason: "Schedule post-downgrade contact update",
+            lock_version: @v2_future.lock_version
+          ).call
+          expect(v5_future.version).to eq(5)
+          expect(v5_future.effective_on).to eq(today + 28)
+          expect(v5_future.option_value("year_end.contact.name")).to eq("Post-Downgrade Contact")
+
+          v5_audit = AuditLog.find_by!(
+            company_id: company.id,
+            action: ClientOperatingProfiles::UpdateService::AUDIT_ACTION,
+            record_type: ClientOperatingProfile.name,
+            record_id: v5_future.id
+          )
+          expect(v5_audit.metadata["parent_version"]).to eq(3)
+
+          parity_today = ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: today)
+          parity_future = ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: today + 14)
+          parity_v5 = ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: today + 28)
+          expect(parity_today).to be_passed, parity_today.differences.inspect
+          expect(parity_future).to be_passed, parity_future.differences.inspect
+          expect(parity_v5).to be_passed, parity_v5.differences.inspect
         end
 
         # Post-downgrade enforcement: turning hr.checklists back on returns 403 module_not_entitled
@@ -562,7 +593,11 @@ RSpec.describe "Typed four-surface downgrade preview & atomic revocation cascade
 
     it "downgrades cleanly on a v1 legacy workbook baseline, preserving v1, workbook EffectiveSettings, legacy_pinned, explicit_override_keys, and ParityChecker parity" do
       travel_to guam_time do
-        company.update!(pay_frequency: "biweekly", payroll_intake_source_types: %w[cornerstone_workbook])
+        company.update!(
+          pay_frequency: "biweekly",
+          payroll_intake_source_types: %w[cornerstone_workbook],
+          payroll_intake_settings: { "cornerstone_workbook" => { "tips_default" => "already_paid_out" } }
+        )
         create(:company_pay_schedule, company: company, frequency: "biweekly", period_rule: "manual",
           effective_on: today - 29, ends_on: today - 16, confirmed_by: super_admin)
         create(:company_pay_schedule, company: company, effective_on: today - 15, confirmed_by: super_admin)
@@ -586,6 +621,8 @@ RSpec.describe "Typed four-surface downgrade preview & atomic revocation cascade
           @baseline_options_before = @baseline.options.deep_dup
           @earlier_before = PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", pay_period: earlier_period)
           @current_before = PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", pay_period: current_period)
+          @today_before = PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", on: today)
+          expect(@today_before.tips_default).to eq("already_paid_out")
         end
 
         patch company_path,
@@ -614,19 +651,28 @@ RSpec.describe "Typed four-surface downgrade preview & atomic revocation cascade
           expect(@baseline.legacy_pinned).to be(true)
           expect(@baseline.explicit_override_keys).to eq([ "tips.default" ])
 
-          # v2 carries legacy_pinned, explicit_override_keys, and workbook defaults inheritance
+          # v2 carries legacy_pinned, explicit_override_keys, BaselineSplit values, and workbook defaults inheritance
           v2 = ClientOperatingProfile.for_date(company.id, today)
           expect(v2.version).to eq(2)
           expect(v2.client_portal_enabled).to be(false)
           expect(v2.legacy_pinned).to be(true)
           expect(v2.explicit_override_keys).to eq([ "tips.default" ])
           expect(v2.inherits_legacy_workbook_defaults?).to be(true)
+          expect(v2.option_value("tips.default")).to eq("already_paid_out")
+          expect(v2.option_value("intake.required_sources")).to be_nil
 
-          # Exact resolved workbook EffectiveSettings unchanged before == after!
+          # Exact resolved workbook EffectiveSettings unchanged before == after (including v2 on today)!
           earlier_after = PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", pay_period: earlier_period)
           current_after = PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", pay_period: current_period)
+          today_after = PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", on: today)
           expect(earlier_after).to eq(@earlier_before)
           expect(current_after).to eq(@current_before)
+          expect(today_after.source).to eq("operating_profile")
+          expect(
+            [ today_after.tips_default, today_after.overtime_mode, today_after.workweek_alignment, today_after.required_sources ]
+          ).to eq(
+            [ @today_before.tips_default, @today_before.overtime_mode, @today_before.workweek_alignment, @today_before.required_sources ]
+          )
 
           # ParityChecker passes with 0 differences!
           parity = ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: today)
@@ -926,6 +972,141 @@ RSpec.describe "Typed four-surface downgrade preview & atomic revocation cascade
           "employee_app_activation_ids" => [],
           "client_portal_profile_ids" => []
         )
+      end
+    end
+
+    it "attributes all entitlement and cascade audit logs to the target organization when a cross-org super_admin executes downgrades" do
+      travel_to guam_time do
+        target_org = create(:organization, client_limit: 5)
+        target_company = create(:company, organization: target_org, name: "Cross-Org Target Co")
+        target_demo = create(:company, organization: target_org, name: "Cross-Org Target Demo",
+          payroll_environment: "live", demo: true,
+          test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "p109-cross-org-demo" })
+        expect(super_admin.organization_id).not_to eq(target_org.id)
+
+        assigner = PlatformEntitlements::InitialAssigner.new(actor: super_admin, reason: "Cross-org baseline")
+        TenantScope.as_system(reason: "Seed cross-org target fixtures") do
+          assigner.assign_organization!(organization: target_org, enforcement_mode: "enforced",
+            enabled_module_keys: %w[org.firm_ops], limits: { client_limit: 5, staff_seat_limit: 5, seasonal_seat_limit: 1 })
+          assigner.assign_company!(company: target_company, plan_key: "portals_hr", enforcement_mode: "enforced")
+
+          @target_org_switch = OrganizationModuleSwitch.create!(
+            organization: target_org,
+            key: OrganizationModuleSwitch::FIRM_OPS_KEY,
+            turned_on_at: 2.days.ago,
+            turned_on_by: super_admin,
+            checks: {}
+          )
+          @target_filing_switch = CompanyModuleSwitch.create!(
+            company: target_demo,
+            key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+            turned_on_at: 1.day.ago,
+            turned_on_by: super_admin,
+            checks: []
+          )
+          @target_hr_switch = CompanyModuleSwitch.create!(
+            company: target_company,
+            key: "hr.checklists",
+            turned_on_at: 1.day.ago,
+            turned_on_by: super_admin,
+            checks: []
+          )
+          @target_activation = EmployeeAppActivation.create!(
+            company: target_company,
+            part: EmployeeAppSwitch::MASTER,
+            activated_by: super_admin,
+            activated_at: 1.day.ago,
+            checks: []
+          )
+          @target_profile = ClientOperatingProfile.create!(
+            ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(target_company, effective_on: today - 5).merge(
+              version: 1,
+              client_portal_enabled: true
+            )
+          )
+        end
+
+        # 1. Cross-org organization downgrade cascade
+        patch "/api/v1/admin/organizations/#{target_org.id}/entitlements",
+          params: {
+            enforcement_mode: "enforced",
+            enabled_module_keys: [],
+            reason: "Cross-org super_admin org downgrade",
+            confirm_downgrade: {
+              organization_switch_ids: [ @target_org_switch.id ],
+              company_switch_ids: [ @target_filing_switch.id ],
+              employee_app_activation_ids: [],
+              client_portal_profile_ids: []
+            }
+          },
+          headers: step_up_headers(super_admin), as: :json
+        expect(response).to have_http_status(:ok), response.body
+
+        # 2. Cross-org company downgrade cascade
+        patch "/api/v1/admin/companies/#{target_company.id}/entitlements",
+          params: {
+            plan_key: "base",
+            enforcement_mode: "enforced",
+            reason: "Cross-org super_admin company downgrade",
+            confirm_downgrade: {
+              organization_switch_ids: [],
+              company_switch_ids: [ @target_hr_switch.id ],
+              employee_app_activation_ids: [ @target_activation.id ],
+              client_portal_profile_ids: [ @target_profile.id ]
+            }
+          },
+          headers: step_up_headers(super_admin), as: :json
+        expect(response).to have_http_status(:ok), response.body
+
+        TenantScope.as_system(reason: "Verify cross-org audit attribution") do
+          org_entitlement_audit = AuditLog.where(
+            action: "organization_entitlements#updated",
+            record_type: "OrganizationEntitlement"
+          ).order(:id).last
+          org_switch_audit = AuditLog.find_by!(
+            action: "organization_module_switch#turned_off",
+            record_type: "OrganizationModuleSwitch",
+            record_id: @target_org_switch.id
+          )
+          filing_switch_audit = AuditLog.find_by!(
+            action: "module_switch#turned_off",
+            record_type: "CompanyModuleSwitch",
+            record_id: @target_filing_switch.id
+          )
+          company_entitlement_audit = AuditLog.where(
+            company_id: target_company.id,
+            action: "company_entitlements#updated",
+            record_type: "CompanyEntitlement"
+          ).order(:id).last
+          hr_switch_audit = AuditLog.find_by!(
+            action: "module_switch#turned_off",
+            record_type: "CompanyModuleSwitch",
+            record_id: @target_hr_switch.id
+          )
+          profile_audit = AuditLog.where(
+            company_id: target_company.id,
+            action: ClientOperatingProfiles::UpdateService::AUDIT_ACTION,
+            record_type: ClientOperatingProfile.name
+          ).order(:id).last
+          employee_app_audit = AuditLog.where(
+            company_id: target_company.id,
+            action: EmployeeAppSwitch::AUDIT_ACTION
+          ).order(:id).last
+
+          [
+            org_entitlement_audit,
+            org_switch_audit,
+            filing_switch_audit,
+            company_entitlement_audit,
+            hr_switch_audit,
+            profile_audit,
+            employee_app_audit
+          ].each do |audit|
+            expect(audit).to be_present
+            expect(audit.organization_id).to eq(target_org.id)
+            expect(audit.user_id).to eq(super_admin.id)
+          end
+        end
       end
     end
   end

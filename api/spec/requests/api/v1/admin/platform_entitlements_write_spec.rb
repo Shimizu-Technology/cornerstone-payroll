@@ -768,6 +768,24 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       )
     end
 
+    it "renders retryable 409 Conflict when ActiveRecord::Deadlocked or ActiveRecord::LockWaitTimeout occurs" do
+      [ ActiveRecord::Deadlocked.new("deadlock detected"), ActiveRecord::LockWaitTimeout.new("lock timeout") ].each do |lock_error|
+        allow_any_instance_of(PlatformEntitlements::Updater)
+          .to receive(:update_company!)
+          .and_raise(lock_error)
+
+        patch company_path,
+          params: { plan_key: "base", reason: "Transient lock contention" },
+          headers: step_up_headers, as: :json
+
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to eq(
+          "error" => "Concurrent tenant update in progress; retry the entitlement change.",
+          "code" => "entitlement_lock_conflict"
+        )
+      end
+    end
+
     it "refuses downgrading workforce_suite to portals_hr on an enforced demo company while timekeeping.phone_clock is open" do
       demo = create(:company, organization: organization, payroll_environment: "live", demo: true,
         test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "tk-downgrade-demo" })

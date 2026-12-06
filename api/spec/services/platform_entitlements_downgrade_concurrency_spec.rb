@@ -560,4 +560,162 @@ RSpec.describe "Platform entitlements downgrade cascade concurrency", :postgres_
   ensure
     release << true if defined?(release) && release
   end
+
+  it "never deadlocks (40P01) when ModuleSwitch.with_open_or_skip on payroll.remittance_estimates writes a company-FK AuditLog concurrently with a company downgrade or upgrade" do
+    remittance_switch = nil
+    hr_switch = nil
+    TenantScope.with_company(@company.id) do
+      remittance_switch = CompanyModuleSwitch.create!(
+        company: @company,
+        key: "payroll.remittance_estimates",
+        turned_on_at: 1.day.ago,
+        turned_on_by: @super_admin
+      )
+      hr_switch = CompanyModuleSwitch.create!(
+        company: @company,
+        key: "hr.checklists",
+        turned_on_at: 1.day.ago,
+        turned_on_by: @super_admin
+      )
+    end
+
+    # 1. Downgrade revoking company.portals_and_hr (closes hr.checklists while payroll.remittance_estimates stays open)
+    #    racing against ModuleSwitch.with_open_or_skip("payroll.remittance_estimates") + FK AuditLog insert.
+    writer_holding = Queue.new
+    release_writer = Queue.new
+    updater_holding = Queue.new
+    release_updater = Queue.new
+    paused_updater = false
+
+    allow(PlatformEntitlements::DowngradeCascade).to receive(:apply_for_company!).and_wrap_original do |original, **kwargs|
+      result = original.call(**kwargs)
+      unless paused_updater
+        paused_updater = true
+        updater_holding << backend_pid
+        pop(release_updater)
+      end
+      result
+    end
+
+    writer = company_worker(@company.id) do
+      ModuleSwitch.with_open_or_skip(Company.find(@company.id), "payroll.remittance_estimates") do |activation|
+        writer_holding << backend_pid
+        pop(release_writer)
+        AuditLog.record!(
+          user: User.find(@org_admin.id),
+          organization_id: @organization.id,
+          company_id: @company.id,
+          action: "remittance_estimate#concurrency_probe",
+          record_type: "CompanyModuleSwitch",
+          record_id: activation.id,
+          event_category: "payroll",
+          metadata: { phase: "downgrade_race" }
+        )
+        :wrote_audit
+      end
+    end
+
+    writer_pid = pop(writer_holding)
+
+    downgrader = system_worker do
+      updater_for.update_company!(
+        company: Company.find(@company.id),
+        params: {
+          plan_key: "base",
+          enforcement_mode: "enforced",
+          reason: "Revoke portals_hr while remittance writer holds FOR SHARE",
+          confirm_downgrade: {
+            "organization_switch_ids" => [],
+            "company_switch_ids" => [ hr_switch.id ],
+            "employee_app_activation_ids" => [],
+            "client_portal_profile_ids" => []
+          }
+        }
+      )
+      :downgraded
+    end
+
+    downgrader_pid = pop(updater_holding)
+    release_writer << true
+    wait_until_blocked(writer_pid, downgrader_pid, waiter_thread: writer)
+    release_updater << true
+
+    expect(outcome(downgrader)).to eq(:downgraded)
+    expect(outcome(writer)).to eq(:wrote_audit)
+
+    TenantScope.with_company(@company.id) do
+      expect(hr_switch.reload).not_to be_open
+      expect(remittance_switch.reload).to be_open
+      expect(AuditLog.where(company_id: @company.id, action: "remittance_estimate#concurrency_probe").count).to eq(1)
+    end
+
+    # 2. Upgrade (base -> workforce_suite) racing against the same core remittance writer
+    #    locks ZERO CompanyModuleSwitch rows and completes with zero deadlocks.
+    upgrade_writer_holding = Queue.new
+    release_upgrade_writer = Queue.new
+    upgrade_holding = Queue.new
+    release_upgrade = Queue.new
+    paused_upgrade = false
+
+    allow(PlatformEntitlements::DowngradeCascade).to receive(:apply_for_company!).and_wrap_original do |original, **kwargs|
+      result = original.call(**kwargs)
+      unless paused_upgrade
+        paused_upgrade = true
+        upgrade_holding << backend_pid
+        pop(release_upgrade)
+      end
+      result
+    end
+
+    upgrade_writer = company_worker(@company.id) do
+      ModuleSwitch.with_open_or_skip(Company.find(@company.id), "payroll.remittance_estimates") do |activation|
+        upgrade_writer_holding << backend_pid
+        pop(release_upgrade_writer)
+        AuditLog.record!(
+          user: User.find(@org_admin.id),
+          organization_id: @organization.id,
+          company_id: @company.id,
+          action: "remittance_estimate#concurrency_probe",
+          record_type: "CompanyModuleSwitch",
+          record_id: activation.id,
+          event_category: "payroll",
+          metadata: { phase: "upgrade_race" }
+        )
+        :wrote_upgrade_audit
+      end
+    end
+
+    upgrade_writer_pid = pop(upgrade_writer_holding)
+
+    upgrader = system_worker do
+      updater_for.update_company!(
+        company: Company.find(@company.id),
+        params: {
+          plan_key: "workforce_suite",
+          enforcement_mode: "enforced",
+          reason: "Upgrade while remittance writer holds FOR SHARE"
+        }
+      )
+      :upgraded
+    end
+
+    upgrader_pid = pop(upgrade_holding)
+    release_upgrade_writer << true
+    wait_until_blocked(upgrade_writer_pid, upgrader_pid, waiter_thread: upgrade_writer)
+    release_upgrade << true
+
+    expect(outcome(upgrader)).to eq(:upgraded)
+    expect(outcome(upgrade_writer)).to eq(:wrote_upgrade_audit)
+
+    TenantScope.with_company(@company.id) do
+      expect(remittance_switch.reload).to be_open
+      expect(PlatformEntitlements.for_company(Company.find(@company.id)).plan_key).to eq("workforce_suite")
+      expect(AuditLog.where(company_id: @company.id, action: "remittance_estimate#concurrency_probe").count).to eq(2)
+    end
+  ensure
+    release_writer << true if defined?(release_writer) && release_writer
+    release_updater << true if defined?(release_updater) && release_updater
+    release_upgrade_writer << true if defined?(release_upgrade_writer) && release_upgrade_writer
+    release_upgrade << true if defined?(release_upgrade) && release_upgrade
+  end
 end

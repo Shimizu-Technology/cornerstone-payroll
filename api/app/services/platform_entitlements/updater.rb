@@ -110,8 +110,7 @@ module PlatformEntitlements
     end
 
     def persist_organization!(organization:, input:, reason:, confirm_limit_below_current:, confirm_downgrade:)
-      cascade_summary = nil
-      result = ApplicationRecord.transaction do
+      ApplicationRecord.transaction do
         locked = lock_organization(organization.id, mode: :for_no_key_update)
         previous = OrganizationEntitlement.current.lock.find_by(organization_id: locked.id)
         today = PayrollBusinessClock.today
@@ -162,9 +161,6 @@ module PlatformEntitlements
           cascade: cascade_summary
         )
       end
-
-      TenantSubdomainRegistry.invalidate! if cascade_summary&.dig(:invalidate_subdomains)
-      result
     end
 
     def preview_company(company:, input:, reason:, confirm_downgrade:)
@@ -188,8 +184,7 @@ module PlatformEntitlements
     end
 
     def persist_company!(company:, input:, reason:, confirm_downgrade:)
-      cascade_summary = nil
-      result = ApplicationRecord.transaction do
+      ApplicationRecord.transaction do
         organization = lock_organization(company.organization_id, mode: :for_share)
         locked = Company.lock("FOR UPDATE").find(company.id)
         raise Error, "Company moved to another organization; try again" unless locked.organization_id == organization.id
@@ -208,7 +203,7 @@ module PlatformEntitlements
         proposed_view = CompanyView.new(locked, record, organization_view)
         locked_surfaces = DowngradeCascade.lock_company_surfaces!(
           company: locked,
-          include_portals: !proposed_view.entitled?("company.portals_and_hr") || !confirm_downgrade.nil?
+          proposed_view: proposed_view
         )
         conflicts = ConflictChecker.for_company(company: locked, proposed_view: proposed_view, today: today)
         enforce_conflicts!(
@@ -244,9 +239,6 @@ module PlatformEntitlements
           cascade: cascade_summary
         )
       end
-
-      TenantSubdomainRegistry.invalidate! if cascade_summary&.dig(:invalidate_subdomains)
-      result
     end
 
     def authorize_request!(dry_run:)

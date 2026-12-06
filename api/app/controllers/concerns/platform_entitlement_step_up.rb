@@ -85,6 +85,11 @@ module PlatformEntitlementStepUp
     render json: { error: error.message, code: error.code }, status: :unprocessable_entity
   rescue PlatformEntitlements::Updater::Error => error
     render json: { error: error.message, code: "entitlement_update_conflict" }, status: :conflict
+  rescue ActiveRecord::Deadlocked, ActiveRecord::LockWaitTimeout
+    render json: {
+      error: "Concurrent tenant update in progress; retry the entitlement change.",
+      code: "entitlement_lock_conflict"
+    }, status: :conflict
   rescue ActiveRecord::RecordInvalid => error
     render json: { error: error.record.errors.full_messages.join(", "), code: "invalid_entitlement" },
       status: :unprocessable_entity

@@ -6,13 +6,21 @@ module PlatformEntitlements
   # the revocation cascade with plan_revoked insert-only audit history.
   #
   # Canonical lock order (callers hold Organization lock at transaction entry):
-  #   1. Organization (FOR NO KEY UPDATE on org PATCH; FOR SHARE on company PATCH)
-  #   2. OrganizationModuleSwitch (sorted by key, id, FOR UPDATE — org PATCH)
-  #   3. Company (sorted by id, FOR UPDATE)
-  #   4. ModuleSwitch family advisory locks (sorted by company_id, root_key)
-  #   5. CompanyModuleSwitch (sorted by company_id, key, id, FOR UPDATE)
-  #   6. ClientOperatingProfile (sorted by effective_on, version, id, FOR UPDATE)
-  #   7. EmployeeAppActivation (sorted by id, FOR UPDATE)
+  #   Organization PATCH:
+  #     1. Organization (FOR NO KEY UPDATE)
+  #     2. OrganizationEntitlement (current row, FOR UPDATE)
+  #     3. OrganizationModuleSwitch (unentitled open rows, sorted by key, id, FOR UPDATE)
+  #     4. Company (only companies with unentitled org-dependent switches, sorted by id, FOR UPDATE)
+  #     5. ModuleSwitch family advisory locks (only affected (company_id, root_key), sorted)
+  #     6. CompanyModuleSwitch (only affected open (company_id, key) rows, sorted by company_id, key, id, FOR UPDATE)
+  #   Company PATCH:
+  #     1. Organization (FOR SHARE)
+  #     2. Company (FOR UPDATE)
+  #     3. CompanyEntitlement (current row, FOR UPDATE)
+  #     4. ModuleSwitch family advisory locks (only unentitled open company-scoped switches, sorted by company_id, root_key)
+  #     5. CompanyModuleSwitch (only unentitled open company-scoped switches, sorted by company_id, key, id, FOR UPDATE)
+  #     6. ClientOperatingProfile (only when company.portals_and_hr is unentitled, sorted by effective_on, version, id, FOR UPDATE)
+  #     7. EmployeeAppActivation (only when company.portals_and_hr is unentitled, sorted by id, FOR UPDATE)
   class DowngradeCascade
     SURFACE_KEYS = %w[
       organization_switch_ids
@@ -74,36 +82,55 @@ module PlatformEntitlements
         text.first(OFF_REASON_MAX_LENGTH).strip
       end
 
-      # Call inside an open transaction already holding Organization FOR NO KEY UPDATE.
+      # Call inside an open transaction already holding Organization FOR NO KEY UPDATE
+      # and OrganizationEntitlement FOR UPDATE. Locks only switches whose keys are
+      # unentitled under proposed_view so upgrades, limit edits, and unaffected
+      # switches (such as Core Payroll remittance switches) are never locked.
       def lock_organization_surfaces!(organization:, proposed_view:)
-        org_switches = OrganizationModuleSwitch
-          .where(organization_id: organization.id, turned_off_at: nil)
-          .order(:key, :id)
-          .lock("FOR UPDATE")
-          .to_a
-
-        candidate_rows = CompanyModuleSwitch
-          .joins(:company)
-          .where(turned_off_at: nil, companies: { organization_id: organization.id })
-          .includes(:company)
-          .to_a
-          .reject { |switch| switch.company.practice_copy? }
-          .map { |switch| [ switch.company_id, switch.key ] }
-
-        relevant_pairs = candidate_rows.select do |_company_id, key|
-          definition = PlatformModuleCatalog.switch_definition(key)
-          switch_depends_on_organization_module?(definition)
-        end
-
-        company_ids = relevant_pairs.map(&:first).uniq.sort
-        locked_company_switches = if company_ids.any?
-          Company.where(id: company_ids).order(:id).lock("FOR UPDATE").load
-          ModuleSwitch.acquire_family_advisory_locks!(relevant_pairs)
-          CompanyModuleSwitch
-            .where(company_id: company_ids, turned_off_at: nil)
-            .order(:company_id, :key, :id)
+        unentitled_org_keys = unentitled_organization_switch_keys(proposed_view)
+        org_switches = if unentitled_org_keys.any?
+          OrganizationModuleSwitch
+            .where(organization_id: organization.id, key: unentitled_org_keys, turned_off_at: nil)
+            .order(:key, :id)
             .lock("FOR UPDATE")
             .to_a
+        else
+          []
+        end
+
+        affected_company_keys = affected_organization_company_switch_keys(proposed_view)
+        locked_company_switches = if affected_company_keys.any?
+          candidate_switches = CompanyModuleSwitch
+            .joins(:company)
+            .where(turned_off_at: nil, key: affected_company_keys, companies: { organization_id: organization.id })
+            .includes(:company)
+            .to_a
+            .reject { |switch| switch.company.practice_copy? }
+
+          records_by_company_id = if candidate_switches.any?
+            CompanyEntitlement
+              .current
+              .where(company_id: candidate_switches.map(&:company_id).uniq)
+              .index_by(&:company_id)
+          else
+            {}
+          end
+
+          relevant_pairs = candidate_switches.each_with_object([]) do |switch, pairs|
+            company_view = CompanyView.new(switch.company, records_by_company_id[switch.company_id], proposed_view)
+            next if company_view.switch_entitled?(switch.key)
+
+            pairs << [ switch.company_id, switch.key ]
+          end.uniq
+
+          if relevant_pairs.any?
+            company_ids = relevant_pairs.map(&:first).uniq.sort
+            Company.where(id: company_ids).order(:id).lock("FOR UPDATE").load
+            ModuleSwitch.acquire_family_advisory_locks!(relevant_pairs)
+            lock_company_switch_pairs!(relevant_pairs)
+          else
+            []
+          end
         else
           []
         end
@@ -115,16 +142,26 @@ module PlatformEntitlements
         }
       end
 
-      # Call inside an open transaction already holding Organization FOR SHARE and Company FOR UPDATE.
-      def lock_company_surfaces!(company:, include_portals:)
-        open_keys = CompanyModuleSwitch
-          .where(company_id: company.id, turned_off_at: nil)
-          .pluck(:key)
-
-        locked_company_switches = if open_keys.any?
-          ModuleSwitch.acquire_family_advisory_locks!(open_keys.map { |key| [ company.id, key ] })
+      # Call inside an open transaction already holding Organization FOR SHARE,
+      # Company FOR UPDATE, and CompanyEntitlement FOR UPDATE. Locks only
+      # company-scoped switches unentitled under proposed_view (never Core Payroll
+      # switches or any switch on upgrades/limit edits) and portal surfaces only
+      # when company.portals_and_hr is unentitled.
+      def lock_company_surfaces!(company:, proposed_view:)
+        unentitled_keys = unentitled_company_switch_keys(proposed_view)
+        affected_open_keys = if unentitled_keys.any?
           CompanyModuleSwitch
-            .where(company_id: company.id, turned_off_at: nil)
+            .where(company_id: company.id, key: unentitled_keys, turned_off_at: nil)
+            .distinct
+            .pluck(:key)
+        else
+          []
+        end
+
+        locked_company_switches = if affected_open_keys.any?
+          ModuleSwitch.acquire_family_advisory_locks!(affected_open_keys.map { |key| [ company.id, key ] })
+          CompanyModuleSwitch
+            .where(company_id: company.id, key: affected_open_keys, turned_off_at: nil)
             .order(:company_id, :key, :id)
             .lock("FOR UPDATE")
             .to_a
@@ -134,7 +171,7 @@ module PlatformEntitlements
 
         locked_profiles = []
         locked_activations = []
-        if include_portals
+        unless proposed_view.entitled?("company.portals_and_hr")
           locked_profiles = company.client_operating_profiles
             .order(:effective_on, :version, :id)
             .lock("FOR UPDATE")
@@ -165,7 +202,7 @@ module PlatformEntitlements
 
         if org_switch_ids.any?
           switches_by_id = locked_surfaces.fetch(:organization_switches).index_by(&:id)
-          target_switches = org_switch_ids.filter_map { |id| switches_by_id[id] }.sort_by { |sw| [ sw.key, sw.id ] }
+          target_switches = org_switch_ids.map { |id| switches_by_id.fetch(id) }.sort_by { |sw| [ sw.key, sw.id ] }
           target_switches.each do |switch|
             closed_flag = close_organization_switch!(
               organization: organization,
@@ -237,7 +274,7 @@ module PlatformEntitlements
 
         if activation_ids.any?
           locked_by_id = locked_surfaces.fetch(:employee_app_activations).index_by(&:id)
-          target_activations = activation_ids.filter_map { |id| locked_by_id[id] }
+          target_activations = activation_ids.map { |id| locked_by_id.fetch(id) }
           revoked_parts = target_activations.map(&:part).uniq
 
           # ProfileWriter#apply! already calls EmployeeAppActivation.revoke! when
@@ -280,9 +317,39 @@ module PlatformEntitlements
 
       private
 
-      def switch_depends_on_organization_module?(definition)
-        PlatformModuleCatalog.scope_of(definition[:owning_module]) == :organization ||
-          definition[:also_entitled_by].any? { |module_key| PlatformModuleCatalog.scope_of(module_key) == :organization }
+      def unentitled_organization_switch_keys(proposed_view)
+        PlatformModuleCatalog.switch_keys_for(:organization_module_switch).reject do |key|
+          proposed_view.entitled?(PlatformModuleCatalog.owning_module(key))
+        end
+      end
+
+      def affected_organization_company_switch_keys(proposed_view)
+        PlatformModuleCatalog.switch_keys_for(:module_switch).select do |key|
+          definition = PlatformModuleCatalog.switch_definition(key)
+          org_modules = ([ definition[:owning_module] ] + definition[:also_entitled_by])
+            .select { |module_key| PlatformModuleCatalog.scope_of(module_key) == :organization }
+          org_modules.any? && org_modules.none? { |module_key| proposed_view.entitled?(module_key) }
+        end
+      end
+
+      def unentitled_company_switch_keys(proposed_view)
+        PlatformModuleCatalog.switch_keys_for(:module_switch).select do |key|
+          definition = PlatformModuleCatalog.switch_definition(key)
+          PlatformModuleCatalog.scope_of(definition[:owning_module]) == :company &&
+            !proposed_view.switch_entitled?(key)
+        end
+      end
+
+      def lock_company_switch_pairs!(pairs)
+        return [] if pairs.empty?
+
+        predicates = pairs.sort.uniq.map do |company_id, key|
+          CompanyModuleSwitch.where(company_id: company_id, key: key, turned_off_at: nil)
+        end
+        predicates.reduce { |acc, relation| acc.or(relation) }
+          .order(:company_id, :key, :id)
+          .lock("FOR UPDATE")
+          .to_a
       end
 
       def close_organization_switch!(organization:, switch:, actor:, now:, off_reason:)
@@ -355,7 +422,7 @@ module PlatformEntitlements
         return [] if company_switch_ids.empty?
 
         switches_by_id = locked_switches.index_by(&:id)
-        targets = company_switch_ids.filter_map { |id| switches_by_id[id] }
+        targets = company_switch_ids.map { |id| switches_by_id.fetch(id) }
           .sort_by { |sw| [ sw.company_id, sw.key, sw.id ] }
 
         targets.map do |switch|
