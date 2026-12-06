@@ -251,7 +251,8 @@ RSpec.describe Form941x::CorrectionService do
         .to raise_error(described_class::ValidationError, /different overpayment category.*distinct/)
 
       noted = service.update!(correction: distinct, attributes: { lock_version: distinct.lock_version,
-        distinct_overpayment_note: "The Claim covered Q3 tips; this Adjustment covers a separate payroll run's Medicare wages." })
+        distinct_overpayment_note: "The Claim covered Q3 tips; this Adjustment covers a separate payroll run's Medicare wages.",
+        overpayment_paid_on: "2026-10-15" })
       expect(service.review!(correction: noted, lock_version: noted.lock_version).status).to eq("reviewed")
     end
 
@@ -861,6 +862,126 @@ RSpec.describe Form941x::CorrectionService do
       expect { service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version) }
         .to raise_error(described_class::ValidationError, /Manual CPA review is required: Tax year 2012/)
       expect(reviewed.reload.status).to eq("reviewed")
+    end
+  end
+
+  describe "statute clocks" do
+    let(:decrease) { { "line_8_ss_wages" => ss_line("9000", "10000") } }
+
+    def attach_late_original(correction, filed_on:)
+      service.attach_evidence!(correction: correction, field: "external_original", lock_version: correction.lock_version,
+        client_document_id: proof_document.id,
+        external_original_reference: { original_filed_on: filed_on, original_form_variant: "941" })
+    end
+
+    it "stores the computed statute dates on save" do
+      correction = create_correction
+
+      expect(correction).to have_attributes(three_year_expires_on: Date.new(2030, 4, 15),
+        assessment_statute_expires_on: Date.new(2030, 4, 15), two_year_payment_expires_on: nil, refund_statute_expires_on: nil)
+
+      claim = create_correction(quarter: 2, process_type: "overreported_claim", lines: decrease,
+        overreporting_recovery_kind: "paid_refund_or_credit", overpayment_paid_on: "2026-07-15")
+      expect(claim).to have_attributes(two_year_payment_expires_on: Date.new(2029, 4, 17),
+        refund_statute_expires_on: Date.new(2030, 4, 15))
+    end
+
+    # J1.2(a): original filed late 3 years minus 45 days ago; tax paid 2 years minus 45 days ago.
+    it "blocks the Adjustment inside 90 days and files the Claim against the verified in-window payment" do
+      attrs = { tax_year: 2022, quarter: 4, lines: decrease, overreporting_recovery_kind: "paid_refund_or_credit",
+                overpayment_paid_on: "2025-01-24", lookback_eligible_payment_total: "124.00" }
+      expect { create_correction(process_type: "overreported_adjustment", **attrs) }
+        .to raise_error(described_class::ValidationError, /Only 46 days remain.*file an overreported Claim instead/)
+
+      claim = create_correction(process_type: "overreported_claim", **attrs)
+      claim = verify!(attach_late_original(claim, filed_on: "2024-01-24"))
+      expect(claim).to have_attributes(three_year_expires_on: Date.new(2027, 1, 25), two_year_payment_expires_on: Date.new(2027, 1, 25),
+        refund_statute_expires_on: Date.new(2027, 1, 25))
+      statute = described_class.readiness(claim).fetch(:statute)
+      expect(statute).to have_attributes(remaining_refund_days: 46, adjustment_blocked_90_day: true,
+        governing_cap_basis: "section_6511b2_three_year_lookback", recoverable_cap: BigDecimal("124"), cap_exceeded: false)
+
+      reviewed = service.review!(correction: claim, lock_version: claim.lock_version)
+      expect(service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version).status).to eq("ready_to_file")
+      expect(Form941xCorrection.ready_for_filing_amendment?(reviewed, filing_type: "federal_941", tax_year: 2022, quarter: 4,
+        agency: "", amendment_track: "claim")).to be(false)
+
+      bars = described_class.process_bars(reviewed, described_class.calculator_for(reviewed).call)
+      expect(bars["overreported_adjustment"].join).to include("Only 46 days remain")
+    end
+
+    it "blocks review when the requested refund exceeds the lookback cap" do
+      claim = create_correction(process_type: "overreported_claim", lines: decrease, overreporting_recovery_kind: "paid_refund_or_credit",
+        overpayment_paid_on: "2026-10-15", lookback_eligible_payment_total: "100.00")
+      claim = prepare_for_review(claim)
+
+      expect { service.review!(correction: claim, lock_version: claim.lock_version) }
+        .to raise_error(described_class::ValidationError, /\$124\.00, more than the \$100\.00 recoverable/)
+    end
+
+    it "routes an interest-free exclusion to CPA review and refuses ready to file" do
+      correction = prepare_for_review(create_correction(discovery_date: "2026-11-20", expected_filing_date: "2026-12-15",
+        underpayment_paid_on: "2026-12-10", underpayment_payment_reference: "EFTPS-0001", interest_free_exclusion_reason: "irs_examination"))
+      expect(correction.manual_cpa_review_reasons.join).to include("IRS examination")
+
+      reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
+      expect { service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version) }
+        .to raise_error(described_class::ValidationError, /Manual CPA review is required: .*IRS examination/)
+
+      cleared = service.update!(correction: reviewed.reload, attributes: { lock_version: reviewed.reload.lock_version,
+        interest_free_exclusion_reason: "" })
+      statute = described_class.readiness(cleared).fetch(:statute)
+      expect(statute).to have_attributes(interest_free_eligible: true, timely_by_discovery_due_date: true)
+      expect(cleared.manual_cpa_review_required).to be(false)
+    end
+
+    it "refuses impossible statute inputs" do
+      correction = create_correction
+      update = ->(attrs) { service.update!(correction: correction, attributes: attrs.merge(lock_version: correction.lock_version)) }
+
+      expect { update.call(overpayment_paid_on: "2026-12-11") }.to raise_error(described_class::ValidationError, /cannot be in the future/)
+      expect { update.call(expected_filing_date: "2026-13-01") }.to raise_error(described_class::ValidationError, /valid date/)
+      expect { update.call(lookback_eligible_payment_total: "12.345") }.to raise_error(described_class::ValidationError, /dollar amount/)
+      expect { update.call(lookback_eligible_payment_total: "-5.00") }.to raise_error(described_class::ValidationError, /negative/)
+      expect { update.call(interest_free_exclusion_reason: "other") }.to raise_error(described_class::ValidationError, /exclusion/)
+      expect { update.call(qualifying_postmark_proof: { proof_type: "fax" }) }.to raise_error(described_class::ValidationError, /proof type/)
+      expect { update.call(consent_executed_on: "2026-12-01", consent_assessment_expires_on: "2026-11-01") }
+        .to raise_error(described_class::ValidationError, /executed on or before/)
+
+      saved = update.call(qualifying_postmark_proof: { relies_on_section_7502: "true", proof_type: "usps_postmark",
+        postmark_date: "2026-12-09", carrier_or_channel: "USPS", tracking_or_receipt_reference: "PM-1", unknown: "dropped" })
+      expect(saved.qualifying_postmark_proof).to eq("relies_on_section_7502" => true, "proof_type" => "usps_postmark",
+        "postmark_date" => "2026-12-09", "carrier_or_channel" => "USPS", "tracking_or_receipt_reference" => "PM-1")
+    end
+
+    it "retains and audits statute extension proof atomically and refuses other companies' or archived files" do
+      correction = create_correction
+      document = proof_document
+      linked = service.attach_evidence!(correction: correction, field: "statute_extension", lock_version: correction.lock_version,
+        client_document_id: document.id, statute_extension_authority: "Signed consent to extend the assessment period")
+
+      expect(linked).to have_attributes(statute_extension_document_id: document.id, has_statute_consent_agreement: true,
+        statute_extension_authority: "Signed consent to extend the assessment period")
+      expect(document.reload.evidence_retained).to be(true)
+      log = AuditLog.find_by!(action: Form941xCorrection::EVIDENCE_AUDIT_ACTION, record_id: correction.id)
+      expect(log.metadata).to include("field" => "statute_extension", "new_document_id" => document.id)
+      expect(described_class.readiness(linked).fetch(:statute).blocking_reasons.join)
+        .to include("Section 6511(c) consent agreement: add the date the consent was executed")
+
+      other_company = create(:company, organization: organization)
+      foreign = create(:client_document, company: other_company, uploaded_by: admin, category: "filing_evidence", scan_status: "clean")
+      expect {
+        service.attach_evidence!(correction: linked, field: "statute_extension", lock_version: linked.lock_version,
+          client_document_id: foreign.id)
+      }.to raise_error(described_class::NotFound)
+
+      archived = proof_document
+      archived.update_columns(archived_at: Time.current)
+      expect {
+        service.attach_evidence!(correction: linked, field: "statute_extension", lock_version: linked.lock_version,
+          client_document_id: archived.id)
+      }.to raise_error(described_class::ValidationError, /Archived files/)
+      expect(linked.reload.statute_extension_document_id).to eq(document.id)
     end
   end
 end

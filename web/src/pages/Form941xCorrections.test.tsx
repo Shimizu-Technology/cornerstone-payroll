@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Form941xDetail, Form941xMeta, Form941xSummary } from '@/services/form-941x';
+import type { Form941xDetail, Form941xMeta, Form941xStatuteEvaluation, Form941xSummary } from '@/services/form-941x';
 import { Form941xCorrections } from './Form941xCorrections';
 
 const apiMocks = vi.hoisted(() => ({
@@ -76,6 +76,51 @@ const summary: Form941xSummary = {
   updated_at: '2026-12-01T00:00:00Z',
 };
 
+function statuteEvaluation(overrides: Partial<Form941xStatuteEvaluation> = {}): Form941xStatuteEvaluation {
+  return {
+    effective_filing_date: '2026-12-06',
+    filing_date_basis: 'current_chst_date',
+    deemed_filing_date: '2027-04-15',
+    original_filed_on: '2026-10-30',
+    three_year_expires_on: '2030-04-15',
+    two_year_payment_expires_on: null,
+    consent_assessment_expires_on: null,
+    consent_refund_expires_on: null,
+    refund_statute_expires_on: null,
+    assessment_statute_expires_on: '2030-04-15',
+    remaining_refund_days: null,
+    paid_recovery: false,
+    adjustment_blocked_90_day: null,
+    refund_statute_expired: null,
+    unpaid_abatement_exempt: false,
+    consent_verified: false,
+    consent_active: false,
+    governing_cap_basis: null,
+    lookback_start_date: null,
+    holiday_lookback_applied: false,
+    requested_refund: null,
+    recoverable_cap: null,
+    cap_exceeded: false,
+    section_7502_proof_required: false,
+    section_7502_proof_valid: false,
+    discovery_due_date: null,
+    timely_by_discovery_due_date: false,
+    interest_free_eligible: false,
+    interest_free_checks: [
+      { key: 'open_assessment_period', status: 'pass', message: 'The assessment period is open through 2030-04-15.' },
+      { key: 'timely_by_discovery_due_date', status: 'fail', message: 'Enter the date the error was discovered.' },
+      { key: 'full_payment_by_filing', status: 'fail', message: 'No full payment of the underreported tax is recorded. A credit from a paired Claim does not count as payment.' },
+      { key: 'no_statutory_exclusion', status: 'pass', message: 'No statutory exclusion applies.' },
+    ],
+    blocking_reasons: [],
+    adjustment_blocking_reasons: [],
+    warnings: [],
+    manual_cpa_review_reasons: [],
+    manual_cpa_review_required: false,
+    ...overrides,
+  };
+}
+
 function detail(overrides: Partial<Form941xDetail> = {}): Form941xDetail {
   return {
     ...summary,
@@ -104,6 +149,25 @@ function detail(overrides: Partial<Form941xDetail> = {}): Form941xDetail {
     irs_adjustment_impermissible_notice: false,
     irs_impermissible_notice_reference: null,
     discovery_date: null,
+    expected_filing_date: null,
+    overpayment_paid_on: null,
+    lookback_eligible_payment_total: null,
+    underpayment_paid_on: null,
+    underpayment_payment_reference: null,
+    interest_free_exclusion_reason: null,
+    qualifying_postmark_proof: null,
+    has_statute_consent_agreement: false,
+    consent_executed_on: null,
+    consent_assessment_expires_on: null,
+    consent_refund_expires_on: null,
+    statute_extension_recoverable_cap: null,
+    stored_statute_dates: {
+      three_year_expires_on: '2030-04-15',
+      two_year_payment_expires_on: null,
+      refund_statute_expires_on: null,
+      assessment_statute_expires_on: '2030-04-15',
+    },
+    statute_evaluation: statuteEvaluation(),
     part4_explanation: 'Bonus wages omitted.',
     original_filing_record_id: null,
     amendment_filing_record_id: null,
@@ -159,6 +223,7 @@ describe('Form941xCorrections', () => {
         readiness_blockers: ['Verify Column 2 against the filed return before review.'],
         warnings: [guidance],
         cpa_review_reasons: [],
+        statute_evaluation: statuteEvaluation(),
         process_bars: { overreported_adjustment: [], overreported_claim: [] },
         baseline_previously_reported: {},
         baseline_fingerprint: 'b'.repeat(64),
@@ -412,6 +477,7 @@ describe('Form941xCorrections', () => {
           readiness_blockers: [],
           warnings: [guidance],
           cpa_review_reasons: [],
+          statute_evaluation: statuteEvaluation(),
           process_bars: { overreported_adjustment: [], overreported_claim: [] },
           baseline_previously_reported: {},
           baseline_fingerprint: 'b'.repeat(64),
@@ -748,6 +814,227 @@ describe('Form941xCorrections', () => {
       expect(screen.getByText(/Line 9:/)).toBeTruthy();
       fireEvent.change(screen.getByLabelText('Tax year'), { target: { value: '2019' } });
       expect(screen.queryByText(/Line 9:/)).toBeNull();
+    });
+  });
+
+  describe('statutory deadlines, refundable cap & interest-free UI', () => {
+    const draftPermissions = { ...detail().permissions, can_edit: true, can_verify_baseline: true, can_attach_evidence: true };
+
+    it('renders J1.2(a) 90-day Adjustment block, Claim requirement, and Rev. Rul. 66-118 refundable cap on detail', async () => {
+      const claimDetail = detail({
+        status: 'draft',
+        tax_year: 2022,
+        quarter: 4,
+        process_type: 'overreported_claim',
+        amendment_track: 'claim',
+        overreporting_recovery_kind: 'paid_refund_or_credit',
+        overpayment_paid_on: '2025-01-24',
+        lookback_eligible_payment_total: '124.00',
+        total_tax_correction: '-124.00',
+        manual_cpa_review_required: false,
+        manual_cpa_review_reasons: [],
+        statute_evaluation: statuteEvaluation({
+          effective_filing_date: '2026-12-10',
+          filing_date_basis: 'current_chst_date',
+          deemed_filing_date: '2023-04-15',
+          original_filed_on: '2024-01-24',
+          three_year_expires_on: '2027-01-25',
+          two_year_payment_expires_on: '2027-01-25',
+          refund_statute_expires_on: '2027-01-25',
+          assessment_statute_expires_on: '2027-01-25',
+          remaining_refund_days: 46,
+          paid_recovery: true,
+          adjustment_blocked_90_day: true,
+          refund_statute_expired: false,
+          governing_cap_basis: 'section_6511b2_three_year_lookback',
+          lookback_start_date: '2023-12-10',
+          holiday_lookback_applied: true,
+          requested_refund: '124.00',
+          recoverable_cap: '124.00',
+          cap_exceeded: false,
+          interest_free_checks: [],
+          adjustment_blocking_reasons: [
+            'Only 46 days remain before the controlling refund statute expires on 2027-01-25. 26 CFR 31.6413(a)-2(d)(2) bars an Adjustment within 90 days of that date; file an overreported Claim instead.',
+          ],
+        }),
+      });
+      apiMocks.show.mockResolvedValue({ data: claimDetail, meta });
+
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+      const panel = await screen.findByTestId('statute-evaluation-panel');
+      expect(within(panel).getByText('90-day Adjustment block · Claim required')).toBeTruthy();
+      expect(within(panel).getByTestId('controlling-refund-expiry').textContent).toBe('2027-01-25');
+      expect(within(panel).getByTestId('remaining-refund-days').textContent).toContain('46 days remaining');
+      expect(within(panel).getByTestId('recoverable-cap-amount').textContent).toContain('$124.00');
+      expect(within(panel).getByText('Rev. Rul. 66-118 holiday lookback')).toBeTruthy();
+      expect(within(panel).getByTestId('rev-rul-66-118-note').textContent).toContain('Rev. Rul. 66-118');
+      expect(within(panel).getByTestId('adjustment-block-reasons').textContent).toContain('Only 46 days remain');
+    });
+
+    it('submits §6511(c) consent inputs and §7502 postmark proof from the editor', async () => {
+      apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+      fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_claim' } });
+      fireEvent.change(screen.getByLabelText('Recovery'), { target: { value: 'paid_refund_or_credit' } });
+      fireEvent.change(screen.getByLabelText('Expected filing date'), { target: { value: '2026-12-20' } });
+      fireEvent.change(screen.getByLabelText('Overpaid tax payment date'), { target: { value: '2025-01-24' } });
+      fireEvent.change(screen.getByLabelText('Lookback-eligible payment total'), { target: { value: '124.00' } });
+
+      fireEvent.click(screen.getByLabelText(/Timeliness relies on mailing or submission date/));
+      fireEvent.change(screen.getByLabelText('Section 7502 proof type'), { target: { value: 'certified_registered_mail' } });
+      fireEvent.change(screen.getByLabelText('Postmark or submission date'), { target: { value: '2026-12-06' } });
+      fireEvent.change(screen.getByLabelText('Carrier or channel'), { target: { value: 'USPS Certified Mail' } });
+      fireEvent.change(screen.getByLabelText('Tracking or receipt reference'), { target: { value: 'TRACK-0001' } });
+      fireEvent.click(screen.getByLabelText(/Non-standard or disputed postmark/));
+
+      fireEvent.click(screen.getByLabelText(/Signed §6511\(c\) consent agreement extends the statute/));
+      fireEvent.change(screen.getByLabelText('Consent execution date'), { target: { value: '2026-11-01' } });
+      fireEvent.change(screen.getByLabelText('Agreed assessment expiration'), { target: { value: '2031-04-15' } });
+      fireEvent.change(screen.getByLabelText('Consent refund claim expiration'), { target: { value: '2031-10-15' } });
+      fireEvent.change(screen.getByLabelText('Extension authority'), { target: { value: 'Signed Form SS-10 consent' } });
+      fireEvent.change(screen.getByLabelText('Verified recoverable cap under consent'), { target: { value: '300.00' } });
+      expect(screen.getByTestId('consent-proof-status').textContent).toContain('Attach or link the signed consent agreement');
+
+      const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+      fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '9000' } });
+      fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '10000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create Form 941-X' }));
+
+      await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+        expected_filing_date: '2026-12-20',
+        overpayment_paid_on: '2025-01-24',
+        lookback_eligible_payment_total: '124.00',
+        has_statute_consent_agreement: true,
+        consent_executed_on: '2026-11-01',
+        consent_assessment_expires_on: '2031-04-15',
+        consent_refund_expires_on: '2031-10-15',
+        statute_extension_authority: 'Signed Form SS-10 consent',
+        statute_extension_recoverable_cap: '300.00',
+        qualifying_postmark_proof: {
+          relies_on_section_7502: true,
+          proof_type: 'certified_registered_mail',
+          postmark_date: '2026-12-06',
+          carrier_or_channel: 'USPS Certified Mail',
+          tracking_or_receipt_reference: 'TRACK-0001',
+          non_standard_postmark_dispute: true,
+        },
+      })));
+    });
+
+    it('links an existing client document ID for statute extension proof', async () => {
+      const draft = detail({ status: 'draft', permissions: draftPermissions });
+      apiMocks.show.mockResolvedValue({ data: draft, meta });
+      apiMocks.attachEvidence.mockResolvedValue({ data: draft });
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+      const proof = await screen.findByRole('region', { name: 'Proof documents' });
+      fireEvent.click(within(proof).getByLabelText('Link existing document ID'));
+      fireEvent.change(within(proof).getByLabelText('Extension authority'), { target: { value: 'Signed Form SS-10' } });
+      fireEvent.change(within(proof).getByLabelText('Existing client document ID'), { target: { value: '777' } });
+      fireEvent.click(within(proof).getByRole('button', { name: 'Link proof' }));
+
+      await waitFor(() => expect(apiMocks.attachEvidence).toHaveBeenCalledWith(41, 'statute_extension', null, 3, {
+        clientDocumentId: 777,
+        statuteExtensionAuthority: 'Signed Form SS-10',
+      }));
+    });
+
+    it('displays the 4-part interest-free underreporting checklist and submits underpayment payment fields', async () => {
+      const underreportedDetail = detail({
+        status: 'draft',
+        process_type: 'underreported',
+        discovery_date: '2026-11-20',
+        underpayment_paid_on: '2026-12-05',
+        underpayment_payment_reference: 'EFTPS-9001',
+        interest_free_exclusion_reason: 'irs_examination',
+        statute_evaluation: statuteEvaluation({
+          discovery_due_date: '2027-02-01',
+          timely_by_discovery_due_date: true,
+          interest_free_eligible: false,
+          manual_cpa_review_required: true,
+          manual_cpa_review_reasons: ['Interest-free treatment is excluded (IRS examination of the return); route to manual CPA review.'],
+          interest_free_checks: [
+            { key: 'open_assessment_period', status: 'pass', message: 'The assessment period is open through 2030-04-15.' },
+            { key: 'timely_by_discovery_due_date', status: 'pass', message: 'Filed by the discovery due date 2027-02-01.' },
+            { key: 'full_payment_by_filing', status: 'pass', message: 'Paid in full on 2026-12-05, by the filing date.' },
+            { key: 'no_statutory_exclusion', status: 'fail', message: 'Excluded: IRS examination of the return.' },
+          ],
+        }),
+      });
+      apiMocks.show.mockResolvedValue({ data: underreportedDetail, meta });
+
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+      const panel = await screen.findByTestId('statute-evaluation-panel');
+      expect(within(panel).getByText('Not interest-free')).toBeTruthy();
+      const checklist = within(panel).getByTestId('interest-free-checklist');
+      expect(checklist.textContent).toContain('2027-02-01');
+      expect(checklist.textContent).toContain('Open assessment period');
+      expect(checklist.textContent).toContain('Timely by discovery due date');
+      expect(checklist.textContent).toContain('Full tax payment remitted by filing');
+      expect(checklist.textContent).toContain('Excluded: IRS examination of the return.');
+      expect(within(panel).getByTestId('statute-cpa-review').textContent).toContain('IRS examination');
+
+      // Also verify underpayment & exclusion fields submit in the editor
+      apiMocks.create.mockResolvedValue({ data: underreportedDetail });
+      fireEvent.click(screen.getByRole('button', { name: /New Form 941-X/ }));
+      fireEvent.change(screen.getByLabelText('Discovery date'), { target: { value: '2026-11-20' } });
+      fireEvent.change(screen.getByLabelText('Underreported tax payment date'), { target: { value: '2026-12-05' } });
+      fireEvent.change(screen.getByLabelText('Underpayment payment reference'), { target: { value: 'EFTPS-9001' } });
+      fireEvent.change(screen.getByLabelText('Interest-free exclusion'), { target: { value: 'irs_examination' } });
+      const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+      fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
+      fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '1000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create Form 941-X' }));
+
+      await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+        discovery_date: '2026-11-20',
+        underpayment_paid_on: '2026-12-05',
+        underpayment_payment_reference: 'EFTPS-9001',
+        interest_free_exclusion_reason: 'irs_examination',
+      })));
+    });
+
+    it('renders unpaid abatement exemption and required §7502 proof status in live preview', async () => {
+      apiMocks.preview.mockResolvedValue({
+        data: {
+          line_values: {
+            line_8_ss_wages: { line_number: 8, label: 'Taxable social security wages', corrected: '9000.00', previously_reported: '10000.00', difference: '-1000.00', tax_correction: '-124.00' },
+          },
+          total_tax_correction: '-124.00',
+          errors: [],
+          readiness_blockers: ['Section 7502 timely-mailing proof is required.'],
+          warnings: [guidance],
+          cpa_review_reasons: [],
+          statute_evaluation: statuteEvaluation({
+            paid_recovery: false,
+            unpaid_abatement_exempt: true,
+            governing_cap_basis: 'unpaid_abatement_not_applicable',
+            section_7502_proof_required: true,
+            section_7502_proof_valid: false,
+            interest_free_checks: [],
+          }),
+          process_bars: { overreported_adjustment: [], overreported_claim: [] },
+          baseline_previously_reported: {},
+          baseline_fingerprint: 'b'.repeat(64),
+          baseline_verified: false,
+        },
+      });
+
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+      fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_claim' } });
+
+      const panel = await screen.findByTestId('statute-evaluation-panel');
+      expect(within(panel).getByText('Unpaid abatement (exempt from §6511)')).toBeTruthy();
+      expect(within(panel).getByTestId('controlling-refund-expiry').textContent).toBe('Not applicable');
+      expect(within(panel).getByTestId('section-7502-status').textContent).toContain('Required');
     });
   });
 });

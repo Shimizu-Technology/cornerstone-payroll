@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Download, FilePlus2, Lock, RefreshCw, ShieldAlert, Upload } from 'lucide-react';
+import { CheckCircle2, Clock, Download, FilePlus2, Lock, RefreshCw, ShieldAlert, Upload, XCircle } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -14,18 +14,24 @@ import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import {
   form941xApi,
   type ExternalOriginalReferenceInput,
+  type Form941xCapBasis,
   type Form941xDetail,
   type Form941xDisposition,
   type Form941xDispositionInput,
+  type Form941xFilingDateBasis,
   type Form941xInput,
+  type Form941xInterestFreeExclusion,
   type Form941xLineDefinition,
   type Form941xLineInput,
   type Form941xLineKey,
   type Form941xMeta,
   type Form941xOriginalFilingRecord,
+  type Form941xPostmarkProof,
+  type Form941xPostmarkProofType,
   type Form941xPreview,
   type Form941xProcessType,
   type Form941xStatus,
+  type Form941xStatuteEvaluation,
   type Form941xSummary,
 } from '@/services/form-941x';
 
@@ -50,6 +56,42 @@ const DISPOSITION_LABELS: Record<Form941xDisposition, string> = {
   denied: 'Denied',
   withdrawn_or_resolved: 'Withdrawn or resolved',
   abandoned_unfiled: 'Abandoned (never filed)',
+};
+
+const POSTMARK_PROOF_LABELS: Record<Form941xPostmarkProofType, string> = {
+  usps_postmark: 'USPS postmark',
+  certified_registered_mail: 'Certified or registered mail',
+  irs_designated_pds: 'IRS-designated private delivery service',
+  electronic_submission_timestamp: 'Electronic submission timestamp',
+};
+
+const INTEREST_FREE_EXCLUSION_LABELS: Record<Form941xInterestFreeExclusion, string> = {
+  irs_notice_and_demand: 'IRS notice and demand for the tax',
+  irs_examination: 'IRS examination of the return',
+  knowing_underreporting: 'Knowing underreporting of the tax',
+  irc_7436_worker_classification: 'IRC §7436 worker classification determination',
+};
+
+const CAP_BASIS_LABELS: Record<Form941xCapBasis, string> = {
+  active_section_6511c_consent: 'Active §6511(c) consent agreement cap',
+  section_6511b2_three_year_lookback: '§6511(b)(2) 3-year lookback',
+  section_6511b2_two_year_lookback: '§6511(b)(2) 2-year lookback',
+  unpaid_abatement_not_applicable: 'Not applicable (unpaid tax abatement)',
+  expired: 'Refund statute expired',
+  manual_cpa_review: 'Manual CPA review required',
+};
+
+const FILING_DATE_BASIS_LABELS: Record<Form941xFilingDateBasis, string> = {
+  section_7502_postmark: '§7502 postmark / submission date',
+  expected_filing_date: 'Expected filing date',
+  current_chst_date: 'Today (ChST)',
+};
+
+const INTEREST_FREE_CHECK_LABELS: Record<string, string> = {
+  open_assessment_period: 'Open assessment period',
+  timely_by_discovery_due_date: 'Timely by discovery due date',
+  full_payment_by_filing: 'Full tax payment remitted by filing',
+  no_statutory_exclusion: 'No statutory interest-free exclusion',
 };
 
 const FIT_LINES: Form941xLineKey[] = ['line_6_fit_wages', 'line_7_fit_withheld'];
@@ -120,6 +162,20 @@ function emptyInput(year: number, quarter: number): Form941xInput {
     overreporting_recovery_kind: '',
     prior_claim_for_same_overpayment: false,
     irs_adjustment_impermissible_notice: false,
+    discovery_date: '',
+    expected_filing_date: '',
+    overpayment_paid_on: '',
+    lookback_eligible_payment_total: '',
+    underpayment_paid_on: '',
+    underpayment_payment_reference: '',
+    interest_free_exclusion_reason: '',
+    qualifying_postmark_proof: {},
+    has_statute_consent_agreement: false,
+    consent_executed_on: '',
+    consent_assessment_expires_on: '',
+    consent_refund_expires_on: '',
+    statute_extension_authority: '',
+    statute_extension_recoverable_cap: '',
     part4_explanation: '',
     original_filing_record_id: null,
     line_values: {},
@@ -155,10 +211,36 @@ function inputFromDetail(detail: Form941xDetail): Form941xInput {
     irs_adjustment_impermissible_notice: detail.irs_adjustment_impermissible_notice,
     irs_impermissible_notice_reference: detail.irs_impermissible_notice_reference ?? '',
     discovery_date: detail.discovery_date ?? '',
+    expected_filing_date: detail.expected_filing_date ?? '',
+    overpayment_paid_on: detail.overpayment_paid_on ?? '',
+    lookback_eligible_payment_total: detail.lookback_eligible_payment_total ?? '',
+    underpayment_paid_on: detail.underpayment_paid_on ?? '',
+    underpayment_payment_reference: detail.underpayment_payment_reference ?? '',
+    interest_free_exclusion_reason: detail.interest_free_exclusion_reason ?? '',
+    qualifying_postmark_proof: detail.qualifying_postmark_proof ?? {},
+    has_statute_consent_agreement: detail.has_statute_consent_agreement,
+    consent_executed_on: detail.consent_executed_on ?? '',
+    consent_assessment_expires_on: detail.consent_assessment_expires_on ?? '',
+    consent_refund_expires_on: detail.consent_refund_expires_on ?? '',
+    statute_extension_authority: detail.statute_extension_authority ?? '',
+    statute_extension_recoverable_cap: detail.statute_extension_recoverable_cap ?? '',
     part4_explanation: detail.part4_explanation ?? '',
     original_filing_record_id: detail.original_filing_record_id,
     line_values: lineValues,
   };
+}
+
+function cleanPostmarkProof(proof: Form941xPostmarkProof | null | undefined): Form941xPostmarkProof | null {
+  if (!proof) return null;
+  const cleaned: Form941xPostmarkProof = {};
+  if (proof.relies_on_section_7502) cleaned.relies_on_section_7502 = true;
+  if (proof.proof_type) cleaned.proof_type = proof.proof_type;
+  if (proof.postmark_date?.trim()) cleaned.postmark_date = proof.postmark_date.trim();
+  if (proof.carrier_or_channel?.trim()) cleaned.carrier_or_channel = proof.carrier_or_channel.trim();
+  if (proof.tracking_or_receipt_reference?.trim()) cleaned.tracking_or_receipt_reference = proof.tracking_or_receipt_reference.trim();
+  if (proof.non_standard_postmark_dispute) cleaned.non_standard_postmark_dispute = true;
+  if (proof.multi_payment_partial_lookback) cleaned.multi_payment_partial_lookback = true;
+  return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
 /** Drop untouched lines so the server only sees lines staff actually entered. */
@@ -169,7 +251,11 @@ function payloadFor(input: Form941xInput): Form941xInput {
     if (!input.includes_us_fit_withholding && FIT_LINES.includes(key)) return;
     lineValues[key] = line;
   });
-  return { ...input, line_values: lineValues };
+  return {
+    ...input,
+    qualifying_postmark_proof: cleanPostmarkProof(input.qualifying_postmark_proof),
+    line_values: lineValues,
+  };
 }
 
 /** Lines with Column 2 but a blank Column 1. A blank Column 1 is never treated as $0.00. */
@@ -426,6 +512,13 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
     if (mode === 'external') setField('original_filing_record_id', null);
   };
 
+  const setPostmarkField = <K extends keyof Form941xPostmarkProof>(key: K, value: Form941xPostmarkProof[K]) => {
+    setInput(current => ({
+      ...current,
+      qualifying_postmark_proof: { ...(current.qualifying_postmark_proof ?? {}), [key]: value },
+    }));
+  };
+
   const setLine = (key: Form941xLineKey, patch: Partial<Form941xLineInput>) => {
     if ('corrected' in patch) delete suggestedLinesRef.current[key];
     setInput(current => ({
@@ -492,6 +585,18 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
   const recoveryNotApplicable = input.process_type === 'overreported_adjustment' && changedLines.length > 0 && Number(total) === 0;
   const quarterOriginals = meta.original_filing_records.filter(record => record.tax_year === taxYear && record.quarter === quarter);
   const switchingToInApp = !!existing?.evidence.external_original && !!input.original_filing_record_id;
+  const guamToday = meta.as_of_chst || guamBusinessDate();
+  const postmarkProof = input.qualifying_postmark_proof ?? {};
+  const showPaidOverpaymentInputs = overreported && !recoveryNotApplicable && input.overreporting_recovery_kind !== 'unpaid_abatement';
+  const showPostmarkInputs = Boolean(
+    postmarkProof.relies_on_section_7502
+    || preview?.statute_evaluation?.section_7502_proof_required
+    || postmarkProof.proof_type
+    || postmarkProof.postmark_date
+    || postmarkProof.carrier_or_channel
+    || postmarkProof.tracking_or_receipt_reference
+    || postmarkProof.non_standard_postmark_dispute,
+  );
 
   return (
     <form onSubmit={event => void save(event)} className="space-y-5 rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs sm:p-5">
@@ -725,25 +830,236 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
         </section>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
-        <Input label="Discovery date" type="date" value={input.discovery_date ?? ''} onChange={event => setField('discovery_date', event.target.value)} />
-        <div className="space-y-1.5">
-          <Label htmlFor="part4-explanation">Part 4 explanation</Label>
-          <Textarea
-            id="part4-explanation"
-            value={input.part4_explanation ?? ''}
-            onChange={event => setField('part4_explanation', event.target.value)}
-            rows={3}
+      <fieldset className="space-y-4 rounded-lg border border-neutral-200 p-3">
+        <legend className="px-1 text-sm font-semibold text-neutral-950">Filing dates, payments &amp; interest-free checks</legend>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input
+            label="Discovery date"
+            type="date"
+            max={guamToday}
+            value={input.discovery_date ?? ''}
+            helperText={!overreported ? 'Sets the interest-free discovery due date (quarter-end + 1 month, §7503-shifted).' : undefined}
+            onChange={event => setField('discovery_date', event.target.value)}
+          />
+          <Input
+            label="Expected filing date"
+            type="date"
+            value={input.expected_filing_date ?? ''}
+            helperText="Leave blank to evaluate statutory clocks as of today (Guam time)."
+            onChange={event => setField('expected_filing_date', event.target.value)}
           />
         </div>
+
+        {showPaidOverpaymentInputs && (
+          <div className="space-y-3 border-t border-neutral-100 pt-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                label="Overpaid tax payment date"
+                type="date"
+                max={guamToday}
+                value={input.overpayment_paid_on ?? ''}
+                helperText="Early payments are deemed paid April 15 of the following year (§6513(c))."
+                onChange={event => setField('overpayment_paid_on', event.target.value)}
+              />
+              <Input
+                label="Lookback-eligible payment total"
+                inputMode="decimal"
+                value={input.lookback_eligible_payment_total ?? ''}
+                helperText="Verified tax paid inside the §6511(b)(2) lookback window."
+                onChange={event => setField('lookback_eligible_payment_total', event.target.value)}
+              />
+            </div>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={postmarkProof.multi_payment_partial_lookback === true}
+                onChange={event => setPostmarkField('multi_payment_partial_lookback', event.target.checked)}
+              />
+              <span>
+                <span className="font-medium text-neutral-900">Payments straddle the lookback start date</span>
+                <span className="block text-xs text-neutral-600">Routes multi-payment lookback allocation to manual CPA review.</span>
+              </span>
+            </label>
+          </div>
+        )}
+
+        {!overreported && (
+          <div className="grid gap-3 border-t border-neutral-100 pt-3 sm:grid-cols-3">
+            <Input
+              label="Underreported tax payment date"
+              type="date"
+              max={guamToday}
+              value={input.underpayment_paid_on ?? ''}
+              helperText="Must be paid on or before filing (never satisfied by a paired Claim credit)."
+              onChange={event => setField('underpayment_paid_on', event.target.value)}
+            />
+            <Input
+              label="Underpayment payment reference"
+              value={input.underpayment_payment_reference ?? ''}
+              helperText="For example, the EFTPS acknowledgment number."
+              onChange={event => setField('underpayment_payment_reference', event.target.value)}
+            />
+            <Select
+              label="Interest-free exclusion"
+              value={input.interest_free_exclusion_reason ?? ''}
+              onChange={event => setField('interest_free_exclusion_reason', event.target.value as Form941xInput['interest_free_exclusion_reason'])}
+              options={[
+                { value: '', label: 'None' },
+                ...(Object.keys(INTEREST_FREE_EXCLUSION_LABELS) as Form941xInterestFreeExclusion[]).map(key => ({
+                  value: key,
+                  label: INTEREST_FREE_EXCLUSION_LABELS[key],
+                })),
+              ]}
+            />
+          </div>
+        )}
+      </fieldset>
+
+      <fieldset className="space-y-3 rounded-lg border border-neutral-200 p-3">
+        <legend className="px-1 text-sm font-semibold text-neutral-950">Section 7502 timely-mailing proof</legend>
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={postmarkProof.relies_on_section_7502 === true}
+            onChange={event => setPostmarkField('relies_on_section_7502', event.target.checked)}
+          />
+          <span>
+            <span className="font-medium text-neutral-900">Timeliness relies on mailing or submission date (§7502)</span>
+            <span className="block text-xs text-neutral-600">
+              Required whenever a statutory deadline (ordinary or §7503-shifted holiday boundary) relies on timely mailing.
+            </span>
+          </span>
+        </label>
+        {showPostmarkInputs && (
+          <div className="space-y-3 border-t border-neutral-100 pt-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Select
+                label="Section 7502 proof type"
+                value={postmarkProof.proof_type ?? ''}
+                placeholder="Choose proof type"
+                onChange={event => setPostmarkField('proof_type', event.target.value as Form941xPostmarkProofType | '')}
+                options={(Object.keys(POSTMARK_PROOF_LABELS) as Form941xPostmarkProofType[]).map(key => ({
+                  value: key,
+                  label: POSTMARK_PROOF_LABELS[key],
+                }))}
+              />
+              <Input
+                label="Postmark or submission date"
+                type="date"
+                max={guamToday}
+                value={postmarkProof.postmark_date ?? ''}
+                onChange={event => setPostmarkField('postmark_date', event.target.value)}
+              />
+              <Input
+                label="Carrier or channel"
+                value={postmarkProof.carrier_or_channel ?? ''}
+                placeholder="USPS Certified Mail, IRS MeF, FedEx PDS"
+                onChange={event => setPostmarkField('carrier_or_channel', event.target.value)}
+              />
+              <Input
+                label="Tracking or receipt reference"
+                value={postmarkProof.tracking_or_receipt_reference ?? ''}
+                onChange={event => setPostmarkField('tracking_or_receipt_reference', event.target.value)}
+              />
+            </div>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={postmarkProof.non_standard_postmark_dispute === true}
+                onChange={event => setPostmarkField('non_standard_postmark_dispute', event.target.checked)}
+              />
+              <span>Non-standard or disputed postmark (routes to manual CPA review)</span>
+            </label>
+          </div>
+        )}
+      </fieldset>
+
+      <fieldset className="space-y-3 rounded-lg border border-neutral-200 p-3">
+        <legend className="px-1 text-sm font-semibold text-neutral-950">Section 6511(c) statute extension consent</legend>
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={input.has_statute_consent_agreement === true}
+            onChange={event => setField('has_statute_consent_agreement', event.target.checked)}
+          />
+          <span>
+            <span className="font-medium text-neutral-900">Signed §6511(c) consent agreement extends the statute</span>
+            <span className="block text-xs text-neutral-600">
+              Governs the recoverable cap strictly inside its execution-to-expiration window; requires retained signed proof.
+            </span>
+          </span>
+        </label>
+        {input.has_statute_consent_agreement && (
+          <div className="space-y-3 border-t border-neutral-100 pt-3">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Input
+                label="Consent execution date"
+                type="date"
+                max={guamToday}
+                value={input.consent_executed_on ?? ''}
+                onChange={event => setField('consent_executed_on', event.target.value)}
+              />
+              <Input
+                label="Agreed assessment expiration"
+                type="date"
+                value={input.consent_assessment_expires_on ?? ''}
+                onChange={event => setField('consent_assessment_expires_on', event.target.value)}
+              />
+              <Input
+                label="Consent refund claim expiration"
+                type="date"
+                value={input.consent_refund_expires_on ?? ''}
+                helperText="Normally 6 months past agreed assessment expiry."
+                onChange={event => setField('consent_refund_expires_on', event.target.value)}
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                label="Extension authority"
+                value={input.statute_extension_authority ?? ''}
+                placeholder="Signed Form SS-10 consent"
+                onChange={event => setField('statute_extension_authority', event.target.value)}
+              />
+              <Input
+                label="Verified recoverable cap under consent"
+                inputMode="decimal"
+                value={input.statute_extension_recoverable_cap ?? ''}
+                helperText="Governs inside the active window; leave blank to route for CPA sign-off."
+                onChange={event => setField('statute_extension_recoverable_cap', event.target.value)}
+              />
+            </div>
+            <p className="text-xs text-neutral-600" data-testid="consent-proof-status">
+              {existing?.evidence.statute_extension
+                ? `Signed consent document attached: ${existing.evidence.statute_extension.title} (${existing.evidence.statute_extension.file_name}).`
+                : 'Attach or link the signed consent agreement under Proof on the correction detail view after saving.'}
+            </p>
+          </div>
+        )}
+      </fieldset>
+
+      <div className="space-y-1.5">
+        <Label htmlFor="part4-explanation">Part 4 explanation</Label>
+        <Textarea
+          id="part4-explanation"
+          value={input.part4_explanation ?? ''}
+          onChange={event => setField('part4_explanation', event.target.value)}
+          rows={3}
+        />
       </div>
 
-      <section aria-label="Live summary" className="space-y-2 rounded-lg border border-neutral-200 p-3">
+      <section aria-label="Live summary" className="space-y-3 rounded-lg border border-neutral-200 p-3">
         <div className="flex items-baseline justify-between">
           <h3 className="text-sm font-semibold text-neutral-950">Line 23 / Line 27 total</h3>
           <span data-testid="live-total" className="text-lg font-semibold tabular-nums text-neutral-950">{money(total)}</span>
         </div>
         {previewError && <p className="text-sm text-danger-700">{previewError}</p>}
+        {preview?.statute_evaluation && (
+          <StatuteEvaluationPanel evaluation={preview.statute_evaluation} processType={input.process_type} compact />
+        )}
         <MessageList tone="error" title="Fix before saving" items={(preview?.errors ?? []).filter(item => !currentBars.includes(item))} />
         <MessageList tone="warning" title="Needed before review" items={preview?.readiness_blockers ?? []} />
         <MessageList tone="warning" title="Manual CPA review" items={preview?.cpa_review_reasons ?? []} />
@@ -884,6 +1200,218 @@ function MessageList({ tone, title, items }: { tone: 'error' | 'warning' | 'info
         {items.map(item => <li key={item}>{item}</li>)}
       </ul>
     </Alert>
+  );
+}
+
+function remainingDaysLabel(days: number | null) {
+  if (days === null) return null;
+  if (days < 0) {
+    const past = Math.abs(days);
+    return `Expired ${past} ${past === 1 ? 'day' : 'days'} ago`;
+  }
+  if (days === 0) return '0 days remaining (final day)';
+  return `${days} ${days === 1 ? 'day' : 'days'} remaining`;
+}
+
+function StatuteEvaluationPanel({
+  evaluation,
+  processType,
+  compact = false,
+}: {
+  evaluation: Form941xStatuteEvaluation;
+  processType: Form941xProcessType;
+  compact?: boolean;
+}) {
+  const daysText = remainingDaysLabel(evaluation.remaining_refund_days);
+  const showRefundCap = evaluation.paid_recovery || evaluation.unpaid_abatement_exempt;
+  const showInterestFree = processType === 'underreported' && evaluation.interest_free_checks.length > 0;
+  const hasConsentDates = Boolean(evaluation.consent_assessment_expires_on || evaluation.consent_refund_expires_on);
+
+  return (
+    <section
+      aria-label="Statutory deadlines, refundable cap, and interest-free status"
+      data-testid="statute-evaluation-panel"
+      className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 text-sm"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-neutral-950">
+            <Clock className="h-4 w-4 text-neutral-600" aria-hidden="true" />
+            Statutory Deadlines, Refundable Cap &amp; Interest-Free
+          </h3>
+          <p className="mt-0.5 text-xs text-neutral-600">
+            Measured on <span className="font-medium tabular-nums text-neutral-800">{evaluation.effective_filing_date}</span>{' '}
+            ({FILING_DATE_BASIS_LABELS[evaluation.filing_date_basis]})
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {evaluation.unpaid_abatement_exempt && (
+            <Badge variant="outline">Unpaid abatement (exempt from §6511)</Badge>
+          )}
+          {evaluation.paid_recovery && evaluation.refund_statute_expired && (
+            <Badge variant="danger">Refund statute expired</Badge>
+          )}
+          {evaluation.paid_recovery && !evaluation.refund_statute_expired && evaluation.adjustment_blocked_90_day && (
+            <Badge variant="warning">90-day Adjustment block · Claim required</Badge>
+          )}
+          {evaluation.paid_recovery && !evaluation.refund_statute_expired && !evaluation.adjustment_blocked_90_day && (
+            <Badge variant="success">Within refund window</Badge>
+          )}
+          {evaluation.holiday_lookback_applied && (
+            <Badge variant="info">Rev. Rul. 66-118 holiday lookback</Badge>
+          )}
+          {evaluation.consent_active && (
+            <Badge variant="info">§6511(c) consent active</Badge>
+          )}
+          {showInterestFree && (
+            <Badge variant={evaluation.interest_free_eligible ? 'success' : 'warning'}>
+              {evaluation.interest_free_eligible ? 'Interest-free eligible' : 'Not interest-free'}
+            </Badge>
+          )}
+        </div>
+      </div>
+
+      <dl className="grid gap-3 rounded-md border border-neutral-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <dt className="text-xs font-medium text-neutral-600">Controlling refund statute</dt>
+          <dd className="mt-0.5 font-semibold tabular-nums text-neutral-950" data-testid="controlling-refund-expiry">
+            {evaluation.unpaid_abatement_exempt
+              ? 'Not applicable'
+              : evaluation.refund_statute_expires_on ?? '—'}
+          </dd>
+          {daysText && (
+            <p className={`text-xs ${evaluation.refund_statute_expired ? 'text-danger-700' : evaluation.adjustment_blocked_90_day ? 'text-warning-700' : 'text-neutral-600'}`} data-testid="remaining-refund-days">
+              {daysText}
+            </p>
+          )}
+        </div>
+        <div>
+          <dt className="text-xs font-medium text-neutral-600">Controlling assessment statute</dt>
+          <dd className="mt-0.5 font-semibold tabular-nums text-neutral-950" data-testid="controlling-assessment-expiry">
+            {evaluation.assessment_statute_expires_on}
+          </dd>
+          <p className="text-xs text-neutral-600">
+            3-year clock: <span className="tabular-nums">{evaluation.three_year_expires_on}</span>
+          </p>
+        </div>
+        <div>
+          <dt className="text-xs font-medium text-neutral-600">§6513(c) deemed / original filed</dt>
+          <dd className="mt-0.5 tabular-nums text-neutral-900">{evaluation.deemed_filing_date}</dd>
+          <p className="text-xs text-neutral-600">
+            Original filed: <span className="tabular-nums">{evaluation.original_filed_on ?? 'Not linked'}</span>
+          </p>
+        </div>
+        <div>
+          <dt className="text-xs font-medium text-neutral-600">2-year payment / §6511(c) consent</dt>
+          <dd className="mt-0.5 tabular-nums text-neutral-900">
+            {evaluation.two_year_payment_expires_on ?? '—'}
+          </dd>
+          {hasConsentDates ? (
+            <p className="text-xs text-neutral-600">
+              Consent: <span className="tabular-nums">{evaluation.consent_refund_expires_on ?? '—'}</span>
+              {' '}({evaluation.consent_active ? 'active' : evaluation.consent_verified ? 'inactive / expired' : 'unverified'})
+            </p>
+          ) : (
+            <p className="text-xs text-neutral-600">No active §6511(c) consent</p>
+          )}
+        </div>
+      </dl>
+
+      {showRefundCap && (
+        <div className="rounded-md border border-neutral-200 bg-white p-3" data-testid="refundable-cap-summary">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <p className="text-xs font-medium text-neutral-600">Governing refundable cap basis</p>
+              <p className="font-medium text-neutral-950">
+                {evaluation.governing_cap_basis ? CAP_BASIS_LABELS[evaluation.governing_cap_basis] : '—'}
+              </p>
+              {evaluation.lookback_start_date && (
+                <p className="text-xs text-neutral-600">
+                  Lookback window starts <span className="tabular-nums font-medium">{evaluation.lookback_start_date}</span>
+                </p>
+              )}
+            </div>
+            {!evaluation.unpaid_abatement_exempt && (
+              <div className="text-right">
+                <p className="text-xs font-medium text-neutral-600">Recoverable cap vs. requested</p>
+                <p className="font-semibold tabular-nums text-neutral-950" data-testid="recoverable-cap-amount">
+                  {evaluation.recoverable_cap !== null ? money(evaluation.recoverable_cap) : 'Not determined'}
+                  {evaluation.requested_refund !== null && (
+                    <span className="ml-1.5 text-xs font-normal text-neutral-600">
+                      (requested {money(evaluation.requested_refund)})
+                    </span>
+                  )}
+                </p>
+              </div>
+            )}
+          </div>
+          {evaluation.holiday_lookback_applied && (
+            <p className="mt-2 rounded bg-primary-50/70 px-2.5 py-1.5 text-xs text-primary-900" data-testid="rev-rul-66-118-note">
+              Rev. Rul. 66-118 applied: filing on the §7503-shifted deadline keeps the payment anchoring the clock inside the lookback window.
+            </p>
+          )}
+          {evaluation.cap_exceeded && (
+            <p className="mt-2 text-xs font-medium text-danger-700" data-testid="cap-exceeded-note">
+              Requested recovery exceeds the governing refundable cap. Reduce Line 27 to the cap or route to manual CPA review.
+            </p>
+          )}
+        </div>
+      )}
+
+      {showInterestFree && (
+        <div className="space-y-2 rounded-md border border-neutral-200 bg-white p-3" data-testid="interest-free-checklist">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-neutral-700">
+              Interest-free underreporting checks (26 CFR §31.6205-1)
+            </p>
+            <p className="text-xs text-neutral-600">
+              Discovery due date: <span className="font-medium tabular-nums text-neutral-900">{evaluation.discovery_due_date ?? 'Not set'}</span>
+            </p>
+          </div>
+          <ul className="space-y-1.5">
+            {evaluation.interest_free_checks.map(item => (
+              <li key={item.key} className="flex items-start gap-2 text-xs">
+                {item.status === 'pass' ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success-600" aria-hidden="true" />
+                ) : (
+                  <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-danger-600" aria-hidden="true" />
+                )}
+                <div className="min-w-0">
+                  <span className="font-medium text-neutral-900">
+                    {INTEREST_FREE_CHECK_LABELS[item.key] ?? item.key}:
+                  </span>{' '}
+                  <span className="text-neutral-700">{item.message}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {evaluation.section_7502_proof_required && (
+        <p className={`text-xs ${evaluation.section_7502_proof_valid ? 'text-success-700' : 'text-danger-700'}`} data-testid="section-7502-status">
+          Section 7502 timely-mailing proof: {evaluation.section_7502_proof_valid ? 'Complete' : 'Required — add proof type, date, carrier/channel, and tracking/receipt reference.'}
+        </p>
+      )}
+
+      {evaluation.adjustment_blocking_reasons.length > 0 && (
+        <Alert tone={evaluation.refund_statute_expired ? 'error' : 'warning'} className="text-xs" data-testid="adjustment-block-reasons">
+          <p className="font-semibold">Why the Adjustment process is blocked</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            {evaluation.adjustment_blocking_reasons.map(reason => <li key={reason}>{reason}</li>)}
+          </ul>
+        </Alert>
+      )}
+
+      {!compact && evaluation.manual_cpa_review_required && (
+        <Alert tone="warning" className="text-xs" data-testid="statute-cpa-review">
+          <p className="font-semibold">Statutory manual CPA review required</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            {evaluation.manual_cpa_review_reasons.map(reason => <li key={reason}>{reason}</li>)}
+          </ul>
+        </Alert>
+      )}
+    </section>
   );
 }
 
@@ -1055,9 +1583,30 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
             : detail.evidence.external_original ? 'external prior provider' : 'not linked yet'}
         </p>
         <p>Column 2: {detail.baseline.verified ? `verified${detail.baseline.verified_by_name ? ` by ${detail.baseline.verified_by_name}` : ''}` : 'not verified yet'}</p>
+        {detail.discovery_date && <p>Discovery date: <span className="tabular-nums">{detail.discovery_date}</span></p>}
+        {detail.expected_filing_date && <p>Expected filing date: <span className="tabular-nums">{detail.expected_filing_date}</span></p>}
+        {detail.overpayment_paid_on && <p>Overpaid tax paid on: <span className="tabular-nums">{detail.overpayment_paid_on}</span></p>}
+        {detail.lookback_eligible_payment_total && <p>Lookback-eligible payments: <span className="tabular-nums">{money(detail.lookback_eligible_payment_total)}</span></p>}
+        {detail.underpayment_paid_on && (
+          <p>
+            Underpayment paid: <span className="tabular-nums">{detail.underpayment_paid_on}</span>
+            {detail.underpayment_payment_reference ? ` · ${detail.underpayment_payment_reference}` : ''}
+          </p>
+        )}
+        {detail.has_statute_consent_agreement && (
+          <p className="sm:col-span-2">
+            §6511(c) consent: {detail.statute_extension_authority ?? 'authority pending'}
+            {detail.consent_executed_on ? ` · executed ${detail.consent_executed_on}` : ''}
+            {detail.statute_extension_recoverable_cap ? ` · cap ${money(detail.statute_extension_recoverable_cap)}` : ''}
+          </p>
+        )}
         {detail.reviewed_by_name && <p>Reviewed by {detail.reviewed_by_name}</p>}
         {detail.part4_explanation && <p className="sm:col-span-2">Part 4: {detail.part4_explanation}</p>}
       </div>
+
+      {detail.statute_evaluation && (
+        <StatuteEvaluationPanel evaluation={detail.statute_evaluation} processType={detail.process_type} />
+      )}
 
       {detail.readiness_blockers.length > 0 && detail.irs_disposition === 'pending' && detail.status !== 'filed' && (
         <MessageList tone="warning" title="Before review" items={detail.readiness_blockers} />
@@ -1290,6 +1839,8 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
   const current = detail.evidence[field];
   const reference = detail.external_original_reference;
   const [file, setFile] = useState<File | null>(null);
+  const [attachMode, setAttachMode] = useState<'upload' | 'link'>('upload');
+  const [clientDocumentId, setClientDocumentId] = useState('');
   const [filedOn, setFiledOn] = useState(reference?.original_filed_on ?? '');
   const [variant, setVariant] = useState<ExternalOriginalReferenceInput['original_form_variant']>(
     detail.tax_year <= FORM_941SS_LAST_TAX_YEAR
@@ -1302,17 +1853,32 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fitBlocks941ss = field === 'external_original' && variant === '941_ss' && detail.includes_us_fit_withholding;
+  const parsedDocId = /^\d+$/.test(clientDocumentId.trim()) && Number(clientDocumentId.trim()) > 0 ? Number(clientDocumentId.trim()) : null;
+  const readyToAttach = attachMode === 'upload' ? Boolean(file) : Boolean(parsedDocId);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!file) return;
+    if (!readyToAttach) return;
     setUploading(true);
     setError(null);
     try {
-      const response = await form941xApi.attachEvidence(detail.id, field, file, detail.lock_version, field === 'external_original'
-        ? { externalOriginalReference: { original_filed_on: filedOn, original_form_variant: variant, confirmation_number: confirmation, provider_label: provider } }
-        : { statuteExtensionAuthority: authority });
+      const response = await form941xApi.attachEvidence(
+        detail.id,
+        field,
+        attachMode === 'upload' ? file : null,
+        detail.lock_version,
+        field === 'external_original'
+          ? {
+            clientDocumentId: attachMode === 'link' ? (parsedDocId ?? undefined) : undefined,
+            externalOriginalReference: { original_filed_on: filedOn, original_form_variant: variant, confirmation_number: confirmation, provider_label: provider },
+          }
+          : {
+            clientDocumentId: attachMode === 'link' ? (parsedDocId ?? undefined) : undefined,
+            statuteExtensionAuthority: authority,
+          },
+      );
       setFile(null);
+      setClientDocumentId('');
       onAttached(response.data);
     } catch (failure) {
       if (isConflict(failure)) {
@@ -1368,19 +1934,52 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
           ) : (
             <Input label="Extension authority" value={authority} onChange={event => setAuthority(event.target.value)} />
           )}
-          <div className="space-y-1.5">
-            <Label htmlFor={`${field}-file`}>{current ? 'Replace file' : 'Upload file'}</Label>
-            <input
-              id={`${field}-file`}
-              type="file"
-              className="block w-full text-sm text-neutral-700"
-              onChange={event => setFile(event.target.files?.[0] ?? null)}
+          {field === 'statute_extension' && (
+            <div className="flex flex-wrap gap-4 text-xs text-neutral-700">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="radio"
+                  name={`${field}-attach-mode`}
+                  checked={attachMode === 'upload'}
+                  onChange={() => setAttachMode('upload')}
+                />
+                Upload new file
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="radio"
+                  name={`${field}-attach-mode`}
+                  checked={attachMode === 'link'}
+                  onChange={() => setAttachMode('link')}
+                />
+                Link existing document ID
+              </label>
+            </div>
+          )}
+          {attachMode === 'upload' ? (
+            <div className="space-y-1.5">
+              <Label htmlFor={`${field}-file`}>{current ? 'Replace file' : 'Upload file'}</Label>
+              <input
+                id={`${field}-file`}
+                type="file"
+                className="block w-full text-sm text-neutral-700"
+                onChange={event => setFile(event.target.files?.[0] ?? null)}
+              />
+            </div>
+          ) : (
+            <Input
+              id={`${field}-document-id`}
+              label="Existing client document ID"
+              inputMode="numeric"
+              value={clientDocumentId}
+              helperText="Same-company active, non-archived document; linking retains it as evidence."
+              onChange={event => setClientDocumentId(event.target.value)}
             />
-          </div>
+          )}
           {error && <p className="text-sm text-danger-700">{error}</p>}
-          <Button type="submit" variant="outline" size="sm" loading={uploading} disabled={!file || fitBlocks941ss}>
+          <Button type="submit" variant="outline" size="sm" loading={uploading} disabled={!readyToAttach || fitBlocks941ss}>
             <Upload className="mr-1 h-4 w-4" aria-hidden="true" />
-            {current ? 'Replace proof' : 'Attach proof'}
+            {attachMode === 'link' ? 'Link proof' : current ? 'Replace proof' : 'Attach proof'}
           </Button>
         </form>
       )}
