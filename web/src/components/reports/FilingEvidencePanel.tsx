@@ -130,6 +130,7 @@ type FilingEvidencePanelProps = {
   readinessMessage: string;
   companyId?: number;
   agency?: string;
+  onFilingStatusChange?: (status: PayrollFilingRecord['status'] | null) => void;
 };
 
 export function FilingEvidencePanel(props: FilingEvidencePanelProps) {
@@ -170,7 +171,7 @@ function EventTimelineList({
               type="button"
               size="sm"
               variant="ghost"
-              className="min-h-9"
+              className="min-h-11 sm:min-h-9"
               onClick={() => onDownload(entry.evidence_document!.id, entry.evidence_document!.file_name)}
             >
               Download proof
@@ -190,6 +191,7 @@ function FilingEvidencePanelContent({
   readinessMessage,
   companyId,
   agency,
+  onFilingStatusChange,
 }: {
   filingType: PayrollFilingEvidenceType;
   taxYear: number;
@@ -199,6 +201,7 @@ function FilingEvidencePanelContent({
   /** Pin every request to this client instead of the app's current one. */
   companyId?: number;
   agency?: string;
+  onFilingStatusChange?: (status: PayrollFilingRecord['status'] | null) => void;
 }) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [downloadId, setDownloadId] = useState('');
@@ -218,6 +221,10 @@ function FilingEvidencePanelContent({
   const loadGenerationRef = useRef(0);
   const appliedLoadsRef = useRef(0);
   const idempotencyKeyRef = useRef<string | null>(null);
+  const onFilingStatusChangeRef = useRef(onFilingStatusChange);
+  useEffect(() => {
+    onFilingStatusChangeRef.current = onFilingStatusChange;
+  }, [onFilingStatusChange]);
   const isPayment = filingType === 'form_500_payment';
 
   useEffect(() => {
@@ -232,9 +239,11 @@ function FilingEvidencePanelContent({
           appliedLoadsRef.current += 1;
           const nextFilings = (response.filings ?? (response.filing ? [response.filing] : []))
             .filter((attempt) => (attempt.filing_kind ?? 'original') === 'original');
+          const nextActionable = selectActionableFiling(nextFilings, response.filing);
           setFilings(nextFilings);
           setAmendments(response.amendments ?? []);
-          setFiling(selectActionableFiling(nextFilings, response.filing));
+          setFiling(nextActionable);
+          onFilingStatusChangeRef.current?.(nextActionable?.status ?? null);
           setDownloads(response.downloads || []);
           setDownloadId(String(response.downloads?.find((file) => file.current)?.id || ''));
           setLegacy(response.legacy_filing || null);
@@ -304,9 +313,11 @@ function FilingEvidencePanelContent({
       setLoading(false);
       const nextFilings = (response.filings ?? (response.filing ? [response.filing] : []))
         .filter((attempt) => (attempt.filing_kind ?? 'original') === 'original');
+      const nextActionable = selectActionableFiling(nextFilings, response.filing);
       setFilings(nextFilings);
       if (response.amendments) setAmendments(response.amendments);
-      setFiling(selectActionableFiling(nextFilings, response.filing));
+      setFiling(nextActionable);
+      onFilingStatusChangeRef.current?.(nextActionable?.status ?? null);
       closeForm();
       form.reset();
     } catch (err) {
@@ -394,7 +405,7 @@ function FilingEvidencePanelContent({
               type="button"
               size="sm"
               variant={type === 'accepted' ? 'default' : 'outline'}
-              className="min-h-10"
+              className="min-h-11 sm:min-h-9"
               disabled={(!activeFiling && !preparationReady) || saving || formTargetChanged}
               onClick={() => openForm(type)}
             >

@@ -294,7 +294,17 @@ module Form941x
       historical = evidence_history(correction).any? do |entry|
         [ entry["previous_document_id"], entry["new_document_id"] ].include?(doc_id)
       end
-      return nil unless current || historical
+      attempt_proof = false
+      unless current || historical
+        attempt_record_ids = SubmissionAttempts.for(correction).map(&:id)
+        attempt_record_ids << correction.amendment_filing_record_id if correction.amendment_filing_record_id.present?
+        attempt_proof = attempt_record_ids.any? && PayrollFilingEvent.where(
+          company_id: correction.company_id,
+          payroll_filing_record_id: attempt_record_ids.uniq,
+          evidence_document_id: doc_id
+        ).exists?
+      end
+      return nil unless current || historical || attempt_proof
 
       ClientDocument.find_by(id: doc_id, company_id: correction.company_id)
     end

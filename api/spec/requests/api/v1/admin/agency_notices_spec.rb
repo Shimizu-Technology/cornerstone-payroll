@@ -1426,4 +1426,45 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(notice.linked_form_941x_id).to eq(f941x_a.id)
     end
   end
+
+  describe "response_sent exclusion from overdue counts and overdue filter" do
+    it "excludes response_sent notices with a past due date from live_overdue_count and status=overdue filter while keeping them active" do
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Past-due notice with response already sent",
+        tax_year: 2026,
+        quarter: 3,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-02",
+        response_due_on: "2026-12-05"
+      }
+      expect(response).to have_http_status(:created), response.body
+      notice_id = response.parsed_body.dig("data", "id")
+      notice_lock_version = response.parsed_body.dig("data", "lock_version")
+
+      get "/api/v1/admin/agency_notices"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("summary", "overdue_count")).to eq(1)
+
+      patch "/api/v1/admin/agency_notices/#{notice_id}", params: {
+        status: "response_sent",
+        receipt_reference: "IRS-EFAX-123",
+        lock_version: notice_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "overdue")).to be(false)
+      expect(response.parsed_body.dig("data", "due_soon")).to be(false)
+
+      get "/api/v1/admin/agency_notices"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("summary", "overdue_count")).to eq(0)
+      expect(response.parsed_body.dig("summary", "open_count")).to eq(1)
+
+      get "/api/v1/admin/agency_notices", params: { status: "overdue" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["data"].map { |row| row["id"] }).not_to include(notice_id)
+    end
+  end
 end

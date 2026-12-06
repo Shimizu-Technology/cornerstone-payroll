@@ -10,6 +10,7 @@ require "time"
 class PayrollFilingEventRequestMatcher
   MEF_REJECTION_KEYS = %w[mef_processing_rejection mef_submission_id rejected_at reject_codes].freeze
   ISO_TIMESTAMP_PATTERN = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[zZ]|[+-]\d{2}:\d{2})\z/
+  DATE_ONLY_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
   STRICT_TRUE_VALUES = [ true, "true", "1" ].freeze
   STRICT_FALSE_VALUES = [ false, "false", "0" ].freeze
 
@@ -137,7 +138,7 @@ class PayrollFilingEventRequestMatcher
       unless original_filed_on
         return invalid_or_raise!("External original filed date must be a valid YYYY-MM-DD date", strict: strict)
       end
-      if original_filed_on > Time.current.in_time_zone("Pacific/Guam").to_date
+      if original_filed_on > PayrollBusinessClock.today
         return invalid_or_raise!("External original filed date cannot be in the future", strict: strict)
       end
 
@@ -220,14 +221,22 @@ class PayrollFilingEventRequestMatcher
 
     # Requires an explicit calendar date: a time-only value such as "09:00"
     # would resolve against the current day and stop matching on replay.
+    # Date-only ("YYYY-MM-DD") and timezone-naive timestamps resolve in
+    # Pacific/Guam (ChST, UTC+10) so same-day Guam filings before 10:00 AM ChST
+    # are not treated as future UTC instants; explicit Z or ±HH:MM offsets are
+    # preserved by ActiveSupport::TimeZone#parse.
     def parse_occurred_at(raw)
       value = raw.to_s
       parts = Date._parse(value)
       return nil unless parts.key?(:year) && parts.key?(:mon) && parts.key?(:mday)
 
-      Time.zone.parse(value)
+      PayrollBusinessClock.zone.parse(value)
     rescue ArgumentError
       nil
+    end
+
+    def date_only?(raw)
+      raw.to_s.strip.match?(DATE_ONLY_PATTERN)
     end
 
     def parse_requested_sequence_number(attrs)
@@ -414,16 +423,22 @@ class PayrollFilingEventRequestMatcher
       if event.request_occurred_at_omitted.nil?
         return true if raw_occurred_at.blank?
 
-        parsed = parse_occurred_at(raw_occurred_at)
-        parsed.present? && microsecond_epoch(event.occurred_at) == microsecond_epoch(parsed)
+        occurred_at_matches?(event.occurred_at, raw_occurred_at)
       elsif event.request_occurred_at_omitted
         raw_occurred_at.blank?
       else
         return false if raw_occurred_at.blank?
 
-        parsed = parse_occurred_at(raw_occurred_at)
-        parsed.present? && microsecond_epoch(event.occurred_at) == microsecond_epoch(parsed)
+        occurred_at_matches?(event.occurred_at, raw_occurred_at)
       end
+    end
+
+    def occurred_at_matches?(stored_at, raw_occurred_at)
+      parsed = parse_occurred_at(raw_occurred_at)
+      return false if parsed.blank?
+      return PayrollBusinessClock.date_for(stored_at) == PayrollBusinessClock.date_for(parsed) if date_only?(raw_occurred_at)
+
+      microsecond_epoch(stored_at) == microsecond_epoch(parsed)
     end
 
     def microsecond_epoch(time)

@@ -1376,6 +1376,12 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
       expect(response).to have_http_status(:ok)
       detail_data = json.fetch("data")
       expect(detail_data["submission_attempts"].map { |a| a["id"] }).to eq([ attempt_1_id, attempt_2_id ])
+      expect(detail_data["submission_attempts"].first["proof_document_id"]).to be_present
+      expect(detail_data["submission_attempts"].first["proof_filename"]).to be_present
+      allow_any_instance_of(R2StorageService).to receive(:download).and_return("%PDF-1.4\n941x-proof\n%%EOF")
+      get "#{base}/#{adj['id']}/documents/#{detail_data['submission_attempts'].first['proof_document_id']}/download"
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.body).to include("941x-proof")
       expect(detail_data.dig("abandoned_unfiled_eligibility", "eligible")).to be(false)
       expect(detail_data.dig("abandoned_unfiled_eligibility", "unconfirmed_attempt_ids")).to eq([ attempt_1_id ])
 

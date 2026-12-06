@@ -17,6 +17,7 @@ module Form941x
       :record,
       :rejection_event,
       :mef_processing_rejection_confirmed,
+      :proof_document,
       keyword_init: true
     ) do
       def id
@@ -48,7 +49,9 @@ module Form941x
           resolved_at: record.resolved_at&.iso8601,
           supersedes_filing_record_id: record.supersedes_filing_record_id,
           mef_processing_rejection_confirmed: mef_processing_rejection_confirmed,
-          mef_rejection: mef_rejection_metadata
+          mef_rejection: mef_rejection_metadata,
+          proof_document_id: proof_document&.id,
+          proof_filename: proof_document && W2c::Fields.redact_ssn_text(proof_document.file_name)
         }
       end
     end
@@ -113,7 +116,7 @@ module Form941x
           agency: "",
           amendment_track: @correction.amendment_track
         )
-        .includes(:events)
+        .includes(events: :evidence_document)
         .order(:sequence_number, :id)
         .to_a
       records_by_id = track_records.index_by(&:id)
@@ -123,7 +126,7 @@ module Form941x
       missing_ids = direct_ids - records_by_id.keys
       if missing_ids.any?
         PayrollFilingRecord.where(company_id: @correction.company_id, id: missing_ids)
-          .includes(:events)
+          .includes(events: :evidence_document)
           .each { |rec| records_by_id[rec.id] = rec }
       end
 
@@ -178,12 +181,17 @@ module Form941x
     end
 
     def build_attempt(record)
-      rejection_event = record.events.reverse.find { |ev| ev.event_type == "rejected" }
+      ordered_events = record.events.sort_by { |ev| [ ev.occurred_at, ev.id ] }
+      rejection_event = ordered_events.reverse.find { |ev| ev.event_type == "rejected" }
       confirmed = record.status == "rejected" && rejection_event&.confirmed_mef_processing_rejection? == true
+      proof_event = ordered_events.reverse.find { |ev| ev.evidence_document_id.present? }
+      proof_doc = proof_event&.evidence_document
+      proof_doc = nil unless proof_doc && proof_doc.company_id == record.company_id
       Attempt.new(
         record: record,
         rejection_event: rejection_event,
-        mef_processing_rejection_confirmed: confirmed
+        mef_processing_rejection_confirmed: confirmed,
+        proof_document: proof_doc
       )
     end
   end

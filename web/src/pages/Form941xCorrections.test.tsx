@@ -1690,7 +1690,8 @@ describe('Form941xCorrections', () => {
       fireEvent.click(screen.getByText(/Q3 2026 · #1/));
 
       const banner = await screen.findByTestId('paired-group-banner');
-      expect(within(banner).getByTestId('paired-group-id-badge').textContent).toContain('11111111');
+      expect(within(banner).getByTestId('paired-group-id-badge').textContent).toBe('Paired group');
+      expect(within(banner).getByTestId('paired-group-id-badge').textContent).not.toContain('11111111');
       expect(within(banner).getByTestId('paired-quarter-hold-status').textContent).toContain('Quarter hold active');
       expect(within(banner).getByTestId('paired-sibling-card').textContent).toContain('Form 941-X Q3 2026 #2');
       expect(within(banner).getByTestId('paired-claim-credit-warning').textContent).toContain(
@@ -1912,6 +1913,55 @@ describe('Form941xCorrections', () => {
             line_12_medicare_wages_tips: expect.objectContaining({ corrected: '9000.00', previously_reported: '10000.00' }),
           }),
         }));
+      });
+    });
+
+    it('renders plain-English CAWR status labels and proof download links on recorded submission attempts', async () => {
+      const filedCorrection = detail({
+        id: 88,
+        status: 'filed',
+        cawr_w2_certification: {
+          line_3_certified: true,
+          w2_status: 'w2_already_accurate',
+          w2c_required: false,
+          explanation: 'Original Forms W-2 already matched.',
+        },
+        submission_attempts: [
+          {
+            id: 701,
+            attempt_id: 701,
+            sequence_number: 1,
+            amendment_track: 'adjustment',
+            status: 'accepted',
+            confirmation_number: 'MEF-941X-701',
+            submitted_at: '2026-12-07T00:05:00+10:00',
+            resolved_at: '2026-12-07T01:00:00+10:00',
+            supersedes_filing_record_id: null,
+            mef_processing_rejection_confirmed: false,
+            mef_rejection: null,
+            proof_document_id: 912,
+            proof_filename: 'mef-941x-receipt.pdf',
+          },
+        ],
+      });
+      apiMocks.list.mockResolvedValue({ data: [filedCorrection], meta });
+      apiMocks.show.mockResolvedValue({ data: filedCorrection, meta });
+      apiMocks.downloadDocument.mockResolvedValue({ blob: new Blob(['pdf']), filename: 'mef-941x-receipt.pdf' });
+
+      renderPage();
+      fireEvent.click(await screen.findByText(/Q3 2026 · #1/));
+
+      const certsPanel = await screen.findByTestId('detail-certifications-panel');
+      expect(certsPanel.textContent).toContain('Already-filed Forms W-2 accurately reported wages and taxes');
+      expect(certsPanel.textContent).not.toContain('w2 already accurate');
+
+      const attemptRow = screen.getByTestId('submission-attempt-701');
+      const downloadBtn = within(attemptRow).getByRole('button', { name: /Download proof/i });
+      expect(downloadBtn.className).toContain('min-h-11');
+      fireEvent.click(downloadBtn);
+
+      await waitFor(() => {
+        expect(apiMocks.downloadDocument).toHaveBeenCalledWith(88, 912);
       });
     });
   });
