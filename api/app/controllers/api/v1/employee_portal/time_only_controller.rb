@@ -11,6 +11,7 @@ module Api
 
         rescue_from Timekeeping::TimeOnly::Error, with: :render_time_only_error
         rescue_from Timekeeping::TimeOnly::AuthorizationError, with: :render_unavailable
+        rescue_from Timekeeping::TimeOnly::SessionFencedError, with: :render_session_fenced
         rescue_from ModuleSwitch::Off, with: :render_unavailable
 
         # GET /api/v1/employee/time_only
@@ -56,7 +57,10 @@ module Api
         end
 
         def service
-          Timekeeping::TimeOnly.new(grant: @time_only_grant, user: current_user, azp: azp, origin: request_origin)
+          Timekeeping::TimeOnly.new(
+            grant: @time_only_grant, user: current_user, azp: azp, origin: request_origin,
+            verified_session: verified_employee_session, verified_assisted_fence_generation: @verified_assisted_fence_generation
+          )
         end
 
         def azp
@@ -77,6 +81,10 @@ module Api
 
         def render_unavailable
           head :not_found
+        end
+
+        def render_session_fenced
+          render json: EmployeeLinks::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
         end
 
         def render_time_only_error(error)

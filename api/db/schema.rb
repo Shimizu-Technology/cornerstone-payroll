@@ -6936,7 +6936,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
     t.datetime "updated_at", null: false
     t.index ["company_id", "grant_id", "work_date"], name: "idx_tk_time_only_entries_grant_date"
     t.index ["company_id", "user_id", "action_key"], name: "idx_tk_time_only_entries_scoped_key", unique: true
-    t.index ["grant_id", "company_id"], name: "idx_tk_time_only_entries_grant"
+    t.index ["grant_id", "company_id", "user_id"], name: "idx_tk_time_only_entries_grant"
     t.check_constraint "action_key::text ~ '^[A-Za-z0-9._:-]{1,128}$'::text", name: "tk_time_only_entries_action_key_check"
     t.check_constraint "char_length(btrim(description)) >= 1 AND char_length(btrim(description)) <= 500", name: "tk_time_only_entries_description_check"
     t.check_constraint "minutes >= 1 AND minutes <= 1440", name: "tk_time_only_entries_minutes_check"
@@ -6957,7 +6957,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
     t.datetime "updated_at", null: false
     t.index ["company_id", "user_id"], name: "idx_tk_time_only_grants_one_active_per_user", unique: true, where: "((status)::text = 'active'::text)"
     t.index ["granted_by_user_id"], name: "index_timekeeping_time_only_grants_on_granted_by_user_id"
-    t.index ["id", "company_id"], name: "idx_tk_time_only_grants_tenant_key", unique: true
+    t.index ["id", "company_id", "user_id"], name: "idx_tk_time_only_grants_tenant_key", unique: true
     t.index ["revoked_by_user_id"], name: "index_timekeeping_time_only_grants_on_revoked_by_user_id"
     t.index ["user_id", "status"], name: "idx_tk_time_only_grants_user_status"
     t.check_constraint "char_length(btrim(grant_reason)) >= 1 AND char_length(btrim(grant_reason)) <= 500", name: "tk_time_only_grants_reason_check"
@@ -8525,7 +8525,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
   add_foreign_key "timekeeping_sites", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_sites", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_time_only_entries", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_time_only_entries", "timekeeping_time_only_grants", column: ["grant_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_time_only_entries_grant", on_delete: :restrict
+  add_foreign_key "timekeeping_time_only_entries", "timekeeping_time_only_grants", column: ["grant_id", "company_id", "user_id"], primary_key: ["id", "company_id", "user_id"], name: "fk_tk_time_only_entries_grant", on_delete: :restrict
   add_foreign_key "timekeeping_time_only_entries", "users", on_delete: :restrict
   add_foreign_key "timekeeping_time_only_grants", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_time_only_grants", "users", column: "granted_by_user_id", on_delete: :restrict

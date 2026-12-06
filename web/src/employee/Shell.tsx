@@ -213,11 +213,6 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
           </span>
           {showNav && <MainNav />}
           <PhoneAccountMenu destinations={destinations} />
-          {hasSwitch && (
-            <nav className="emp-header-switches" aria-label="Switch view">
-              <SwitchLinks destinations={destinations} className="emp-btn emp-btn-quiet" />
-            </nav>
-          )}
           <button type="button" className="emp-btn emp-btn-quiet emp-header-signout" onClick={() => { void signOut(); }}>
             Sign out
           </button>

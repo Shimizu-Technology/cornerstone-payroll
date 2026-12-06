@@ -167,6 +167,23 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     TenantScope.with_company(alpha.id) { expect(TimekeepingTimeOnlyEntry.count).to eq(0) }
   end
 
+  # A demo company's real time-only grant (no origin check stubbed), sent
+  # from the demo's own subdomain unless a dimension says otherwise.
+  def time_only_grant_headers(grant, subject: grant.user.clerk_id, azp: clock_demo_alpha_origin, origin: azp)
+    bearer(subject, azp: azp).merge("Origin" => origin, "X-Time-Only-Grant-Id" => grant.id.to_s)
+  end
+
+  def expect_time_only_grant_refused!(dimension, headers)
+    get "/api/v1/employee/time_only", headers: headers
+    expect(response).to have_http_status(:not_found), "#{dimension}: own time_only read returned #{response.status}"
+    post "/api/v1/employee/time_only/entries", as: :json, headers: headers,
+      params: { action_key: "iso-own-#{dimension}", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
+    expect(response).to have_http_status(:not_found), "#{dimension}: own time_only write returned #{response.status}"
+    TenantScope.with_company(clock_demo_alpha.id) do
+      expect(TimekeepingTimeOnlyEntry.where(action_key: "iso-own-#{dimension}")).to be_empty
+    end
+  end
+
   def self.mounted_employee_routes
     Rails.application.routes.routes.filter_map do |route|
       path = route.path.spec.to_s.sub(/\(\.:format\)\z/, "")
@@ -276,6 +293,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   end
   let(:clock_demo_alpha_origin) { "https://clock-alpha-iso.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" }
   let(:clock_demo_bravo_origin) { "https://clock-bravo-iso.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" }
+  let(:clock_time_only_contributor) do
+    create(:user, company: clock_demo_alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_clock_time_only",
+      name: "Robin Costing", email: "demo.time.only@demo-iso.example")
+  end
+  let(:clock_time_only_grant) do
+    TenantScope.with_company(clock_demo_alpha.id) do
+      TimekeepingTimeOnlyGrant.create!(company: clock_demo_alpha, user: clock_time_only_contributor, status: "active",
+        grant_reason: "Isolation matrix costing", granted_by_user: staff, granted_at: Time.current)
+    end
+  end
   let(:clock_worker_a) do
     create(:user, company: clock_demo_alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_clock_a",
       name: "Jordan Clock", email: "demo.clock.a@demo-iso.example")
@@ -317,7 +344,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       "RLS_CONTEXT_GUARD_MODE" => "raise",
       "AUTH_ENABLED" => "true",
       "REQUIRE_MFA" => "true",
-      DemoOutbound::ENV_KEY => "demo.worker@demo-iso.example,demo.employee@demo-iso.example,demo.clock.a@demo-iso.example,demo.clock.b@demo-iso.example"
+      DemoOutbound::ENV_KEY => "demo.worker@demo-iso.example,demo.employee@demo-iso.example,demo.clock.a@demo-iso.example,demo.clock.b@demo-iso.example,demo.time.only@demo-iso.example"
     )
     example.run
   ensure
@@ -725,6 +752,22 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
   end
 
+  # Positive baseline for time-only entry: a demo grant opens for its own
+  # login from the demo's own subdomain, with no origin check stubbed.
+  it "opens a real demo time-only grant for its own login under valid real auth and RLS raise" do
+    headers = time_only_grant_headers(clock_time_only_grant)
+    get "/api/v1/employee/time_only", headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body).to include("purpose" => "costing")
+
+    post "/api/v1/employee/time_only/entries", as: :json, headers: headers,
+      params: { action_key: "iso-own-baseline", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
+    expect(response).to have_http_status(:created), response.body
+    TenantScope.with_company(clock_demo_alpha.id) do
+      expect(TimekeepingTimeOnlyEntry.sole).to have_attributes(grant_id: clock_time_only_grant.id, user_id: clock_time_only_contributor.id)
+    end
+  end
+
   # 2. Cross-company isolation across EVERY employee endpoint.
   it "enforces cross-company isolation across every employee endpoint" do
     require_all_non_link_routes_exercised!(:cross_company) do
@@ -778,6 +821,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
 
     # GET /api/v1/employee/links on alpha subdomain hides bravo link.
     exercise_time_only_destinations!(:cross_company, bearer("user_iso_a", azp: alpha_origin))
+    # The login's own demo grant, from another demo's or a live client's
+    # subdomain, or sent by a page on another subdomain.
+    expect_time_only_grant_refused!(:cross_company_azp, time_only_grant_headers(clock_time_only_grant, azp: clock_demo_bravo_origin))
+    expect_time_only_grant_refused!(:cross_company_live_azp, time_only_grant_headers(clock_time_only_grant, azp: alpha_origin))
+    expect_time_only_grant_refused!(:cross_company_origin, time_only_grant_headers(clock_time_only_grant, origin: clock_demo_bravo_origin))
     get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links").pluck("id")).to eq([ link_a.id ])
@@ -1453,6 +1501,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect_empty_not_found("sub-feature off #{route.join(' ')}")
       end
     end
+    expect_time_only_grant_refused!(:feature_off_switch, time_only_grant_headers(clock_time_only_grant))
+    # Back on, so the employee app switch below is what refuses the grant.
+    TenantScope.with_company(clock_demo_alpha.id) do
+      latest_id = CompanyModuleSwitch.where(company: clock_demo_alpha, key: Timekeeping::PhoneClock::SWITCH_KEY).maximum(:id)
+      ModuleSwitch.turn_on_for_demo!(clock_demo_alpha, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: latest_id)
+    end
 
     # Second: master employee_portal_enabled off -> EVERY link-scoped endpoint returns 404,
     # GET /links hides it, claim/reactivate return 404, activation returns generic 422.
@@ -1477,6 +1531,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
 
     exercise_time_only_destinations!(:feature_off, bearer("user_iso_a"))
+    expect_time_only_grant_refused!(:feature_off_portal, time_only_grant_headers(clock_time_only_grant))
     get "/api/v1/employee/links", headers: bearer("user_iso_a")
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty
@@ -1517,6 +1572,15 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
 
     exercise_time_only_destinations!(:demo_boundary, bearer(demo_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true))
+    # A live login holding a demo company's grant (grant! refuses to make
+    # one), even from the demo's own subdomain.
+    live_contributor = create(:user, company: alpha, organization: organization, role: :portal_employee,
+      clerk_id: "user_iso_live_time_only", name: "Robin Live", email: "robin.live@example.net")
+    crossing_grant = TenantScope.with_company(clock_demo_alpha.id) do
+      TimekeepingTimeOnlyGrant.create!(company: clock_demo_alpha, user: live_contributor, status: "active",
+        grant_reason: "Crossing fixture", granted_by_user: staff, granted_at: Time.current)
+    end
+    expect_time_only_grant_refused!(:demo_boundary, time_only_grant_headers(crossing_grant))
     get "/api/v1/employee/links", headers: bearer(demo_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty
@@ -1680,6 +1744,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           expect(response).to have_http_status(:not_found),
             "view-only cross-employee #{route.join(' ')} returned #{response.status}"
         end
+      end
+    end
+
+    # The workspace list and time entry are no support view surface: refused
+    # before the support view replaces the signed-in login.
+    [ view_headers, clock_view_headers ].each do |headers|
+      [ "/api/v1/employee/workspaces", "/api/v1/employee/time_only" ].each do |path|
+        get path, headers: headers.merge("X-Time-Only-Grant-Id" => clock_time_only_grant.id.to_s)
+        expect(response).to have_http_status(:not_found), "view-only #{path} returned #{response.status}"
+        expect(response.parsed_body).to eq("error" => "This support view is unavailable or has ended.", "code" => "view_as_unavailable")
       end
     end
 

@@ -93,13 +93,30 @@ describe('Account menu', () => {
     const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
     expect(screen.queryByRole('link', { name: 'My employee app' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Time for costing' })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Time for costing/ })).toBeNull();
 
     actor.employeeAppUrl = 'https://employees.example.test';
     actor.timeEntryUrl = 'https://employees.example.test/time';
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.getByRole('link', { name: 'My employee app' }).getAttribute('href')).toBe('https://employees.example.test');
-    expect(screen.getByRole('link', { name: 'Time for costing' }).getAttribute('href')).toBe('https://employees.example.test/time');
+    const timeLink = screen.getByRole('link', { name: /^Time for costing/ });
+    expect(timeLink.getAttribute('href')).toBe('https://employees.example.test/time');
+    expect(timeLink.textContent).toContain('Not paid time');
+    expect(timeLink.getAttribute('title')).toMatch(/isn't paid time/);
+    // Every account menu entry is a 44px touch target.
+    for (const name of ['Account & security', 'My employee app', /^Time for costing/, 'Notifications']) {
+      expect(screen.getByRole('link', { name }).className).toContain('min-h-11');
+    }
+    expect(screen.getByRole('button', { name: 'Log out' }).className).toContain('min-h-11');
+  });
+
+  it('never turns an unsafe server link into a menu entry', () => {
+    actor.employeeAppUrl = 'javascript:alert(1)';
+    actor.timeEntryUrl = 'http://employees.example.test/time';
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: 'My employee app' })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Time for costing/ })).toBeNull();
   });
 
   it('links to account & security and personal notification settings for staff and clients', () => {

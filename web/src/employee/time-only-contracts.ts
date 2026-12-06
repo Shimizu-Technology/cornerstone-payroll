@@ -2,6 +2,8 @@
 // contributor routes (p2.01). Each destination checks its own permission on
 // every request: these shapes only decide which menu entries to show.
 
+import { safeExternalUrl } from '@/lib/safe-url';
+
 export interface TimeOnlyGrant {
   id: string;
   companyName: string;
@@ -40,18 +42,6 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-/** Only an https link (or http on localhost in development) becomes a menu entry. */
-function safeUrl(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  try {
-    const url = new URL(value);
-    const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
-    return url.protocol === 'https:' || (local && url.protocol === 'http:') ? url.toString().replace(/\/$/, '') : null;
-  } catch {
-    return null;
-  }
-}
-
 function parseGrant(value: unknown): TimeOnlyGrant | null {
   const row = record(value);
   if (!row || typeof row.id !== 'string' || !ID.test(row.id) || typeof row.company_name !== 'string') return null;
@@ -64,7 +54,8 @@ export function parseWorkspaces(value: unknown): WorkspaceDestinations {
   const grants = Array.isArray(data.time_only_grants) ? data.time_only_grants : [];
   return {
     employeeApp: data.employee_app === true,
-    staffConsoleUrl: safeUrl(data.staff_console_url),
+    // Only an https link (or http on localhost in development) becomes a menu entry.
+    staffConsoleUrl: safeExternalUrl(data.staff_console_url),
     timeOnlyGrants: grants.map(parseGrant).filter((grant): grant is TimeOnlyGrant => grant !== null),
   };
 }

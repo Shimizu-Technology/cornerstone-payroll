@@ -11,6 +11,10 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
 
   STAFF_URL = "https://payroll.example.test"
 
+  # Real demo subdomains: no origin or demo-request check is stubbed.
+  let(:demo_origin) { TenantSubdomainRegistry.tenant_origin("harbor-entry-demo") }
+  let(:other_origin) { TenantSubdomainRegistry.tenant_origin("other-entry-demo") }
+
   let(:organization) { create(:organization) }
   let(:company) do
     create(:company,
@@ -47,7 +51,8 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
     saved_frontend = ENV["FRONTEND_URL"]
-    ENV[DemoOutbound::ENV_KEY] = %w[staff.only manager dual.role employee.only time.only outsider dee.payroll].map { |name| "#{name}@entry-demo.example" }.join(",")
+    ENV[DemoOutbound::ENV_KEY] = %w[staff.only manager dual.role employee.only time.only outsider dee.payroll claimer former.worker pending.login]
+      .map { |name| "#{name}@entry-demo.example" }.join(",")
     ENV["FRONTEND_URL"] = "#{STAFF_URL}/app"
     travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 8, 10))
     example.run
@@ -61,11 +66,8 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
     allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
       .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
     EmployeeAppSwitch::Enforcement.reset_cache!
-    enable_employee_app!(company)
-    enable_employee_app!(other_company)
-    allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
-    allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
-    allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_return(true)
+    enable_employee_app!(company, subdomain: true)
+    enable_employee_app!(other_company, subdomain: true)
     enable_phone_clock!(company)
   end
 
@@ -87,8 +89,13 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
     bearer(user.clerk_id).merge("X-Company-Id" => target_company.id.to_s, "CONTENT_TYPE" => "application/json")
   end
 
-  def json_headers(user, **extra)
-    bearer(user.clerk_id).merge("CONTENT_TYPE" => "application/json").merge(extra)
+  # A session from the demo's own subdomain, sent by a page on it.
+  def demo_headers(user, azp: demo_origin, origin: azp, **extra)
+    bearer(user.clerk_id, azp: azp).merge("Origin" => origin).merge(extra)
+  end
+
+  def grant_headers(user, grant_id, **options)
+    demo_headers(user, **options).merge("X-Time-Only-Grant-Id" => grant_id.to_s)
   end
 
   def grant_time_only!(user = contributor, target_company: company, reason: "Owner time for client costing")
@@ -98,27 +105,30 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
     response.parsed_body.dig("grant", "id")
   end
 
-  def submit_entry(user, grant_id, key: "entry-1", work_date: "2026-12-08", minutes: 90, description: "Client bookkeeping review")
+  def submit_entry(user, grant_id, key: "entry-1", work_date: "2026-12-08", minutes: 90, description: "Client bookkeeping review",
+                   **header_options)
     post "/api/v1/employee/time_only/entries",
       params: { action_key: key, work_date: work_date, minutes: minutes, description: description }.to_json,
-      headers: json_headers(user, "X-Time-Only-Grant-Id" => grant_id.to_s)
+      headers: grant_headers(user, grant_id, **header_options).merge("CONTENT_TYPE" => "application/json")
   end
 
   describe "dual-role menu switch" do
     it "offers both destinations to a dual-role login, and each destination checks its own permission" do
+      # From the staff console, the demo's employee app is its own subdomain.
       get "/api/v1/auth/me", headers: bearer(dual.clerk_id)
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("user")).to include("role" => "admin", "employee_app_url" => EmployeeLinkHelpers::APP_URL)
-      expect(response.parsed_body.fetch("roles")).to include("staff" => true, "employee_links_count" => 1)
+      expect(response.parsed_body.fetch("user")).to include("role" => "admin", "employee_app_url" => demo_origin)
+      expect(response.parsed_body.fetch("user")).not_to have_key("time_entry_url")
 
-      get "/api/v1/employee/workspaces", headers: bearer(dual.clerk_id)
+      # The staff console link goes to the console, not the public home page.
+      get "/api/v1/employee/workspaces", headers: demo_headers(dual)
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body).to eq("employee_app" => true, "staff_console_url" => STAFF_URL, "time_only_grants" => [])
+      expect(response.parsed_body).to eq("employee_app" => true, "staff_console_url" => "#{STAFF_URL}/app", "time_only_grants" => [])
 
       # The employee destination opens only the login's own link.
-      get "/api/v1/employee/context", headers: bearer(dual.clerk_id).merge("X-Employee-Link-Id" => dual_link.id.to_s)
+      get "/api/v1/employee/context", headers: demo_headers(dual, "X-Employee-Link-Id" => dual_link.id.to_s)
       expect(response).to have_http_status(:ok)
-      get "/api/v1/employee/context", headers: bearer(dual.clerk_id).merge("X-Employee-Link-Id" => employee_link.id.to_s)
+      get "/api/v1/employee/context", headers: demo_headers(dual, "X-Employee-Link-Id" => employee_link.id.to_s)
       expect(response).to have_http_status(:not_found)
 
       # The staff destination still applies the staff role policy.
@@ -127,7 +137,7 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
     end
 
     it "offers no staff console to an employee-only login and refuses its staff requests" do
-      get "/api/v1/employee/workspaces", headers: bearer(employee_only.clerk_id)
+      get "/api/v1/employee/workspaces", headers: demo_headers(employee_only)
       expect(response.parsed_body).to eq("employee_app" => true, "staff_console_url" => nil, "time_only_grants" => [])
 
       get "/api/v1/admin/timekeeping_kiosks", headers: staff_headers(employee_only)
@@ -141,12 +151,12 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
 
       get "/api/v1/employee/links", headers: bearer(staff_only.clerk_id)
       expect(response.parsed_body.fetch("links")).to eq([])
-      get "/api/v1/employee/context", headers: bearer(staff_only.clerk_id).merge("X-Employee-Link-Id" => dual_link.id.to_s)
+      get "/api/v1/employee/context", headers: demo_headers(staff_only, "X-Employee-Link-Id" => dual_link.id.to_s)
       expect(response).to have_http_status(:not_found)
     end
 
     it "refuses the workspace list inside a Sign in as session" do
-      get "/api/v1/employee/workspaces", headers: bearer(dual.clerk_id, act: { sub: "user_support" })
+      get "/api/v1/employee/workspaces", headers: bearer(dual.clerk_id, azp: demo_origin, act: { sub: "user_support" })
       expect(response).to have_http_status(:not_found)
     end
   end
@@ -157,7 +167,7 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
       employees_before = Employee.unscoped.count
       links_before = EmployeeAccountLink.count
 
-      get "/api/v1/employee/workspaces", headers: bearer(contributor.clerk_id)
+      get "/api/v1/employee/workspaces", headers: demo_headers(contributor)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body).to eq(
         "employee_app" => false,
@@ -165,8 +175,10 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
         "time_only_grants" => [ { "id" => grant_id, "company_name" => "Harbor Practice Demo", "demo" => true } ]
       )
 
+      # Signed in anywhere else, the menu still sends the login to the demo's
+      # own subdomain, where time entry checks the origin itself.
       get "/api/v1/auth/me", headers: bearer(contributor.clerk_id)
-      expect(response.parsed_body.fetch("user")).to include("time_entry_url" => "#{EmployeeLinkHelpers::APP_URL}/time")
+      expect(response.parsed_body.fetch("user")).to include("time_entry_url" => "#{demo_origin}/time")
       expect(response.parsed_body.fetch("user")).not_to have_key("employee_app_url")
       expect(response.parsed_body.fetch("roles")).to include("staff" => false, "employee_links_count" => 0)
 
@@ -176,7 +188,7 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
       expect(entry).to include("work_date" => "2026-12-08", "minutes" => 90, "description" => "Client bookkeeping review")
       expect(entry.keys).to match_array(%w[id work_date minutes description submitted_at])
 
-      get "/api/v1/employee/time_only", headers: bearer(contributor.clerk_id).merge("X-Time-Only-Grant-Id" => grant_id)
+      get "/api/v1/employee/time_only", headers: grant_headers(contributor, grant_id)
       expect(response).to have_http_status(:ok)
       body = response.parsed_body
       expect(body).to include("purpose" => "costing")
@@ -194,10 +206,10 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
       end
 
       # No stubs, employee data or clock: the employee app has no link for it.
-      get "/api/v1/employee/links", headers: bearer(contributor.clerk_id)
+      get "/api/v1/employee/links", headers: demo_headers(contributor)
       expect(response.parsed_body.fetch("links")).to eq([])
       [ "/api/v1/employee/context", "/api/v1/employee/statements", "/api/v1/employee/clock" ].each do |path|
-        get path, headers: bearer(contributor.clerk_id).merge("X-Employee-Link-Id" => employee_link.id.to_s)
+        get path, headers: demo_headers(contributor, "X-Employee-Link-Id" => employee_link.id.to_s)
         expect(response).to have_http_status(:not_found), path
       end
 
@@ -244,17 +256,17 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
     it "refuses the grant to another login, after revocation, and while the clock is switched off" do
       grant_id = grant_time_only!
 
-      get "/api/v1/employee/time_only", headers: bearer(outsider.clerk_id).merge("X-Time-Only-Grant-Id" => grant_id)
+      get "/api/v1/employee/time_only", headers: grant_headers(outsider, grant_id)
       expect(response).to have_http_status(:not_found)
       submit_entry(outsider, grant_id)
       expect(response).to have_http_status(:not_found)
-      get "/api/v1/employee/time_only", headers: bearer(dual.clerk_id).merge("X-Time-Only-Grant-Id" => grant_id)
+      get "/api/v1/employee/time_only", headers: grant_headers(dual, grant_id)
       expect(response).to have_http_status(:not_found)
 
       disable_phone_clock!(company)
       submit_entry(contributor, grant_id, key: "off-1")
       expect(response).to have_http_status(:not_found)
-      get "/api/v1/employee/workspaces", headers: bearer(contributor.clerk_id)
+      get "/api/v1/employee/workspaces", headers: demo_headers(contributor)
       expect(response.parsed_body.fetch("time_only_grants")).to eq([])
       enable_phone_clock!(company)
 
@@ -265,7 +277,7 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
 
       submit_entry(contributor, grant_id, key: "after-revoke")
       expect(response).to have_http_status(:not_found)
-      get "/api/v1/employee/workspaces", headers: bearer(contributor.clerk_id)
+      get "/api/v1/employee/workspaces", headers: demo_headers(contributor)
       expect(response.parsed_body.fetch("time_only_grants")).to eq([])
       TenantScope.with_company(company.id) { expect(TimekeepingTimeOnlyEntry.count).to eq(0) }
     end
@@ -273,8 +285,71 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
     it "refuses the grant route inside a Sign in as session" do
       grant_id = grant_time_only!
 
-      get "/api/v1/employee/time_only", headers: bearer(contributor.clerk_id, act: { sub: "user_support" }).merge("X-Time-Only-Grant-Id" => grant_id)
+      get "/api/v1/employee/time_only",
+        headers: bearer(contributor.clerk_id, azp: demo_origin, act: { sub: "user_support" }).merge("X-Time-Only-Grant-Id" => grant_id)
       expect(response).to have_http_status(:not_found)
+    end
+
+    it "opens a demo grant only from the demo's own subdomain" do
+      grant_id = grant_time_only!
+
+      # A session from the staff console or another client's subdomain.
+      [ STAFF_URL, other_origin ].each do |azp|
+        get "/api/v1/employee/workspaces", headers: demo_headers(contributor, azp: azp)
+        expect(response.parsed_body.fetch("time_only_grants")).to eq([]), azp
+        get "/api/v1/employee/time_only", headers: grant_headers(contributor, grant_id, azp: azp)
+        expect(response).to have_http_status(:not_found), azp
+        submit_entry(contributor, grant_id, key: "wrong-azp", azp: azp)
+        expect(response).to have_http_status(:not_found), azp
+      end
+
+      # The demo's own session, sent by a page on another subdomain.
+      get "/api/v1/employee/time_only", headers: grant_headers(contributor, grant_id, origin: other_origin)
+      expect(response).to have_http_status(:not_found)
+      submit_entry(contributor, grant_id, key: "wrong-origin", origin: other_origin)
+      expect(response).to have_http_status(:not_found)
+
+      # The demo's subdomain switched off after the session started.
+      TenantScope.with_company(company.id) do
+        company.client_operating_profiles.sole.update!(options: { "subdomain_enabled" => false })
+      end
+      TenantSubdomainRegistry.invalidate!
+      get "/api/v1/employee/time_only", headers: grant_headers(contributor, grant_id)
+      expect(response).to have_http_status(:not_found)
+      TenantScope.with_company(company.id) { expect(TimekeepingTimeOnlyEntry.count).to eq(0) }
+    end
+
+    # The company RLS scope wraps the action, so the subdomain registry (a
+    # system read) must never be consulted there: on a cold cache it would
+    # raise TenantScope::ConflictingContextError.
+    it "checks the origin inside the company scope without the subdomain registry" do
+      grant_id = grant_time_only!
+      allow(Timekeeping::TimeOnly).to receive(:new).and_wrap_original do |original, **options|
+        TenantSubdomainRegistry.invalidate!
+        expect(TenantScope.current).to have_attributes(company_id: company.id.to_s, mode: "company")
+        original.call(**options)
+      end
+
+      get "/api/v1/employee/time_only", headers: grant_headers(contributor, grant_id)
+      expect(response).to have_http_status(:ok), response.body
+      submit_entry(contributor, grant_id, key: "cold-cache")
+      expect(response).to have_http_status(:created), response.body
+      get "/api/v1/employee/time_only", headers: grant_headers(contributor, grant_id, origin: other_origin)
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "asks for a fresh sign-in when the session is fenced while the entry waits for its locks" do
+      grant_id = grant_time_only!
+      allow(Timekeeping::TimeOnly).to receive(:new).and_wrap_original do |original, **options|
+        # An assisted-session redemption commits after authentication read the login.
+        User.where(id: contributor.id).update_all("assisted_session_fence_generation = assisted_session_fence_generation + 1")
+        original.call(**options)
+      end
+
+      submit_entry(contributor, grant_id, key: "fenced")
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body).to eq(EmployeeLinks::SessionFence::SIGN_IN_AGAIN.stringify_keys)
+      TenantScope.with_company(company.id) { expect(TimekeepingTimeOnlyEntry.count).to eq(0) }
     end
   end
 
@@ -315,6 +390,41 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
         actions = AuditLog.where(record_type: "TimekeepingTimeOnlyGrant").pluck(:action)
         expect(actions).to eq([ "timekeeping_time_only_granted" ])
       end
+    end
+
+    it "refuses a login across the demo boundary, one still waiting to sign in, and anyone with a pending claim or open former link" do
+      eligible = [ contributor, outsider ]
+      live_home = create(:company, organization: organization, name: "Harbor Live Books")
+      live_login = create(:user, role: :portal_employee, organization: organization, company: live_home,
+        email: "live.home@entry-books.example", clerk_id: "user_entry_live_home")
+      pending_login = create(:user, role: :portal_employee, organization: organization, company: company,
+        email: "pending.login@entry-demo.example", clerk_id: "pending_entry_login", invitation_status: "pending")
+      claimer = create(:user, role: :portal_employee, organization: organization, company: company,
+        email: "claimer@entry-demo.example", clerk_id: "user_entry_claimer")
+      former_worker = create(:user, role: :portal_employee, organization: organization, company: company,
+        email: "former.worker@entry-demo.example", clerk_id: "user_entry_former")
+
+      # Each works under a different email than the employee on file.
+      claim_employee = create(:employee, company: company, department: nil, first_name: "Cal", last_name: "Claim", email: "cal.file@entry-demo.example")
+      EmployeeAccountLink.create!(company: company, employee: claim_employee, status: "invited", claim_user_id: claimer.id,
+        invite_expires_at: 3.days.from_now)
+      former_employee = create(:employee, company: company, department: nil, first_name: "Fay", last_name: "Former", email: "fay.file@entry-demo.example")
+      EmployeeAccountLink.create!(user: former_worker, company: company, employee: former_employee, status: "former",
+        activated_at: 60.days.ago, former_at: 2.days.ago, former_access_until: 30.days.from_now)
+
+      { live_login => "invalid_user", pending_login => "invalid_user", claimer => "payable_worker", former_worker => "payable_worker" }
+        .each do |login, code|
+          post "/api/v1/admin/timekeeping_time_only_grants",
+            params: { user_id: login.id, reason: "Costing" }.to_json, headers: staff_headers(staff_only)
+          expect(response).to have_http_status(:unprocessable_content), login.email
+          expect(response.parsed_body).to include("code" => code), login.email
+        end
+
+      get "/api/v1/admin/timekeeping_time_only_grants", headers: staff_headers(staff_only)
+      candidate_ids = response.parsed_body.fetch("candidates").map { |candidate| candidate.fetch("id") }
+      expect(candidate_ids).to include(*eligible.map { |user| user.id.to_s })
+      expect(candidate_ids).not_to include(*[ live_login, pending_login, claimer, former_worker, employee_only, dual ].map { |user| user.id.to_s })
+      TenantScope.with_company(company.id) { expect(TimekeepingTimeOnlyGrant.count).to eq(0) }
     end
 
     it "keeps a grant scoped to its company" do

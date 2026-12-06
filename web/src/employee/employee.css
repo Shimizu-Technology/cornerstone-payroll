@@ -246,15 +246,30 @@ body {
   background: #f1f5f9;
 }
 
-/* View switch (p2.01): beside Sign out from 1200px, in the Account menu below that. */
-.emp-header-switches {
-  display: none;
-}
-
 /* Time for costing: a frame outside the link session, so Sign out shows at every width. */
 .emp-time-signout {
   flex: none;
   margin-left: auto;
+}
+
+/* Hidden until a keyboard user tabs to it. */
+.emp-skip-link {
+  position: absolute;
+  top: 8px;
+  left: 16px;
+  z-index: 60;
+  padding: 10px 16px;
+  min-height: 44px;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--action);
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgb(15 23 42 / 0.18);
+  transform: translateY(-200%);
+}
+
+.emp-skip-link:focus {
+  transform: none;
 }
 
 .emp-time-textarea {
@@ -524,17 +539,6 @@ body {
     flex: none;
   }
 
-  .emp-header-switches {
-    display: flex;
-    flex: none;
-    gap: 4px;
-    margin-left: auto;
-  }
-
-  .emp-header-switches + .emp-header-signout {
-    margin-left: 0;
-  }
-
   /* The tabs join the top bar, as text with an underline on the current one. */
   .emp-nav {
     position: static;
@@ -584,17 +588,25 @@ body {
   }
 }
 
-/* Brand, tabs, both switch links and Sign out need about 1100px. Below that the
-   Account menu, which already lists the switch links and Sign out, stays in the bar. */
-@media (min-width: 600px) and (max-width: 1199px) {
+/* View switch (p2.01): brand, tabs, both switch links and Sign out don't fit the
+   top bar beside a long employer name, so a login with a switch keeps the Account
+   menu, which lists the switch links and Sign out, at every width. */
+@media (min-width: 600px) {
   .emp-shell[data-switch="true"] .emp-header-account-wrap {
     display: block;
     margin-left: auto;
   }
 
-  .emp-shell[data-switch="true"] .emp-header-switches,
   .emp-shell[data-switch="true"] .emp-header .emp-header-signout {
     display: none;
+  }
+}
+
+/* From 900px the employer's name shows, and a long one shortens with an ellipsis
+   instead of wrapping the tab labels onto two lines. */
+@media (min-width: 900px) {
+  .emp-tab {
+    white-space: nowrap;
   }
 }
 

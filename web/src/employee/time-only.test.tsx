@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -30,6 +30,8 @@ const TIME_STATE = {
   limits: { earliest_work_date: '2026-11-07', latest_work_date: '2026-12-08', max_minutes: 1440 },
   entries: [{ id: '5', work_date: '2026-12-07', minutes: 45, description: 'Client call prep', submitted_at: '2026-12-07T09:00:00Z' }],
 };
+
+const fetchMockCalls = (path: string): number => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(path)).length;
 
 const signedIn = (): void => sessionStorage.setItem('employee-dev-preview-signed-in', 'true');
 
@@ -73,6 +75,9 @@ describe('time-only contributor', () => {
     expect(screen.getByText('Client call prep')).toBeTruthy();
     expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
     expect(screen.queryByRole('link', { name: /My pay|Staff console/ })).toBeNull();
+    // On the shared host the grant's company names the app, never the platform.
+    await waitFor(() => expect(document.title).toBe("Time for costing · Harbor Practice's employee app"));
+    expect(document.body.textContent).not.toMatch(/Cornerstone/i);
 
     const readCall = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/employee/time_only') && init?.method === 'GET');
     expect(readCall?.[1]?.headers).toMatchObject({ 'X-Time-Only-Grant-Id': '71' });
@@ -138,6 +143,196 @@ describe('time-only contributor', () => {
   });
 });
 
+describe('time-only contributor at more than one company', () => {
+  const OTHER = { id: '72', company_name: 'Coral Ledger Partners', demo: false };
+
+  it('switches between companies and submits to the chosen grant', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/time');
+    const posted: Array<HeadersInit | undefined> = [];
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => Response.json({ employee_app: false, staff_console_url: null, time_only_grants: [GRANT, OTHER] }),
+      'GET /employee/time_only': (init) => {
+        const grantId = (init?.headers as Record<string, string>)['X-Time-Only-Grant-Id'];
+        const grant = grantId === '72' ? OTHER : GRANT;
+        return Response.json({ ...TIME_STATE, grant, entries: [] });
+      },
+      'POST /employee/time_only/entries': (init) => {
+        posted.push(init?.headers);
+        return Response.json({ entry: { id: '9', work_date: '2026-12-08', minutes: 15, description: 'Ledger tie-out', submitted_at: '' } }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+
+    const picker = await screen.findByLabelText('Company');
+    expect(picker.className).toContain('min-h-11');
+    expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual(['Harbor Practice', 'Coral Ledger Partners']);
+    expect(await screen.findByRole('heading', { name: 'Harbor Practice' })).toBeTruthy();
+
+    await userEvent.selectOptions(picker, '72');
+    expect(await screen.findByRole('heading', { name: 'Coral Ledger Partners' })).toBeTruthy();
+    expect(window.location.search).toBe('?grant=72');
+
+    await userEvent.type(screen.getByLabelText('Minutes'), '15');
+    await userEvent.type(screen.getByLabelText('What did you work on?'), 'Ledger tie-out');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+    expect(await screen.findByText('Saved 15 min for Tue, Dec 8.')).toBeTruthy();
+    expect(posted[0]).toMatchObject({ 'X-Time-Only-Grant-Id': '72' });
+  });
+
+  it('opens the company named in the link, and the first one for an unknown id', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/time?grant=72');
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => Response.json({ employee_app: false, staff_console_url: null, time_only_grants: [GRANT, OTHER] }),
+      'GET /employee/time_only': (init) => {
+        const grantId = (init?.headers as Record<string, string>)['X-Time-Only-Grant-Id'];
+        return Response.json({ ...TIME_STATE, grant: grantId === '72' ? OTHER : GRANT, entries: [] });
+      },
+    }));
+    const view = render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { name: 'Coral Ledger Partners' })).toBeTruthy();
+    view.unmount();
+
+    window.history.pushState({}, '', '/time?grant=999');
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { name: 'Harbor Practice' })).toBeTruthy();
+  });
+});
+
+describe('time entry that is no longer available', () => {
+  it('explains in plain words when the grant was revoked before the page loaded', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/time');
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => Response.json({ employee_app: false, staff_console_url: 'https://payroll.example.test/app', time_only_grants: [GRANT] }),
+      'GET /employee/time_only': () => new Response(null, { status: 404 }),
+    }));
+    render(<EmployeeApp />);
+
+    expect(await screen.findByText("Time entry isn't available for this sign-in anymore.")).toBeTruthy();
+    const heading = screen.getByRole('heading', { level: 1, name: 'Time for costing' });
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+    const main = within(document.getElementById('emp-main') as HTMLElement);
+    expect(main.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(main.getByRole('button', { name: 'Sign out' })).toBeTruthy();
+    expect(main.getByRole('link', { name: 'Staff console' }).getAttribute('href')).toBe('https://payroll.example.test/app');
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  it('shows the same message when the switch goes off while the page is open and the view reloads', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/time');
+    let switchedOff = false;
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => Response.json({ employee_app: false, staff_console_url: null, time_only_grants: [GRANT, { id: '72', company_name: 'Coral Ledger Partners', demo: false }] }),
+      'GET /employee/time_only': () => (switchedOff ? new Response(null, { status: 404 }) : Response.json({ ...TIME_STATE, entries: [] })),
+    }));
+    render(<EmployeeApp />);
+
+    const picker = await screen.findByLabelText('Company');
+    switchedOff = true;
+    await userEvent.selectOptions(picker, '72');
+    expect(await screen.findByText("Time entry isn't available for this sign-in anymore.")).toBeTruthy();
+
+    switchedOff = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByLabelText('What did you work on?')).toBeTruthy();
+  });
+
+  it('keeps the entry and says it was not saved when the grant ends before submit', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/time');
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => Response.json({ employee_app: false, staff_console_url: null, time_only_grants: [GRANT] }),
+      'GET /employee/time_only': () => Response.json({ ...TIME_STATE, entries: [] }),
+      'POST /employee/time_only/entries': () => new Response(null, { status: 404 }),
+    }));
+    render(<EmployeeApp />);
+
+    await userEvent.type(await screen.findByLabelText('Minutes'), '20');
+    await userEvent.type(screen.getByLabelText('What did you work on?'), 'Review');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+    expect(await screen.findByText("Time entry isn't available for this sign-in anymore. This entry wasn't saved.")).toBeTruthy();
+    expect((screen.getByLabelText('What did you work on?') as HTMLTextAreaElement).value).toBe('Review');
+  });
+});
+
+describe('time entry form', () => {
+  async function openForm(post?: Handler): Promise<void> {
+    signedIn();
+    window.history.pushState({}, '', '/time');
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => Response.json({ employee_app: false, staff_console_url: null, time_only_grants: [GRANT] }),
+      'GET /employee/time_only': () => Response.json({ ...TIME_STATE, entries: [] }),
+      ...(post ? { 'POST /employee/time_only/entries': post } : {}),
+    }));
+    render(<EmployeeApp />);
+    await screen.findByLabelText('What did you work on?');
+  }
+
+  it('asks for a new key after the API refuses a reused one, so the next try saves', async () => {
+    const keys: string[] = [];
+    await openForm((init) => {
+      keys.push((JSON.parse(String(init?.body)) as { action_key: string }).action_key);
+      if (keys.length === 1) return Response.json({ code: 'time_entry_key_reused', error: 'Reused' }, { status: 409 });
+      return Response.json({ entry: { id: '8', work_date: '2026-12-08', minutes: 30, description: 'Review', submitted_at: '' } }, { status: 201 });
+    });
+
+    await userEvent.type(screen.getByLabelText('Minutes'), '30');
+    await userEvent.type(screen.getByLabelText('What did you work on?'), 'Review');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+    expect(await screen.findByText(/This entry changed while it was saving/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+    expect(await screen.findByText('Saved 30 min for Tue, Dec 8.')).toBeTruthy();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it('refuses negative, fractional and out-of-range time and dates outside the allowed days', async () => {
+    const post = vi.fn(() => Response.json({}, { status: 500 }));
+    await openForm(post);
+    const submit = (): Promise<void> => userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+
+    await userEvent.type(screen.getByLabelText('Hours'), '-1');
+    await userEvent.type(screen.getByLabelText('Minutes'), '90');
+    await userEvent.type(screen.getByLabelText('What did you work on?'), 'Review');
+    await submit();
+    expect(await screen.findByText('Enter whole hours from 0 to 24.')).toBeTruthy();
+    expect(screen.getByText('Enter whole minutes from 0 to 59.')).toBeTruthy();
+    expect(screen.getByLabelText('Hours').getAttribute('aria-invalid')).toBe('true');
+
+    await userEvent.clear(screen.getByLabelText('Hours'));
+    await userEvent.type(screen.getByLabelText('Hours'), '1.5');
+    await userEvent.clear(screen.getByLabelText('Minutes'));
+    await submit();
+    expect(await screen.findByText('Enter whole hours from 0 to 24.')).toBeTruthy();
+
+    await userEvent.clear(screen.getByLabelText('Hours'));
+    await userEvent.type(screen.getByLabelText('Hours'), '1');
+    fireEvent.change(screen.getByLabelText('Work date'), { target: { value: '' } });
+    await submit();
+    expect(await screen.findByText('Choose the date you did the work.')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Work date'), { target: { value: '2026-10-01' } });
+    await submit();
+    expect(await screen.findByText('Choose a date from Sat, Nov 7 to Tue, Dec 8.')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Work date'), { target: { value: '2026-12-09' } });
+    await submit();
+    expect(await screen.findByText('Choose a date from Sat, Nov 7 to Tue, Dec 8.')).toBeTruthy();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('offers a skip link to the main content and focuses the heading once the view loads', async () => {
+    await openForm();
+    const skip = screen.getByRole('link', { name: 'Skip to main content' });
+    expect(skip.getAttribute('href')).toBe('#emp-main');
+    expect(document.getElementById('emp-main')?.getAttribute('tabindex')).toBe('-1');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Time for costing' })));
+  });
+});
+
 describe('dual-role view switch', () => {
   it('offers the staff console and time entry from the employee app menu', async () => {
     signedIn();
@@ -149,13 +344,12 @@ describe('dual-role view switch', () => {
     render(<EmployeeApp />);
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Welcome' })).toBeTruthy();
-    const desktop = await screen.findByRole('navigation', { name: 'Switch view' });
-    expect(within(desktop).getByRole('link', { name: 'Staff console' }).getAttribute('href')).toBe('https://payroll.example.test');
-    expect(within(desktop).getByRole('link', { name: 'Time for costing' }).getAttribute('href')).toBe('/time');
-
+    // At every width the switch links live in the Account menu, beside Sign out.
+    await waitFor(() => expect(document.querySelector('.emp-shell')?.getAttribute('data-switch')).toBe('true'));
     await userEvent.click(screen.getByRole('button', { name: /^Account/ }));
     const menu = screen.getByRole('navigation', { name: 'Account' });
     expect(within(menu).getByRole('link', { name: 'Staff console' }).getAttribute('href')).toBe('https://payroll.example.test');
+    expect(within(menu).getByRole('link', { name: 'Time for costing' }).getAttribute('href')).toBe('/time');
   });
 
   it('shows no switch for an employee-only login, and a failed lookup never blocks the app', async () => {
@@ -168,7 +362,8 @@ describe('dual-role view switch', () => {
     render(<EmployeeApp />);
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Welcome' })).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole('navigation', { name: 'Switch view' })).toBeNull());
+    await waitFor(() => expect(fetchMockCalls('/employee/workspaces')).toBeGreaterThan(0));
+    expect(document.querySelector('.emp-shell')?.getAttribute('data-switch')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: /^Account/ }));
     expect(within(screen.getByRole('navigation', { name: 'Account' })).queryByRole('link', { name: 'Staff console' })).toBeNull();
   });

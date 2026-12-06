@@ -19,7 +19,8 @@ module Api
           skip_default_audit_log!
           input = request.request_parameters
           grant = Timekeeping::TimeOnly.grant!(
-            company: current_company, user_id: input["user_id"], reason: input["reason"], authorize: write_authorizer
+            company: current_company, actor: current_user, user_id: input["user_id"], reason: input["reason"],
+            authorize: write_authorizer
           )
           render json: { grant: grant }, status: :created
         end
@@ -35,13 +36,18 @@ module Api
 
         private
 
-        # Logins in this organization that could be authorized. Grant creation
-        # rechecks the login and refuses anyone on this company's payroll.
+        # Logins in this organization that could be authorized: not already
+        # authorized, eligible (Timekeeping::TimeOnly.grantable?) and not on
+        # this company's payroll. Grant creation rechecks all of it under locks.
         def candidates
+          return [] unless EmployeeAccountLink.portal_enabled_for?(current_company)
+
           granted = TimekeepingTimeOnlyGrant.active.where(company_id: current_company.id).pluck(:user_id)
-          User.active.where(organization_id: current_company.organization_id)
+          users = User.active.where(organization_id: current_company.organization_id)
             .where.not(role: Timekeeping::TimeOnly::REFUSED_ROLES).where.not(id: granted)
-            .order(:name).limit(200).map { |user| { id: user.id.to_s, name: user.name, email: user.email } }
+            .includes(:company).order(:name).limit(200).select { |user| Timekeeping::TimeOnly.grantable?(user, current_company) }
+          payable = Timekeeping::TimeOnly.payable_worker_ids(current_company, users)
+          users.reject { |user| payable.include?(user.id) }.map { |user| { id: user.id.to_s, name: user.name, email: user.email } }
         end
 
         def write_authorizer

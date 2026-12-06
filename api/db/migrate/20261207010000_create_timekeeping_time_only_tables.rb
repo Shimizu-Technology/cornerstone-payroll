@@ -44,7 +44,9 @@ class CreateTimekeepingTimeOnlyTables < ActiveRecord::Migration[8.1]
       t.text :revocation_reason
       t.timestamps
 
-      t.index %i[id company_id], unique: true, name: :idx_tk_time_only_grants_tenant_key
+      # Entries reference (id, company_id, user_id), so an entry can only name
+      # its own company's grant and that grant's own login.
+      t.index %i[id company_id user_id], unique: true, name: :idx_tk_time_only_grants_tenant_key
       t.index %i[company_id user_id], unique: true, where: "status = 'active'",
         name: :idx_tk_time_only_grants_one_active_per_user
       t.index %i[user_id status], name: :idx_tk_time_only_grants_user_status
@@ -82,7 +84,7 @@ class CreateTimekeepingTimeOnlyTables < ActiveRecord::Migration[8.1]
 
       t.index %i[company_id user_id action_key], unique: true, name: :idx_tk_time_only_entries_scoped_key
       t.index %i[company_id grant_id work_date], name: :idx_tk_time_only_entries_grant_date
-      t.index %i[grant_id company_id], name: :idx_tk_time_only_entries_grant
+      t.index %i[grant_id company_id user_id], name: :idx_tk_time_only_entries_grant
 
       t.check_constraint "minutes BETWEEN 1 AND 1440", name: :tk_time_only_entries_minutes_check
       t.check_constraint "char_length(btrim(description)) BETWEEN 1 AND 500", name: :tk_time_only_entries_description_check
@@ -91,7 +93,7 @@ class CreateTimekeepingTimeOnlyTables < ActiveRecord::Migration[8.1]
     end
 
     add_foreign_key :timekeeping_time_only_entries, :timekeeping_time_only_grants,
-      column: %i[grant_id company_id], primary_key: %i[id company_id],
+      column: %i[grant_id company_id user_id], primary_key: %i[id company_id user_id],
       name: :fk_tk_time_only_entries_grant, on_delete: :restrict
   end
 

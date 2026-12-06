@@ -2,14 +2,15 @@ import { useState, type ReactElement } from 'react';
 import { useNavigate } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
+import { safeExternalUrl } from '@/lib/safe-url';
 
 export function EmployeeAppAccessNotice(): ReactElement {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
   const [working, setWorking] = useState(false);
   const [failed, setFailed] = useState(false);
-  const employeeAppUrl = user?.employee_app_url;
-  const timeEntryUrl = user?.time_entry_url;
+  const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
+  const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
 
   async function leave(): Promise<void> {
     setWorking(true);

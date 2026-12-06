@@ -5,12 +5,19 @@ import { BootScreen, UnavailableScreen } from './StateScreens';
 import type { WorkspaceDestinations } from './time-only-contracts';
 import { TIME_ONLY_PATH } from './time-only';
 
+interface NoEmployeeLinkScreenProps {
+  onRetry: () => void;
+  onSignOut: () => void;
+  /** What a login with no time entry sees; it gets the staff console link, if any. */
+  fallback?: (staffConsoleUrl: string | null) => ReactElement;
+}
+
 /**
  * The login has no employee link it can open here. A time-only contributor
  * goes to time entry, and a staff login is offered its console. Anyone else,
- * or a failed lookup, sees the usual unavailable screen.
+ * or a failed lookup, sees the fallback (the usual unavailable screen).
  */
-export function NoEmployeeLinkScreen({ onRetry, onSignOut }: { onRetry: () => void; onSignOut: () => void }): ReactElement {
+export function NoEmployeeLinkScreen({ onRetry, onSignOut, fallback }: NoEmployeeLinkScreenProps): ReactElement {
   const { api } = useEmployeeSession();
   const [destinations, setDestinations] = useState<WorkspaceDestinations | 'loading' | 'failed'>('loading');
 
@@ -27,5 +34,6 @@ export function NoEmployeeLinkScreen({ onRetry, onSignOut }: { onRetry: () => vo
   if (destinations === 'loading') return <BootScreen />;
   if (destinations !== 'failed' && destinations.timeOnlyGrants.length > 0) return <Navigate to={TIME_ONLY_PATH} replace />;
   const staffConsoleUrl = destinations === 'failed' ? null : destinations.staffConsoleUrl;
+  if (fallback) return fallback(staffConsoleUrl);
   return <UnavailableScreen onRetry={onRetry} onSignOut={onSignOut} staffConsoleUrl={staffConsoleUrl} />;
 }
