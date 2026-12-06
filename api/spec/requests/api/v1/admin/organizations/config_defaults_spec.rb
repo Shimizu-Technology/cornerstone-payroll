@@ -1,0 +1,212 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Api::V1::Admin::Organizations::ConfigDefaults", type: :request do
+  let(:organization) { create(:organization, name: "Fictional Firm") }
+  let(:other_org) { create(:organization, name: "Other Fictional Firm") }
+  let(:company) { create(:company, organization: organization, name: "Fictional Client") }
+  let(:today) { PayrollBusinessClock.today }
+
+  let(:super_admin) { create(:user, organization: organization, company: company, role: :super_admin) }
+  let(:org_admin) { create(:user, organization: organization, company: company, role: :org_admin) }
+  let(:admin) { create(:user, organization: organization, company: company, role: :admin) }
+  let(:manager) { create(:user, organization: organization, company: company, role: :manager) }
+  let(:accountant) { create(:user, organization: organization, company: company, role: :accountant) }
+  let(:client_user) { create(:user, organization: organization, company: company, role: :client) }
+
+  def path(org = organization)
+    "/api/v1/admin/organizations/#{org.id}/config_defaults"
+  end
+
+  def sign_in(user)
+    allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(user)
+    allow_any_instance_of(ApplicationController).to receive(:current_user_id).and_return(user.id)
+  end
+
+  def save(options: { "tips.default" => "already_paid_out" }, effective_on: today, reason: "Firm standard", expected_version: nil,
+    org: organization, headers: {})
+    patch path(org), params: { effective_on: effective_on.iso8601, options: options, reason: reason, expected_version: expected_version },
+      headers: headers, as: :json
+  end
+
+  def expect_no_store
+    expect(response.headers["Cache-Control"]).to include("private").and include("no-store")
+  end
+
+  it "reads and saves firm defaults with no-store caching, timeline state, and an insert-only audit" do
+    sign_in(org_admin)
+
+    get path
+    expect(response).to have_http_status(:ok), response.body
+    expect_no_store
+    expect(response.parsed_body).to include("organization_id" => organization.id, "effective" => nil, "scheduled" => [],
+      "current_version" => nil, "inheriting_company_count" => 0)
+    expect(response.parsed_body.dig("catalog", "options").pluck("key")).to include("tips.default", "overtime.mode+workweek.alignment")
+
+    save
+    expect(response).to have_http_status(:ok), response.body
+    expect_no_store
+    expect(response.parsed_body.dig("effective", "options")).to eq("tips.default" => "already_paid_out")
+
+    save(options: { "employee_portal.former_access_years" => 4 }, effective_on: today + 30, expected_version: 1)
+    expect(response).to have_http_status(:ok), response.body
+    body = response.parsed_body
+    expect(body.fetch("current_version")).to eq(2)
+    expect(body.fetch("scheduled").pluck("effective_on")).to eq([ (today + 30).iso8601 ])
+    expect(body.dig("effective", "ends_on")).to eq((today + 29).iso8601)
+
+    save(expected_version: 1)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("config_defaults_conflict")
+
+    save(effective_on: today - 1, expected_version: 2)
+    expect(response).to have_http_status(:unprocessable_content)
+    save(options: { "year_end.kind_of_employer" => "F" }, expected_version: 2)
+    expect(response).to have_http_status(:unprocessable_content)
+    save(reason: "", expected_version: 2)
+    expect(response).to have_http_status(:unprocessable_content)
+    save(reason: "x" * 501, expected_version: 2)
+    expect(response).to have_http_status(:unprocessable_content)
+
+    audits = AuditLog.where(action: OrganizationConfigDefaults::UpdateService::AUDIT_ACTION, organization_id: organization.id)
+    expect(audits.count).to eq(2)
+    expect(audits.first).to have_attributes(company_id: nil, user_id: org_admin.id, event_category: "configuration")
+  end
+
+  it "allows super_admin and org_admin only, and keeps organization admins to their own organization" do
+    [ admin, manager, accountant, client_user ].each do |user|
+      sign_in(user)
+      get path
+      expect(response).to have_http_status(:forbidden), "GET as #{user.role}"
+      save
+      expect(response).to have_http_status(:forbidden), "PATCH as #{user.role}"
+    end
+
+    sign_in(org_admin)
+    get path(other_org)
+    expect(response).to have_http_status(:forbidden)
+    expect_no_store
+    save(org: other_org)
+    expect(response).to have_http_status(:forbidden)
+    save(headers: { "X-Organization-Id" => other_org.id.to_s })
+    expect(response).to have_http_status(:forbidden)
+    get "/api/v1/admin/organizations/0/config_defaults"
+    expect(response).to have_http_status(:not_found)
+
+    sign_in(super_admin)
+    save(org: other_org)
+    expect(response).to have_http_status(:ok), response.body
+    expect(OrganizationConfigDefault.where(organization_id: other_org.id).count).to eq(1)
+    expect(OrganizationConfigDefault.where(organization_id: organization.id)).to be_empty
+  end
+
+  it "refuses saves in View-As and while a demo company or practice copy is selected, keeping reads" do
+    demo = create(:company, organization: organization, payroll_environment: "live", demo: true,
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "config-defaults-demo" })
+    practice = create(:company, organization: organization, payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+    sign_in(org_admin)
+
+    [ demo, practice ].each do |contained|
+      headers = { "X-Company-Id" => contained.id.to_s }
+      get path, headers: headers
+      expect(response).to have_http_status(:ok), contained.name
+      save(headers: headers)
+      expect(response).to have_http_status(:forbidden), contained.name
+      expect(response.parsed_body["code"]).to eq(Company::CONTAINED_COMPANY_RESTRICTED_CODE)
+    end
+
+    allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company.id))
+    save
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+    expect(OrganizationConfigDefault.where(organization_id: organization.id)).to be_empty
+  end
+
+  it "returns 422 with the blocking company and earliest safe date for a pay-calculation default over a calculated period" do
+    base = ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(company, effective_on: today - 60)
+    ClientOperatingProfile.create!(base.merge(version: 1, ends_on: today - 31))
+    ClientOperatingProfile.create!(base.merge(version: 2, effective_on: today - 30, legacy_pinned: false))
+    period = create(:pay_period, :approved, company: company, start_date: today - 3, end_date: today + 10, pay_date: today + 15)
+    sign_in(org_admin)
+
+    save
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "pay_period_immutable", "blocking_company_id" => company.id,
+      "blocking_company_name" => company.name, "blocking_pay_period_id" => period.id,
+      "earliest_safe_effective_on" => (today + 11).iso8601)
+
+    save(effective_on: today + 11)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "publishes the layered config allowlist on the platform catalog" do
+    sign_in(org_admin)
+    get "/api/v1/admin/platform/catalog"
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("layered_config", "options").pluck("key", "pay_calc")).to eq([
+      [ "tips.default", true ], [ "overtime.mode+workweek.alignment", true ],
+      [ "client_portal.sensitive_documents_visible", false ], [ "employee_portal.former_access_years", false ]
+    ])
+  end
+
+  describe "company operating profile provenance and reset" do
+    let(:profile_path) { "/api/v1/admin/companies/#{company.id}/operating_profile" }
+
+    before { create(:company_assignment, user: org_admin, company: company) }
+
+    def layered(key)
+      response.parsed_body.dig("layered_settings", "settings").find { |row| row["key"] == key }
+    end
+
+    it "shows legacy-pinned provenance, then resets one key to inherited and reports the firm default" do
+      company.update!(payroll_intake_source_types: %w[spike_email])
+      base = ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(company, effective_on: today - 60)
+      ClientOperatingProfile.create!(base.merge(version: 1))
+      OrganizationConfigDefault.create!(organization: organization, version: 1, effective_on: today,
+        options: { "tips.default" => "paid_in_check", "employee_portal.former_access_years" => 6 }, reason: "Firm standard")
+      sign_in(org_admin)
+
+      get profile_path
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("layered_settings", "legacy_pinned")).to be(true)
+      # The email-hours legacy profile pays tips out; the firm pays them in the check.
+      expect(layered("tips.default")).to include("provenance" => "Legacy pinned", "value" => "already_paid_out",
+        "firm_default_value" => "paid_in_check", "inherits" => false)
+
+      patch profile_path, params: { effective_on: today.iso8601, lock_version: 0, reason: "Use the firm tip default",
+        reset_override_keys: %w[tips.default] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("saved", "legacy_pinned")).to be(false)
+      expect(layered("tips.default")).to include("provenance" => "Firm default", "value" => "paid_in_check", "inherits" => true)
+      expect(layered("employee_portal.former_access_years")).to include("provenance" => "Client override", "value" => 2)
+      expect(layered("overtime.mode")).to include("provenance" => "Client override")
+
+      patch profile_path, params: { effective_on: today.iso8601, lock_version: response.parsed_body.fetch("lock_version"),
+        reason: "Adopt every firm default", adopt_firm_defaults: true }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(layered("employee_portal.former_access_years")).to include("provenance" => "Firm default", "value" => 6)
+      expect(layered("overtime.mode")).to include("provenance" => "Platform default")
+      expect(ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id))).to be_passed
+    end
+
+    it "answers 403 module_not_entitled when an enforced company overrides an unentitled portal setting" do
+      ClientOperatingProfile.create!(ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(company, effective_on: today - 60))
+      PlatformEntitlements::InitialAssigner.new(actor: super_admin, reason: "Base plan")
+        .assign_company!(company: company, plan_key: "base", enforcement_mode: "enforced")
+      draft = create(:pay_period, company: company, start_date: today + 7, end_date: today + 20, pay_date: today + 25)
+      sign_in(org_admin)
+
+      patch profile_path, params: { effective_on: draft.start_date.iso8601, lock_version: 0, reason: "Show sensitive documents",
+        changes: { "client_portal.sensitive_documents_visible" => true } }, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "module_not_entitled", "module_key" => "company.portals_and_hr")
+
+      patch profile_path, params: { effective_on: today.iso8601, lock_version: 0, reason: "Inherit the firm",
+        reset_override_keys: %w[client_portal.sensitive_documents_visible] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+    end
+  end
+end

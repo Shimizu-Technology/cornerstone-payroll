@@ -122,7 +122,7 @@ class TestWorkspaceSafetyPolicy
       return !ORGANIZATION_READ_ACTIONS.include?(action_name)
     end
 
-    if controller_path == "api/v1/admin/organizations/module_switches"
+    if controller_path.in?(%w[api/v1/admin/organizations/module_switches api/v1/admin/organizations/config_defaults])
       return !%w[index show].include?(action_name)
     end
 

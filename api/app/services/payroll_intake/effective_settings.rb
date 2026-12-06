@@ -14,6 +14,14 @@ module PayrollIntake
   # 4. OperatingProfileCatalog defaults.
   # A workbook profile without a saved overtime mode also uses the
   # pay-schedule-specific default, after any per-source override.
+  #
+  # A profile version an admin unpinned from its legacy resolution (Adopt firm
+  # defaults, Reset to inherited) resolves tips and the overtime pair through
+  # PlatformConfigResolver: its explicit overrides, the workbook schedule
+  # marker, then the organization, plan and platform defaults on the period's
+  # end date. Legacy-pinned versions, the version 1 workbook baseline, and
+  # companies without a matching profile resolve exactly as before. provenance
+  # names the layer each value came from (PlatformConfigCatalog labels).
   class EffectiveSettings
     UNLOADED = Object.new.freeze
 
@@ -23,7 +31,8 @@ module PayrollIntake
       :overtime_mode,
       :workweek_alignment,
       :required_sources,
-      :source
+      :source,
+      :provenance
     ) do
       def tips_already_paid_default?
         tips_default == "already_paid_out"
@@ -39,6 +48,10 @@ module PayrollIntake
       # always require complete, aligned 7-day legal workweeks.
       def allow_misaligned_workweek?
         source_reports_overtime? && workweek_alignment == "warn_if_offset"
+      end
+
+      def provenance_label(key)
+        PlatformConfigCatalog.label(provenance.fetch(key.to_s))
       end
 
       def to_evidence
@@ -128,9 +141,10 @@ module PayrollIntake
         configured_required = features.option("intake.required_sources")
         required = configured_required.nil? ? @company.payroll_intake_required_sources(@source_type) : Array(configured_required).map(&:to_s)
         profile_options = features.profile.options.to_h
+        resolver = features.config_resolver
         workbook_defaults = if features.profile.inherits_legacy_workbook_defaults?
           self.class.legacy_workbook_defaults(company: @company, start_date: @period_start || @as_of, pay_period: @pay_period)
-        elsif profile_options.dig("overtime", "mode").blank?
+        elsif !resolver.layered? && profile_options.dig("overtime", "mode").blank?
           period_totals_workbook_defaults
         end
         alignment = if workbook_defaults
@@ -138,13 +152,19 @@ module PayrollIntake
         else
           features.workweek_alignment
         end
+        pair_provenance = workbook_defaults ? :workbook : resolver.resolve("overtime.mode").provenance
         return Result.new(
           source_type: @source_type,
           tips_default: features.tips_default,
           overtime_mode: workbook_defaults&.fetch(:overtime_mode) || features.overtime_mode,
           workweek_alignment: alignment,
           required_sources: required,
-          source: "operating_profile"
+          source: "operating_profile",
+          provenance: {
+            "tips.default" => resolver.resolve("tips.default").provenance,
+            "overtime.mode" => pair_provenance,
+            "workweek.alignment" => pair_provenance
+          }
         )
       end
 
@@ -154,18 +174,24 @@ module PayrollIntake
       # setting still beats the hours workbook's default (a client that pays
       # tips out daily does so whether hours arrive by email or in the
       # workbook). Other formats keep their own defaults.
-      tips = per_source["tips_default"].presence ||
-        saved_profile_tips_default(features) ||
-        descriptor&.tips_default ||
-        OperatingProfileCatalog.default_for("tips.default")
-      overtime = per_source["overtime_mode"].presence ||
-        period_totals_workbook_defaults&.fetch(:overtime_mode) ||
-        descriptor&.overtime_mode ||
-        OperatingProfileCatalog.default_for("overtime.mode")
+      saved_tips = saved_profile_tips_default(features)
+      descriptor_provenance = @source_type == "cornerstone_workbook" ? :workbook : :adapter
+      tips, tips_provenance = first_layer(
+        [ per_source["tips_default"].presence, :adapter ],
+        [ saved_tips, saved_tips && saved_profile_tips_provenance(features) ],
+        [ descriptor&.tips_default, descriptor_provenance ],
+        [ OperatingProfileCatalog.default_for("tips.default"), :platform ]
+      )
+      overtime, overtime_provenance = first_layer(
+        [ per_source["overtime_mode"].presence, :adapter ],
+        [ period_totals_workbook_defaults&.fetch(:overtime_mode), :workbook ],
+        [ descriptor&.overtime_mode, descriptor_provenance ],
+        [ OperatingProfileCatalog.default_for("overtime.mode"), :platform ]
+      )
       alignment = per_source["workweek_alignment"].presence ||
         self.class.default_workweek_alignment(overtime)
       has_company_override = per_source.slice("tips_default", "overtime_mode", "workweek_alignment").values.any?(&:present?)
-      profile_tips = per_source["tips_default"].blank? && saved_profile_tips_default(features).present?
+      profile_tips = per_source["tips_default"].blank? && saved_tips.present?
 
       Result.new(
         source_type: @source_type,
@@ -173,7 +199,12 @@ module PayrollIntake
         overtime_mode: overtime.to_s,
         workweek_alignment: alignment.to_s,
         required_sources: @company.payroll_intake_required_sources(@source_type),
-        source: has_company_override ? "company_intake_settings" : profile_tips ? "operating_profile_tips" : "adapter_descriptor"
+        source: has_company_override ? "company_intake_settings" : profile_tips ? "operating_profile_tips" : "adapter_descriptor",
+        provenance: {
+          "tips.default" => tips_provenance,
+          "overtime.mode" => overtime_provenance,
+          "workweek.alignment" => per_source["workweek_alignment"].present? ? :adapter : overtime_provenance
+        }
       )
     end
 
@@ -190,13 +221,35 @@ module PayrollIntake
     # or connected-hours profile (no format) only overrides the format's
     # default when it says tips are already paid out; its backfilled
     # "paid in check" default is not a choice anyone made.
+    #
+    # A version unpinned from its legacy resolution offers its resolved
+    # layered tip treatment instead of the raw stored value (the same filter
+    # applies), so the badge on the profile matches what payroll uses.
     def saved_profile_tips_default(features)
       return nil unless @source_type == "cornerstone_workbook" && features&.persisted?
 
-      saved = features.profile.options.to_h.dig("tips", "default").presence
+      saved = if unpinned_derived_version?(features)
+        features.tips_default.presence
+      else
+        features.profile.options.to_h.dig("tips", "default").presence
+      end
       return saved if features.profile.effective_intake_rules_format.present?
 
       saved if saved == "already_paid_out"
+    end
+
+    def saved_profile_tips_provenance(features)
+      return :legacy_pinned unless unpinned_derived_version?(features)
+
+      features.config_resolver.resolve("tips.default").provenance
+    end
+
+    def unpinned_derived_version?(features)
+      features.profile.version > 1 && features.config_resolver.layered?
+    end
+
+    def first_layer(*candidates)
+      candidates.find { |value, _provenance| !value.nil? }
     end
 
     def period_totals_workbook_defaults

@@ -216,6 +216,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/invoices_controller.rb` | `system` via admin finance scope. |
 | `api/v1/admin/non_employee_checks_controller.rb` | `company` via base scope. |
 | `api/v1/admin/organizations_controller.rb` | `system` for organization administration and audit. |
+| `api/v1/admin/organizations/config_defaults_controller.rb` | `system` for one organization's firm configuration defaults (`organization_config_defaults`), after an explicit own-organization or platform-admin check; saves also read inheriting companies' operating profiles and pay periods. |
 | `api/v1/admin/pay_component_tax_rules_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_period_excluded_employees_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_periods_controller.rb` | `company` via base scope. |
