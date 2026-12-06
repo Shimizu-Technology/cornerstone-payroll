@@ -155,6 +155,11 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const taxUserIdInput = within(table).getByLabelText('Tax User ID') as HTMLInputElement;
     expect(taxRoleSelect.value).toBe('admin');
     expect(taxUserIdInput.value).toBe('901');
+    expect(
+      within(table).getByText(
+        'Changing this after the staff member has signed in to Cornerstone Tax requires an administrator to unlink their Tax account first.',
+      ),
+    ).toBeTruthy();
 
     // Invalid Tax User ID is refused before calling the API.
     await user.clear(taxUserIdInput);
@@ -205,15 +210,60 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     });
   });
 
-  it('surfaces 409 stale_tax_staff_access_grant errors and keeps the edit row open', async () => {
-    mocks.users.update.mockRejectedValue(
+  it('routes server invalid_tax_user_id errors to the Tax User ID field on invite', async () => {
+    mocks.users.create.mockRejectedValue(
       new ApiError(
-        'Tax staff access grant was modified by another administrator. Refresh and try again.',
-        409,
+        'Tax User ID must be a positive integer within the supported range.',
+        422,
         undefined,
-        { code: 'stale_tax_staff_access_grant' },
+        { code: 'invalid_tax_user_id' },
       ),
     );
+
+    const user = userEvent.setup();
+    render(<Users />);
+
+    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.type(screen.getByLabelText('Email address'), 'overflow-tax@example.test');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'tax_only');
+    await user.type(screen.getByLabelText('Tax User ID'), '4101');
+    await user.click(screen.getByRole('button', { name: 'Send Invitation' }));
+
+    expect(await screen.findByText('Tax User ID must be a positive integer within the supported range.')).toBeTruthy();
+    expect(screen.getByLabelText('Tax User ID').getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('reloads users and resets the grant snapshot on 409 stale_tax_staff_access_grant so a subsequent save uses the fresh updated_at', async () => {
+    const refreshedUser: User = {
+      ...taxOnlyUser,
+      active_tax_staff_access_grant: {
+        ...taxOnlyUser.active_tax_staff_access_grant!,
+        tax_role: 'employee',
+        tax_user_id: 977,
+        updated_at: '2026-12-06T00:10:00.000000Z',
+      },
+    };
+    mocks.users.list
+      .mockResolvedValueOnce({ data: [taxOnlyUser] })
+      .mockResolvedValue({ data: [refreshedUser] });
+    mocks.users.update
+      .mockRejectedValueOnce(
+        new ApiError(
+          'Tax staff access grant was modified by another administrator. Refresh and try again.',
+          409,
+          undefined,
+          { code: 'stale_tax_staff_access_grant' },
+        ),
+      )
+      .mockResolvedValueOnce({
+        data: {
+          ...refreshedUser,
+          active_tax_staff_access_grant: {
+            ...refreshedUser.active_tax_staff_access_grant!,
+            tax_role: 'admin',
+          },
+        },
+      });
 
     const user = userEvent.setup();
     render(<Users />);
@@ -223,11 +273,31 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const row = within(table).getAllByRole('row').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
 
-    const taxRoleSelect = within(table).getByRole('combobox', { name: 'Tax staff role' });
+    const taxRoleSelect = within(table).getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement;
     await user.selectOptions(taxRoleSelect, 'employee');
     await user.click(within(table).getByRole('button', { name: /Save/ }));
 
-    expect(await within(table).findByText('Tax staff access grant was modified by another administrator. Refresh and try again.')).toBeTruthy();
-    expect(within(table).getByRole('button', { name: /Save/ })).toBeTruthy();
+    expect(
+      await within(table).findByText(
+        'Tax staff access grant was modified by another administrator. The latest values have been loaded—review them and save again.',
+      ),
+    ).toBeTruthy();
+    expect((within(table).getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement).value).toBe('employee');
+    expect((within(table).getByLabelText('Tax User ID') as HTMLInputElement).value).toBe('977');
+
+    // Review and save again with the refreshed snapshot timestamp.
+    await user.selectOptions(within(table).getByRole('combobox', { name: 'Tax staff role' }), 'admin');
+    await user.click(within(table).getByRole('button', { name: /Save/ }));
+
+    expect(mocks.users.update).toHaveBeenNthCalledWith(2, 9, {
+      name: 'Taylor Tax',
+      role: 'tax_only',
+      company_ids: [],
+      tax_staff_access_grant: {
+        tax_role: 'admin',
+        tax_user_id: 977,
+        expected_updated_at: '2026-12-06T00:10:00.000000Z',
+      },
+    });
   });
 });

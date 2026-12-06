@@ -146,7 +146,7 @@ function inviteFieldErrors(email: string, role: UserRole, companyIds: number[], 
 function inviteServerFieldErrors(err: ApiError): InviteFieldErrors {
   const code = errorCode(err);
   if (code === 'client_required') return { clients: CLIENT_REQUIRED_MESSAGE };
-  if (code === 'tax_user_id_required' || code === 'tax_user_already_bound') {
+  if (code === 'tax_user_id_required' || code === 'invalid_tax_user_id' || code === 'tax_user_already_bound') {
     return { taxUserId: err.message || TAX_USER_ID_REQUIRED_MESSAGE };
   }
   const raw = err.data && typeof err.data === 'object' ? (err.data as { error?: unknown }).error : undefined;
@@ -493,7 +493,25 @@ export function Users() {
       setEditOpenedGrantUpdatedAt(null);
       fetchUsers();
     } catch (err) {
-      setEditError(err instanceof ApiError ? err.message : 'Failed to update user');
+      if (errorCode(err) === 'stale_tax_staff_access_grant') {
+        try {
+          const refreshed = await usersApi.list();
+          setUsers(refreshed.data);
+          const refreshedUser = refreshed.data.find((row) => row.id === editingId);
+          const latestGrant = refreshedUser?.active_tax_staff_access_grant ?? null;
+          setEditHadActiveTaxGrant(Boolean(latestGrant));
+          setEditTaxRole(latestGrant?.tax_role ?? 'employee');
+          setEditTaxUserId(latestGrant?.tax_user_id != null ? String(latestGrant.tax_user_id) : '');
+          setEditOpenedTaxRole(latestGrant?.tax_role ?? null);
+          setEditOpenedTaxUserId(latestGrant?.tax_user_id ?? null);
+          setEditOpenedGrantUpdatedAt(latestGrant?.updated_at ?? null);
+          setEditError('Tax staff access grant was modified by another administrator. The latest values have been loaded—review them and save again.');
+        } catch {
+          setEditError(err instanceof ApiError ? err.message : 'Failed to update user');
+        }
+      } else {
+        setEditError(err instanceof ApiError ? err.message : 'Failed to update user');
+      }
     } finally {
       setIsSavingEdit(false);
     }
@@ -673,22 +691,27 @@ export function Users() {
         </p>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-start">
           <TaxRoleField value={editTaxRole} onChange={setEditTaxRole} disabled={isSavingEdit} />
-          <Input
-            label="Tax User ID"
-            type="text"
-            inputMode="numeric"
-            autoComplete="off"
-            required={editRole === 'tax_only'}
-            aria-required={editRole === 'tax_only' ? 'true' : undefined}
-            placeholder="e.g. 42"
-            value={editTaxUserId}
-            helperText={TAX_USER_ID_HELPER_TEXT}
-            disabled={isSavingEdit}
-            onChange={(e) => {
-              setEditTaxUserId(e.target.value);
-              setEditError(null);
-            }}
-          />
+          <div className="space-y-1">
+            <Input
+              label="Tax User ID"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              required={editRole === 'tax_only'}
+              aria-required={editRole === 'tax_only' ? 'true' : undefined}
+              placeholder="e.g. 42"
+              value={editTaxUserId}
+              helperText={TAX_USER_ID_HELPER_TEXT}
+              disabled={isSavingEdit}
+              onChange={(e) => {
+                setEditTaxUserId(e.target.value);
+                setEditError(null);
+              }}
+            />
+            <p className="text-xs text-amber-800">
+              Changing this after the staff member has signed in to Cornerstone Tax requires an administrator to unlink their Tax account first.
+            </p>
+          </div>
         </div>
       </div>
     );

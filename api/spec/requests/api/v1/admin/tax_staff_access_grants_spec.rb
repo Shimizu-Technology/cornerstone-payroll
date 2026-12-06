@@ -87,7 +87,18 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("data", "tax_role")).to eq("admin")
       expect(response.parsed_body.dig("data", "tax_user_id")).to eq(902)
-      expect(AuditLog.where(action: "tax_staff_access_grants#updated", record_id: grant_id)).to exist
+      expect(AuditLog.where(action: "tax_staff_access_grants#updated", record_id: grant_id).count).to eq(1)
+
+      # No-op updates (empty payload or identical values) do not write duplicate audit rows.
+      expect do
+        patch "/api/v1/admin/tax_staff_access_grants/#{grant_id}", params: {}
+      end.not_to change { AuditLog.where(action: "tax_staff_access_grants#updated", record_id: grant_id).count }
+      expect(response).to have_http_status(:ok)
+
+      expect do
+        patch "/api/v1/admin/tax_staff_access_grants/#{grant_id}", params: { tax_role: "admin", tax_user_id: 902 }
+      end.not_to change { AuditLog.where(action: "tax_staff_access_grants#updated", record_id: grant_id).count }
+      expect(response).to have_http_status(:ok)
 
       # Revoke.
       post "/api/v1/admin/tax_staff_access_grants/#{grant_id}/revoke", params: { revocation_reason: "Completed seasonal engagement" }
@@ -422,6 +433,7 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
         organization: organization,
         user: staff,
         tax_role: "admin",
+        tax_user_id: 9124,
         status: "active",
         granted_by: org_admin,
         granted_at: Time.current

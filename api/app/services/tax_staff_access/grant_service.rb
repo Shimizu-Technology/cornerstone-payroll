@@ -213,7 +213,13 @@ module TaxStaffAccess
       updates[:tax_user_id] = resolved_tax_user_id unless resolved_tax_user_id == :unset
       updates[:metadata] = normalized_metadata(metadata) unless metadata == :unset
 
-      grant.update!(updates) if updates.any?
+      return grant if updates.empty?
+
+      grant.assign_attributes(updates)
+      return grant unless grant.changed?
+
+      grant.restore_attributes
+      grant.update!(updates)
 
       record_audit!(
         action: "tax_staff_access_grants#updated",

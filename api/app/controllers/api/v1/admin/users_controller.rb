@@ -40,18 +40,6 @@ module Api
 
           company_ids_provided = permitted.key?(:company_ids)
           company_ids = permitted.delete(:company_ids)
-          tax_grant_params = permitted.delete(:tax_staff_access_grant)
-          if tax_grant_params.nil? && params[:tax_staff_access_grant].is_a?(ActionController::Parameters)
-            tax_grant_params = params.require(:tax_staff_access_grant).permit(:tax_role, :tax_user_id, :expected_updated_at)
-          end
-          tax_grant_update_requested = tax_grant_params.present?
-
-          if tax_grant_update_requested && Current.view_as_grant
-            return render json: {
-              error: "Tax staff access grants cannot be managed while viewing as another user.",
-              code: "view_as_forbidden"
-            }, status: :forbidden
-          end
           tax_role = permitted.delete(:tax_role).presence || params[:tax_role].presence
           tax_user_id = permitted.delete(:tax_user_id).presence || params[:tax_user_id].presence
           tax_grant_metadata = permitted.delete(:tax_grant_metadata)
@@ -288,6 +276,13 @@ module Api
                 tax_role: tax_grant_params.key?(:tax_role) ? tax_grant_params[:tax_role] : :unset,
                 tax_user_id: tax_grant_params.key?(:tax_user_id) ? tax_grant_params[:tax_user_id].presence : :unset,
                 expected_updated_at: tax_grant_params.key?(:expected_updated_at) ? tax_grant_params[:expected_updated_at] : :unset
+              )
+            end
+            if @user.tax_only? && active_tax_grant.present? && active_tax_grant.reload.tax_user_id.blank?
+              raise TaxStaffAccess::GrantService::Error.new(
+                "Tax User ID is required when assigning a Tax-only staff role.",
+                code: "tax_user_id_required",
+                status: :unprocessable_content
               )
             end
             extra_metadata = {}

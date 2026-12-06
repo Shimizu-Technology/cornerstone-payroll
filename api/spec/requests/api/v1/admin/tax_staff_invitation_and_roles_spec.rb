@@ -858,5 +858,33 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["code"]).to eq("invalid_tax_user_id")
     end
+
+    it "refuses changing an existing accountant to tax_only when their active grant has no tax_user_id and rolls back role and companies atomically" do
+      acct = create(:user, organization: organization, company: company, role: :accountant, clerk_id: "user_acct_blank_tax_id_868")
+      assignment = create(:company_assignment, user: acct, company: client_company)
+      grant = TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: acct,
+        tax_role: "employee",
+        tax_user_id: nil,
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
+
+      patch "/api/v1/admin/users/#{acct.id}", params: {
+        user: { role: "tax_only", company_ids: [] }
+      }
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("tax_user_id_required")
+      expect(response.parsed_body["error"]).to eq("Tax User ID is required when assigning a Tax-only staff role.")
+
+      acct.reload
+      expect(acct.role).to eq("accountant")
+      expect(acct.accessible_company_ids).to eq([ client_company.id ])
+      expect(assignment.reload).to be_persisted
+      expect(grant.reload.tax_user_id).to be_nil
+    end
   end
 end
