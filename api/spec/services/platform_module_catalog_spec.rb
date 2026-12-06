@@ -27,10 +27,10 @@ RSpec.describe PlatformModuleCatalog do
     expect(EmployeeAppSwitch::KEYS.map { |key| described_class.owning_module(key) }.uniq).to eq(%w[company.portals_and_hr])
   end
 
-  it "maps the organization switches, using the registry once it exists" do
-    organization_keys = described_class.switch_keys_for(:organization_module_switch)
-    expected = defined?(OrganizationModuleSwitch::KEYS) ? OrganizationModuleSwitch::KEYS : %w[org.firm_ops.enabled org.tax_staff_shared_login]
-    expect(organization_keys).to match_array(expected)
+  it "maps every registered OrganizationModuleSwitch key 1:1 to its owning module" do
+    catalog_keys = described_class.switch_keys_for(:organization_module_switch)
+    expect(OrganizationModuleSwitch::KEYS - catalog_keys).to be_empty
+    expect(registered(:organization_module_switch)).to match_array(OrganizationModuleSwitch::KEYS)
     expect(described_class.owning_module("org.firm_ops.enabled")).to eq("org.firm_ops")
     expect(described_class.owning_module("org.tax_staff_shared_login")).to eq("org.tax_practice")
   end

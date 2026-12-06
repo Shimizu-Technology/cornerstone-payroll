@@ -33,7 +33,8 @@ class TestWorkspaceSafetyPolicy
     "api/v1/admin/payroll_filing_records" => %w[create_event],
     "api/v1/admin/invoices" => %w[create update destroy issue record_delivery import update_status generate_pdf],
     "api/v1/admin/invoice_payments" => %w[create reverse],
-    "api/v1/admin/invoice_credit_notes" => %w[create void]
+    "api/v1/admin/invoice_credit_notes" => %w[create void],
+    "api/v1/admin/tax_staff_access_grants" => %w[update_settings]
   }.freeze
 
   # A demo company works like a live client up to the point something would
@@ -119,6 +120,10 @@ class TestWorkspaceSafetyPolicy
 
     if controller_path == "api/v1/admin/organizations"
       return !ORGANIZATION_READ_ACTIONS.include?(action_name)
+    end
+
+    if controller_path == "api/v1/admin/organizations/module_switches"
+      return !%w[index show].include?(action_name)
     end
 
     if controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense", "api/v1/admin/finance_")

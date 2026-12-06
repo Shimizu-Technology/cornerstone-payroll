@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_230000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -4175,6 +4175,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_230000) do
     t.check_constraint "version > 0", name: "organization_entitlements_version_check"
   end
 
+  create_table "organization_module_switches", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "key", null: false
+    t.datetime "turned_on_at", null: false
+    t.bigint "turned_on_by_id"
+    t.datetime "turned_off_at"
+    t.bigint "turned_off_by_id"
+    t.text "off_reason"
+    t.jsonb "checks", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "key", "turned_on_at"], name: "idx_organization_module_switches_history"
+    t.index ["organization_id", "key"], name: "idx_organization_module_switches_open", unique: true, where: "(turned_off_at IS NULL)"
+    t.index ["turned_off_by_id"], name: "index_organization_module_switches_on_turned_off_by_id"
+    t.index ["turned_on_by_id"], name: "index_organization_module_switches_on_turned_on_by_id"
+    t.check_constraint "jsonb_typeof(checks) = 'object'::text", name: "organization_module_switches_checks_object"
+    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying, 'org.tax_staff_shared_login'::character varying]::text[])", name: "organization_module_switches_key_check"
+    t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND off_reason IS NOT NULL AND char_length(btrim(off_reason)) >= 1 AND char_length(btrim(off_reason)) <= 500", name: "organization_module_switches_close_fields"
+  end
+
   create_table "organizations", force: :cascade do |t|
     t.integer "client_limit", default: 3
     t.datetime "created_at", null: false
@@ -8164,6 +8184,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_230000) do
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
   add_foreign_key "organization_entitlements", "organizations", on_delete: :restrict
   add_foreign_key "organization_entitlements", "users", column: "changed_by_id", on_delete: :nullify
+  add_foreign_key "organization_module_switches", "organizations", on_delete: :restrict
+  add_foreign_key "organization_module_switches", "users", column: "turned_off_by_id", on_delete: :nullify
+  add_foreign_key "organization_module_switches", "users", column: "turned_on_by_id", on_delete: :nullify
   add_foreign_key "organizations", "companies", column: "primary_company_id"
   add_foreign_key "pay_component_tax_rules", "companies", on_delete: :restrict
   add_foreign_key "pay_component_tax_rules", "users", column: "approved_by_id", on_delete: :nullify
