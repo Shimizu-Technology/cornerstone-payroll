@@ -25,7 +25,7 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
   pay_period_end_date: '2026-12-19',
   timezone: 'Pacific/Guam',
   manifest: {
-    manifest_version: 2,
+    manifest_version: 3,
     manifest_digest: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
     projected_day_count: 2,
     pending_projection_day_count: 0,
@@ -48,6 +48,7 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
         projection_fingerprint: '2222222222222222222222222222222222222222222222222222222222222222',
       },
     ],
+    boundary_workweek_revisions: [],
     pending_projection_days: [],
     held_days: [
       {
@@ -127,11 +128,12 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
           overtime_hours: 3.0,
           break_summary: {
             paid_rest_seconds: 600,
+            paid_meal_seconds: 1200,
             on_duty_meal_seconds: 1800,
             unpaid_meal_seconds: 0,
             qualifying_unpaid_meal_seconds: 0,
             qualifying_unpaid_meal_count: 0,
-            paid_break_seconds: 2400,
+            paid_break_seconds: 3600,
             unpaid_break_seconds: 0,
           },
           meal_waiver: {
@@ -260,6 +262,7 @@ const samplePreviewResponse: NativeHoursWorksheetPreviewResponse = {
           overtime_hours: 0.0,
           break_summary: {
             paid_rest_seconds: 0,
+            paid_meal_seconds: 0,
             on_duty_meal_seconds: 0,
             unpaid_meal_seconds: 0,
             qualifying_unpaid_meal_seconds: 0,
@@ -331,6 +334,7 @@ describe('NativeHoursWorksheetPreview', () => {
     expect(screen.getByText('DTR #501 · rev 2')).toBeTruthy();
     expect(screen.getByText('Paid rest: 10m')).toBeTruthy();
     expect(screen.getByText('On-duty meal (paid): 30m')).toBeTruthy();
+    expect(screen.getByText('Paid meal: 20m')).toBeTruthy();
     expect(screen.getByText('Ineligible meal waiver (workday > 6h)')).toBeTruthy();
     expect(screen.getByText(/Overnight split shift · span 15h · >14h attested/)).toBeTruthy();
     expect(screen.getByText(/Shift #701 · corr rev 1 · decision #2 \(approved by Marco North\) · OT auth: pending/)).toBeTruthy();

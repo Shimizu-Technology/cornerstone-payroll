@@ -19,7 +19,7 @@ module Timekeeping
   # - Stored DailyTimeRecord projection_evidence and projection_fingerprint are
   #   global, actor-independent approved facts so different reviewers never
   #   alternate revisions; returned actor_evidence is always projected through
-  #   ReviewVisibility against the caller's authorized shift set.
+  #   the caller's authorized shift set.
   # - Only completed shifts whose latest review decision is `approved` and
   #   covers the shift's current #914 material evidence fingerprint can project.
   # - Idempotent replay: unchanged approved evidence returns the existing
@@ -205,7 +205,7 @@ module Timekeeping
         )
 
         # Also resolve review group for any neighbor shift in the 24h split/workday context
-        # so ReviewVisibility can accurately gate cross-day split-shift pairs.
+        # so cross-day split-shift pairs use the same review-group scope.
         Array(snapshot[:subject_shifts]).each do |related_shift|
           next if group_id_by_shift_id.key?(related_shift.id)
 
@@ -349,13 +349,12 @@ module Timekeeping
 
       break_summary = aggregate_break_summary(entries, work_date: work_date)
       meal_waiver = extract_meal_waiver_trace(entries, work_date: work_date)
-      global_split_shift = extract_split_shift_trace(entries)
-      actor_split_shift = extract_actor_split_shift_trace(
-        entries: entries,
-        global_split_shift: global_split_shift,
-        accessible_shift_ids: accessible_shift_ids,
-        now: now
-      )
+      global_split_shift = extract_split_shift_trace(entries, now: now)
+      actor_split_shift = if global_split_shift.fetch("related_shift_ids").all? { |id| accessible_shift_ids.include?(id) }
+        global_split_shift
+      else
+        extract_split_shift_trace(entries, now: now, accessible_shift_ids: accessible_shift_ids)
+      end
       overtime_disposition = extract_overtime_disposition(entries)
       contributing_shifts = entries.map { |entry| serialize_shift_ref(entry) }
 
@@ -517,44 +516,83 @@ module Timekeeping
 
     def aggregate_break_summary(entries, work_date:)
       day_start, day_end = Timekeeping::PolicyEvaluator.guam_day_bounds(work_date)
-      paid_rest = 0
-      on_duty_meal = 0
-      unpaid_meal = 0
-      qualifying_unpaid_meal = 0
-      qualifying_unpaid_meal_count = 0
+      summaries = entries.map do |entry|
+        effective_break_summary_for_day(entry[:snapshot], day_start: day_start, day_end: day_end)
+      end
+      keys = %w[
+        paid_rest_seconds paid_meal_seconds on_duty_meal_seconds unpaid_meal_seconds
+        qualifying_unpaid_meal_seconds qualifying_unpaid_meal_count paid_break_seconds unpaid_break_seconds
+      ]
+      keys.index_with do |key|
+        values = summaries.map { |summary| summary[key] }
+        values.sum(&:round) unless values.any?(&:nil?)
+      end
+    end
 
-      entries.each do |entry|
-        entry[:snapshot][:breaks].each do |brk|
-          next unless brk.completed? && brk.started_at && brk.ended_at
+    def effective_break_summary_for_day(snapshot, day_start:, day_end:)
+      shift = snapshot[:effective_proxy]
+      shift_start = shift.clocked_in_at
+      shift_end = shift.clocked_out_at
+      starts_at = [ shift_start, day_start ].max
+      ends_at = [ shift_end, day_end ].min
+      full_shift = starts_at == shift_start && ends_at == shift_end
+      breaks = snapshot[:breaks].select { |brk| brk.completed? && brk.started_at && brk.ended_at }
+      paid, unpaid = breaks.partition(&:paid?)
 
-          b_start = [ brk.started_at, day_start ].max
-          b_end = [ brk.ended_at, day_end ].min
-          next unless b_end > b_start
+      # A correction can replace an aggregate without attributing it to named
+      # break intervals. Keep the original intervals in the contributing trace.
+      if shift.corrected?
+        paid_seconds = paid.sum { |brk| break_overlap_seconds(brk, shift_start, shift_end) }.round
+        if paid_seconds != shift.paid_break_seconds.to_i
+          paid = []
+          corrected_paid = full_shift ? shift.paid_break_seconds.to_i : nil
+          paid_total_replaced = true
+        end
 
-          overlap_seconds = (b_end.to_r - b_start.to_r).round
-          if brk.paid_rest?
-            paid_rest += overlap_seconds
-          elsif brk.on_duty_meal?
-            on_duty_meal += overlap_seconds
-          elsif brk.unpaid_meal?
-            unpaid_meal += overlap_seconds
-            if brk.qualifying_unpaid_meal?
-              qualifying_unpaid_meal += overlap_seconds
-              qualifying_unpaid_meal_count += 1
-            end
-          end
+        unpaid = Timekeeping::PolicyEvaluator.matching_corrected_unpaid_breaks(shift, shift_end: shift_end, breaks: unpaid)
+        if unpaid.sum { |brk| brk.duration_seconds.to_i } != shift.unpaid_break_seconds.to_i
+          unpaid = []
+          corrected_unpaid = shift.unpaid_break_seconds.to_i if full_shift
+          unpaid_total_replaced = true
         end
       end
 
-      {
-        "paid_rest_seconds" => paid_rest,
-        "on_duty_meal_seconds" => on_duty_meal,
-        "unpaid_meal_seconds" => unpaid_meal,
-        "qualifying_unpaid_meal_seconds" => qualifying_unpaid_meal,
-        "qualifying_unpaid_meal_count" => qualifying_unpaid_meal_count,
-        "paid_break_seconds" => paid_rest + on_duty_meal,
-        "unpaid_break_seconds" => unpaid_meal
-      }
+      summary = Hash.new(0r)
+      paid.each do |brk|
+        key = if brk.paid_rest?
+          "paid_rest_seconds"
+        elsif brk.on_duty_meal?
+          "on_duty_meal_seconds"
+        else
+          "paid_meal_seconds"
+        end
+        summary[key] += break_overlap_seconds(brk, starts_at, ends_at)
+      end
+
+      unpaid.each do |brk|
+        deduction_end = shift.corrected? ? brk.started_at + brk.duration_seconds.to_i : brk.ended_at
+        seconds = break_overlap_seconds(brk, starts_at, ends_at, deduction_end: deduction_end)
+        summary["unpaid_meal_seconds"] += seconds
+        if seconds.positive? && brk.qualifying_unpaid_meal?
+          summary["qualifying_unpaid_meal_seconds"] += seconds
+          summary["qualifying_unpaid_meal_count"] += 1
+        end
+      end
+
+      summary.transform_values!(&:round)
+      summary["paid_break_seconds"] = if paid_total_replaced
+        corrected_paid
+      else
+        summary.values_at("paid_rest_seconds", "paid_meal_seconds", "on_duty_meal_seconds").sum.round
+      end
+      summary["unpaid_break_seconds"] = unpaid_total_replaced ? corrected_unpaid : summary["unpaid_meal_seconds"].round
+      summary
+    end
+
+    def break_overlap_seconds(brk, starts_at, ends_at, deduction_end: brk.ended_at)
+      left = [ brk.started_at, starts_at ].max
+      right = [ deduction_end, ends_at ].min
+      [ right.to_r - left.to_r, 0r ].max
     end
 
     def extract_meal_waiver_trace(entries, work_date:)
@@ -588,81 +626,40 @@ module Timekeeping
       day_waiver.merge("status" => status)
     end
 
-    def extract_split_shift_trace(entries)
-      summaries = entries.map { |e| e[:snapshot][:policy_summary] }
-      detected = summaries.any? { |s| s["split_shift_detected"] }
-      overnight = summaries.any? { |s| s["overnight_split_shift"] }
-      exceeds_14h = summaries.any? { |s| s["split_shift_exceeds_14_hours"] }
-      max_span = summaries.filter_map { |s| s["split_shift_span_seconds"] }.max
-      emergency_recorded = summaries.any? { |s| s["split_shift_emergency_recorded"] }
-      emergency_approved = summaries.any? { |s| s["split_shift_emergency_approved"] }
-      emergency_pending = summaries.any? { |s| s["split_shift_emergency_pending_approval"] }
-      related_shift_ids = entries.flat_map { |e| e[:snapshot][:full_split][:pairs].map { |p| p[:related_shift_id] } }.compact.uniq.sort
-
-      {
-        "detected" => detected,
-        "overnight" => overnight,
-        "span_seconds" => max_span,
-        "exceeds_14_hours" => exceeds_14h,
-        "emergency_recorded" => emergency_recorded,
-        "emergency_approved" => emergency_approved,
-        "emergency_pending_approval" => emergency_pending,
-        "related_shift_ids" => related_shift_ids
-      }
-    end
-
-    # Projects split-shift trace through ReviewVisibility so hidden cross-day
-    # neighbors never leak shift IDs, overnight spans, or emergency flags.
-    def extract_actor_split_shift_trace(entries:, global_split_shift:, accessible_shift_ids:, now:)
-      has_inaccessible = entries.any? do |entry|
-        Timekeeping::ReviewVisibility.inaccessible_split_context?(
-          full_split: entry[:snapshot][:full_split],
-          accessible_shift_ids: accessible_shift_ids
-        )
-      end
-
-      unless has_inaccessible
-        return global_split_shift.merge(
-          "related_shift_ids" => Array(global_split_shift["related_shift_ids"]).select { |id| accessible_shift_ids.include?(id) }
-        )
-      end
-
-      scoped_summaries = []
-      scoped_related_ids = []
-
-      entries.each do |entry|
-        snap = entry[:snapshot]
-        accessible_proxies = Array(snap[:all_subject_proxies]).select { |proxy| accessible_shift_ids.include?(proxy.id) }
-        accessible_exceptions = Array(snap[:exceptions]).select do |exc|
-          Timekeeping::ReviewVisibility.exception_accessible?(exc, accessible_shift_ids: accessible_shift_ids)
+    # Only closed pairs have a stable span to include in an approved day revision.
+    def extract_split_shift_trace(entries, now:, accessible_shift_ids: nil)
+      related_shift_ids = []
+      summaries = entries.map do |entry|
+        snapshot = entry[:snapshot]
+        related = snapshot[:all_subject_proxies].select do |shift|
+          shift.completed? && shift.clocked_out_at.present? &&
+            (accessible_shift_ids.nil? || accessible_shift_ids.include?(shift.id))
         end
-
-        scoped_split = Timekeeping::PolicyEvaluator.split_shift_analysis(
-          shift: snap[:effective_proxy],
-          related_shifts: accessible_proxies,
+        split = Timekeeping::PolicyEvaluator.split_shift_analysis(
+          shift: snapshot[:effective_proxy],
+          related_shifts: related,
           now: now
         )
-        scoped_related_ids.concat(scoped_split[:pairs].map { |pair| pair[:related_shift_id] })
+        related_shift_ids.concat(split[:pairs].map { |pair| pair[:related_shift_id] })
 
-        scoped_summaries << Timekeeping::PolicyEvaluator.shift_policy_summary(
-          shift: snap[:effective_proxy],
-          breaks: snap[:breaks],
-          exceptions: accessible_exceptions,
-          related_shifts: accessible_proxies,
-          now: now,
-          extra_exceptions: snap[:dated_meal_waivers]
+        Timekeeping::PolicyEvaluator.shift_policy_summary(
+          shift: snapshot[:effective_proxy],
+          breaks: snapshot[:breaks],
+          exceptions: snapshot[:exceptions],
+          related_shifts: related,
+          now: now
         )
       end
 
       {
-        "detected" => scoped_summaries.any? { |s| s["split_shift_detected"] },
-        "overnight" => scoped_summaries.any? { |s| s["overnight_split_shift"] },
-        "span_seconds" => scoped_summaries.filter_map { |s| s["split_shift_span_seconds"] }.max,
-        "exceeds_14_hours" => scoped_summaries.any? { |s| s["split_shift_exceeds_14_hours"] },
-        "emergency_recorded" => scoped_summaries.any? { |s| s["split_shift_emergency_recorded"] },
-        "emergency_approved" => scoped_summaries.any? { |s| s["split_shift_emergency_approved"] },
-        "emergency_pending_approval" => scoped_summaries.any? { |s| s["split_shift_emergency_pending_approval"] },
-        "related_shift_ids" => scoped_related_ids.compact.uniq.sort
+        "detected" => summaries.any? { |s| s["split_shift_detected"] },
+        "overnight" => summaries.any? { |s| s["overnight_split_shift"] },
+        "span_seconds" => summaries.filter_map { |s| s["split_shift_span_seconds"] }.max,
+        "exceeds_14_hours" => summaries.any? { |s| s["split_shift_exceeds_14_hours"] },
+        "emergency_recorded" => summaries.any? { |s| s["split_shift_emergency_recorded"] },
+        "emergency_approved" => summaries.any? { |s| s["split_shift_emergency_approved"] },
+        "emergency_pending_approval" => summaries.any? { |s| s["split_shift_emergency_pending_approval"] },
+        "related_shift_ids" => related_shift_ids.compact.uniq.sort
       }
     end
 

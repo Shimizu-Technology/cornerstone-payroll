@@ -31,12 +31,13 @@ export interface NativeHoursContributingShift {
 
 export interface NativeHoursBreakSummary {
   paid_rest_seconds: number;
+  paid_meal_seconds: number;
   on_duty_meal_seconds: number;
   unpaid_meal_seconds: number;
   qualifying_unpaid_meal_seconds: number;
   qualifying_unpaid_meal_count: number;
-  paid_break_seconds: number;
-  unpaid_break_seconds: number;
+  paid_break_seconds: number | null;
+  unpaid_break_seconds: number | null;
 }
 
 export interface NativeHoursMealWaiverTrace {
@@ -165,6 +166,13 @@ export interface NativeHoursPreviewManifest {
     daily_time_record_id: number;
     revision: number;
     supersedes_id: number | null;
+    projection_fingerprint: string;
+  }>;
+  boundary_workweek_revisions: Array<{
+    employee_id: number;
+    work_date: string;
+    daily_time_record_id: number | null;
+    revision: number | null;
     projection_fingerprint: string;
   }>;
   pending_projection_days: Array<{

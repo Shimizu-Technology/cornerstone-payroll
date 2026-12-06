@@ -26,7 +26,7 @@ module Timekeeping
     SWITCH_KEY = Timekeeping::ShiftReview::SWITCH_KEY
     CONTROLLER_PATH = Timekeeping::NativeDayProjection::CONTROLLER_PATH
     WEEKLY_OVERTIME_THRESHOLD_SECONDS = 40 * 3600
-    MANIFEST_VERSION = 2
+    MANIFEST_VERSION = 3
 
     def initialize(projection: Timekeeping::NativeDayProjection.new)
       @projection = projection
@@ -143,6 +143,7 @@ module Timekeeping
 
               employee_rows = []
               manifest_revisions = []
+              manifest_boundary_revisions = []
               manifest_pending_days = []
               manifest_held_days = []
               manifest_employee_evidence = []
@@ -182,6 +183,7 @@ module Timekeeping
 
                 employee_rows << row[:payload]
                 manifest_revisions.concat(row[:manifest_revisions])
+                manifest_boundary_revisions.concat(row[:manifest_boundary_revisions])
                 manifest_pending_days.concat(row[:manifest_pending_days])
                 manifest_held_days.concat(row[:manifest_held_days])
                 manifest_employee_evidence << row[:manifest_employee_evidence]
@@ -189,6 +191,7 @@ module Timekeeping
 
               employee_rows.sort_by! { |r| [ r["employee_name"].downcase, r["employee_id"] ] }
               manifest_revisions.sort_by! { |r| [ r["employee_id"], r["work_date"], r["daily_time_record_id"] ] }
+              manifest_boundary_revisions.sort_by! { |r| [ r["employee_id"], r["work_date"] ] }
               manifest_pending_days.sort_by! { |r| [ r["employee_id"], r["work_date"] ] }
               manifest_held_days.sort_by! { |r| [ r["employee_id"], r["work_date"] ] }
               manifest_employee_evidence.sort_by! { |r| r["employee_id"] }
@@ -202,6 +205,7 @@ module Timekeeping
                 pay_period_end_date: pay_period.end_date.iso8601,
                 employee_id_filter: parsed_employee_id,
                 daily_time_record_revisions: manifest_revisions,
+                boundary_workweek_revisions: manifest_boundary_revisions,
                 pending_projection_days: manifest_pending_days,
                 held_days: manifest_held_days,
                 employees_evidence: manifest_employee_evidence
@@ -226,6 +230,7 @@ module Timekeeping
                   "pending_projection_day_count" => manifest_pending_days.length,
                   "held_day_count" => manifest_held_days.length,
                   "daily_time_record_revisions" => manifest_revisions,
+                  "boundary_workweek_revisions" => manifest_boundary_revisions,
                   "pending_projection_days" => manifest_pending_days,
                   "held_days" => manifest_held_days,
                   "generated_at" => now.utc.iso8601(6)
@@ -486,6 +491,18 @@ module Timekeeping
 
       distinct_ot_statuses = ot_statuses.uniq.sort
       allocation_complete = all_workweeks_complete && period_projected_dates.any? && manifest_held_days.empty?
+      manifest_boundary_revisions = projected_days.filter_map do |date, entry|
+        next if period_range.cover?(date) || !period_workweek_starts.include?(entry[:workweek_started_on])
+
+        record = entry[:record]
+        {
+          "employee_id" => employee.id,
+          "work_date" => date.iso8601,
+          "daily_time_record_id" => record&.id,
+          "revision" => record&.revision,
+          "projection_fingerprint" => entry[:projection_fingerprint]
+        }
+      end
 
       compensable_hours = {
         "allocation_complete" => allocation_complete,
@@ -499,7 +516,7 @@ module Timekeeping
 
       pay_preview = build_pay_preview(
         employee: employee,
-        worked_dates: period_projected_dates,
+        worked_dates: period_workweek_starts.flat_map { |week| projected_by_ww[week].map(&:first) },
         allocation_complete: allocation_complete,
         incomplete_reason: first_incomplete_reason,
         regular_seconds: period_regular_seconds,
@@ -538,6 +555,7 @@ module Timekeeping
           "days" => days_payload
         },
         manifest_revisions: manifest_revisions,
+        manifest_boundary_revisions: manifest_boundary_revisions,
         manifest_pending_days: manifest_pending_days,
         manifest_held_days: manifest_held_days,
         manifest_employee_evidence: manifest_employee_evidence
@@ -604,7 +622,7 @@ module Timekeeping
       if distinct_rates.size > 1
         return suppressed_pay_preview(
           "unsupported_mixed_rate",
-          "Multiple effective hourly rates across the pay period are not supported in Phase 1 native hours preview."
+          "Multiple effective hourly rates in the previewed workweeks are not supported in Phase 1."
         )
       end
 

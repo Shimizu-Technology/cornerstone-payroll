@@ -212,6 +212,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
           status: "completed",
           paid: b[:paid],
           qualifying_unpaid_meal: b.fetch(:qualifying_unpaid_meal, false),
+          fully_relieved: b[:fully_relieved],
           started_at: b[:started_at],
           ended_at: b[:ended_at],
           start_work_date: b_start_date,
@@ -282,6 +283,79 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
   end
 
   describe "J3 representative traces, revision/replay, stale review guard, and pay-profile suppression" do
+    it "reports paid short meals and keeps excluded original breaks only in the raw trace after correction" do
+      date = "2026-12-07"
+      shift = create_completed_shift!(
+        subject: @subject_a, in_at: guam_ts(date, "08:00:00"), out_at: guam_ts(date, "16:00:00"),
+        breaks: [
+          { break_type: "unpaid_meal", paid: true, started_at: guam_ts(date, "10:00:00"), ended_at: guam_ts(date, "10:20:00") },
+          { break_type: "unpaid_meal", paid: false, qualifying_unpaid_meal: true, fully_relieved: true,
+            started_at: guam_ts(date, "12:00:00"), ended_at: guam_ts(date, "12:30:00") }
+        ]
+      )
+      approve_shift!(shift)
+      preview_path = "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview"
+      post preview_path, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      first_day = response.parsed_body.fetch("employees").first.fetch("days").first
+      expect(first_day.fetch("break_summary")).to include(
+        "paid_meal_seconds" => 1200, "unpaid_meal_seconds" => 1800, "unpaid_break_seconds" => 1800
+      )
+
+      shift_path = "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}"
+      get shift_path, headers: staff_headers(manager_north)
+      revision = response.parsed_body.fetch("shift").fetch("source_revision")
+      post "#{shift_path}/corrections", headers: staff_headers(manager_north), params: {
+        corrected_clocked_in_at: "#{date}T13:00:00+10:00",
+        corrected_clocked_out_at: "#{date}T16:00:00+10:00",
+        corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0,
+        expected_correction_revision: revision.fetch("correction_revision"),
+        expected_decision_number: revision.fetch("decision_number"),
+        expected_revision_token: revision.fetch("revision_token"),
+        action_key: "approve-adjusted-afternoon", reason: "Verified afternoon-only shift"
+      }.to_json
+      expect(response).to have_http_status(:created)
+      approve_shift!(shift)
+
+      post preview_path, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      revised_day = response.parsed_body.fetch("employees").first.fetch("days").first
+      expect(revised_day.fetch("worked_seconds")).to eq(10_800)
+      expect(revised_day.fetch("break_summary")).to include(
+        "paid_meal_seconds" => 0, "unpaid_meal_seconds" => 0, "unpaid_break_seconds" => 0
+      )
+      expect(revised_day.fetch("contributing_shifts").first.fetch("breaks").pluck("paid")).to eq([ true, false ])
+    end
+
+    it "replays an approved day while an open split neighbor's span grows" do
+      prior_day = "2026-12-18"
+      shift = create_completed_shift!(
+        subject: @subject_a, in_at: guam_ts(prior_day, "11:00:00"), out_at: guam_ts(prior_day, "12:00:00")
+      )
+      TenantScope.with_company(company.id) do
+        TimekeepingShift.create!(
+          company: company, clock_subject: @subject_a, module_switch: @activation, status: "working",
+          entry_source: "phone", timezone: "Pacific/Guam", clocked_in_at: guam_ts("2026-12-19", "07:00:00"),
+          clock_in_work_date: Date.new(2026, 12, 19), workweek_started_on: Date.new(2026, 12, 13)
+        )
+      end
+      approve_shift!(shift)
+
+      path = "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview"
+      post path, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      first_manifest = response.parsed_body.fetch("manifest")
+      first_day = response.parsed_body.fetch("employees").first.fetch("days").find { |day| day["work_date"] == prior_day }
+      expect(first_day.dig("split_shift", "span_seconds")).to be_nil
+      expect(first_day.fetch("revision")).to eq(1)
+
+      travel 5.minutes
+      post path, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("manifest", "manifest_digest")).to eq(first_manifest.fetch("manifest_digest"))
+      expect(response.parsed_body.dig("manifest", "daily_time_record_revisions")).to eq(first_manifest.fetch("daily_time_record_revisions"))
+    end
+
     it "traces paid rests, on-duty meals, qualifying & ineligible waivers, overnight split shifts, pending OT over Guam workweek boundary, and suppresses mixed-rate pay preview" do
       # 1. Paid rest + On-duty meal on 2026-12-07 (Mon, 8h total elapsed, both breaks paid -> 8.0h worked)
       s_paid_breaks = create_completed_shift!(
@@ -747,6 +821,54 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
   end
 
   describe "Complete workweek OT context, fail-closed held/inaccessible earlier days, unconfirmed workweek, and manifest rate binding (Finding 3)" do
+    it "binds approved boundary workweek revisions while keeping the display within the period" do
+      TenantScope.with_company(company.id) do
+        pay_period.update!(start_date: Date.new(2026, 12, 8))
+      end
+      boundary_shift = create_completed_shift!(
+        subject: @subject_a, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "16:00:00")
+      )
+      period_shift = create_completed_shift!(
+        subject: @subject_a, in_at: guam_ts("2026-12-08", "08:00:00"), out_at: guam_ts("2026-12-08", "16:00:00")
+      )
+      approve_shift!(boundary_shift)
+      approve_shift!(period_shift)
+
+      path = "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview"
+      post path, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      first = response.parsed_body
+      first_manifest = first.fetch("manifest")
+      expect(first_manifest.fetch("boundary_workweek_revisions")).to match([
+        a_hash_including("work_date" => "2026-12-07", "revision" => 1, "daily_time_record_id" => be_a(Integer))
+      ])
+      expect(first.fetch("employees").first.fetch("days").pluck("work_date")).to eq([ "2026-12-08" ])
+
+      approve_shift!(boundary_shift)
+      post path, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      refreshed_manifest = response.parsed_body.fetch("manifest")
+      expect(refreshed_manifest.fetch("boundary_workweek_revisions").first.fetch("revision")).to eq(2)
+      expect(refreshed_manifest.fetch("daily_time_record_revisions")).to eq(first_manifest.fetch("daily_time_record_revisions"))
+      expect(refreshed_manifest.fetch("manifest_digest")).not_to eq(first_manifest.fetch("manifest_digest"))
+
+      post path, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("manifest", "manifest_digest")).to eq(refreshed_manifest.fetch("manifest_digest"))
+
+      TenantScope.with_company(company.id) do
+        EmployeeCompensationChangeService.new(
+          employee: employee_a, actor: org_admin, source: "admin",
+          effective_on: Date.new(2026, 12, 8), pay_rate: 25, reason: "Effective rate changes after boundary day"
+        ).call!
+      end
+      post path, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("employees").first.fetch("pay_preview")).to include(
+        "supported" => false, "rate_profile_status" => "unsupported_mixed_rate"
+      )
+    end
+
     it "fails closed when an earlier held day pushes a later visible approved day over 40h" do
       # Mon-Thu: 36h unapproved (held) in the same workweek; Fri: 8h approved -> true total 44h (4h OT!)
       create_completed_shift!(subject: @subject_a, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "17:00:00")) # 9h unreviewed

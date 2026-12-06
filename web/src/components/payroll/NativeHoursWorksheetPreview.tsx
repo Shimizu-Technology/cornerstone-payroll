@@ -291,11 +291,28 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                                       On-duty meal (paid): {formatMinutes(day.break_summary.on_duty_meal_seconds)}
                                     </span>
                                   )}
+                                  {day.break_summary && day.break_summary.paid_meal_seconds > 0 && (
+                                    <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                      Paid meal: {formatMinutes(day.break_summary.paid_meal_seconds)}
+                                    </span>
+                                  )}
                                   {day.break_summary && day.break_summary.unpaid_meal_seconds > 0 && (
                                     <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
                                       Unpaid meal: {formatMinutes(day.break_summary.unpaid_meal_seconds)}
                                     </span>
                                   )}
+                                  {day.break_summary?.unpaid_break_seconds != null &&
+                                    day.break_summary.unpaid_break_seconds > day.break_summary.unpaid_meal_seconds && (
+                                      <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                        Unpaid break total: {formatMinutes(day.break_summary.unpaid_break_seconds)}
+                                      </span>
+                                    )}
+                                  {day.break_summary?.paid_break_seconds != null && day.break_summary.paid_break_seconds >
+                                    day.break_summary.paid_rest_seconds + day.break_summary.paid_meal_seconds + day.break_summary.on_duty_meal_seconds && (
+                                      <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                        Paid break total: {formatMinutes(day.break_summary.paid_break_seconds)}
+                                      </span>
+                                    )}
                                   {waiverText && (
                                     <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
                                       {waiverText}
