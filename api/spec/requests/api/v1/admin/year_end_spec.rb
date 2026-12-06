@@ -902,14 +902,26 @@ RSpec.describe "Year-end checklist", type: :request do
       expect(employee.employee_tipped_occupations.exists?(historical_entry.id)).to be(false)
     end
 
-    it "accepts bulk assignments for a later year with a configured wage base" do
-      create(:annual_tax_config, tax_year: 2027)
+    it "accepts bulk assignments for 2027 without an AnnualTaxConfig row, accepts later years with DB config, and rejects unknown years" do
       pay(company, Date.new(2027, 5, 7), worker: employee, reported_tips: 200, cash_tips_reported: 200,
         social_security_taxable_wages: 1_800, social_security_taxable_tips: 200)
 
       post "/api/v1/admin/year_end/tipped_occupations", params: { tax_year: 2027, occupation_code: "102", employee_ids: [ employee.id ] }
       expect(response).to have_http_status(:created), response.body
       expect(employee.employee_tipped_occupations.sole.effective_from).to eq(Date.new(2027, 1, 1))
+
+      post "/api/v1/admin/year_end/tipped_occupations", params: { tax_year: 2099, occupation_code: "102", employee_ids: [ employee.id ] }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq("Choose a supported tax year.")
+
+      create(:annual_tax_config, tax_year: 2028, ss_wage_base: 200_000, verification_status: "draft")
+      other = create(:employee, company: company, department: department)
+      pay(company, Date.new(2028, 5, 7), worker: other, reported_tips: 200, cash_tips_reported: 200,
+        social_security_taxable_wages: 1_800, social_security_taxable_tips: 200)
+
+      post "/api/v1/admin/year_end/tipped_occupations", params: { tax_year: 2028, occupation_code: "102", employee_ids: [ other.id ] }
+      expect(response).to have_http_status(:created), response.body
+      expect(other.employee_tipped_occupations.sole.effective_from).to eq(Date.new(2028, 1, 1))
     end
 
     it "returns JSON for a missing required field" do

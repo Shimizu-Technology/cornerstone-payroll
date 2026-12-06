@@ -309,4 +309,29 @@ RSpec.describe YearEnd::Reconciliation do
       expect(result[:form_941_reviews]).to contain_exactly(a_hash_including(quarter: 2, status: "residual", recorded_liability_residual: 0.03))
     end
   end
+
+  describe "2027 Social Security wage base resolution" do
+    it "reconciles 2027 at $192,300 without an AnnualTaxConfig row, prefers DB overrides, and raises for unknown years" do
+      pay(Date.new(2027, 2, 6), gross_pay: 100_000,
+        social_security_taxable_wages: nil, social_security_taxable_tips: nil, medicare_taxable_wages: nil,
+        social_security_tax: 6_200, employer_social_security_tax: 6_200, medicare_tax: 1_450, employer_medicare_tax: 1_450)
+      pay(Date.new(2027, 5, 8), gross_pay: 100_000,
+        social_security_taxable_wages: nil, social_security_taxable_tips: nil, medicare_taxable_wages: nil,
+        social_security_tax: 5_722.60, employer_social_security_tax: 5_722.60, medicare_tax: 1_450, employer_medicare_tax: 1_450)
+
+      w2 = W2GuAggregator.new(company, 2027).generate
+      result = described_class.new(company: company, year: 2027, w2_report: w2).call
+      wages = line(result, "social_security_wages")
+      expect(wages).to include(w2_total: 192_300.0, quarterly_total: 192_300.0, difference: 0.0, status: "explained")
+      expect(result[:status]).to eq("match"), result[:blockers].inspect
+
+      create(:annual_tax_config, tax_year: 2027, ss_wage_base: 195_000, verification_status: "draft")
+      reconciler = described_class.new(company: company, year: 2027, w2_report: w2)
+      expect(reconciler.send(:ss_wage_base)).to eq(BigDecimal("195000"))
+
+      unknown_reconciler = described_class.new(company: company, year: 2099, w2_report: w2)
+      expect { unknown_reconciler.send(:ss_wage_base) }
+        .to raise_error(ReportValidationError, /SS wage base not configured for 2099/)
+    end
+  end
 end

@@ -74,7 +74,8 @@ class AnnualTaxConfig < ApplicationRecord
     2023 => 160_200,
     2024 => 168_600,
     2025 => 176_100,
-    2026 => 184_500
+    2026 => 184_500,
+    2027 => 192_300
   }.freeze
 
   has_many :filing_status_configs, dependent: :destroy

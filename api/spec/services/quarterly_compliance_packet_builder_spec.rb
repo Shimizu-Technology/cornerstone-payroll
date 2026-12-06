@@ -145,7 +145,6 @@ RSpec.describe QuarterlyCompliancePacketBuilder do
     end
 
     it "carries a prior-year in-app $105,000 payday into 2027 without a 2026 determination" do
-      stub_const("Form941GuAggregator::SS_WAGE_BASE_BY_YEAR", Form941GuAggregator::SS_WAGE_BASE_BY_YEAR.merge(2027 => 200_000))
       period = create_committed_period(start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 14), pay_date: Date.new(2026, 12, 16))
       create_item(pay_period: period, gross_pay: 20_000).update!(medicare_tax: 105_000, employer_medicare_tax: 0)
       period = create_committed_period(start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 14), pay_date: Date.new(2027, 1, 16))

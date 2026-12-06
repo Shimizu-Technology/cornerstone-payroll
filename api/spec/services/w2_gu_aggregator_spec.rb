@@ -259,6 +259,38 @@ RSpec.describe W2GuAggregator do
       expect(codes).to include("000")
     end
 
+    it "resolves 2027 to $192,300 without an AnnualTaxConfig row and prefers DB overrides" do
+      pay_period = create(:pay_period, :committed,
+        company: company,
+        start_date: Date.new(2027, 1, 1),
+        end_date: Date.new(2027, 1, 14),
+        pay_date: Date.new(2027, 1, 18))
+      create(:payroll_item,
+        pay_period: pay_period,
+        employee: employee,
+        gross_pay: 200_000.0,
+        social_security_taxable_wages: 200_000.0,
+        social_security_taxable_tips: 0.0,
+        medicare_taxable_wages: 200_000.0)
+
+      report = described_class.new(company, 2027).generate
+      expect(report.dig(:meta, :ss_wage_base)).to eq(192_300.0)
+      expect(report[:employees].sole[:box3_social_security_wages]).to eq(192_300.0)
+
+      create(:annual_tax_config, tax_year: 2027, ss_wage_base: 195_000.0, verification_status: "draft")
+      overridden = described_class.new(company, 2027).generate
+      expect(overridden.dig(:meta, :ss_wage_base)).to eq(195_000.0)
+      expect(overridden[:employees].sole[:box3_social_security_wages]).to eq(195_000.0)
+    end
+
+    it "resolves years present in AnnualTaxConfig::HISTORICAL_SS_WAGE_BASES and raises for unknown years" do
+      report = described_class.new(company, 2019).generate
+      expect(report.dig(:meta, :ss_wage_base)).to eq(132_900.0)
+
+      expect { described_class.new(company, 2099).generate }
+        .to raise_error(W2GuAggregator::MissingWageBase, /SS wage base not configured for 2099/)
+    end
+
     it "uses the filing-year AnnualTaxConfig wage base before the compatibility constant" do
       create(:annual_tax_config, tax_year: 2024, ss_wage_base: 1_000.0)
       pay_period = create(:pay_period, :committed,
