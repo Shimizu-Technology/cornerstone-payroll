@@ -555,6 +555,17 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(response.parsed_body).to include("code" => "user_has_retained_history")
       expect(election.reload.created_by_id).to eq(managed_user.id)
     end
+
+    it "keeps a user who has recorded audit logs, since audit history is append-only" do
+      audit = AuditLog.record!(user: managed_user, company_id: client_company.id,
+        organization_id: organization.id, action: "employees#update", record_type: "employees")
+
+      expect { delete "/api/v1/admin/users/#{managed_user.id}" }.not_to change(User, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "user_has_retained_history")
+      expect(audit.reload.user_id).to eq(managed_user.id)
+    end
   end
 
   describe "primary platform owner protection" do

@@ -42,7 +42,7 @@ RSpec.describe OverridesReport do
     ids = insert_wage_logs(5, at: at)
     write = AuditLog.record!(user: actor, company_id: company.id, action: "pay_periods#unapprove", record_type: "pay_periods",
       record_id: 2, metadata: { reason: "Synthetic return" })
-    AuditLog.where(id: write.id).update_all(created_at: at)
+    with_audit_log_owner_escape_hatch { AuditLog.where(id: write.id).update_all(created_at: at) }
 
     selected = report
     expected = ids.reverse.map { |id| "wage_warning:#{id}" } + [ "payroll_reopened:#{write.id}" ]

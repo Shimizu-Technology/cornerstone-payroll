@@ -28,6 +28,36 @@ RSpec.describe RlsEnforcement do
     )
   end
 
+  it "fails preflight when audit_logs append-only privileges or rehome function hardening drift" do
+    allow(described_class).to receive(:runtime_role_ready?).and_return(true)
+    expect(described_class.preflight_failures(connection)).to be_empty
+
+    connection.execute("ALTER FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} SECURITY INVOKER")
+    expect(described_class.preflight_failures(connection)).to include(
+      "audit_logs append-only protection is not ready (see rls:status)"
+    )
+
+    connection.execute("ALTER FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} SECURITY DEFINER")
+    expect(described_class.preflight_failures(connection)).to be_empty
+
+    connection.execute("ALTER FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} RESET search_path")
+    expect(described_class.preflight_failures(connection)).to include(
+      "audit_logs append-only protection is not ready (see rls:status)"
+    )
+
+    connection.execute("ALTER FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} SET search_path = pg_catalog, pg_temp")
+    connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} TO PUBLIC")
+    expect(described_class.preflight_failures(connection)).to include(
+      "audit_logs append-only protection is not ready (see rls:status)"
+    )
+
+    connection.execute("REVOKE EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} FROM PUBLIC")
+    connection.execute("GRANT UPDATE ON TABLE audit_logs TO PUBLIC")
+    expect(described_class.preflight_failures(connection)).to include(
+      "audit_logs append-only protection is not ready (see rls:status)"
+    )
+  end
+
   describe "policy definitions" do
     let(:parent_table) { RlsTables::RLS_PARENT_PROTECTED_TABLES.keys.first }
     let(:shared_table) { RlsTables::RLS_SHARED_READ_TABLES.first }

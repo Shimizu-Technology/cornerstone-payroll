@@ -70,7 +70,7 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
           [ "company_module_switches", "company_module_switches_close_once" ]
         ]
         triggers.each { |table, trigger| connection.execute("ALTER TABLE #{table} DISABLE TRIGGER #{trigger}") }
-        AuditLog.where(organization_id: organization.id).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization.id).delete_all }
         TimekeepingRecoveryEvent.where(company_id: company.id).delete_all
         TimekeepingShiftException.where(company_id: company.id).delete_all
         TimekeepingBreak.where(company_id: company.id).delete_all

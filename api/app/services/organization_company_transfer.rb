@@ -80,7 +80,16 @@ class OrganizationCompanyTransfer
       # organization, without a cross-tenant company reference.
       Invoice.where(id: source_invoice_ids).update_all(company_id: nil)
       InvoiceChatSession.where(id: source_session_ids).update_all(company_id: nil)
-      AuditLog.where(company_id: company.id, organization_id: source.id).update_all(organization_id: destination.id)
+      # audit_logs is append-only for payroll_app (WISP addendum G-8); rehome
+      # only organization_id via the narrowly scoped SECURITY DEFINER function.
+      ApplicationRecord.connection.select_value(
+        ActiveRecord::Base.sanitize_sql_array([
+          "SELECT rehome_company_audit_logs(?::bigint, ?::bigint, ?::bigint)",
+          company.id,
+          source.id,
+          destination.id
+        ])
+      )
 
       metadata = { company_id: company.id, source_organization_id: source.id,
                    destination_organization_id: destination.id, invoice_count: invoice_count }

@@ -88,7 +88,7 @@ RSpec.describe "Employee app status report", type: :request do
     AuditLog.record!(user: ana_link.user, organization_id: company.organization_id, company_id: company.id,
       action: "employee_portal/context#show", record_type: "employee_account_links", record_id: ana_link.id,
       ip_address: "203.0.113.77", user_agent: "SecretPhone/9.9")
-    AuditLog.where(action: "employee_portal/context#show").update_all(created_at: Time.iso8601("2026-11-26T03:00:00Z"))
+    with_audit_log_owner_escape_hatch { AuditLog.where(action: "employee_portal/context#show").update_all(created_at: Time.iso8601("2026-11-26T03:00:00Z")) }
     disclosure = DeliveryDisclosure.current_for("pay_statements")
     DeliveryConsent.create!(company: company, user: ana_link.user, employee: signed_up, employee_account_link: ana_link,
       delivery_disclosure: disclosure, kind: "pay_statements", disclosure_version: disclosure.version,
@@ -246,7 +246,7 @@ RSpec.describe "Employee app status report", type: :request do
     AuditLog.record!(user: link.user, organization_id: company.organization_id, company_id: company.id,
       action: "employee_portal/context#show", record_type: "employee_account_links", record_id: link.id)
     latest = AuditLog.where(action: "employee_portal/context#show", user_id: link.user_id).maximum(:id)
-    AuditLog.where(id: latest).update_all(created_at: at)
+    with_audit_log_owner_escape_hatch { AuditLog.where(id: latest).update_all(created_at: at) }
   end
 
   it "keeps signed up and opened the app separate through resets, rehires and turned-off logins" do

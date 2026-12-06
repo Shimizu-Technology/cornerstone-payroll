@@ -23,7 +23,8 @@ namespace :rls do
         kill_switch: installed && connection.select_value("SELECT bypass_enabled FROM rls_admin.rls_kill_switch WHERE singleton"),
         enforcement: RlsDatabase.enforcement_summary(connection),
         tables: RlsDatabase.table_status(connection),
-        login_link_decision: RlsDatabase.login_link_decision_status(connection)
+        login_link_decision: RlsDatabase.login_link_decision_status(connection),
+        audit_logs_append_only: RlsDatabase.audit_logs_append_only_status(connection)
       )
     end
   end

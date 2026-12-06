@@ -2051,7 +2051,7 @@ RSpec.describe "Concurrent commit verification acknowledgements (L8)" do
         Employee.where(company_id: company.id).delete_all
         Department.where(company_id: company.id).delete_all
         ClientOperatingProfile.where(company_id: company.id).delete_all
-        AuditLog.where(company_id: company.id).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
         User.where(id: admin_user.id).delete_all if defined?(admin_user) && admin_user&.persisted?
         Company.where(id: company.id).delete_all
         Organization.where(id: organization.id).delete_all if defined?(organization) && organization&.persisted?

@@ -138,8 +138,8 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
             connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
             CompanyModuleSwitch.where(company_id: company_ids).delete_all
             connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
-            AuditLog.where(organization_id: org_ids).delete_all
-            AuditLog.where(company_id: company_ids).delete_all
+            with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: org_ids).delete_all }
+            with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company_ids).delete_all }
             CompanyAssignment.where(user_id: user_ids).delete_all
             CompanyAssignment.where(company_id: company_ids).delete_all
             User.where(id: user_ids).delete_all

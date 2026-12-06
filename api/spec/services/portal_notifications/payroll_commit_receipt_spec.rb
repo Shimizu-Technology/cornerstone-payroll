@@ -632,11 +632,11 @@ RSpec.describe "PortalNotifications.enqueue_commit_receipt_after_commit! outer-t
           ActiveRecord::Base.connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
           CompanyModuleSwitch.where(company_id: company.id).delete_all
           ActiveRecord::Base.connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
-          AuditLog.where(company_id: company.id).delete_all
+          with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
           CompanyAssignment.where(company_id: company.id).delete_all
         end
 
-        AuditLog.where(organization_id: org.id).delete_all if org
+        with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: org.id).delete_all } if org
         User.where(id: staff.id).delete_all if staff
         Organization.where(id: org.id).update_all(primary_company_id: nil) if org
         FinanceBook.where(organization_id: org.id).delete_all if org

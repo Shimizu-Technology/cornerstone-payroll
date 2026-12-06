@@ -21,7 +21,7 @@ RSpec.describe "Source calendar response serialization", :postgres_concurrency d
     AirePayrollCalendarPeriod.where(id: calendar.id).delete_all
     TimeTrackingSource.where(id: source.id).delete_all
     PayPeriod.where(id: period.id).delete_all
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     Company.where(id: company.id).delete_all
     Organization.where(id: organization.id).delete_all
   end

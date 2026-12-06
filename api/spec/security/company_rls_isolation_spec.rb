@@ -1133,7 +1133,8 @@ RSpec.describe "Company RLS", :rls do
       read_tables.each { |table| connection.execute("GRANT SELECT ON #{connection.quote_table_name(table)} TO payroll_app") }
       tables.each do |table|
         quoted = connection.quote_table_name(table)
-        connection.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON #{quoted} TO payroll_app")
+        privileges = table == "audit_logs" ? "SELECT, INSERT" : "SELECT, INSERT, UPDATE, DELETE"
+        connection.execute("GRANT #{privileges} ON #{quoted} TO payroll_app")
         connection.execute("ALTER TABLE #{quoted} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{quoted} FORCE ROW LEVEL SECURITY")
       end

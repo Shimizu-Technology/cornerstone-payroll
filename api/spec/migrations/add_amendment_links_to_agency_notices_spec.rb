@@ -143,7 +143,7 @@ RSpec.describe AddAmendmentLinksToAgencyNotices, :ddl do
           AgencyNotice.where(company_id: [ company_a&.id, company_b&.id ].compact).delete_all
           W2cCorrectionBatch.where(company_id: [ company_a&.id, company_b&.id ].compact).delete_all
           Form941xCorrection.where(company_id: [ company_a&.id, company_b&.id ].compact).delete_all
-          AuditLog.where(organization_id: organization.id).delete_all
+          with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization.id).delete_all }
           User.where(organization_id: organization.id).delete_all
           Organization.where(id: organization.id).update_all(primary_company_id: nil)
           FinanceBook.where(organization_id: organization.id).delete_all

@@ -22,7 +22,7 @@ RSpec.describe PayrollSubmissions::CreateRevision, :postgres_concurrency do
     PayrollSubmissionPeriod.where(company_id: company.id).delete_all
     PortalNotificationDelivery.where(company_id: company.id).delete_all
     PortalNotificationEvent.where(company_id: company.id).delete_all
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     ClientDocument.where(company_id: company.id).delete_all
     PayPeriod.where(company_id: company.id).delete_all
     User.where(id: clients.map(&:id)).delete_all

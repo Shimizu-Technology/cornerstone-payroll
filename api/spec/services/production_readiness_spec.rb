@@ -176,10 +176,16 @@ RSpec.describe ProductionReadiness do
     expect(results).to include(
       "RLS runtime role and kill switch privileges" => false,
       "RLS policy installation matches the selected phase" => true,
-      "Cross-company login link decision is a restricted SECURITY DEFINER function" => true
+      "Cross-company login link decision is a restricted SECURITY DEFINER function" => true,
+      "Audit logs are append-only with a restricted SECURITY DEFINER rehome function" => true
     )
     env["RLS_EXPECT_ENFORCED"] = "true"
     expect(readiness.run(live: true).failures.map(&:name)).to include("RLS policy installation matches the selected phase")
+
+    allow(RlsDatabase).to receive(:audit_logs_append_only_ready?).and_return(false)
+    expect(readiness.run(live: true).failures.map(&:name)).to include(
+      "Audit logs are append-only with a restricted SECURITY DEFINER rehome function"
+    )
   end
 
   it "accepts the enforced phase only with every table forced and the kill switch off" do

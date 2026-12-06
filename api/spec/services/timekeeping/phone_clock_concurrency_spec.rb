@@ -97,7 +97,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
           connection.execute("ALTER TABLE #{table} DISABLE TRIGGER #{trigger}")
         end
 
-        AuditLog.where(organization_id: organization.id).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization.id).delete_all }
         EmployeeAppClerkRevocation.where(organization_id: organization.id).delete_all
         TimekeepingClockAction.where(company_id: company.id).delete_all
         TimekeepingPunch.where(company_id: company.id).delete_all
@@ -851,7 +851,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
           connection.execute("ALTER TABLE w4_ceremony_versions DISABLE TRIGGER w4_ceremony_versions_append_only")
           W4CeremonyVersion.where(company_id: company_ids).delete_all
           connection.execute("ALTER TABLE w4_ceremony_versions ENABLE TRIGGER w4_ceremony_versions_append_only")
-          AuditLog.where(company_id: other_company.id).delete_all
+          with_audit_log_owner_escape_hatch { AuditLog.where(company_id: other_company.id).delete_all }
           CompanyAssignment.where(user_id: worker.id).delete_all
           ClientOperatingProfile.where(company_id: other_company.id).delete_all
           EmployeeCompensationChange.where(company_id: other_company.id).delete_all

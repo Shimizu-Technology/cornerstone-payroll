@@ -10,6 +10,7 @@ require_relative "../db/migrate/support/timekeeping_breaks_and_recovery_guards"
 require_relative "../db/migrate/support/timekeeping_assignment_guards"
 require_relative "../db/migrate/support/timekeeping_kiosk_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
+require_relative "../db/migrate/support/audit_log_append_only_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -28,7 +29,7 @@ module DatabaseIntegrity
 
   def self.verify!(connection = ActiveRecord::Base.connection)
     sql = snapshot_sql(connection)
-    expected = sql.scan(/CREATE (?:CONSTRAINT )?TRIGGER\s+(\w+).*?\bON\s+(\w+)/m).uniq
+    expected = sql.scan(/CREATE (?:OR REPLACE )?(?:CONSTRAINT )?TRIGGER\s+(\w+).*?\bON\s+(\w+)/m).uniq
     actual = connection.select_rows(<<~SQL)
       SELECT t.tgname, c.relname FROM pg_trigger t
       JOIN pg_class c ON c.oid = t.tgrelid
@@ -38,8 +39,8 @@ module DatabaseIntegrity
     missing = expected - actual
     raise "Payroll database integrity guards missing: #{missing.map(&:first).join(', ')}" if missing.any?
     namespace = connection.select_value("SELECT current_schema()")
-    expected_triggers = sql.scan(/(CREATE (?:CONSTRAINT )?TRIGGER)\s+(\w+)(.*?);/m).to_h do |prefix, name, definition|
-      [ name, normalize_trigger("#{prefix} #{name}#{definition}", namespace) ]
+    expected_triggers = sql.scan(/CREATE (?:OR REPLACE )?((?:CONSTRAINT )?TRIGGER)\s+(\w+)(.*?);/m).to_h do |kind, name, definition|
+      [ name, normalize_trigger("CREATE #{kind} #{name}#{definition}", namespace) ]
     end
     installed_triggers = connection.select_rows(<<~SQL).to_h
       SELECT t.tgname, pg_get_triggerdef(t.oid) FROM pg_trigger t
@@ -80,7 +81,8 @@ module DatabaseIntegrity
       TimekeepingBreaksAndRecoveryGuards.schema_sql +
       TimekeepingAssignmentGuards.schema_sql +
       TimekeepingKioskGuards.schema_sql +
-      TimekeepingShiftReviewGuards.schema_sql
+      TimekeepingShiftReviewGuards.schema_sql +
+      AuditLogAppendOnlyGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

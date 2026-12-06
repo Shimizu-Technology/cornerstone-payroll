@@ -56,8 +56,8 @@ RSpec.describe "Form 941-X evidence attach vs archive concurrency", :postgres_co
             ClientDocument.where(company_id: @company.id).delete_all
             connection.execute("ALTER TABLE client_documents ENABLE TRIGGER hard_retained_client_documents_update")
             connection.execute("ALTER TABLE client_documents ENABLE TRIGGER retained_client_documents_delete")
-            AuditLog.where(organization_id: @organization.id).delete_all
-            AuditLog.where(company_id: @company.id).delete_all
+            with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: @organization.id).delete_all }
+            with_audit_log_owner_escape_hatch { AuditLog.where(company_id: @company.id).delete_all }
             connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
             CompanyModuleSwitch.where(company_id: @company.id).delete_all
             connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")

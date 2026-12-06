@@ -29,7 +29,7 @@ RSpec.describe ClientEmployeeUpdateService, :postgres_concurrency, type: :servic
     Employee.where(id: employee.id).delete_all
     Department.where(id: department.id).delete_all
     # The admin's wage-rate edit records a compensation audit entry (M3-4).
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     User.where(id: [ client_user.id, admin.id ]).delete_all
     Company.where(id: company.id).delete_all
     Organization.where(id: organization.id).delete_all

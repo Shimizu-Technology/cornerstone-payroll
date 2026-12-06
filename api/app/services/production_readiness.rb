@@ -290,6 +290,9 @@ class ProductionReadiness
       end,
       check("Cross-company login link decision is a restricted SECURITY DEFINER function") do
         primary_record.connection_pool.with_connection { |connection| RlsDatabase.login_link_decision_ready?(connection) }
+      end,
+      check("Audit logs are append-only with a restricted SECURITY DEFINER rehome function") do
+        primary_record.connection_pool.with_connection { |connection| RlsDatabase.audit_logs_append_only_ready?(connection) }
       end
     ] + rls_enforced_checks
   end

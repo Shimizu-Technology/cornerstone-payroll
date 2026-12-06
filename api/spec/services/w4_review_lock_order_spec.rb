@@ -36,7 +36,7 @@ RSpec.describe "W-4 submission and review lock order", :postgres_concurrency do
         end
         PortalNotificationDelivery.where(company_id: company.id).delete_all
         PortalNotificationEvent.where(company_id: company.id).delete_all
-        AuditLog.where(company_id: company.id).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
         EmployeeW4Draft.where(company_id: company.id).delete_all
         EmployeeW4Election.where(company_id: company.id).delete_all
         EmployeeChangeRequest.where(company_id: company.id).delete_all

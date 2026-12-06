@@ -39,6 +39,14 @@ BEGIN
       REVOKE ALL ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) FROM PUBLIC;
       GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
     END IF;
+    -- audit_logs is append-only for the runtime role (WISP addendum G-8).
+    IF to_regclass('audit_logs') IS NOT NULL THEN
+      REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_logs FROM payroll_app;
+    END IF;
+    IF to_regprocedure('rehome_company_audit_logs(bigint, bigint, bigint)') IS NOT NULL THEN
+      REVOKE ALL ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) FROM PUBLIC;
+      GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO payroll_app;
+    END IF;
   END IF;
 END;
 $$;

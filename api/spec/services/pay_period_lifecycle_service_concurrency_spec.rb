@@ -464,7 +464,7 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     EmployeeCompensationChange.where(employee_id: employee_id).delete_all
     Employee.where(id: employee_id).delete_all
     Department.where(id: department.id).delete_all
-    AuditLog.where(company_id: company_id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company_id).delete_all }
     User.where(id: actor.id).delete_all
     Company.where(id: company_id).delete_all
     Organization.where(id: organization.id).delete_all
