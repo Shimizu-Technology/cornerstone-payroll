@@ -25,7 +25,7 @@ RSpec.describe "W-2c filing evidence canonical lock order concurrency", :postgre
     @organization = create(:organization, slug: "w2c-lock-#{@token}", client_limit: 5)
     @company = create(:company, organization: @organization, name: "W2c Lock Co #{@token}")
     @actor = create(:user, organization: @organization, company: @company, role: :org_admin, email: "w2c-lock-#{@token}@example.test")
-    @employee = create(:employee, company: @company, first_name: "Ana", last_name: "Reyes", ssn_encrypted: "123-45-6789")
+    @employee = create(:employee, company: @company, department: nil, first_name: "Ana", last_name: "Reyes", ssn_encrypted: "123-45-6789")
     ModuleSwitch.turn_on!(@company, W2cCorrectionBatch::SWITCH_KEY, actor: @actor, expected_id: nil)
 
     @ssa_orig = w2c_original_record(@company, agency: "ssa", tax_year: 2026, status: "accepted")
@@ -51,6 +51,7 @@ RSpec.describe "W-2c filing evidence canonical lock order concurrency", :postgre
         AuditLog.where(organization_id: @organization.id).delete_all
         CompanyModuleSwitch.where(company_id: @company.id).delete_all
         Employee.where(company_id: @company.id).delete_all
+        Department.where(company_id: @company.id).delete_all
         User.where(id: @actor.id).delete_all
         Organization.where(id: @organization.id).update_all(primary_company_id: nil)
         FinanceBook.where(organization_id: @organization.id).delete_all
