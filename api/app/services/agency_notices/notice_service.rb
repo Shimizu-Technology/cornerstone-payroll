@@ -77,7 +77,9 @@ module AgencyNotices
             response_due_on: notice.response_due_on&.iso8601,
             linked_filing_record_id: notice.linked_filing_record_id,
             linked_w2c_batch_id: notice.linked_w2c_batch_id,
+            linked_w2c_batch_label: notice.linked_w2c_batch&.display_name,
             linked_form_941x_id: notice.linked_form_941x_id,
+            linked_form_941x_label: notice.linked_form_941x&.label,
             routing_warning: notice.routing_warning?
           }.compact,
           occurred_at: now

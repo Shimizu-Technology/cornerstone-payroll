@@ -1231,7 +1231,9 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       created_event = created.fetch("events").find { |e| e["event_type"] == "created" }
       expect(created_event.fetch("metadata")).to include(
         "linked_w2c_batch_id" => w2c_a.id,
-        "linked_form_941x_id" => f941x_a.id
+        "linked_w2c_batch_label" => "W-2c batch 2025-1",
+        "linked_form_941x_id" => f941x_a.id,
+        "linked_form_941x_label" => "Form 941-X Q2 2026 #1"
       )
 
       # Queue index includes both linked amendment summaries
@@ -1264,13 +1266,21 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
         "to_linked_form_941x_id" => nil
       )
 
-      # Re-link Form 941-X before turning switch OFF to verify switch-off readability
+      # Re-link Form 941-X while changing status to confirm non-note events preserve link metadata
       patch "/api/v1/admin/agency_notices/#{created['id']}", params: {
+        status: "in_progress",
         linked_form_941x_id: f941x_a.id,
         lock_version: updated["lock_version"]
       }, as: :json
       expect(response).to have_http_status(:ok)
       relocked = response.parsed_body.fetch("data")
+      status_event = relocked.fetch("events").last
+      expect(status_event["event_type"]).to eq("status_changed")
+      expect(status_event.fetch("metadata")).to include(
+        "from_linked_form_941x_id" => nil,
+        "to_linked_form_941x_id" => f941x_a.id,
+        "to_linked_form_941x_label" => "Form 941-X Q2 2026 #1"
+      )
 
       # Turn off Phase 1 switch -> reads keep linked summaries, writes are blocked
       activation = CompanyModuleSwitch.open.find_by!(company: company_a, key: AgencyNotice::SWITCH_KEY)

@@ -1192,4 +1192,136 @@ describe('AgencyNotices page', () => {
     expect(await within(dialog).findByTestId('detail-linked-w2c-link')).toBeTruthy();
     expect(within(dialog).getByTestId('detail-linked-form-941x-link')).toBeTruthy();
   });
+
+  it('renders stored linked-amendment metadata on created and status-transition timeline events without rewriting history or duplicating note_added summaries', async () => {
+    const timelineDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 102,
+      company_id: 20,
+      module_enabled: true,
+      // Current notice links differ from historical events to verify events use event.metadata only
+      linked_w2c_batch_id: 309,
+      linked_w2c_batch: {
+        id: 309,
+        tax_year: 2026,
+        sequence_number: 9,
+        target_agencies: ['ssa'],
+        status: 'draft',
+        label: 'W-2c batch 2026-9',
+      },
+      linked_form_941x_id: null,
+      linked_form_941x: null,
+      events: [
+        {
+          id: 11,
+          event_type: 'created',
+          actor_id: 1,
+          actor_name: 'Admin Operator',
+          client_document_id: null,
+          document_file_name: null,
+          document_title: null,
+          from_status: null,
+          to_status: 'open',
+          note: 'Initial intake',
+          metadata: {
+            linked_w2c_batch_id: 301,
+            linked_w2c_batch_label: 'W-2c batch 2025-1',
+            linked_form_941x_id: 401,
+            linked_form_941x_label: 'Form 941-X Q2 2026 #1',
+          },
+          occurred_at: '2026-12-04T02:00:00Z',
+          created_at: '2026-12-04T02:00:00Z',
+        },
+        {
+          id: 12,
+          event_type: 'status_changed',
+          actor_id: 1,
+          actor_name: 'Admin Operator',
+          client_document_id: null,
+          document_file_name: null,
+          document_title: null,
+          from_status: 'open',
+          to_status: 'in_progress',
+          note: 'Moved to payroll review',
+          metadata: {
+            from_linked_w2c_batch_id: 301,
+            to_linked_w2c_batch_id: 302,
+            to_linked_w2c_batch_label: 'W-2c batch 2025-2',
+            from_linked_form_941x_id: 401,
+            to_linked_form_941x_id: null,
+            to_linked_form_941x_label: null,
+          },
+          occurred_at: '2026-12-04T03:00:00Z',
+          created_at: '2026-12-04T03:00:00Z',
+        },
+        {
+          id: 13,
+          event_type: 'response_recorded',
+          actor_id: 1,
+          actor_name: 'Admin Operator',
+          client_document_id: null,
+          document_file_name: null,
+          document_title: null,
+          from_status: 'in_progress',
+          to_status: 'response_sent',
+          note: null,
+          metadata: {
+            receipt_reference: 'IRS-EFX-900',
+            from_linked_w2c_batch_id: 302,
+            to_linked_w2c_batch_id: 305,
+          },
+          occurred_at: '2026-12-04T04:00:00Z',
+          created_at: '2026-12-04T04:00:00Z',
+        },
+        {
+          id: 14,
+          event_type: 'note_added',
+          actor_id: 1,
+          actor_name: 'Admin Operator',
+          client_document_id: null,
+          document_file_name: null,
+          document_title: null,
+          from_status: null,
+          to_status: null,
+          note: 'Linked Form 941-X Q3 2026 #2 — Verified filing',
+          metadata: {
+            from_linked_form_941x_id: null,
+            to_linked_form_941x_id: 402,
+            to_linked_form_941x_label: 'Form 941-X Q3 2026 #2',
+          },
+          occurred_at: '2026-12-04T05:00:00Z',
+          created_at: '2026-12-04T05:00:00Z',
+        },
+      ],
+    };
+
+    apiMocks.show.mockResolvedValue({ data: timelineDetail });
+
+    render(
+      <MemoryRouter initialEntries={['/app/agency-notices?notice_id=102']}>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    const timeline = await within(dialog).findByRole('region', { name: 'Notice activity timeline' });
+    const items = within(timeline).getAllByRole('listitem');
+    expect(items).toHaveLength(4);
+
+    // 1. created event renders stored labels (not the notice's current W-2c batch 2026-9)
+    expect(items[0].textContent).toContain('Linked W-2c batch 2025-1; Linked Form 941-X Q2 2026 #1');
+    expect(items[0].textContent).toContain('Initial intake');
+    expect(items[0].textContent).not.toContain('W-2c batch 2026-9');
+
+    // 2. status_changed event renders link/unlink summary alongside staff note
+    expect(items[1].textContent).toContain('Linked W-2c batch 2025-2; Unlinked Form 941-X correction');
+    expect(items[1].textContent).toContain('Moved to payroll review');
+
+    // 3. response_recorded falls back to ID when label is omitted
+    expect(items[2].textContent).toContain('Linked W-2c batch #305');
+
+    // 4. note_added already includes link summary in event.note — do not duplicate it
+    expect(items[3].textContent).toContain('Linked Form 941-X Q3 2026 #2 — Verified filing');
+    expect(within(items[3]).queryByText('Linked Form 941-X Q3 2026 #2')).toBeNull();
+  });
 });

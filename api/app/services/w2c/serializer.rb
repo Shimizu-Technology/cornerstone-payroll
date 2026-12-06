@@ -225,7 +225,7 @@ module W2c
           id: notice.id,
           agency: notice.agency,
           agency_label: notice.agency_label,
-          notice_code: notice.notice_code,
+          notice_code: W2c::Fields.redact_ssn_text(notice.notice_code),
           title: W2c::Fields.redact_ssn_text(notice.title),
           status: notice.status,
           response_due_on: notice.response_due_on&.iso8601

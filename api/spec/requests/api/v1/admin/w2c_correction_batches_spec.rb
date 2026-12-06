@@ -544,4 +544,58 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
       include("id" => notice.id, "notice_code" => "CAWR-2025")
     )
   end
+
+  it "redacts SSN-shaped text in linked agency notice codes and titles on index and show while preserving ordinary codes" do
+    batch = create_batch
+    ssn_notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+      company: company,
+      attributes: {
+        agency: "ssa",
+        notice_code: "SSA-123-45-6789",
+        title: "Wage mismatch for 987-65-4321",
+        tax_year: 2025,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        response_due_on: "2026-12-20",
+        linked_w2c_batch_id: batch["id"]
+      }
+    )
+    ordinary_notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+      company: company,
+      attributes: {
+        agency: "ssa",
+        notice_code: "CAWR-2025",
+        title: "Annual wage reconciliation inquiry",
+        tax_year: 2025,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        response_due_on: "2026-12-25",
+        linked_w2c_batch_id: batch["id"]
+      }
+    )
+
+    expected_notices = [
+      include(
+        "id" => ssn_notice.id,
+        "notice_code" => "SSA-[REDACTED]",
+        "title" => "Wage mismatch for [REDACTED]"
+      ),
+      include(
+        "id" => ordinary_notice.id,
+        "notice_code" => "CAWR-2025",
+        "title" => "Annual wage reconciliation inquiry"
+      )
+    ]
+
+    get base
+    expect(response).to have_http_status(:ok), response.body
+    index_batch = response.parsed_body.fetch("data").find { |b| b["id"] == batch["id"] }
+    expect(index_batch["linked_agency_notices"]).to match_array(expected_notices)
+    expect(response.body).not_to include("123-45-6789", "987-65-4321")
+
+    get "#{base}/#{batch['id']}"
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("data", "linked_agency_notices")).to match_array(expected_notices)
+    expect(response.body).not_to include("123-45-6789", "987-65-4321")
+  end
 end

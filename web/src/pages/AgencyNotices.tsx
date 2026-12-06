@@ -57,6 +57,7 @@ import {
   type AgencyNoticeAssigneeOption,
   type AgencyNoticeCompanyOption,
   type AgencyNoticeDetail,
+  type AgencyNoticeEvent,
   type AgencyNoticeFilingRecordSummary,
   type AgencyNoticeForm941xSummary,
   type AgencyNoticePickerMeta,
@@ -71,6 +72,62 @@ function parsePositiveIntParam(raw: string | null): number | null {
   if (!raw || !/^[1-9]\d{0,18}$/.test(raw)) return null;
   const parsed = Number(raw);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function parseMetadataPositiveInt(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === 'string') {
+    return parsePositiveIntParam(value);
+  }
+  return null;
+}
+
+function readMetadataLabel(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+function formatEventAmendmentLinkSummary(event: AgencyNoticeEvent): string | null {
+  if (event.event_type === 'note_added' && event.note) return null;
+  const metadata = event.metadata;
+  if (!metadata || typeof metadata !== 'object') return null;
+
+  const parts: string[] = [];
+
+  if (Object.prototype.hasOwnProperty.call(metadata, 'to_linked_w2c_batch_id')) {
+    const toW2cId = parseMetadataPositiveInt(metadata.to_linked_w2c_batch_id);
+    if (toW2cId !== null) {
+      const label = readMetadataLabel(metadata.to_linked_w2c_batch_label) ?? `W-2c batch #${toW2cId}`;
+      parts.push(`Linked ${label}`);
+    } else if (metadata.to_linked_w2c_batch_id === null) {
+      parts.push('Unlinked W-2c batch');
+    }
+  } else if (Object.prototype.hasOwnProperty.call(metadata, 'linked_w2c_batch_id')) {
+    const w2cId = parseMetadataPositiveInt(metadata.linked_w2c_batch_id);
+    if (w2cId !== null) {
+      const label = readMetadataLabel(metadata.linked_w2c_batch_label) ?? `W-2c batch #${w2cId}`;
+      parts.push(`Linked ${label}`);
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(metadata, 'to_linked_form_941x_id')) {
+    const to941xId = parseMetadataPositiveInt(metadata.to_linked_form_941x_id);
+    if (to941xId !== null) {
+      const label = readMetadataLabel(metadata.to_linked_form_941x_label) ?? `Form 941-X #${to941xId}`;
+      parts.push(`Linked ${label}`);
+    } else if (metadata.to_linked_form_941x_id === null) {
+      parts.push('Unlinked Form 941-X correction');
+    }
+  } else if (Object.prototype.hasOwnProperty.call(metadata, 'linked_form_941x_id')) {
+    const form941xId = parseMetadataPositiveInt(metadata.linked_form_941x_id);
+    if (form941xId !== null) {
+      const label = readMetadataLabel(metadata.linked_form_941x_label) ?? `Form 941-X #${form941xId}`;
+      parts.push(`Linked ${label}`);
+    }
+  }
+
+  return parts.length > 0 ? parts.join('; ') : null;
 }
 
 function w2cBatchLinkPath(companyId: number, batchId: number): string {
@@ -1982,28 +2039,34 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
               )}
 
               <ol className="space-y-2 border-l-2 border-neutral-200 pl-4">
-                {notice.events.map(event => (
-                  <li key={event.id} className="text-sm">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-neutral-900">
-                        {EVENT_TYPE_LABELS[event.event_type] ?? event.event_type}
-                      </span>
-                      <span className="text-xs text-neutral-500">
-                        {event.actor_name ?? 'Staff'} · {formatChstTimestamp(event.occurred_at)}
-                      </span>
-                    </div>
-                    {event.from_status && event.to_status && (
-                      <p className="text-xs text-neutral-600">
-                        {STATUS_LABELS[event.from_status as AgencyNoticeStatus] ?? event.from_status} →{' '}
-                        {STATUS_LABELS[event.to_status as AgencyNoticeStatus] ?? event.to_status}
-                      </p>
-                    )}
-                    {event.document_file_name && (
-                      <p className="text-xs text-neutral-600">Document: {event.document_file_name}</p>
-                    )}
-                    {event.note && <p className="mt-0.5 text-xs text-neutral-800">{event.note}</p>}
-                  </li>
-                ))}
+                {notice.events.map(event => {
+                  const amendmentLinkSummary = formatEventAmendmentLinkSummary(event);
+                  return (
+                    <li key={event.id} className="text-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-neutral-900">
+                          {EVENT_TYPE_LABELS[event.event_type] ?? event.event_type}
+                        </span>
+                        <span className="text-xs text-neutral-500">
+                          {event.actor_name ?? 'Staff'} · {formatChstTimestamp(event.occurred_at)}
+                        </span>
+                      </div>
+                      {event.from_status && event.to_status && (
+                        <p className="text-xs text-neutral-600">
+                          {STATUS_LABELS[event.from_status as AgencyNoticeStatus] ?? event.from_status} →{' '}
+                          {STATUS_LABELS[event.to_status as AgencyNoticeStatus] ?? event.to_status}
+                        </p>
+                      )}
+                      {event.document_file_name && (
+                        <p className="text-xs text-neutral-600">Document: {event.document_file_name}</p>
+                      )}
+                      {amendmentLinkSummary && (
+                        <p className="text-xs text-neutral-600">{amendmentLinkSummary}</p>
+                      )}
+                      {event.note && <p className="mt-0.5 text-xs text-neutral-800">{event.note}</p>}
+                    </li>
+                  );
+                })}
               </ol>
             </section>
           </div>
