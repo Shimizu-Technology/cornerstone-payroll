@@ -72,6 +72,7 @@ RSpec.describe "Contact details under enforced RLS", type: :request do
     connection.execute("GRANT USAGE ON SCHEMA public, rls_admin TO #{app_role}")
     connection.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO #{app_role}")
     connection.execute("REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM #{app_role}")
+    connection.execute("REVOKE DELETE ON TABLE public.companies FROM #{app_role}")
     connection.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO #{app_role}")
     connection.execute("GRANT SELECT ON rls_admin.rls_kill_switch TO #{app_role}")
     connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::LOGIN_LINK_DECISION} TO #{app_role}")
