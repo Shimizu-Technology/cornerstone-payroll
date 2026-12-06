@@ -10,6 +10,9 @@ vi.hoisted(() => {
 });
 
 import EmployeeApp from '../EmployeeApp';
+import { brandFrom } from './brand';
+import { BrandContext } from './contexts';
+import { UnlinkedAccountScreen } from './StateScreens';
 import { ViewOnlyBanner } from './ViewOnlyBanner';
 
 function respond(routes: Record<string, () => Response>): ReturnType<typeof vi.fn<typeof fetch>> {
@@ -277,7 +280,7 @@ describe('employee app shell', () => {
     render(<EmployeeApp />);
 
     expect(await screen.findByRole('heading', { level: 1, name: "This login isn't connected here" })).toBeTruthy();
-    expect(screen.getByText(/This login isn't connected to a worker/)).toBeTruthy();
+    expect(screen.getByText("This login isn't connected to a worker account.")).toBeTruthy();
     expect(screen.getByText(/Ask your manager for an invite/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
@@ -285,6 +288,22 @@ describe('employee app shell', () => {
     expect(screen.queryByText(/pay stubs still come the usual way/i)).toBeNull();
     expect(document.querySelector('main')?.textContent).not.toMatch(/Cornerstone/);
     expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
+  });
+
+  it('names the employer on UnlinkedAccountScreen when a tenant brand is loaded', () => {
+    const brand = brandFrom({ name: 'Harbor Finch Kitchen', logo_url: null, primary_color: null, accent_color: null });
+    render(
+      <BrandContext.Provider value={brand}>
+        <UnlinkedAccountScreen onRetry={vi.fn()} onSignOut={vi.fn()} />
+      </BrandContext.Provider>,
+    );
+
+    expect(screen.getByRole('heading', { level: 1, name: "This login isn't connected here" })).toBeTruthy();
+    expect(screen.getByText("This login isn't connected to a worker at Harbor Finch Kitchen.")).toBeTruthy();
+    expect(screen.getByText(/Ask your manager for an invite/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(document.querySelector('main')?.textContent).not.toMatch(/Cornerstone/);
   });
 
   it('sends a login that needs two-step sign-in to the Sign-in & security page, and back', async () => {
