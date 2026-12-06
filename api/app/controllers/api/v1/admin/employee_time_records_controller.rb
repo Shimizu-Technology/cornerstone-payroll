@@ -7,7 +7,7 @@ module Api
         before_action :set_employee
 
         def index
-          records = @employee.daily_time_records.current.order(work_date: :desc)
+          records = @employee.daily_time_records.current.excluding_native_clock.order(work_date: :desc)
           records = records.where(work_date: Date.parse(params[:start_date])..) if params[:start_date].present?
           records = records.where(work_date: ..Date.parse(params[:end_date])) if params[:end_date].present?
           render json: { data: records.limit(366) }
@@ -45,7 +45,7 @@ module Api
         end
 
         def update
-          record = @employee.daily_time_records.current.find(params[:id])
+          record = @employee.daily_time_records.current.excluding_native_clock.find(params[:id])
           replacement = DailyTimeRecordRevisionService.call!(record: record, attributes: time_record_params.except(:work_date))
           render json: { data: replacement }
         rescue ActiveRecord::RecordNotFound

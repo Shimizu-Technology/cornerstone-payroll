@@ -1090,15 +1090,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
     t.datetime "updated_at", null: false
     t.date "work_date", null: false
     t.date "workweek_started_on", null: false
+    t.string "projection_fingerprint", limit: 64
+    t.jsonb "projection_evidence", default: {}, null: false
     t.index ["company_id"], name: "index_daily_time_records_on_company_id"
+    t.index ["employee_id", "work_date", "ledger_key", "revision"], name: "idx_daily_time_records_revision_lineage", unique: true, where: "((ledger_key)::text = 'native_clock'::text)"
     t.index ["employee_id", "work_date", "ledger_key"], name: "idx_daily_time_records_current_day", unique: true, where: "(superseded_at IS NULL)"
     t.index ["employee_id", "workweek_started_on", "ledger_key"], name: "idx_daily_time_records_workweek"
     t.index ["employee_id"], name: "index_daily_time_records_on_employee_id"
     t.index ["employee_work_profile_id"], name: "index_daily_time_records_on_employee_work_profile_id"
     t.index ["supersedes_id"], name: "index_daily_time_records_on_supersedes_id"
-    t.check_constraint "ledger_key::text = ANY (ARRAY['authoritative'::character varying::text, 'parallel'::character varying::text, 'test'::character varying::text, 'historical'::character varying::text])", name: "daily_time_records_ledger_check"
+    t.check_constraint "ledger_key::text = 'native_clock'::text AND source::text = 'native_clock'::text AND actual_worked_hours IS NOT NULL AND projection_fingerprint IS NOT NULL AND projection_fingerprint::text ~ '^[0-9a-f]{64}$'::text OR ledger_key::text <> 'native_clock'::text AND source::text <> 'native_clock'::text AND projection_fingerprint IS NULL AND projection_evidence = '{}'::jsonb", name: "daily_time_records_native_clock_contract_check"
+    t.check_constraint "ledger_key::text = ANY (ARRAY['authoritative'::character varying, 'parallel'::character varying, 'test'::character varying, 'historical'::character varying, 'native_clock'::character varying]::text[])", name: "daily_time_records_ledger_check"
     t.check_constraint "scheduled_hours >= 0::numeric AND scheduled_hours <= 24::numeric AND (actual_worked_hours IS NULL OR actual_worked_hours >= 0::numeric AND actual_worked_hours <= 24::numeric) AND pto_hours >= 0::numeric AND holiday_hours >= 0::numeric", name: "daily_time_records_hours_check"
-    t.check_constraint "source::text = ANY (ARRAY['schedule'::character varying::text, 'import'::character varying::text, 'manual'::character varying::text, 'correction_reference'::character varying::text, 'production_backfill'::character varying::text])", name: "daily_time_records_source_check"
+    t.check_constraint "source::text = ANY (ARRAY['schedule'::character varying, 'import'::character varying, 'manual'::character varying, 'correction_reference'::character varying, 'production_backfill'::character varying, 'native_clock'::character varying]::text[])", name: "daily_time_records_source_check"
   end
 
   create_table "deduction_types", force: :cascade do |t|
@@ -7062,24 +7066,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
     t.check_constraint "role_group::text = ANY (ARRAY['staff'::character varying::text, 'client'::character varying::text, 'employee'::character varying::text])", name: "user_daily_activities_role_group_check"
   end
 
-  create_table "user_invitations", force: :cascade do |t|
-    t.datetime "accepted_at"
-    t.bigint "company_id", null: false
-    t.datetime "created_at", null: false
-    t.string "email", null: false
-    t.datetime "expires_at", null: false
-    t.datetime "invited_at", null: false
-    t.bigint "invited_by_id"
-    t.string "name"
-    t.integer "role", default: 2, null: false
-    t.string "token", null: false
-    t.datetime "updated_at", null: false
-    t.index ["company_id", "email", "accepted_at"], name: "idx_user_invitations_company_email"
-    t.index ["company_id"], name: "index_user_invitations_on_company_id"
-    t.index ["invited_by_id"], name: "index_user_invitations_on_invited_by_id"
-    t.index ["token"], name: "index_user_invitations_on_token", unique: true
-  end
-
   create_table "user_printer_profile_selections", force: :cascade do |t|
     t.string "check_stock_type", null: false
     t.datetime "created_at", null: false
@@ -8498,8 +8484,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_130000) do
   add_foreign_key "transmittals", "users", column: "updated_by_id"
   add_foreign_key "user_daily_activities", "organizations", on_delete: :cascade
   add_foreign_key "user_daily_activities", "users", on_delete: :cascade
-  add_foreign_key "user_invitations", "companies"
-  add_foreign_key "user_invitations", "users", column: "invited_by_id"
   add_foreign_key "user_printer_profile_selections", "organizations", on_delete: :cascade
   add_foreign_key "user_printer_profile_selections", "printer_profiles", column: ["printer_profile_id", "organization_id", "check_stock_type"], primary_key: ["id", "organization_id", "check_stock_type"], name: "fk_user_printer_selections_profile_scope", on_delete: :cascade
   add_foreign_key "user_printer_profile_selections", "printer_profiles", on_delete: :cascade

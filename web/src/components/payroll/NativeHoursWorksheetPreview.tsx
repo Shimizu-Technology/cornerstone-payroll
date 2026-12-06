@@ -1,0 +1,364 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Card } from '@/components/ui/card';
+import { formatCurrency } from '@/lib/utils';
+import {
+  nativeHoursPreviewApi,
+  type NativeHoursDayTrace,
+  type NativeHoursWorksheetPreviewResponse,
+} from '@/services/native-hours-preview';
+
+interface NativeHoursWorksheetPreviewProps {
+  payPeriodId: number;
+}
+
+function formatMinutes(seconds: number): string {
+  const mins = Math.round(seconds / 60);
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+  }
+  return `${mins}m`;
+}
+
+function mealWaiverLabel(day: NativeHoursDayTrace): string | null {
+  const waiver = day.meal_waiver;
+  if (!waiver || waiver.status === 'none') return null;
+  switch (waiver.status) {
+    case 'qualifying_effective':
+      return 'Qualifying meal waiver (effective)';
+    case 'ineligible_over_6h':
+      return 'Ineligible meal waiver (workday > 6h)';
+    case 'pending_employer_attestation':
+      return 'Meal waiver pending employer attestation';
+    default:
+      return 'Meal waiver recorded (incomplete)';
+  }
+}
+
+export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorksheetPreviewProps) {
+  const [data, setData] = useState<NativeHoursWorksheetPreviewResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [projecting, setProjecting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [expandedEmployeeIds, setExpandedEmployeeIds] = useState<Record<number, boolean>>({});
+
+  // Safe read-only GET on mount; never mutates DailyTimeRecord.
+  const loadPreview = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await nativeHoursPreviewApi.getPreview(payPeriodId);
+      setData(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load native hours preview.');
+    } finally {
+      setLoading(false);
+    }
+  }, [payPeriodId]);
+
+  // Explicit authorized POST to project/refresh DailyTimeRecord revisions.
+  const handleRefreshPreview = useCallback(async () => {
+    setProjecting(true);
+    setError(null);
+    try {
+      const response = await nativeHoursPreviewApi.generatePreview(payPeriodId);
+      setData(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to refresh native hours preview.');
+    } finally {
+      setProjecting(false);
+    }
+  }, [payPeriodId]);
+
+  useEffect(() => {
+    void loadPreview();
+  }, [loadPreview]);
+
+  const toggleEmployee = (employeeId: number) => {
+    setExpandedEmployeeIds((prev) => ({ ...prev, [employeeId]: !prev[employeeId] }));
+  };
+
+  const busy = loading || projecting;
+
+  return (
+    <Card className="border-indigo-200 bg-indigo-50/30" aria-label="Native hours preview">
+      <div className="flex flex-col gap-3 border-b border-indigo-200/80 p-4 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-semibold text-neutral-900">Native Hours Preview</h3>
+            <span className="rounded-full border border-indigo-300 bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-800">
+              Demo · Preview only · Non-payable
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-neutral-600">
+            Read-only trace of reviewed native timekeeping days projected to DailyTimeRecord (native_clock). Preview rows cannot pay anyone or modify payroll items.
+          </p>
+          {data && (
+            <p className="mt-1 text-xs text-neutral-600" data-testid="native-preview-manifest">
+              Manifest <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">{data.manifest.manifest_digest.slice(0, 12)}</code>
+              {' · '}
+              {data.manifest.projected_day_count} approved projected {data.manifest.projected_day_count === 1 ? 'day' : 'days'}
+              {data.manifest.pending_projection_day_count > 0 &&
+                ` · ${data.manifest.pending_projection_day_count} pending projection`}
+              {data.manifest.held_day_count > 0 && ` · ${data.manifest.held_day_count} held ${data.manifest.held_day_count === 1 ? 'day' : 'days'}`}
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleRefreshPreview()}
+          disabled={busy}
+          className="shrink-0 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-medium text-indigo-800 transition-colors hover:bg-indigo-50 disabled:opacity-50"
+        >
+          {busy ? 'Refreshing...' : 'Refresh preview'}
+        </button>
+      </div>
+
+      <div className="p-4">
+        {error && (
+          <div role="alert" className="rounded-lg border border-danger-200 bg-danger-50 p-3 text-xs text-danger-800">
+            {error}
+          </div>
+        )}
+
+        {!error && loading && !data && (
+          <p className="text-xs text-neutral-600">Loading native hours preview...</p>
+        )}
+
+        {!error && data && data.employees.length === 0 && (
+          <p className="text-xs text-neutral-600">
+            No reviewed native timekeeping days in your review scope for this pay period.
+          </p>
+        )}
+
+        {!error && data && data.employees.length > 0 && (
+          <div className="space-y-3">
+            {data.employees.map((emp) => {
+              const expanded = Boolean(expandedEmployeeIds[emp.employee_id]);
+              return (
+                <section
+                  key={emp.employee_id}
+                  className="rounded-xl border border-neutral-200 bg-white p-3.5"
+                  aria-label={`Native hours preview for ${emp.employee_name}`}
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-neutral-900">{emp.employee_name}</span>
+                        <span className="text-xs capitalize text-neutral-600">{emp.employment_type}</span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-4 text-xs text-neutral-700">
+                        {emp.compensable_hours.allocation_complete &&
+                        emp.compensable_hours.regular_hours != null &&
+                        emp.compensable_hours.overtime_hours != null ? (
+                          <>
+                            <span>
+                              <strong>Compensable regular:</strong> {emp.compensable_hours.regular_hours.toFixed(2)}h
+                            </span>
+                            <span>
+                              <strong>Compensable OT:</strong> {emp.compensable_hours.overtime_hours.toFixed(2)}h
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-warning-900">
+                            <strong>Weekly OT split:</strong> Incomplete workweek context
+                          </span>
+                        )}
+                        <span>
+                          <strong>Total worked:</strong> {emp.compensable_hours.total_hours.toFixed(2)}h
+                        </span>
+                      </div>
+
+                      <div className="text-xs">
+                        {emp.pay_preview.supported && emp.pay_preview.estimated_gross_pay != null ? (
+                          <span className="text-neutral-800">
+                            <strong>Preview pay estimate:</strong> {formatCurrency(emp.pay_preview.estimated_gross_pay)}
+                            {' '}
+                            <span className="text-neutral-600">
+                              ({formatCurrency(emp.pay_preview.pay_rate ?? 0)}/hr · Reg {formatCurrency(emp.pay_preview.estimated_regular_pay ?? 0)}, OT {formatCurrency(emp.pay_preview.estimated_overtime_pay ?? 0)})
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded bg-warning-50 px-2 py-0.5 text-warning-900 border border-warning-200">
+                            Pay preview suppressed: {emp.pay_preview.suppression_reason}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-xs" aria-label="Review disposition">
+                        <span className="font-medium text-neutral-600">Review disposition:</span>
+                        {emp.review_disposition.all_days_approved ? (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-800 border border-emerald-200">
+                            {emp.review_disposition.approved_day_count} approved {emp.review_disposition.approved_day_count === 1 ? 'day' : 'days'}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-warning-50 px-2 py-0.5 text-warning-900 border border-warning-200">
+                            {emp.review_disposition.approved_day_count} approved
+                            {emp.review_disposition.held_day_count > 0 && ` · ${emp.review_disposition.held_day_count} held`}
+                            {!emp.review_disposition.workweek_allocation_complete && ' · incomplete workweek'}
+                          </span>
+                        )}
+                        {emp.review_disposition.has_pending_overtime_authorization && (
+                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-900 border border-amber-300">
+                            Overtime authorization pending (compensable OT still traced)
+                          </span>
+                        )}
+                        {emp.review_disposition.has_denied_overtime_authorization && (
+                          <span className="rounded-full bg-danger-50 px-2 py-0.5 text-danger-800 border border-danger-200">
+                            Unauthorized OT flagged (compensable OT still traced)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleEmployee(emp.employee_id)}
+                      aria-expanded={expanded}
+                      className="shrink-0 rounded-lg border border-neutral-300 bg-neutral-50 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
+                    >
+                      {expanded ? 'Hide day & revision trace' : `Trace ${emp.days.length} ${emp.days.length === 1 ? 'day' : 'days'} & revisions`}
+                    </button>
+                  </div>
+
+                  {expanded && (
+                    <div className="mt-3 space-y-3 border-t border-neutral-100 pt-3">
+                      {emp.workweeks.length > 0 && (
+                        <div className="rounded-lg bg-neutral-50 p-2.5 text-xs text-neutral-700">
+                          <p className="font-semibold text-neutral-800">Guam workweek summary</p>
+                          <ul className="mt-1 space-y-1">
+                            {emp.workweeks.map((ww) => (
+                              <li key={ww.workweek_started_on}>
+                                Week {ww.workweek_started_on} to {ww.workweek_ended_on}: {ww.worked_hours.toFixed(2)}h total
+                                {ww.allocation_complete && ww.regular_hours != null && ww.overtime_hours != null
+                                  ? ` (${ww.regular_hours.toFixed(2)}h reg, ${ww.overtime_hours.toFixed(2)}h OT)`
+                                  : ' (OT split incomplete)'}
+                                {ww.crosses_period_boundary && ' · spans pay period boundary'}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      <div className="space-y-2">
+                        {emp.days.map((day) => {
+                          const waiverText = mealWaiverLabel(day);
+                          const isApproved =
+                            day.status === 'approved_projected' || day.status === 'approved_unprojected';
+                          return (
+                            <div
+                              key={day.work_date}
+                              className="rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-semibold text-neutral-900">{day.work_date}</span>
+                                  {day.status === 'approved_projected' ? (
+                                    <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[11px] text-indigo-900">
+                                      DTR #{day.daily_time_record_id} · rev {day.revision}
+                                    </span>
+                                  ) : day.status === 'approved_unprojected' ? (
+                                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-800 border border-indigo-200">
+                                      Ready to project
+                                    </span>
+                                  ) : (
+                                    <span className="rounded bg-warning-100 px-1.5 py-0.5 font-medium text-warning-900">
+                                      Held ({(day.hold_reasons || []).join(', ')})
+                                    </span>
+                                  )}
+                                </div>
+                                {isApproved && (
+                                  <span className="tabular-nums text-neutral-800">
+                                    {day.worked_hours.toFixed(2)}h
+                                    {day.regular_hours != null && day.overtime_hours != null
+                                      ? ` (${day.regular_hours.toFixed(2)}h reg, ${day.overtime_hours.toFixed(2)}h OT)`
+                                      : ' (OT split pending complete workweek)'}
+                                  </span>
+                                )}
+                              </div>
+
+                              {isApproved && (
+                                <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] text-neutral-700">
+                                  {day.break_summary && day.break_summary.paid_rest_seconds > 0 && (
+                                    <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                      Paid rest: {formatMinutes(day.break_summary.paid_rest_seconds)}
+                                    </span>
+                                  )}
+                                  {day.break_summary && day.break_summary.on_duty_meal_seconds > 0 && (
+                                    <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                      On-duty meal (paid): {formatMinutes(day.break_summary.on_duty_meal_seconds)}
+                                    </span>
+                                  )}
+                                  {day.break_summary && day.break_summary.paid_meal_seconds > 0 && (
+                                    <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                      Paid meal: {formatMinutes(day.break_summary.paid_meal_seconds)}
+                                    </span>
+                                  )}
+                                  {day.break_summary && day.break_summary.unpaid_meal_seconds > 0 && (
+                                    <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                      Unpaid meal: {formatMinutes(day.break_summary.unpaid_meal_seconds)}
+                                    </span>
+                                  )}
+                                  {day.break_summary?.unpaid_break_seconds != null &&
+                                    day.break_summary.unpaid_break_seconds > day.break_summary.unpaid_meal_seconds && (
+                                      <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                        Unpaid break total: {formatMinutes(day.break_summary.unpaid_break_seconds)}
+                                      </span>
+                                    )}
+                                  {day.break_summary?.paid_break_seconds != null && day.break_summary.paid_break_seconds >
+                                    day.break_summary.paid_rest_seconds + day.break_summary.paid_meal_seconds + day.break_summary.on_duty_meal_seconds && (
+                                      <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                        Paid break total: {formatMinutes(day.break_summary.paid_break_seconds)}
+                                      </span>
+                                    )}
+                                  {waiverText && (
+                                    <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                      {waiverText}
+                                    </span>
+                                  )}
+                                  {day.split_shift?.detected && (
+                                    <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                      {day.split_shift.overnight ? 'Overnight split shift' : 'Split shift'}
+                                      {day.split_shift.span_seconds != null && ` · span ${formatMinutes(day.split_shift.span_seconds)}`}
+                                      {day.split_shift.exceeds_14_hours && (day.split_shift.emergency_approved ? ' · >14h attested' : ' · >14h unattested')}
+                                    </span>
+                                  )}
+                                  {day.overtime_disposition?.any_pending && (
+                                    <span className="rounded bg-amber-50 px-1.5 py-0.5 border border-amber-300 text-amber-900">
+                                      OT disposition: pending
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                              {day.contributing_shifts.length > 0 && (
+                                <ul className="mt-1.5 space-y-0.5 text-[11px] text-neutral-600">
+                                  {day.contributing_shifts.map((shift) => (
+                                    <li key={shift.shift_id}>
+                                      Shift #{shift.shift_id} · corr rev {shift.correction_revision}
+                                      {shift.decision_id != null
+                                        ? ` · decision #${shift.decision_number} (${shift.review_status}${shift.reviewer_name ? ` by ${shift.reviewer_name}` : ''})`
+                                        : ' · unreviewed'}
+                                      {shift.overtime_authorization_status !== 'not_applicable' &&
+                                        ` · OT auth: ${shift.overtime_authorization_status}`}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}

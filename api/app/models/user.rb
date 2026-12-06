@@ -27,7 +27,6 @@ class User < ApplicationRecord
   # unused logins with no audit rows can still be removed cleanly.
   has_many :audit_logs, dependent: :restrict_with_error
   has_many :employee_account_links, dependent: :restrict_with_error
-  has_many :user_invitations, foreign_key: :invited_by_id, dependent: :nullify
   has_many :company_assignments, dependent: :destroy
   has_many :assigned_companies, through: :company_assignments, source: :company
   has_many :time_tracking_delegations, dependent: :destroy

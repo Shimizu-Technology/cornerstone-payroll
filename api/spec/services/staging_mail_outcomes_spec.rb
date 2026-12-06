@@ -90,7 +90,10 @@ RSpec.describe "Staging mail outcomes" do
   it "records only recipients actually sent to for a mixed staging reminder" do
     ENV["STAGING_MAIL_ALLOWLIST"] = "leon@example.test"
     config.update!(recipients: [ "leon@example.test", user.email ])
-    expect(Resend::Emails).to receive(:send).once.with(hash_including(to: [ "leon@example.test" ])).and_return({ "id" => "synthetic" })
+    expect(Resend::Emails).to receive(:send).once.with(
+      hash_including(to: [ "leon@example.test" ]),
+      options: hash_including(idempotency_key: a_string_starting_with(PayrollReminderService::IDEMPOTENCY_KEY_PREFIX))
+    ).and_return({ "id" => "synthetic" })
     PayrollReminderService.send(:send_period_reminder, config, period, "upcoming")
     expect(PayrollReminderLog.last.recipients_snapshot).to eq([ "leon@example.test" ])
     expect(@output.string).to include("captured=1", "sent=1")
@@ -109,8 +112,14 @@ RSpec.describe "Staging mail outcomes" do
     ENV["STAGING_TESTER_BINDINGS"] = '[{"user_id":1,"email":"leon@example.test","clerk_subject":"user_leon"},{"user_id":2,"email":"other@example.test","clerk_subject":"user_other"}]'
     ENV["STAGING_MAIL_ALLOWLIST"] = "leon@example.test,other@example.test"
     config.update!(recipients: [ "leon@example.test", "other@example.test", user.email ])
-    expect(Resend::Emails).to receive(:send).with(hash_including(to: [ "leon@example.test" ])).and_return({ "id" => "synthetic" })
-    expect(Resend::Emails).to receive(:send).with(hash_including(to: [ "other@example.test" ])).and_raise(RuntimeError, "PRIVATE_ERROR")
+    expect(Resend::Emails).to receive(:send).with(
+      hash_including(to: [ "leon@example.test" ]),
+      options: hash_including(idempotency_key: a_string_starting_with(PayrollReminderService::IDEMPOTENCY_KEY_PREFIX))
+    ).and_return({ "id" => "synthetic" })
+    expect(Resend::Emails).to receive(:send).with(
+      hash_including(to: [ "other@example.test" ]),
+      options: hash_including(idempotency_key: a_string_starting_with(PayrollReminderService::IDEMPOTENCY_KEY_PREFIX))
+    ).and_raise(RuntimeError, "PRIVATE_ERROR")
     PayrollReminderService.send(:send_period_reminder, config, period, "upcoming")
     expect(PayrollReminderLog.last&.recipients_snapshot).to eq([ "leon@example.test" ])
     expect(@output.string).to include("RuntimeError", "company=#{company.id}", "pay_period=#{period.id}", "captured=1", "sent=1", "failed=1")
@@ -138,7 +147,10 @@ RSpec.describe "Staging mail outcomes" do
     it "preserves invite send outcomes in #{deployment}" do
       ENV["DEPLOYMENT_ENV"] = deployment
       ENV["RESEND_API_KEY"] = "synthetic"
-      expect(Resend::Emails).to receive(:send).with(hash_including(to: user.email, html: a_string_including("Invitation"))).and_return({ "id" => "synthetic" })
+      expect(Resend::Emails).to receive(:send).with(
+        hash_including(to: user.email, html: a_string_including("Invitation")),
+        options: hash_including(idempotency_key: a_string_starting_with(UserInviteEmailService::IDEMPOTENCY_KEY_PREFIX))
+      ).and_return({ "id" => "synthetic" })
       expect(UserInviteEmailService.send_invite(user: user, invited_by: nil, invitation_url: invitation_url)).to be(true)
     end
   end
