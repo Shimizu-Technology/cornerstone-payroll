@@ -55,7 +55,8 @@ module RlsTables
     timekeeping_sites timekeeping_work_categories
     timekeeping_work_choice_records timekeeping_worker_assignment_categories
     timekeeping_worker_assignment_sites timekeeping_worker_assignments
-    training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses w4_ceremony_versions
+    training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses w2c_correction_batches
+    w2c_correction_items w4_ceremony_versions
     wage_delivery_attestations year_end_acknowledgements
     year_end_box12_classifications
   ].freeze

@@ -29,6 +29,20 @@
 # PII/compensation containers so non-PII debugging values (`department.name`,
 # `company.name`, `tax_config.rate`, `invoice.amount`, `company_name`,
 # `department_name`, `settings`) stay readable in request logs.
+#
+# W-2c corrections: whole Previously Reported / Correct / delta box payloads
+# (wages, Box 12 codes, names, suffix), recorded baseline adjustments (sent
+# as a top-level `values` hash), and staff free text are filtered; the box
+# payload keys also filter Active Record SQL binds for those JSONB columns.
+# External original references, confirmation numbers, the Guam DRT W-2cGU
+# tracking payload, and void / attestation notes are filtered by exact name.
+# A bare `reference` stays readable on other endpoints, so any parameter
+# value shaped like an SSN (123-45-6789, 123 45 6789, or exactly nine digits
+# on their own) is masked whatever its key, including one the API refused.
+# Query-string values reach the filter still percent-encoded, so they are
+# decoded before matching (`123%2D45%2D6789`). A nine-digit JSON number is
+# masked too, except under ID, count, version, year, sequence, timestamp,
+# and cents keys.
 SENSITIVE_EXACT_PARAM_NAMES = %w[
   pin
   tin contractor_ein ein company_ein employer_ein fein tax_id employer_identification_number
@@ -70,13 +84,51 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   emergency_contact_phone emergency_contact_relationship
   routing_number account_number bank_account bank_name bank_address iban
   compliance
+  correction_reason reason_summary reference_or_note proof_reference
+  confirmation_number provider_label attestation_note void_reason
+  drt_sibling_tracking ssa_external_original_reference drt_external_original_reference
   line_values verified_applied_deltas irs_disposition_metadata part4_explanation
   unpaid_assessment_reference prior_claim_reference irs_impermissible_notice_reference distinct_overpayment_note
-  confirmation_number statute_extension_authority external_original_reference
+  statute_extension_authority external_original_reference
   qualifying_postmark_proof tracking_or_receipt_reference underpayment_payment_reference lookback_eligible_payment_total
   statute_extension_recoverable_cap
   irs_disposition_reference disposition_reference
 ].freeze
+
+# A separated SSN needs only non-digit boundaries (`ref123-45-6789`). For a
+# bare nine-digit run, letters count as boundaries too so hex digests and
+# UUIDs stay readable.
+SSN_SHAPED_PARAM_VALUE_PATTERN = /(?<!\d)\d{3}(?:[-\s+]|%20|%2D)\d{2}(?:[-\s+]|%20|%2D)\d{4}(?!\d)|(?<![0-9A-Za-z])\d{9}(?![0-9A-Za-z])/i
+SSN_SHAPED_NUMBER_EXEMPT_KEY_PATTERN = /\A(?:id|.+_ids?|(?:.+_)?count|(?:lock_)?version|(?:tax_)?year|sequence_number|page|per_page|limit|offset|.+_at|.+_cents)\z/i
+
+module SsnShapedParamFilter
+  module_function
+
+  def string?(value)
+    return false unless value.is_a?(String)
+
+    value.match?(SSN_SHAPED_PARAM_VALUE_PATTERN) || URI.decode_www_form_component(value).match?(SSN_SHAPED_PARAM_VALUE_PATTERN)
+  rescue ArgumentError
+    false
+  end
+
+  def number?(key, value)
+    whole = value.is_a?(Integer) || (value.is_a?(Float) && value.finite? && value == value.floor)
+    whole && value.abs.between?(100_000_000, 999_999_999) && !key.to_s.match?(SSN_SHAPED_NUMBER_EXEMPT_KEY_PATTERN)
+  end
+
+  # ParameterFilter blocks can only mutate strings in place, so a nine-digit
+  # JSON number (`{"reference": 123456789}`) is masked after the other filters.
+  module NumberMask
+    private
+
+    def value_for_key(key, value, full_parent_key = nil, original_params = nil)
+      filtered = super
+      SsnShapedParamFilter.number?(key, filtered) ? @mask : filtered
+    end
+  end
+end
+ActiveSupport::ParameterFilter.prepend(SsnShapedParamFilter::NumberMask)
 
 SENSITIVE_NAME_PARENTS = %w[
   user emergency_contact emergency_contacts help_contacts entries actor
@@ -127,6 +179,8 @@ Rails.application.config.filter_parameters += [
   :passw, :email, :secret, :token, :ticket, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
   :invite_nonce, :code, :state, :birth, :upload, :tin_fingerprint, :tin_encrypted, :review_notes, :w4_original_location, :w4_entries, :typed_name, :launch_grant, /\Afiles?\z/i,
   /\Anote\z/,
+  :before_values, :after_values, :delta_values, :baseline_adjustments, :suffix,
+  /\Avalues\z|(?:\A|\.)baseline_adjustments?(?:\.\d+)*\.values\z/i,
   SENSITIVE_EXACT_PARAM_PATTERN,
   SENSITIVE_BRACKETED_PARAM_PATTERN,
   SCOPED_SENSITIVE_NAME_PATH_PATTERN,
@@ -144,7 +198,8 @@ Rails.application.config.filter_parameters += [
   /\Apayroll_liability_obligation\.reason\z/i,
   /\Apayroll_liability_obligation#{PARAM_BRACKET_OPEN}reason#{PARAM_BRACKET_CLOSE}/i,
   /\A(?:cc|bcc|recipients|reply_to)\z/i,
-  /(?:\A|\.)data\.(?:to|from|cc|bcc|recipients|reply_to)\z/i
+  /(?:\A|\.)data\.(?:to|from|cc|bcc|recipients|reply_to)\z/i,
+  ->(_key, value) { value.replace("[FILTERED]") if SsnShapedParamFilter.string?(value) }
 ]
 
 # Form 941-X record_disposition takes IRS outcome proof as a top-level
