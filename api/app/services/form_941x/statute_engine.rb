@@ -35,7 +35,7 @@ module Form941x
     POSTMARK_KEYS = (POSTMARK_TEXT_KEYS + POSTMARK_FLAG_KEYS).freeze
     INTEREST_FREE_EXCLUSIONS = {
       "irs_notice_and_demand" => "IRS notice and demand for the tax",
-      "irs_examination" => "IRS examination of the return",
+      "irs_examination" => "Issue raised in an IRS examination of a prior return period",
       "knowing_underreporting" => "knowing underreporting of the tax",
       "irc_7436_worker_classification" => "IRC section 7436 worker classification determination"
     }.freeze
@@ -251,6 +251,10 @@ module Form941x
       @result.effective_filing_date
     end
 
+    def payment_after_filing?
+      @overpayment_paid_on.present? && @overpayment_paid_on > effective_date
+    end
+
     def compute_clocks!
       @result.deemed_filing_date = deemed_date
       @result.original_filed_on = @original_filed_on
@@ -266,6 +270,12 @@ module Form941x
 
       return unless paid_recovery? && @overpayment_paid_on
 
+      if payment_after_filing?
+        @blocking << "Overpayment payment date (#{@overpayment_paid_on.iso8601}) cannot be after the effective filing " \
+          "date (#{effective_date.iso8601})."
+        return
+      end
+
       @base_payment_date = [ deemed_date, @overpayment_paid_on ].max
       @raw_two_year = @base_payment_date >> 24
       @result.base_payment_date = @base_payment_date
@@ -277,13 +287,17 @@ module Form941x
       @result.consent_active = false
       return unless @consent
 
-      @result.consent_assessment_expires_on = @consent_assessment_expires_on
-      @result.consent_refund_expires_on = @consent_refund_expires_on
+      @raw_consent_assessment = @consent_assessment_expires_on
+      @raw_consent_refund = @consent_refund_expires_on
+      @shifted_consent_assessment = @raw_consent_assessment && StatutoryCalendar.next_business_day(@raw_consent_assessment)
+      @shifted_consent_refund = @raw_consent_refund && StatutoryCalendar.next_business_day(@raw_consent_refund)
+      @result.consent_assessment_expires_on = @shifted_consent_assessment
+      @result.consent_refund_expires_on = @shifted_consent_refund
       missing = []
       missing << "the extension authority (for example, the signed consent form)" unless @statute_extension_authority
       missing << "the date the consent was executed" unless @consent_executed_on
-      missing << "the agreed assessment expiration date" unless @consent_assessment_expires_on
-      missing << "the refund claim expiration date" unless @consent_refund_expires_on
+      missing << "the agreed assessment expiration date" unless @raw_consent_assessment
+      missing << "the refund claim expiration date" unless @raw_consent_refund
       missing << "the signed consent agreement file under Proof" unless @statute_extension_document_present
       if missing.any?
         @blocking << "Section 6511(c) consent agreement: add #{missing.to_sentence}."
@@ -297,19 +311,19 @@ module Form941x
       end
 
       @result.consent_verified = true
-      if @consent_refund_expires_on < (@consent_assessment_expires_on >> 6)
+      if @raw_consent_refund < (@raw_consent_assessment >> 6)
         @warnings << "Section 6511(c)(1): the refund claim period normally runs 6 months past the agreed assessment " \
-          "expiration (#{(@consent_assessment_expires_on >> 6).iso8601}). Confirm the consent's refund date."
+          "expiration (#{(@raw_consent_assessment >> 6).iso8601}). Confirm the consent's refund date."
       end
       if @consent_executed_on > @result.three_year_expires_on
         @cpa << "The section 6511(c) consent was executed after the ordinary assessment period expired " \
           "(#{@result.three_year_expires_on.iso8601}); confirm an earlier extension was in force. Route to manual CPA review."
       end
-      @result.consent_active = consent_in_force? && effective_date <= @consent_refund_expires_on
+      @result.consent_active = consent_in_force? && effective_date <= @shifted_consent_refund
     end
 
     def consent_dates_ordered?
-      @consent_executed_on <= @consent_assessment_expires_on && @consent_refund_expires_on >= @consent_assessment_expires_on
+      @consent_executed_on <= @raw_consent_assessment && @raw_consent_refund >= @raw_consent_assessment
     end
 
     # A consent extends the clocks only once executed by the filing date.
@@ -320,14 +334,14 @@ module Form941x
     def compute_controlling_dates!
       in_force = consent_in_force?
       @result.assessment_statute_expires_on = [
-        @result.three_year_expires_on, (@consent_assessment_expires_on if in_force)
+        @result.three_year_expires_on, (@shifted_consent_assessment if in_force)
       ].compact.max
       @result.unpaid_abatement_exempt = overreported? && @recovery_kind == "unpaid_abatement"
       @result.paid_recovery = paid_recovery?
       return unless paid_recovery?
 
       @result.refund_statute_expires_on = [
-        @result.three_year_expires_on, @result.two_year_payment_expires_on, (@consent_refund_expires_on if in_force)
+        @result.three_year_expires_on, @result.two_year_payment_expires_on, (@shifted_consent_refund if in_force)
       ].compact.max
       @result.remaining_refund_days = (@result.refund_statute_expires_on - effective_date).to_i
       @result.refund_statute_expired = @result.remaining_refund_days.negative?
@@ -338,8 +352,8 @@ module Form941x
     # qualifying proof. Proof is also needed when the filing date sits on a
     # 7503-shifted deadline, where timeliness rests on the exact filing date.
     def check_postmark_proof!
-      boundary = holiday_boundary_deadline
-      required = relies_on_section_7502? || boundary.present?
+      boundaries = holiday_boundary_deadlines
+      required = relies_on_section_7502? || boundaries.any?
       @result.section_7502_proof_required = required
       @result.section_7502_proof_valid = postmark_proof_complete?
       if @proof["non_standard_postmark_dispute"]
@@ -347,7 +361,11 @@ module Form941x
       end
       return unless required && !@result.section_7502_proof_valid
 
-      reason = relies_on_section_7502? ? "timeliness relies on the mailing date" : "the filing date falls on the 7503-shifted #{boundary}"
+      reason = if relies_on_section_7502?
+        "timeliness relies on the mailing date"
+      else
+        "the filing date falls on the 7503-shifted #{boundaries.to_sentence}"
+      end
       @blocking << "Section 7502 timely-mailing proof is required because #{reason}. Add the proof type, the postmark or " \
         "submission date (not in the future and not after the filing date), the carrier or channel, and the tracking or " \
         "receipt reference."
@@ -360,12 +378,23 @@ module Form941x
       @proof["carrier_or_channel"].present? && @proof["tracking_or_receipt_reference"].present?
     end
 
-    # The deadline whose weekend or holiday shift the filing date relies on.
-    def holiday_boundary_deadline
-      candidates = { "3-year deadline" => [ @raw_three_year, @result.three_year_expires_on ] }
-      candidates["2-year payment deadline"] = [ @raw_two_year, @result.two_year_payment_expires_on ] if @raw_two_year
+    # Governing deadlines whose weekend or holiday shift the filing date relies on.
+    def holiday_boundary_deadlines
+      candidates = {}
+      candidates["3-year deadline"] = [ @raw_three_year, @result.three_year_expires_on ] if paid_recovery? || underreported?
+      candidates["2-year payment deadline"] = [ @raw_two_year, @result.two_year_payment_expires_on ] if paid_recovery? && @raw_two_year
+      if paid_recovery? && consent_in_force? && @raw_consent_refund
+        candidates["section 6511(c) consent refund deadline"] = [ @raw_consent_refund, @shifted_consent_refund ]
+      end
+      if underreported? && consent_in_force? && @raw_consent_assessment
+        candidates["section 6511(c) consent assessment deadline"] = [ @raw_consent_assessment, @shifted_consent_assessment ]
+      end
       candidates["discovery due date"] = [ raw_discovery_due_date, discovery_due_date ] if underreported? && @discovery_date
-      candidates.find { |_, (raw, shifted)| raw != shifted && effective_date > raw && effective_date <= shifted }&.first
+      candidates.select { |_, (raw, shifted)| boundary_shifted?(raw, shifted) }.keys
+    end
+
+    def boundary_shifted?(raw, shifted)
+      raw && shifted && raw != shifted && effective_date > raw && effective_date <= shifted
     end
 
     def evaluate_paid_recovery!
@@ -457,6 +486,8 @@ module Form941x
 
     # Tax paid early counts on the deemed April 15 payment date.
     def eligible_payment_amount(start)
+      return BigDecimal("0") if payment_after_filing?
+
       if @proof["multi_payment_partial_lookback"]
         @cpa << "Payments for this overpayment straddle the lookback start (#{start.iso8601}); the in-window allocation " \
           "needs manual CPA review."
@@ -464,11 +495,6 @@ module Form941x
       end
 
       paid_on = @base_payment_date
-      if paid_on.nil? && @lookback_total.nil?
-        @blocking << "Enter the date the overpaid tax was paid, or the verified total paid inside the lookback window, so " \
-          "the refund cap can be computed."
-        return nil
-      end
       if paid_on && paid_on < start
         if @lookback_total
           @warnings << "The latest payment (counted on #{paid_on.iso8601}) is before the lookback start #{start.iso8601}, " \
@@ -477,7 +503,18 @@ module Form941x
         return BigDecimal("0")
       end
 
-      @lookback_total || @result.requested_refund
+      if paid_on.nil? && @lookback_total.nil?
+        @blocking << "Enter the date the overpaid tax was paid and the verified lookback-eligible tax payment total paid " \
+          "within the §6511(b)(2) lookback window before marking this paid-tax recovery ready."
+        return nil
+      end
+      if @lookback_total.nil?
+        @blocking << "Enter the verified lookback-eligible tax payment total paid within the §6511(b)(2) lookback window " \
+          "before marking this paid-tax recovery ready."
+        return nil
+      end
+
+      @lookback_total
     end
 
     def raw_discovery_due_date
@@ -504,8 +541,19 @@ module Form941x
       @result.interest_free_eligible = checks.all? { |check| check[:status] == "pass" }
       return if @result.interest_free_eligible
 
-      @warnings << "This underreported correction is not interest-free (26 CFR 31.6205-1); interest runs from the " \
-        "original due date. See the interest-free checks."
+      @warnings << interest_free_warning(checks, due)
+    end
+
+    def interest_free_warning(checks, due)
+      failed_keys = checks.select { |item| item[:status] == "fail" }.map { |item| item[:key] }
+      if failed_keys == [ "full_payment_by_filing" ] && due
+        "This underreported correction is timely filed, but full payment is not recorded by filing " \
+          "(26 CFR 31.6205-1(b)(2)); statutory interest accrues from the adjusted return due date (#{due.iso8601}) " \
+          "until paid. See the interest-free checks."
+      else
+        "This underreported correction is not interest-free (26 CFR 31.6205-1); statutory interest may accrue depending " \
+          "on which requirement failed. See the interest-free checks."
+      end
     end
 
     def open_assessment_check
@@ -529,7 +577,7 @@ module Form941x
       elsif relies_on_section_7502? && !@result.section_7502_proof_valid
         check("timely_by_discovery_due_date", false,
           "Timely filing relies on the mailing date, but the section 7502 proof is incomplete.")
-      elsif holiday_boundary_deadline == "discovery due date" && !@result.section_7502_proof_valid
+      elsif boundary_shifted?(raw_discovery_due_date, due) && !@result.section_7502_proof_valid
         check("timely_by_discovery_due_date", false,
           "Filing on the 7503-shifted discovery due date #{due.iso8601} requires qualifying section 7502 proof.")
       else

@@ -67,7 +67,7 @@ const POSTMARK_PROOF_LABELS: Record<Form941xPostmarkProofType, string> = {
 
 const INTEREST_FREE_EXCLUSION_LABELS: Record<Form941xInterestFreeExclusion, string> = {
   irs_notice_and_demand: 'IRS notice and demand for the tax',
-  irs_examination: 'IRS examination of the return',
+  irs_examination: 'Issue raised in an IRS examination of a prior return period',
   knowing_underreporting: 'Knowing underreporting of the tax',
   irc_7436_worker_classification: 'IRC §7436 worker classification determination',
 };
@@ -865,7 +865,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
                 label="Lookback-eligible payment total"
                 inputMode="decimal"
                 value={input.lookback_eligible_payment_total ?? ''}
-                helperText="Verified tax paid inside the §6511(b)(2) lookback window."
+                helperText="Required for paid-tax recovery: verified tax paid inside the §6511(b)(2) lookback window."
                 onChange={event => setField('lookback_eligible_payment_total', event.target.value)}
               />
             </div>
@@ -1335,7 +1335,9 @@ function StatuteEvaluationPanel({
               <div className="text-right">
                 <p className="text-xs font-medium text-neutral-600">Recoverable cap vs. requested</p>
                 <p className="font-semibold tabular-nums text-neutral-950" data-testid="recoverable-cap-amount">
-                  {evaluation.recoverable_cap !== null ? money(evaluation.recoverable_cap) : 'Not determined'}
+                  {evaluation.recoverable_cap !== null
+                    ? money(evaluation.recoverable_cap)
+                    : <span className="text-warning-700">Unverified (required)</span>}
                   {evaluation.requested_refund !== null && (
                     <span className="ml-1.5 text-xs font-normal text-neutral-600">
                       (requested {money(evaluation.requested_refund)})
@@ -1348,6 +1350,15 @@ function StatuteEvaluationPanel({
           {evaluation.holiday_lookback_applied && (
             <p className="mt-2 rounded bg-primary-50/70 px-2.5 py-1.5 text-xs text-primary-900" data-testid="rev-rul-66-118-note">
               Rev. Rul. 66-118 applied: filing on the §7503-shifted deadline keeps the payment anchoring the clock inside the lookback window.
+            </p>
+          )}
+          {evaluation.paid_recovery && evaluation.recoverable_cap === null && (
+            <p className="mt-2 text-xs font-medium text-warning-700" data-testid="cap-unverified-note">
+              {evaluation.governing_cap_basis === 'active_section_6511c_consent'
+                ? 'Recoverable cap is unverified: enter the verified cap under the §6511(c) consent or route to manual CPA review.'
+                : evaluation.governing_cap_basis === 'manual_cpa_review'
+                  ? 'Recoverable cap is unverified: mixed or uncertain recovery requires manual CPA review.'
+                  : 'Recoverable cap is unverified: enter the verified lookback-eligible tax payment total paid within the §6511(b)(2) lookback window before review.'}
             </p>
           )}
           {evaluation.cap_exceeded && (
@@ -1941,7 +1952,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
                   type="radio"
                   name={`${field}-attach-mode`}
                   checked={attachMode === 'upload'}
-                  onChange={() => setAttachMode('upload')}
+                  onChange={() => { setAttachMode('upload'); setFile(null); }}
                 />
                 Upload new file
               </label>
@@ -1950,7 +1961,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
                   type="radio"
                   name={`${field}-attach-mode`}
                   checked={attachMode === 'link'}
-                  onChange={() => setAttachMode('link')}
+                  onChange={() => { setAttachMode('link'); setFile(null); }}
                 />
                 Link existing document ID
               </label>

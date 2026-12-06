@@ -119,12 +119,24 @@ module Form941x
     end
 
     # Bars that rule a process out before staff pick it, keyed by process.
-    def self.process_bars(correction, result)
+    def self.process_bars(correction, result, include_statute: true)
       current = correction.process_type
       correction.process_type = "overreported_adjustment"
-      { "overreported_adjustment" => adjustment_bar_errors(correction, result), "overreported_claim" => result.claim_bar_errors }
+      {
+        "overreported_adjustment" => adjustment_bar_errors(correction, result, include_statute: include_statute),
+        "overreported_claim" => result.claim_bar_errors
+      }
     ensure
       correction.process_type = current
+    end
+
+    # Drafts whose statute clocks depend on proof attached after creation
+    # (an external original whose filing date is not recorded yet, or a claimed
+    # section 6511(c) consent without its verified agreement file) can still be
+    # saved as drafts; review and mark_ready enforce all statute bars unconditionally.
+    def self.statute_adjustment_bar_deferred_for_draft?(correction, statute)
+      statute.original_filed_on.nil? ||
+        (correction.has_statute_consent_agreement? && (!statute.consent_verified || correction.statute_extension_document_id.blank?))
     end
 
     # Adjustment bars from 26 CFR 31.6413(a)-2(d)(2)-(4). A Claim already
@@ -133,7 +145,7 @@ module Form941x
     # tax within 90 days of the controlling refund statute (or past it) also
     # rules the Adjustment out. result is the calculation being saved or
     # previewed; without it the stored total applies.
-    def self.adjustment_bar_errors(correction, result = nil)
+    def self.adjustment_bar_errors(correction, result = nil, statute: nil, include_statute: true)
       return [] unless correction.process_type == "overreported_adjustment"
 
       errors = []
@@ -150,7 +162,9 @@ module Form941x
         errors << "#{labels} already claims an overpayment in this quarter. Use an Adjustment only for a distinct " \
           "overpayment, and give both forms different overpayment categories."
       end
-      errors + statute_for(correction, result).adjustment_blocking_reasons
+      return errors unless include_statute
+
+      errors + (statute || statute_for(correction, result)).adjustment_blocking_reasons
     end
 
     # Statute clocks, refund cap, and interest-free checks as of today (ChST).
@@ -196,7 +210,7 @@ module Form941x
     def self.readiness(correction)
       result = calculator_for(correction).call
       statute = statute_for(correction, result)
-      blockers = result.errors + result.readiness_blockers + adjustment_bar_errors(correction, result) +
+      blockers = result.errors + result.readiness_blockers + adjustment_bar_errors(correction, result, statute: statute) +
         distinct_overpayment_blockers(correction) + statute.blocking_reasons
       blockers << "Verify Column 2 against the filed return before review." if correction.baseline_verified_at.blank?
       blockers << SOURCE_CHANGED_MESSAGE if baseline_source_changed?(correction)
@@ -286,11 +300,13 @@ module Form941x
       end
       lines, baseline = resolve_lines(correction, attrs.key?(:line_values) ? attrs[:line_values] : correction.line_values)
       result = self.class.calculator_for(correction, line_inputs: lines).call
+      statute = self.class.statute_for(correction, result)
+      include_statute = !self.class.statute_adjustment_bar_deferred_for_draft?(correction, statute)
       {
         result: result,
-        statute: self.class.statute_for(correction, result),
-        adjustment_bar_errors: self.class.adjustment_bar_errors(correction, result),
-        process_bars: self.class.process_bars(correction, result),
+        statute: statute,
+        adjustment_bar_errors: self.class.adjustment_bar_errors(correction, result, statute: statute, include_statute: include_statute),
+        process_bars: self.class.process_bars(correction, result, include_statute: include_statute),
         baseline: baseline,
         baseline_verified: correction.baseline_verified_at.present?
       }
@@ -728,13 +744,14 @@ module Form941x
       result = self.class.calculator_for(correction, line_inputs: lines).call
       raise ValidationError, result.errors.join(" ") unless result.valid?
 
-      bars = self.class.adjustment_bar_errors(correction, result)
-      raise ValidationError, bars.join(" ") if bars.any?
-
       if Calculator.recovery_not_applicable?(correction.process_type, result.total_tax_correction)
         correction.overreporting_recovery_kind = nil
       end
       statute = self.class.statute_for(correction, result)
+      include_statute = !self.class.statute_adjustment_bar_deferred_for_draft?(correction, statute)
+      bars = self.class.adjustment_bar_errors(correction, result, statute: statute, include_statute: include_statute)
+      raise ValidationError, bars.join(" ") if bars.any?
+
       line_values = result.line_values
       if correction.baseline_verified_at.present?
         line_values["baseline"] = baseline.snapshot.merge("source" => correction.original_source_fingerprint)

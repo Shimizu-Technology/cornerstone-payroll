@@ -252,7 +252,7 @@ RSpec.describe Form941x::CorrectionService do
 
       noted = service.update!(correction: distinct, attributes: { lock_version: distinct.lock_version,
         distinct_overpayment_note: "The Claim covered Q3 tips; this Adjustment covers a separate payroll run's Medicare wages.",
-        overpayment_paid_on: "2026-10-15" })
+        overpayment_paid_on: "2026-10-15", lookback_eligible_payment_total: "100.00" })
       expect(service.review!(correction: noted, lock_version: noted.lock_version).status).to eq("reviewed")
     end
 
@@ -887,10 +887,13 @@ RSpec.describe Form941x::CorrectionService do
     end
 
     # J1.2(a): original filed late 3 years minus 45 days ago; tax paid 2 years minus 45 days ago.
-    it "blocks the Adjustment inside 90 days and files the Claim against the verified in-window payment" do
+    it "blocks the Adjustment inside 90 days once the filing date is known and files the Claim against the verified in-window payment" do
+      late_original = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2022, quarter: 4,
+        status: "accepted", submitted_at: Time.utc(2024, 1, 24, 2, 0, 0), confirmation_number: "MEF-2022Q4",
+        source_fingerprint: "d" * 64)
       attrs = { tax_year: 2022, quarter: 4, lines: decrease, overreporting_recovery_kind: "paid_refund_or_credit",
                 overpayment_paid_on: "2025-01-24", lookback_eligible_payment_total: "124.00" }
-      expect { create_correction(process_type: "overreported_adjustment", **attrs) }
+      expect { create_correction(process_type: "overreported_adjustment", original_filing_record_id: late_original.id, **attrs) }
         .to raise_error(described_class::ValidationError, /Only 46 days remain.*file an overreported Claim instead/)
 
       claim = create_correction(process_type: "overreported_claim", **attrs)
@@ -910,6 +913,47 @@ RSpec.describe Form941x::CorrectionService do
       expect(bars["overreported_adjustment"].join).to include("Only 46 days remain")
     end
 
+    it "allows saving a 2022 Adjustment draft claiming section 6511(c) consent before attaching the consent file, then gates review" do
+      original_2022 = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2022, quarter: 4,
+        status: "accepted", submitted_at: Time.utc(2023, 1, 31, 2, 0, 0), confirmation_number: "MEF-2022Q4-CONSENT",
+        source_fingerprint: "e" * 64)
+      draft = create_correction(
+        tax_year: 2022, quarter: 4, process_type: "overreported_adjustment", lines: decrease,
+        overreporting_recovery_kind: "paid_refund_or_credit", overpayment_paid_on: "2023-01-31",
+        original_filing_record_id: original_2022.id,
+        has_statute_consent_agreement: true, consent_executed_on: "2025-12-01",
+        consent_assessment_expires_on: "2028-04-15", consent_refund_expires_on: "2028-10-15",
+        statute_extension_authority: "Signed Form SS-10 consent", statute_extension_recoverable_cap: "124.00"
+      )
+      expect(draft.status).to eq("draft")
+
+      verified = verify!(draft)
+      expect { service.review!(correction: verified, lock_version: verified.lock_version) }
+        .to raise_error(described_class::ValidationError, /signed consent agreement file/)
+
+      attached = service.attach_evidence!(correction: verified, field: "statute_extension",
+        lock_version: verified.lock_version, client_document_id: proof_document.id)
+      reviewed = service.review!(correction: attached, lock_version: attached.lock_version)
+      ready = service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
+      expect(ready.status).to eq("ready_to_file")
+    end
+
+    it "allows saving an external-original Adjustment draft before its original_filed_on is attached, then gates review" do
+      draft = create_correction(
+        tax_year: 2022, quarter: 4, process_type: "overreported_adjustment", lines: decrease,
+        overreporting_recovery_kind: "paid_refund_or_credit", overpayment_paid_on: "2025-06-01",
+        lookback_eligible_payment_total: "124.00"
+      )
+      expect(draft.status).to eq("draft")
+      expect { service.review!(correction: draft, lock_version: draft.lock_version) }
+        .to raise_error(described_class::ValidationError, /Record when the original Form 941 was filed/)
+
+      attached = verify!(attach_late_original(draft, filed_on: "2025-06-01"))
+      reviewed = service.review!(correction: attached, lock_version: attached.lock_version)
+      ready = service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
+      expect(ready.status).to eq("ready_to_file")
+    end
+
     it "blocks review when the requested refund exceeds the lookback cap" do
       claim = create_correction(process_type: "overreported_claim", lines: decrease, overreporting_recovery_kind: "paid_refund_or_credit",
         overpayment_paid_on: "2026-10-15", lookback_eligible_payment_total: "100.00")
@@ -922,11 +966,11 @@ RSpec.describe Form941x::CorrectionService do
     it "routes an interest-free exclusion to CPA review and refuses ready to file" do
       correction = prepare_for_review(create_correction(discovery_date: "2026-11-20", expected_filing_date: "2026-12-15",
         underpayment_paid_on: "2026-12-10", underpayment_payment_reference: "EFTPS-0001", interest_free_exclusion_reason: "irs_examination"))
-      expect(correction.manual_cpa_review_reasons.join).to include("IRS examination")
+      expect(correction.manual_cpa_review_reasons.join).to include("Issue raised in an IRS examination of a prior return period")
 
       reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
       expect { service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version) }
-        .to raise_error(described_class::ValidationError, /Manual CPA review is required: .*IRS examination/)
+        .to raise_error(described_class::ValidationError, /Manual CPA review is required: .*Issue raised in an IRS examination of a prior return period/)
 
       cleared = service.update!(correction: reviewed.reload, attributes: { lock_version: reviewed.reload.lock_version,
         interest_free_exclusion_reason: "" })

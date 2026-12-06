@@ -118,7 +118,8 @@ RSpec.describe Form941x::StatuteEngine do
 
     it "keeps a 2025 return timely on April 17, 2029" do
       result = evaluate(tax_year: 2025, quarter: 4, original_filed_on: Date.new(2026, 1, 30),
-        overpayment_paid_on: Date.new(2026, 1, 15), expected_filing_date: Date.new(2029, 4, 17),
+        overpayment_paid_on: Date.new(2026, 1, 15), lookback_eligible_payment_total: BigDecimal("500"),
+        expected_filing_date: Date.new(2029, 4, 17),
         postmark_proof: electronic_proof(Date.new(2029, 4, 17)))
 
       expect(result.three_year_expires_on).to eq(Date.new(2029, 4, 17))
@@ -126,13 +127,16 @@ RSpec.describe Form941x::StatuteEngine do
       expect(result.lookback_start_date).to eq(Date.new(2026, 4, 15))
       expect(result.holiday_lookback_applied).to be(true)
       expect(result.recoverable_cap).to eq(BigDecimal("500"))
+      expect(result.blocking_reasons).to be_empty
     end
 
     it "does not shift April 15, 2030, so a 2026 return is timely that day and expired the next" do
       timely = evaluate(tax_year: 2026, quarter: 4, original_filed_on: Date.new(2027, 1, 29),
-        overpayment_paid_on: Date.new(2027, 1, 15), expected_filing_date: Date.new(2030, 4, 15))
+        overpayment_paid_on: Date.new(2027, 1, 15), lookback_eligible_payment_total: BigDecimal("500"),
+        expected_filing_date: Date.new(2030, 4, 15))
       late = evaluate(tax_year: 2026, quarter: 4, original_filed_on: Date.new(2027, 1, 29),
-        overpayment_paid_on: Date.new(2027, 1, 15), expected_filing_date: Date.new(2030, 4, 16))
+        overpayment_paid_on: Date.new(2027, 1, 15), lookback_eligible_payment_total: BigDecimal("500"),
+        expected_filing_date: Date.new(2030, 4, 16))
 
       expect(timely.three_year_expires_on).to eq(Date.new(2030, 4, 15))
       expect(timely.holiday_lookback_applied).to be(false)
@@ -145,7 +149,8 @@ RSpec.describe Form941x::StatuteEngine do
     it "keeps the payment anchoring a shifted 2-year deadline in the 2-year lookback" do
       # Paid July 1, 2026; July 1, 2028 is a Saturday, so the 2-year deadline is Monday, July 3, 2028.
       result = evaluate(tax_year: 2024, quarter: 1, original_filed_on: Date.new(2024, 4, 30),
-        overpayment_paid_on: Date.new(2026, 7, 1), expected_filing_date: Date.new(2028, 7, 3),
+        overpayment_paid_on: Date.new(2026, 7, 1), lookback_eligible_payment_total: BigDecimal("500"),
+        expected_filing_date: Date.new(2028, 7, 3),
         postmark_proof: electronic_proof(Date.new(2028, 7, 3)))
 
       expect(result.three_year_expires_on).to eq(Date.new(2028, 4, 18))
@@ -154,6 +159,7 @@ RSpec.describe Form941x::StatuteEngine do
       expect(result.lookback_start_date).to eq(Date.new(2026, 7, 1))
       expect(result.holiday_lookback_applied).to be(true)
       expect(result.recoverable_cap).to eq(BigDecimal("500"))
+      expect(result.blocking_reasons).to be_empty
     end
   end
 
@@ -161,6 +167,7 @@ RSpec.describe Form941x::StatuteEngine do
     # 2026 Q4, timely original and payment: refund statute is Monday, April 15, 2030.
     def gate(days_left, **overrides)
       evaluate(tax_year: 2026, quarter: 4, original_filed_on: Date.new(2027, 1, 29), overpayment_paid_on: Date.new(2027, 1, 15),
+        lookback_eligible_payment_total: BigDecimal("500"),
         expected_filing_date: Date.new(2030, 4, 15) - days_left, process_type: "overreported_adjustment", **overrides)
     end
 
@@ -278,11 +285,40 @@ RSpec.describe Form941x::StatuteEngine do
       expect(result.cap_exceeded).to be(true)
     end
 
-    it "needs a payment date or verified in-window total" do
+    it "needs a payment date and verified in-window total" do
       result = evaluate(overpayment_paid_on: nil)
 
       expect(result.recoverable_cap).to be_nil
       expect(result.blocking_reasons.join).to include("Enter the date the overpaid tax was paid")
+    end
+
+    it "leaves recoverable_cap nil and blocks when lookback_eligible_payment_total is omitted on a paid-tax Claim" do
+      result = evaluate(tax_year: 2026, quarter: 3, original_filed_on: Date.new(2026, 10, 30),
+        overpayment_paid_on: Date.new(2026, 10, 15), lookback_eligible_payment_total: nil,
+        expected_filing_date: Date.new(2027, 6, 1))
+
+      expect(result.governing_cap_basis).to eq("section_6511b2_three_year_lookback")
+      expect(result.recoverable_cap).to be_nil
+      expect(result.cap_exceeded).to be(false)
+      expect(result.blocking_reasons.join).to include(
+        "Enter the verified lookback-eligible tax payment total paid within the §6511(b)(2) lookback window"
+      )
+    end
+
+    it "blocks and excludes a payment made after the effective filing date from both the 2-year clock and cap" do
+      proof = { "relies_on_section_7502" => true, "proof_type" => "certified_registered_mail", "postmark_date" => "2026-11-20",
+                "carrier_or_channel" => "USPS Certified Mail", "tracking_or_receipt_reference" => "TRACK-POST-01" }
+      result = evaluate(tax_year: 2026, quarter: 3, original_filed_on: Date.new(2026, 10, 30),
+        overpayment_paid_on: Date.new(2026, 12, 1), lookback_eligible_payment_total: BigDecimal("500"),
+        expected_filing_date: nil, today: Date.new(2026, 12, 6), postmark_proof: proof)
+
+      expect(result.effective_filing_date).to eq(Date.new(2026, 11, 20))
+      expect(result.two_year_payment_expires_on).to be_nil
+      expect(result.recoverable_cap).to eq(BigDecimal("0"))
+      expect(result.cap_exceeded).to be(true)
+      expect(result.blocking_reasons.join).to include(
+        "Overpayment payment date (2026-12-01) cannot be after the effective filing date (2026-11-20)."
+      )
     end
 
     it "routes payments that straddle the lookback start to CPA review" do
@@ -304,6 +340,25 @@ RSpec.describe Form941x::StatuteEngine do
       expect(result.governing_cap_basis).to eq("unpaid_abatement_not_applicable")
       expect(result.recoverable_cap).to be_nil
       expect(result.blocking_reasons).to be_empty
+    end
+
+    it "does not require section 7502 proof for unpaid abatement filed on the 7503-shifted 3-year refund deadline" do
+      abatement = evaluate(tax_year: 2024, quarter: 4, original_filed_on: Date.new(2025, 1, 31),
+        overreporting_recovery_kind: "unpaid_abatement", overpayment_paid_on: nil,
+        expected_filing_date: Date.new(2028, 4, 18))
+
+      expect(abatement.three_year_expires_on).to eq(Date.new(2028, 4, 18))
+      expect(abatement.section_7502_proof_required).to be(false)
+      expect(abatement.blocking_reasons).to be_empty
+
+      # Paid recovery with a later 2-year clock still depends on section 7503 for the 3-year lookback on 2028-04-18.
+      paid_with_later_two_year = evaluate(tax_year: 2024, quarter: 4, original_filed_on: Date.new(2025, 1, 31),
+        overpayment_paid_on: Date.new(2027, 6, 1), lookback_eligible_payment_total: BigDecimal("500"),
+        expected_filing_date: Date.new(2028, 4, 18))
+
+      expect(paid_with_later_two_year.two_year_payment_expires_on).to eq(Date.new(2029, 6, 1))
+      expect(paid_with_later_two_year.section_7502_proof_required).to be(true)
+      expect(paid_with_later_two_year.blocking_reasons.join).to include("7503-shifted 3-year deadline")
     end
 
     it "routes mixed or uncertain recovery to CPA review" do
@@ -353,13 +408,58 @@ RSpec.describe Form941x::StatuteEngine do
       expect(result.consent_verified).to be(false)
       expect(result.blocking_reasons.join).to include("the refund claim expiration date", "the signed consent agreement file")
     end
+
+    it "applies section 7503 weekend shifting to consent expiration dates and requires 7502 proof on the shifted day" do
+      # Sunday, October 17, 2027 shifts to Monday, October 18, 2027; Saturday, April 17, 2027 shifts to Monday, April 19, 2027.
+      shifted_consent = consent(
+        consent_executed_on: Date.new(2025, 6, 1),
+        consent_assessment_expires_on: Date.new(2027, 4, 17),
+        consent_refund_expires_on: Date.new(2027, 10, 17),
+        statute_extension_recoverable_cap: BigDecimal("500")
+      )
+      base_args = {
+        tax_year: 2022, quarter: 4, original_filed_on: Date.new(2023, 1, 31),
+        overpayment_paid_on: Date.new(2023, 1, 31), expected_filing_date: Date.new(2027, 10, 18),
+        **shifted_consent
+      }
+
+      with_proof = evaluate(**base_args, postmark_proof: electronic_proof(Date.new(2027, 10, 18)))
+      without_proof = evaluate(**base_args)
+
+      expect(with_proof.consent_assessment_expires_on).to eq(Date.new(2027, 4, 19))
+      expect(with_proof.consent_refund_expires_on).to eq(Date.new(2027, 10, 18))
+      expect(with_proof.assessment_statute_expires_on).to eq(Date.new(2027, 4, 19))
+      expect(with_proof.refund_statute_expires_on).to eq(Date.new(2027, 10, 18))
+      expect(with_proof.consent_active).to be(true)
+      expect(with_proof.refund_statute_expired).to be(false)
+      expect(with_proof.section_7502_proof_required).to be(true)
+      expect(with_proof.section_7502_proof_valid).to be(true)
+      expect(with_proof.blocking_reasons).to be_empty
+
+      expect(without_proof.consent_active).to be(true)
+      expect(without_proof.section_7502_proof_required).to be(true)
+      expect(without_proof.section_7502_proof_valid).to be(false)
+      expect(without_proof.blocking_reasons.join).to include("7503-shifted section 6511(c) consent refund deadline")
+
+      # Underreported return filed on the shifted consent assessment expiration date (Monday, April 19, 2027).
+      underreported_without_proof = evaluate(
+        tax_year: 2022, quarter: 4, process_type: "underreported", overreporting_recovery_kind: nil,
+        total_tax_correction: BigDecimal("124"), original_filed_on: Date.new(2023, 1, 31),
+        overpayment_paid_on: nil, expected_filing_date: Date.new(2027, 4, 19),
+        discovery_date: Date.new(2027, 3, 10), underpayment_paid_on: Date.new(2027, 4, 19),
+        underpayment_payment_reference: "EFTPS-0001", **shifted_consent
+      )
+      expect(underreported_without_proof.assessment_statute_expires_on).to eq(Date.new(2027, 4, 19))
+      expect(underreported_without_proof.section_7502_proof_required).to be(true)
+      expect(underreported_without_proof.blocking_reasons.join).to include("7503-shifted section 6511(c) consent assessment deadline")
+    end
   end
 
   describe "section 7502 timely-mailing proof" do
     it "uses the postmark date and accepts complete proof at an ordinary deadline" do
       proof = { "relies_on_section_7502" => true, "proof_type" => "certified_registered_mail", "postmark_date" => "2027-05-28",
                 "carrier_or_channel" => "USPS Certified Mail", "tracking_or_receipt_reference" => "TRACK-0001" }
-      result = evaluate(postmark_proof: proof)
+      result = evaluate(lookback_eligible_payment_total: BigDecimal("500"), postmark_proof: proof)
 
       expect(result.effective_filing_date).to eq(Date.new(2027, 5, 28))
       expect(result.filing_date_basis).to eq("section_7502_postmark")
@@ -428,7 +528,7 @@ RSpec.describe Form941x::StatuteEngine do
       expect(result.interest_free_eligible).to be(false)
     end
 
-    it "keeps filing timeliness separate from unpaid or late-paid tax" do
+    it "keeps filing timeliness separate from unpaid or late-paid tax and notes adjusted-due-date interest" do
       unpaid = underreported(underpayment_paid_on: nil)
       late_paid = underreported(underpayment_paid_on: Date.new(2026, 12, 18))
 
@@ -436,6 +536,8 @@ RSpec.describe Form941x::StatuteEngine do
         expect(result.timely_by_discovery_due_date).to be(true)
         expect(check(result, "full_payment_by_filing")[:status]).to eq("fail")
         expect(result.interest_free_eligible).to be(false)
+        expect(result.warnings.join).to include("adjusted return due date (2027-02-01)")
+        expect(result.warnings.join).not_to include("original due date")
       end
       expect(check(unpaid, "full_payment_by_filing")[:message]).to include("paired Claim does not count")
       expect(check(late_paid, "full_payment_by_filing")[:message]).to include("after the filing date 2026-12-15")
@@ -463,14 +565,38 @@ RSpec.describe Form941x::StatuteEngine do
       expect(with_proof.interest_free_eligible).to be(true)
     end
 
-    described_class::INTEREST_FREE_EXCLUSIONS.each_key do |reason|
+    it "still fails timely_by_discovery_due_date without 7502 proof when the 3-year and discovery deadlines collide on 2027-02-01" do
+      # Original filed late on 2024-01-31 -> 3-year expires 2027-01-31 (Sun) -> shifted 2027-02-01.
+      # Q4 2026 discovery -> discovery due date 2027-01-31 (Sun) -> shifted 2027-02-01.
+      collision = underreported(
+        tax_year: 2022, quarter: 4, original_filed_on: Date.new(2024, 1, 31),
+        discovery_date: Date.new(2026, 11, 20), today: Date.new(2027, 2, 1),
+        expected_filing_date: Date.new(2027, 2, 1), underpayment_paid_on: Date.new(2027, 2, 1)
+      )
+
+      expect(collision.three_year_expires_on).to eq(Date.new(2027, 2, 1))
+      expect(collision.discovery_due_date).to eq(Date.new(2027, 2, 1))
+      expect(collision.section_7502_proof_required).to be(true)
+      expect(collision.timely_by_discovery_due_date).to be(false)
+      expect(collision.interest_free_eligible).to be(false)
+      expect(check(collision, "timely_by_discovery_due_date")[:message]).to include("7503-shifted discovery due date")
+    end
+
+    described_class::INTEREST_FREE_EXCLUSIONS.each do |reason, label|
       it "is not interest-free and needs CPA review for #{reason}" do
         result = underreported(interest_free_exclusion_reason: reason)
 
         expect(check(result, "no_statutory_exclusion")[:status]).to eq("fail")
+        expect(check(result, "no_statutory_exclusion")[:message]).to eq("Excluded: #{label}.")
         expect(result.interest_free_eligible).to be(false)
         expect(result.manual_cpa_review_required).to be(true)
+        expect(result.warnings.join).not_to include("original due date")
       end
+    end
+
+    it "labels irs_examination accurately per 26 CFR 31.6205-1(a)(6)" do
+      expect(described_class::INTEREST_FREE_EXCLUSIONS.fetch("irs_examination"))
+        .to eq("Issue raised in an IRS examination of a prior return period")
     end
   end
 end

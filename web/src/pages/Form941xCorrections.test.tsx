@@ -944,6 +944,58 @@ describe('Form941xCorrections', () => {
       }));
     });
 
+    it('clears a selected statute-extension file when switching upload → link → upload', async () => {
+      const draft = detail({ status: 'draft', permissions: draftPermissions });
+      apiMocks.show.mockResolvedValue({ data: draft, meta });
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+      const proof = await screen.findByRole('region', { name: 'Proof documents' });
+      const file = new File(['proof'], 'extension.pdf', { type: 'application/pdf' });
+      fireEvent.change(within(proof).getByLabelText('Upload file'), { target: { files: [file] } });
+      expect((within(proof).getByRole('button', { name: 'Attach proof' }) as HTMLButtonElement).disabled).toBe(false);
+
+      fireEvent.click(within(proof).getByLabelText('Link existing document ID'));
+      expect((within(proof).getByRole('button', { name: 'Link proof' }) as HTMLButtonElement).disabled).toBe(true);
+
+      fireEvent.click(within(proof).getByLabelText('Upload new file'));
+      expect((within(proof).getByRole('button', { name: 'Attach proof' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('clearly marks recoverable cap as unverified when lookback total is omitted on paid-tax recovery', async () => {
+      const unverifiedClaim = detail({
+        status: 'draft',
+        process_type: 'overreported_claim',
+        amendment_track: 'claim',
+        overreporting_recovery_kind: 'paid_refund_or_credit',
+        overpayment_paid_on: '2026-10-15',
+        lookback_eligible_payment_total: null,
+        total_tax_correction: '-124.00',
+        statute_evaluation: statuteEvaluation({
+          paid_recovery: true,
+          refund_statute_expires_on: '2030-04-15',
+          remaining_refund_days: 1226,
+          adjustment_blocked_90_day: false,
+          refund_statute_expired: false,
+          governing_cap_basis: 'section_6511b2_three_year_lookback',
+          lookback_start_date: '2023-12-06',
+          requested_refund: '124.00',
+          recoverable_cap: null,
+          cap_exceeded: false,
+          interest_free_checks: [],
+        }),
+      });
+      apiMocks.show.mockResolvedValue({ data: unverifiedClaim, meta });
+
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+      const panel = await screen.findByTestId('statute-evaluation-panel');
+      expect(within(panel).getByTestId('recoverable-cap-amount').textContent).toContain('Unverified (required)');
+      expect(within(panel).getByTestId('recoverable-cap-amount').textContent).toContain('requested $124.00');
+      expect(within(panel).getByTestId('cap-unverified-note').textContent).toContain('verified lookback-eligible tax payment total');
+    });
+
     it('displays the 4-part interest-free underreporting checklist and submits underpayment payment fields', async () => {
       const underreportedDetail = detail({
         status: 'draft',
@@ -957,12 +1009,12 @@ describe('Form941xCorrections', () => {
           timely_by_discovery_due_date: true,
           interest_free_eligible: false,
           manual_cpa_review_required: true,
-          manual_cpa_review_reasons: ['Interest-free treatment is excluded (IRS examination of the return); route to manual CPA review.'],
+          manual_cpa_review_reasons: ['Interest-free treatment is excluded (Issue raised in an IRS examination of a prior return period); route to manual CPA review.'],
           interest_free_checks: [
             { key: 'open_assessment_period', status: 'pass', message: 'The assessment period is open through 2030-04-15.' },
             { key: 'timely_by_discovery_due_date', status: 'pass', message: 'Filed by the discovery due date 2027-02-01.' },
             { key: 'full_payment_by_filing', status: 'pass', message: 'Paid in full on 2026-12-05, by the filing date.' },
-            { key: 'no_statutory_exclusion', status: 'fail', message: 'Excluded: IRS examination of the return.' },
+            { key: 'no_statutory_exclusion', status: 'fail', message: 'Excluded: Issue raised in an IRS examination of a prior return period.' },
           ],
         }),
       });
@@ -978,8 +1030,8 @@ describe('Form941xCorrections', () => {
       expect(checklist.textContent).toContain('Open assessment period');
       expect(checklist.textContent).toContain('Timely by discovery due date');
       expect(checklist.textContent).toContain('Full tax payment remitted by filing');
-      expect(checklist.textContent).toContain('Excluded: IRS examination of the return.');
-      expect(within(panel).getByTestId('statute-cpa-review').textContent).toContain('IRS examination');
+      expect(checklist.textContent).toContain('Excluded: Issue raised in an IRS examination of a prior return period.');
+      expect(within(panel).getByTestId('statute-cpa-review').textContent).toContain('Issue raised in an IRS examination of a prior return period');
 
       // Also verify underpayment & exclusion fields submit in the editor
       apiMocks.create.mockResolvedValue({ data: underreportedDetail });
@@ -987,7 +1039,10 @@ describe('Form941xCorrections', () => {
       fireEvent.change(screen.getByLabelText('Discovery date'), { target: { value: '2026-11-20' } });
       fireEvent.change(screen.getByLabelText('Underreported tax payment date'), { target: { value: '2026-12-05' } });
       fireEvent.change(screen.getByLabelText('Underpayment payment reference'), { target: { value: 'EFTPS-9001' } });
-      fireEvent.change(screen.getByLabelText('Interest-free exclusion'), { target: { value: 'irs_examination' } });
+      const exclusionSelect = screen.getByLabelText('Interest-free exclusion') as HTMLSelectElement;
+      expect(exclusionSelect.querySelector('option[value="irs_examination"]')?.textContent)
+        .toBe('Issue raised in an IRS examination of a prior return period');
+      fireEvent.change(exclusionSelect, { target: { value: 'irs_examination' } });
       const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
       fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
       fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '1000' } });
