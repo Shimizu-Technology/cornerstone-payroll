@@ -47,6 +47,17 @@ module Form941x
       "expired" => "an expired refund statute",
       "manual_cpa_review" => "manual CPA review"
     }.freeze
+    PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE = "IRS rules prohibit applying a paired Form 941-X Claim credit to pay the " \
+      "Adjustment balance due; remit full payment independently by the filing date for interest-free treatment."
+    PAIRED_CLAIM_CREDIT_REFERENCE_PATTERN = /
+      \b(?:
+        paired[\s_-]*claim |
+        claim[\s_-]*(?:credit|refund|offset|sibling) |
+        overpayment[\s_-]*(?:credit|offset) |
+        credit[\s_-]*from[\s_-]*(?:paired[\s_-]*)?claim |
+        offset[\s_-]*(?:by|with|from)[\s_-]*(?:paired[\s_-]*)?claim
+      )\b
+    /ix
 
     Result = Struct.new(
       :effective_filing_date, :filing_date_basis, :deemed_filing_date, :original_filed_on, :base_filing_date,
@@ -56,6 +67,7 @@ module Form941x
       :consent_verified, :consent_active, :governing_cap_basis, :lookback_start_date, :holiday_lookback_applied,
       :requested_refund, :recoverable_cap, :cap_exceeded, :section_7502_proof_required, :section_7502_proof_valid,
       :discovery_due_date, :timely_by_discovery_due_date, :interest_free_eligible, :interest_free_checks,
+      :paired_claim_credit_prohibited, :paired_claim_credit_notice,
       :blocking_reasons, :adjustment_blocking_reasons, :warnings, :manual_cpa_review_reasons,
       keyword_init: true
     ) do
@@ -87,6 +99,13 @@ module Form941x
       Date.iso8601(value.to_s)
     rescue Date::Error
       nil
+    end
+
+    def self.paired_claim_credit_reference?(value)
+      text = value.to_s.strip
+      return false if text.empty?
+
+      PAIRED_CLAIM_CREDIT_REFERENCE_PATTERN.match?(text)
     end
 
     def self.normalize_postmark_proof(raw)
@@ -142,6 +161,7 @@ module Form941x
         statute_extension_document_present: correction.statute_extension_document_id.present?,
         statute_extension_recoverable_cap: correction.statute_extension_recoverable_cap,
         claim_bar_errors: claim_bar_errors,
+        paired_with_claim: correction.paired_with_claim?,
         today: today
       )
     end
@@ -152,7 +172,7 @@ module Form941x
       interest_free_exclusion_reason: nil, discovery_date: nil, postmark_proof: nil, has_statute_consent_agreement: false,
       consent_executed_on: nil, consent_assessment_expires_on: nil, consent_refund_expires_on: nil,
       statute_extension_authority: nil, statute_extension_document_present: false, statute_extension_recoverable_cap: nil,
-      claim_bar_errors: [])
+      claim_bar_errors: [], paired_with_claim: false)
       @tax_year = tax_year.to_i
       @quarter = quarter.to_i
       @process_type = process_type.to_s
@@ -177,6 +197,7 @@ module Form941x
       @statute_extension_document_present = statute_extension_document_present
       @consent_cap = statute_extension_recoverable_cap.nil? ? nil : Calculator.money(statute_extension_recoverable_cap)
       @claim_bar_errors = Array(claim_bar_errors)
+      @paired_with_claim = ActiveModel::Type::Boolean.new.cast(paired_with_claim) == true
     end
 
     def call
@@ -184,7 +205,13 @@ module Form941x
       @adjustment_blocking = []
       @warnings = []
       @cpa = []
-      @result = Result.new(interest_free_checks: [], holiday_lookback_applied: false, cap_exceeded: false)
+      @result = Result.new(
+        interest_free_checks: [],
+        holiday_lookback_applied: false,
+        cap_exceeded: false,
+        paired_claim_credit_prohibited: false,
+        paired_claim_credit_notice: nil
+      )
 
       resolve_filing_date!
       compute_clocks!
@@ -539,6 +566,12 @@ module Form941x
     def evaluate_interest_free!
       return unless underreported?
 
+      if @paired_with_claim
+        @result.paired_claim_credit_prohibited = true
+        @result.paired_claim_credit_notice = PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE
+        @warnings << PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE
+      end
+
       due = discovery_due_date
       @result.discovery_due_date = due
       checks = [ open_assessment_check, timely_filing_check(due), payment_check, exclusion_check ]
@@ -594,13 +627,19 @@ module Form941x
     # Never satisfied by a paired Claim's credit: the tax itself must be paid.
     def payment_check
       if @underpayment_paid_on.nil?
-        check("full_payment_by_filing", false,
-          "No full payment of the underreported tax is recorded. A credit from a paired Claim does not count as payment.")
+        message = "No full payment of the underreported tax is recorded. A credit from a paired Claim does not count as payment."
+        message = "#{message} #{PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE}" if @paired_with_claim
+        check("full_payment_by_filing", false, message)
       elsif @underpayment_paid_on > effective_date
         check("full_payment_by_filing", false,
           "Paid #{@underpayment_paid_on.iso8601}, after the filing date #{effective_date.iso8601}: late payment is not interest-free.")
       elsif @underpayment_reference.nil?
-        check("full_payment_by_filing", false, "Add the payment reference (for example, the EFTPS acknowledgment number).")
+        message = "Add the payment reference (for example, the EFTPS acknowledgment number)."
+        message = "#{message} #{PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE}" if @paired_with_claim
+        check("full_payment_by_filing", false, message)
+      elsif self.class.paired_claim_credit_reference?(@underpayment_reference)
+        check("full_payment_by_filing", false,
+          "The payment reference cannot cite a paired Claim credit or refund. #{PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE}")
       else
         check("full_payment_by_filing", true, "Paid in full on #{@underpayment_paid_on.iso8601}, by the filing date.")
       end

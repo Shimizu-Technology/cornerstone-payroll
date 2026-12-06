@@ -58,6 +58,9 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
   const [outcomeNotes, setOutcomeNotes] = useState<string>('');
   const [outcomeFile, setOutcomeFile] = useState<File | null>(null);
   const [outcomeIdempotencyKey, setOutcomeIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
+  const [mefProcessingRejection, setMefProcessingRejection] = useState<boolean>(false);
+  const [mefSubmissionId, setMefSubmissionId] = useState<string>('');
+  const [mefRejectCodesText, setMefRejectCodesText] = useState<string>('');
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [reopening, setReopening] = useState<boolean>(false);
@@ -102,6 +105,9 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
       if (submission.effective_baseline_id !== null) {
         formData.append('expected_effective_baseline_id', String(submission.effective_baseline_id));
       }
+      if (detail.correction_group_id) {
+        formData.append('correction_group_id', detail.correction_group_id);
+      }
       const chstTimestamp = guamDateTimeWithOffset(submissionOccurredAt);
       if (chstTimestamp) {
         formData.append('occurred_at', chstTimestamp);
@@ -127,10 +133,19 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
     }
   };
 
+  const parsedMefRejectCodes = mefRejectCodesText
+    .split(/[\s,]+/)
+    .map(code => code.trim())
+    .filter(Boolean);
+  const mefRejectionIncomplete = outcomeType === 'rejected'
+    && mefProcessingRejection
+    && (!mefSubmissionId.trim() || parsedMefRejectCodes.length === 0);
+
   const submitOutcome = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (!linked || !outcomeReference.trim() || !outcomePreparer.trim() || !outcomeFile) return;
     if ((outcomeType === 'accepted_with_errors' || outcomeType === 'rejected') && !outcomeNotes.trim()) return;
+    if (mefRejectionIncomplete) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -147,6 +162,9 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
       if (submission.effective_baseline_id !== null) {
         formData.append('expected_effective_baseline_id', String(submission.effective_baseline_id));
       }
+      if (detail.correction_group_id) {
+        formData.append('correction_group_id', detail.correction_group_id);
+      }
       formData.append('event_type', outcomeType);
       const chstTimestamp = guamDateTimeWithOffset(outcomeOccurredAt);
       if (chstTimestamp) {
@@ -155,6 +173,12 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
       formData.append('reference_number', outcomeReference.trim());
       formData.append('preparer_name', outcomePreparer.trim());
       if (outcomeNotes.trim()) formData.append('notes', outcomeNotes.trim());
+      if (outcomeType === 'rejected' && (mefProcessingRejection || mefSubmissionId.trim() || parsedMefRejectCodes.length > 0)) {
+        formData.append('mef_processing_rejection', mefProcessingRejection ? 'true' : 'false');
+        if (mefSubmissionId.trim()) formData.append('mef_submission_id', mefSubmissionId.trim());
+        if (chstTimestamp) formData.append('rejected_at', chstTimestamp);
+        parsedMefRejectCodes.forEach(code => formData.append('reject_codes[]', code));
+      }
       formData.append('idempotency_key', outcomeIdempotencyKey);
       formData.append('file', outcomeFile);
 
@@ -162,6 +186,9 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
       setOutcomeReference('');
       setOutcomeNotes('');
       setOutcomeFile(null);
+      setMefProcessingRejection(false);
+      setMefSubmissionId('');
+      setMefRejectCodesText('');
       setOutcomeOccurredAt(guamDateTimeLocalValue());
       setOutcomeIdempotencyKey(generateIdempotencyKey());
       onRecorded();
@@ -360,6 +387,50 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
               }}
             />
           </div>
+          {outcomeType === 'rejected' && (
+            <fieldset
+              data-testid="mef-rejection-fields"
+              className="space-y-3 rounded-md border border-neutral-200 bg-white p-3"
+            >
+              <legend className="px-1 text-xs font-semibold text-neutral-800">
+                Optional MeF processing-rejection proof (IRS Pub. 4163 §3.19)
+              </legend>
+              <label className="flex items-start gap-2 text-xs text-neutral-800">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={mefProcessingRejection}
+                  onChange={event => {
+                    setMefProcessingRejection(event.target.checked);
+                    rotateOutcomeKey();
+                  }}
+                />
+                <span>
+                  Confirmed unfiled MeF processing rejection (required on every attempt if abandoning unfiled)
+                </span>
+              </label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Input
+                  label="MeF submission ID"
+                  value={mefSubmissionId}
+                  placeholder="MEF-SUB-001"
+                  onChange={event => {
+                    setMefSubmissionId(event.target.value);
+                    rotateOutcomeKey();
+                  }}
+                />
+                <Input
+                  label="MeF reject codes (comma-separated)"
+                  value={mefRejectCodesText}
+                  placeholder="F941X-001, R0000-500"
+                  onChange={event => {
+                    setMefRejectCodesText(event.target.value);
+                    rotateOutcomeKey();
+                  }}
+                />
+              </div>
+            </fieldset>
+          )}
           <div className="space-y-1.5">
             <Label htmlFor="filing-outcome-file">Agency response file (required)</Label>
             <input
@@ -377,7 +448,13 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
               type="submit"
               variant="outline"
               loading={submitting}
-              disabled={!outcomeReference.trim() || !outcomePreparer.trim() || !outcomeFile || ((outcomeType !== 'accepted') && !outcomeNotes.trim())}
+              disabled={
+                !outcomeReference.trim()
+                || !outcomePreparer.trim()
+                || !outcomeFile
+                || ((outcomeType !== 'accepted') && !outcomeNotes.trim())
+                || mefRejectionIncomplete
+              }
             >
               Record agency receipt outcome
             </Button>

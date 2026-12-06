@@ -27,7 +27,9 @@ import {
   CertificationsSummaryPanel,
   Part2CertificationsEditor,
 } from '@/components/form-941x/CertificationsAndCawrPanel';
+import { DispositionPanel } from '@/components/form-941x/DispositionPanel';
 import { FilingSubmissionPanel } from '@/components/form-941x/FilingSubmissionPanel';
+import { PairedGroupBanner, SplitIntoPairedGroupPanel } from '@/components/form-941x/PairedGroupPanel';
 import { ScheduleBEditorPanel, ScheduleBSummaryPanel } from '@/components/form-941x/ScheduleBPanel';
 import { useCompany } from '@/contexts/CompanyContext';
 import { formatForm941xMoney } from '@/lib/form-941x-money';
@@ -40,7 +42,6 @@ import {
   type Form941xCawrCertification,
   type Form941xDetail,
   type Form941xDisposition,
-  type Form941xDispositionInput,
   type Form941xFilingDateBasis,
   type Form941xInput,
   type Form941xInterestFreeExclusion,
@@ -49,11 +50,13 @@ import {
   type Form941xLineKey,
   type Form941xMeta,
   type Form941xOriginalFilingRecord,
+  type Form941xPairedGroupResponse,
   type Form941xPart2Certifications,
   type Form941xPostmarkProof,
   type Form941xPostmarkProofType,
   type Form941xPreview,
   type Form941xProcessType,
+  type Form941xRecoveryKind,
   type Form941xStatus,
   type Form941xStatuteEvaluation,
   type Form941xSummary,
@@ -571,7 +574,7 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
             </div>
             {heldQuarters.length > 0 && (
               <p className="border-b border-neutral-100 px-4 py-2 text-xs text-neutral-600">
-                Held quarters: {heldQuarters.map(row => `Q${row.quarter} ${row.tax_year}`).join(', ')}
+                Held quarters: {Array.from(new Set(heldQuarters.map(row => `Q${row.quarter} ${row.tax_year}`))).join(', ')}
               </p>
             )}
             {!loading && rows.length === 0 && (
@@ -593,6 +596,7 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
                     <p className="mt-0.5 text-xs text-neutral-600">{PROCESS_LABELS[row.process_type]}</p>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
                       <Badge variant={statusVariant(row.status)}>{STATUS_LABELS[row.status]}</Badge>
+                      {row.paired_941x_correction_id && <Badge variant="info">Paired</Badge>}
                       {row.holds_quarter && <Badge variant="warning">Holds quarter</Badge>}
                       {row.manual_cpa_review_required && <Badge variant="danger">CPA review</Badge>}
                     </div>
@@ -608,10 +612,16 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
                 meta={meta}
                 onCancel={() => setCreating(false)}
                 onSaved={detail => { setCreating(false); setSelectedId(detail.id); refresh(); }}
+                onPairedCreated={group => { setCreating(false); setSelectedId(group.adjustment.id); refresh(); }}
               />
             )}
             {!creating && selectedId && (
-              <CorrectionDetail key={selectedId} correctionId={selectedId} onChanged={refresh} />
+              <CorrectionDetail
+                key={selectedId}
+                correctionId={selectedId}
+                onChanged={refresh}
+                onSelectCorrection={id => { setSelectedId(id); setCreating(false); }}
+              />
             )}
             {!creating && !selectedId && (
               <div className="rounded-xl border border-dashed border-neutral-300 p-8 text-center text-sm text-neutral-600">
@@ -630,9 +640,10 @@ interface EditorProps {
   existing?: Form941xDetail;
   onCancel: () => void;
   onSaved: (detail: Form941xDetail) => void;
+  onPairedCreated?: (group: Form941xPairedGroupResponse) => void;
 }
 
-function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
+function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }: EditorProps) {
   const today = meta.as_of_chst ? new Date(`${meta.as_of_chst}T00:00:00`) : new Date();
   const defaultQuarter = Math.max(1, Math.floor(today.getMonth() / 3));
   const [input, setInput] = useState<Form941xInput>(() => (
@@ -642,6 +653,8 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [splittingPaired, setSplittingPaired] = useState(false);
+  const [pairedClaimRecoveryKind, setPairedClaimRecoveryKind] = useState<Form941xRecoveryKind>('paid_refund_or_credit');
   const [suggesting, setSuggesting] = useState(false);
   const [suggestNote, setSuggestNote] = useState<string | null>(null);
   // Bumped on every period change so a slow suggestion for the old quarter is ignored.
@@ -769,6 +782,40 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
     }
   };
 
+  const createOrSplitPairedGroup = async () => {
+    setSplittingPaired(true);
+    setError(null);
+    try {
+      const sharedPayload: Partial<Omit<Form941xInput, 'process_type'>> = { ...payload };
+      delete (sharedPayload as Partial<Form941xInput>).process_type;
+      const response = existing
+        ? await form941xApi.splitIntoPairedGroup(existing.id, {
+          ...sharedPayload,
+          lock_version: existing.lock_version,
+          claim_attributes: {
+            overreporting_recovery_kind: pairedClaimRecoveryKind,
+          },
+        })
+        : await form941xApi.createPairedGroup({
+          ...sharedPayload,
+          tax_year: taxYear,
+          quarter,
+          claim_attributes: {
+            overreporting_recovery_kind: pairedClaimRecoveryKind,
+          },
+        });
+      if (onPairedCreated) {
+        onPairedCreated(response.data);
+      } else {
+        onSaved(response.data.adjustment);
+      }
+    } catch (failure) {
+      setError(errorMessage(failure, 'Could not create the paired Adjustment + Claim correction group.'));
+    } finally {
+      setSplittingPaired(false);
+    }
+  };
+
   const baselineKnown = preview?.baseline_previously_reported ?? {};
   const total = preview?.total_tax_correction ?? '0.00';
   const missingColumn2 = linesMissingColumn2(input, baselineKnown);
@@ -827,7 +874,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
         <Select
           label="Process"
           value={input.process_type}
-          disabled={Boolean(existing?.amendment_filing_record_id)}
+          disabled={Boolean(existing?.amendment_filing_record_id || existing?.paired_941x_correction_id)}
           onChange={event => setField('process_type', event.target.value as Form941xProcessType)}
         >
           {(Object.keys(PROCESS_LABELS) as Form941xProcessType[]).map(value => (
@@ -1294,6 +1341,40 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
         {preview?.statute_evaluation && (
           <StatuteEvaluationPanel evaluation={preview.statute_evaluation} processType={input.process_type} compact />
         )}
+        {preview?.mixed_errors_detected && (!existing || existing.permissions.can_split_into_paired_group) && (
+          <Alert tone="info" className="space-y-3 text-sm" data-testid="mixed-errors-split-callout">
+            <p className="font-semibold">
+              Mixed underreported and overreported errors detected — split into a paired Adjustment + Claim group.
+            </p>
+            <p className="text-xs text-neutral-700">
+              IRS rules require filing separate Adjustment (underreported) and Claim (overreported) Form 941-X returns
+              for mixed-sign errors in the same quarter. Create both siblings atomically below.
+            </p>
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="min-w-[14rem] flex-1">
+                <Select
+                  label="Claim sibling recovery kind"
+                  value={pairedClaimRecoveryKind}
+                  onChange={event => setPairedClaimRecoveryKind(event.target.value as Form941xRecoveryKind)}
+                  options={[
+                    { value: 'paid_refund_or_credit', label: 'Paid tax: refund or credit' },
+                    { value: 'unpaid_abatement', label: 'Unpaid tax: abatement (Claim)' },
+                    { value: 'mixed_or_uncertain', label: 'Mixed or uncertain (CPA review)' },
+                  ]}
+                />
+              </div>
+              <Button
+                type="button"
+                loading={splittingPaired}
+                disabled={missingColumn2.length > 0 || missingColumn1.length > 0 || mixedShareBlocked}
+                data-testid={existing ? 'editor-split-paired-group-button' : 'create-paired-group-button'}
+                onClick={() => void createOrSplitPairedGroup()}
+              >
+                {existing ? 'Split into paired Adjustment + Claim group' : 'Create paired Adjustment + Claim group'}
+              </Button>
+            </div>
+          </Alert>
+        )}
         <MessageList tone="error" title="Fix before saving" items={(preview?.errors ?? []).filter(item => !currentBars.includes(item))} />
         <MessageList tone="warning" title="Needed before review" items={preview?.readiness_blockers ?? []} />
         <MessageList tone="warning" title="Manual CPA review" items={preview?.cpa_review_reasons ?? []} />
@@ -1660,7 +1741,15 @@ function StatuteEvaluationPanel({
   );
 }
 
-function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; onChanged: () => void }) {
+function CorrectionDetail({
+  correctionId,
+  onChanged,
+  onSelectCorrection,
+}: {
+  correctionId: number;
+  onChanged: () => void;
+  onSelectCorrection: (id: number) => void;
+}) {
   const [detail, setDetail] = useState<Form941xDetail | null>(null);
   const [meta, setMeta] = useState<Form941xMeta | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1737,6 +1826,10 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
         existing={detail}
         onCancel={() => setEditing(false)}
         onSaved={next => { setEditing(false); applyResult(next); }}
+        onPairedCreated={group => {
+          setEditing(false);
+          applyResult(group.adjustment.id === detail.id ? group.adjustment : group.claim);
+        }}
       />
     );
   }
@@ -1790,6 +1883,7 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
           <ul className="mt-1 list-disc pl-5">{detail.manual_cpa_review_reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
         </Alert>
       )}
+      <PairedGroupBanner detail={detail} onSelectCorrection={onSelectCorrection} />
       {detail.baseline.stale && (
         <Alert tone="warning">Another Form 941-X for this quarter settled with the IRS after Column 2 was verified. Verify Column 2 again.</Alert>
       )}
@@ -1921,6 +2015,14 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
         )}
       </div>
 
+      <SplitIntoPairedGroupPanel
+        detail={detail}
+        lineDefinitions={meta.line_definitions}
+        onSplitComplete={group => {
+          applyResult(group.adjustment.id === detail.id ? group.adjustment : group.claim);
+        }}
+      />
+
       <FilingSubmissionPanel
         detail={detail}
         onRecorded={() => {
@@ -1937,19 +2039,11 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
           This Form 941-X was filed, so it cannot be voided here. Record the verified IRS outcome to release the quarter.
         </p>
       )}
-      {permissions.can_record_disposition && (
-        <DispositionForm
-          detail={detail}
-          busy={busy === 'disposition'}
-          onSubmit={input => void run('disposition', () => form941xApi.recordDisposition(detail.id, { ...input, lock_version: detail.lock_version }))}
-        />
-      )}
-      {detail.irs_disposition !== 'pending' && (
-        <p className="text-sm text-neutral-700">
-          IRS outcome: {DISPOSITION_LABELS[detail.irs_disposition]}
-          {detail.irs_disposition_recorded_by_name ? ` · recorded by ${detail.irs_disposition_recorded_by_name}` : ''}
-        </p>
-      )}
+      <DispositionPanel
+        detail={detail}
+        busy={busy === 'disposition'}
+        onSubmit={input => void run('disposition', () => form941xApi.recordDisposition(detail.id, { ...input, lock_version: detail.lock_version }))}
+      />
 
       <EvidenceSection
         detail={detail}
@@ -1973,96 +2067,6 @@ function VoidForm({ busy, onVoid }: { busy: boolean; onVoid: (reason: string) =>
         <Input label="Void (never filed): reason" value={reason} onChange={event => setReason(event.target.value)} />
       </div>
       <Button type="submit" variant="danger" loading={busy} disabled={!reason.trim()}>Void draft</Button>
-    </form>
-  );
-}
-
-type DispositionChoice = Exclude<Form941xDisposition, 'pending'>;
-
-function DispositionForm({ detail, busy, onSubmit }: {
-  detail: Form941xDetail;
-  busy: boolean;
-  onSubmit: (input: Omit<Form941xDispositionInput, 'lock_version'>) => void;
-}) {
-  const [choice, setChoice] = useState<DispositionChoice>('applied_as_filed');
-  const [reference, setReference] = useState('');
-  const [note, setNote] = useState('');
-  const [dispositionDate, setDispositionDate] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
-  const [deltas, setDeltas] = useState<Partial<Record<Form941xLineKey, string>>>({});
-  const lineKeys = (Object.keys(detail.line_values) as Array<Form941xLineKey | 'totals'>).filter((key): key is Form941xLineKey => key !== 'totals');
-  // Every outcome needs proof: the reference, plus the notice date or how staff verified it.
-  const missingProof: string[] = [];
-  if (!reference.trim()) missingProof.push(choice === 'abandoned_unfiled' ? 'the MeF rejection ID or other proof reference' : 'the IRS notice, transcript, or letter reference');
-  if (choice === 'abandoned_unfiled') {
-    if (!confirmed) missingProof.push('confirmation that the form was never filed');
-    if (!note.trim()) missingProof.push('how you verified it was never filed');
-  } else if (!dispositionDate && !note.trim()) {
-    missingProof.push('the IRS notice date or how you verified the outcome');
-  }
-  if (choice === 'partially_allowed' && !lineKeys.some(key => deltas[key]?.trim())) missingProof.push('the IRS-allowed change for at least one line');
-
-  return (
-    <form
-      aria-label="Record IRS disposition"
-      className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/60 p-3"
-      onSubmit={event => {
-        event.preventDefault();
-        if (missingProof.length > 0) return;
-        onSubmit({
-          irs_disposition: choice,
-          irs_disposition_metadata: {
-            reference: reference.trim() || undefined,
-            note: note.trim() || undefined,
-            notice_date: dispositionDate || undefined,
-          },
-          unfiled_confirmation: choice === 'abandoned_unfiled' ? confirmed : undefined,
-          verified_applied_deltas: choice === 'partially_allowed' ? deltas : undefined,
-        });
-      }}
-    >
-      <h3 className="text-sm font-semibold text-neutral-950">Record verified IRS outcome</h3>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Select
-          label="Outcome"
-          value={choice}
-          onChange={event => setChoice(event.target.value as DispositionChoice)}
-          options={(Object.keys(DISPOSITION_LABELS) as Form941xDisposition[])
-            .filter((value): value is DispositionChoice => value !== 'pending')
-            .map(value => ({ value, label: DISPOSITION_LABELS[value] }))}
-        />
-        <Input label="IRS notice, transcript, or proof reference" value={reference} onChange={event => setReference(event.target.value)} />
-        <Input label="IRS notice or transcript date" type="date" max={guamBusinessDate()} value={dispositionDate} onChange={event => setDispositionDate(event.target.value)} />
-      </div>
-      {choice === 'partially_allowed' && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {lineKeys.map(key => (
-            <Input
-              key={key}
-              label={`Line ${detail.line_values[key]!.line_number}: IRS-allowed change`}
-              inputMode="decimal"
-              value={deltas[key] ?? ''}
-              onChange={event => setDeltas(current => ({ ...current, [key]: event.target.value }))}
-            />
-          ))}
-        </div>
-      )}
-      {choice === 'abandoned_unfiled' && (
-        <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" className="mt-0.5" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
-          <span>I confirmed this form was never filed, or MeF rejected it as unfiled.</span>
-        </label>
-      )}
-      <div className="space-y-1.5">
-        <Label htmlFor="disposition-note">How you verified it</Label>
-        <Textarea id="disposition-note" rows={2} value={note} onChange={event => setNote(event.target.value)} />
-      </div>
-      {missingProof.length > 0 && (
-        <p className="text-xs text-neutral-600" data-testid="disposition-proof-needed">Still needed: {missingProof.join('; ')}.</p>
-      )}
-      <div className="flex justify-end">
-        <Button type="submit" loading={busy} disabled={missingProof.length > 0}>Record outcome</Button>
-      </div>
     </form>
   );
 }

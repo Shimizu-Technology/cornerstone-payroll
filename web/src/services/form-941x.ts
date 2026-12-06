@@ -172,10 +172,61 @@ export interface Form941xAmendmentFilingRecord {
   id: number;
   sequence_number: number;
   amendment_track: 'adjustment' | 'claim';
+  correction_group_id?: string | null;
   status: string;
   confirmation_number: string;
   submitted_at: string | null;
   resolved_at: string | null;
+}
+
+export interface Form941xMefRejectionMetadata {
+  mef_processing_rejection: boolean;
+  mef_submission_id?: string | null;
+  rejected_at?: string | null;
+  reject_codes?: string[];
+  filing_record_id?: number;
+}
+
+export interface Form941xSubmissionAttempt {
+  id: number;
+  attempt_id: number;
+  sequence_number: number;
+  amendment_track: 'adjustment' | 'claim';
+  correction_group_id?: string | null;
+  status: string;
+  confirmation_number: string;
+  submitted_at: string | null;
+  resolved_at: string | null;
+  supersedes_filing_record_id: number | null;
+  mef_processing_rejection_confirmed: boolean;
+  mef_rejection: Form941xMefRejectionMetadata | null;
+}
+
+export interface Form941xAbandonedUnfiledEligibility {
+  eligible: boolean;
+  attempt_count: number;
+  unconfirmed_attempt_ids: number[];
+  reason: string | null;
+}
+
+export interface Form941xPairedSibling {
+  id: number;
+  label: string;
+  sequence_number: number;
+  process_type: Form941xProcessType;
+  amendment_track: 'adjustment' | 'claim';
+  status: Form941xStatus;
+  irs_disposition: Form941xDisposition;
+  holds_quarter: boolean;
+  total_tax_correction: string;
+  amendment_filing_record_id: number | null;
+}
+
+export interface Form941xQuarterHoldStatus {
+  held: boolean;
+  pending_correction_ids: number[];
+  pending_count: number;
+  paired_group_active: boolean;
 }
 
 export interface Form941xFilingSubmissionState {
@@ -243,6 +294,8 @@ export interface Form941xStatuteEvaluation {
   timely_by_discovery_due_date: boolean | null;
   interest_free_eligible: boolean | null;
   interest_free_checks: Form941xInterestFreeCheck[];
+  paired_claim_credit_prohibited?: boolean;
+  paired_claim_credit_notice?: string | null;
   blocking_reasons: string[];
   adjustment_blocking_reasons: string[];
   warnings: string[];
@@ -312,6 +365,8 @@ export interface Form941xSummary {
   total_tax_correction: string;
   manual_cpa_review_required: boolean;
   holds_quarter: boolean;
+  correction_group_id?: string | null;
+  paired_941x_correction_id?: number | null;
   linked_agency_notices?: Form941xLinkedAgencyNotice[];
   lock_version: number;
   updated_at: string | null;
@@ -337,6 +392,12 @@ export interface Form941xEvidenceHistoryEntry {
 }
 
 export interface Form941xDetail extends Form941xSummary {
+  paired_sibling?: Form941xPairedSibling | null;
+  quarter_hold_status?: Form941xQuarterHoldStatus;
+  paired_claim_credit_prohibited?: boolean;
+  paired_claim_credit_notice?: string | null;
+  submission_attempts?: Form941xSubmissionAttempt[];
+  abandoned_unfiled_eligibility?: Form941xAbandonedUnfiledEligibility;
   includes_us_fit_withholding: boolean;
   irc_3509_applicable: boolean;
   line_values: Form941xLineValues;
@@ -397,7 +458,7 @@ export interface Form941xDetail extends Form941xSummary {
   statute_extension_authority: string | null;
   manual_cpa_review_reasons: string[];
   verified_applied_deltas: Partial<Record<Form941xLineKey, string>> | null;
-  irs_disposition_metadata: Record<string, string | boolean>;
+  irs_disposition_metadata: Record<string, unknown>;
   irs_disposition_recorded_at: string | null;
   irs_disposition_recorded_by_name: string | null;
   prepared_by_name: string | null;
@@ -419,6 +480,7 @@ export interface Form941xDetail extends Form941xSummary {
     can_void: boolean;
     can_record_disposition: boolean;
     can_attach_evidence: boolean;
+    can_split_into_paired_group?: boolean;
     can_download_worksheet_pdf?: boolean;
   };
 }
@@ -496,6 +558,9 @@ export interface Form941xPreview {
   cawr_comparison?: Form941xCawrComparison | null;
   includes_employee_share?: boolean;
   within_protective_claim_window?: boolean;
+  mixed_errors_detected?: boolean;
+  paired_claim_credit_prohibited?: boolean;
+  paired_claim_credit_notice?: string | null;
   /** Bars that rule out a process before staff pick it. */
   process_bars: Partial<Record<Form941xProcessType, string[]>>;
   baseline_previously_reported: Partial<Record<Form941xLineKey, string>>;
@@ -517,6 +582,27 @@ export interface ExternalOriginalReferenceInput {
   original_form_variant: '941' | '941_ss';
   confirmation_number?: string;
   provider_label?: string;
+}
+
+export interface Form941xPairedGroupInput extends Partial<Omit<Form941xInput, 'process_type'>> {
+  tax_year: number;
+  quarter: number;
+  external_original_reference?: ExternalOriginalReferenceInput;
+  external_original_document_id?: number;
+  adjustment_attributes?: Partial<Form941xInput>;
+  claim_attributes?: Partial<Form941xInput>;
+}
+
+export interface Form941xSplitIntoPairedGroupInput extends Partial<Omit<Form941xInput, 'process_type' | 'tax_year' | 'quarter'>> {
+  lock_version: number;
+  adjustment_attributes?: Partial<Form941xInput>;
+  claim_attributes?: Partial<Form941xInput>;
+}
+
+export interface Form941xPairedGroupResponse {
+  correction_group_id: string;
+  adjustment: Form941xDetail;
+  claim: Form941xDetail;
 }
 
 const base = '/admin/form_941x_corrections';
@@ -545,6 +631,14 @@ export const form941xApi = {
 
   create(input: Form941xInput) {
     return api.post<{ data: Form941xDetail }>(base, input);
+  },
+
+  createPairedGroup(input: Form941xPairedGroupInput) {
+    return api.post<{ data: Form941xPairedGroupResponse }>(`${base}/create_paired_group`, input);
+  },
+
+  splitIntoPairedGroup(id: number, input: Form941xSplitIntoPairedGroupInput) {
+    return api.post<{ data: Form941xPairedGroupResponse }>(`${base}/${id}/split_into_paired_group`, input);
   },
 
   update(id: number, input: Form941xInput & { lock_version: number }) {

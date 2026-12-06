@@ -336,6 +336,7 @@ Rails.application.routes.draw do
           collection do
             post :preview
             get :suggest_corrected
+            post :create_paired_group
           end
           member do
             post :verify_baseline
@@ -344,6 +345,7 @@ Rails.application.routes.draw do
             post :reopen_after_rejection
             post :void
             post :record_disposition
+            post :split_into_paired_group
             post :external_original_evidence
             post :statute_extension_evidence
             get "documents/:document_id/download", action: :download_document, as: :download_document

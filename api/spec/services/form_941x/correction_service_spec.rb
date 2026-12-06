@@ -104,6 +104,74 @@ RSpec.describe Form941x::CorrectionService do
     correction.reload
   end
 
+  def file_with_mef_rejection!(correction, mef_submission_id: "MEF-SUB-001", reject_codes: [ "F941X-001" ])
+    original = PayrollFilingRecord.originals.find_by(
+      company_id: company.id, filing_type: "federal_941", tax_year: correction.tax_year, quarter: correction.quarter
+    ) || accepted_original(quarter: correction.quarter)
+    ev_doc = create(:client_document, company: company, uploaded_by: admin, category: "filing_evidence",
+      visible_to_client: false, scan_status: "clean")
+    attempt = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "federal_941",
+      tax_year: correction.tax_year,
+      quarter: correction.quarter,
+      agency: "",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      amendment_track: correction.amendment_track,
+      lineage_preserved: true,
+      supersedes_filing_record: original,
+      effective_baseline_filing_record: original,
+      correction_group_id: correction.correction_group_id,
+      status: "rejected",
+      submitted_at: Time.utc(2026, 12, 10, 1, 0, 0),
+      resolved_at: Time.utc(2026, 12, 10, 1, 5, 0),
+      confirmation_number: mef_submission_id,
+      source_fingerprint: "b" * 64
+    )
+    PayrollFilingEvent.create!(
+      payroll_filing_record: attempt,
+      company: company,
+      recorded_by: admin,
+      evidence_document: ev_doc,
+      event_type: "submitted",
+      from_status: nil,
+      to_status: "submitted",
+      occurred_at: Time.utc(2026, 12, 10, 1, 0, 0),
+      reference_number: mef_submission_id,
+      preparer_name: "Staff Preparer",
+      source_fingerprint: "b" * 64,
+      correction_record_type: "Form941xCorrection",
+      correction_record_id: correction.id,
+      idempotency_key: SecureRandom.uuid
+    )
+    PayrollFilingEvent.create!(
+      payroll_filing_record: attempt,
+      company: company,
+      recorded_by: admin,
+      evidence_document: ev_doc,
+      event_type: "rejected",
+      from_status: "submitted",
+      to_status: "rejected",
+      occurred_at: Time.utc(2026, 12, 10, 1, 5, 0),
+      reference_number: "REJ-#{mef_submission_id}",
+      preparer_name: "Staff Preparer",
+      source_fingerprint: "b" * 64,
+      source_snapshot: {
+        "mef_rejection" => {
+          "mef_processing_rejection" => true,
+          "mef_submission_id" => mef_submission_id,
+          "rejected_at" => "2026-12-10T01:05:00Z",
+          "reject_codes" => reject_codes,
+          "filing_record_id" => attempt.id
+        }
+      },
+      idempotency_key: SecureRandom.uuid
+    )
+    correction.update_columns(status: "filed", amendment_filing_record_id: attempt.id)
+    correction.reload
+  end
+
   describe "create and quarter hold" do
     it "stores computed lines, totals, and a sequence number" do
       correction = create_correction
@@ -326,13 +394,19 @@ RSpec.describe Form941x::CorrectionService do
         overreporting_recovery_kind: "paid_refund_or_credit").sequence_number).to eq(2)
     end
 
-    it "records abandoned_unfiled with confirmation for a submission that never reached the IRS" do
-      correction = file!(create_correction)
+    it "records abandoned_unfiled with confirmation when every attempt has a confirmed unfiled MeF processing rejection" do
+      correction = file_with_mef_rejection!(create_correction, mef_submission_id: "MEF-2026-1102")
       settled = settle!(correction, "abandoned_unfiled", reference: "MeF rejection 2026-11-02", unfiled_confirmation: "true",
         note: "MeF rejected the submission; never accepted")
 
       expect(settled).to have_attributes(irs_disposition: "abandoned_unfiled", verified_applied_deltas: {})
-      expect(settled.irs_disposition_metadata).to include("unfiled_confirmation" => true, "reference" => "MeF rejection 2026-11-02")
+      expect(settled.irs_disposition_metadata).to include(
+        "unfiled_confirmation" => true,
+        "reference" => "MeF rejection 2026-11-02",
+        "attempt_ids" => [ correction.amendment_filing_record_id ],
+        "mef_submission_ids" => [ "MEF-2026-1102" ],
+        "reject_codes" => [ "F941X-001" ]
+      )
     end
 
     it "refuses every outcome without verification proof and records the notice date" do
@@ -378,15 +452,25 @@ RSpec.describe Form941x::CorrectionService do
       )
     end
 
-    it "reconciles verified deltas regardless of settlement order and returns a stale baseline conflict" do
+    it "reconciles verified deltas regardless of settlement order, keeps disjoint paired lines fresh, and flags overlapping stale baselines" do
       group = SecureRandom.uuid
       adjustment = create_correction(lines: { "line_8_ss_wages" => ss_line("11000", "10000") })
       adjustment.update_columns(correction_group_id: group)
-      # Paired groups get their own orchestration later; the quarter-hold
-      # trigger already admits one sibling per track, so stage it directly.
       staged = Form941xCorrection.create!(company: company, tax_year: 2026, quarter: 3, sequence_number: 2,
         process_type: "overreported_claim", amendment_track: "claim", correction_group_id: group,
-        overreporting_recovery_kind: "paid_refund_or_credit", part4_explanation: "Medicare wages overreported")
+        paired_941x_correction_id: adjustment.id,
+        overreporting_recovery_kind: "paid_refund_or_credit", overpayment_paid_on: Date.new(2026, 10, 30),
+        lookback_eligible_payment_total: BigDecimal("5000.00"),
+        amended_schedule_b: { "depositor_schedule" => "monthly" },
+        part2_certifications: { "line_5a_repaid_or_reimbursed" => true },
+        cawr_w2_certification: {
+          "line_3_certified" => true,
+          "w2_status" => "w2_not_yet_filed",
+          "w2c_required" => false,
+          "explanation" => "Current-year 2026 Forms W-2 not yet filed."
+        },
+        part4_explanation: "Medicare wages overreported")
+      adjustment.update_columns(paired_941x_correction_id: staged.id)
       claim = service.update!(correction: staged, attributes: { lock_version: staged.lock_version,
         line_values: { "line_12_medicare_wages_tips" => ss_line("9000", "10000") } })
       claim = prepare_for_review(claim)
@@ -395,14 +479,11 @@ RSpec.describe Form941x::CorrectionService do
       file!(adjustment)
       settle!(adjustment.reload, "applied_as_filed")
 
-      expect(Form941x::BaselineResolver.new(claim.reload).stale?).to be(true)
-      expect { service.review!(correction: claim, lock_version: claim.lock_version) }
-        .to raise_error(described_class::StaleBaseline)
-
-      reverified = verify!(claim)
-      expect(Form941x::BaselineResolver.new(reverified).stale?).to be(false)
-      file!(reverified)
-      settle!(reverified.reload, "applied_as_filed")
+      # Disjoint paired sibling (Line 12) is NOT falsely marked stale when Line 8 settles
+      expect(Form941x::BaselineResolver.new(claim.reload).stale?).to be(false)
+      reviewed_claim = service.review!(correction: claim, lock_version: claim.lock_version)
+      file!(reviewed_claim)
+      settle!(reviewed_claim.reload, "applied_as_filed")
 
       later = Form941xCorrection.new(company: company, tax_year: 2026, quarter: 3)
       baseline = Form941x::BaselineResolver.new(later).call
@@ -411,6 +492,29 @@ RSpec.describe Form941x::CorrectionService do
       reversed_order = baseline.applied.to_a.reverse.to_h
       expect(Form941x::BaselineResolver::Baseline.new(original: baseline.original, applied: reversed_order).previously_reported)
         .to eq(baseline.previously_reported)
+
+      # Overlapping line in another quarter DOES mark an unfiled paired sibling stale
+      overlap_group = SecureRandom.uuid
+      overlap_adj = create_correction(quarter: 2, lines: { "line_8_ss_wages" => ss_line("11000", "10000") })
+      overlap_adj.update_columns(correction_group_id: overlap_group)
+      overlap_claim = Form941xCorrection.create!(company: company, tax_year: 2026, quarter: 2, sequence_number: 2,
+        process_type: "overreported_claim", amendment_track: "claim", correction_group_id: overlap_group,
+        paired_941x_correction_id: overlap_adj.id,
+        overreporting_recovery_kind: "paid_refund_or_credit", part4_explanation: "SS wages overreported")
+      overlap_adj.update_columns(paired_941x_correction_id: overlap_claim.id)
+      overlap_claim = service.update!(correction: overlap_claim, attributes: { lock_version: overlap_claim.lock_version,
+        line_values: { "line_8_ss_wages" => ss_line("9000", "10000") } })
+      overlap_claim = prepare_for_review(overlap_claim)
+      overlap_adj = prepare_for_review(overlap_adj.reload)
+
+      file!(overlap_adj)
+      settle!(overlap_adj.reload, "applied_as_filed")
+
+      expect(Form941x::BaselineResolver.new(overlap_claim.reload).stale?).to be(true)
+      expect { service.review!(correction: overlap_claim, lock_version: overlap_claim.lock_version) }
+        .to raise_error(described_class::StaleBaseline)
+      reverified = verify!(overlap_claim)
+      expect(Form941x::BaselineResolver.new(reverified).stale?).to be(false)
     end
   end
 
@@ -502,7 +606,7 @@ RSpec.describe Form941x::CorrectionService do
 
   describe "IRS outcome proof" do
     it "accepts only string proof fields and an explicit affirmative unfiled confirmation" do
-      correction = file!(create_correction)
+      correction = file_with_mef_rejection!(create_correction)
 
       expect { settle!(correction, "denied", reference: {}) }.to raise_error(described_class::ValidationError, /reference must be text/)
       expect { settle!(correction, "denied", reference: [ "Letter 105C" ]) }

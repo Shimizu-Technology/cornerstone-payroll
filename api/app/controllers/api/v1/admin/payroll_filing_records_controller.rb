@@ -260,17 +260,29 @@ module Api
             :signer_name,
             :signer_title,
             :notes,
-            :idempotency_key
+            :idempotency_key,
+            :mef_processing_rejection,
+            :mef_submission_id,
+            :rejected_at
           )
         end
 
-        # Pass external_original_reference without silently dropping unknown or
-        # forbidden keys so PayrollFilingEventRequestMatcher explicitly rejects them.
+        # Pass external_original_reference and structured MeF rejection params
+        # without silently dropping unknown or malformed fields so
+        # PayrollFilingEventRequestMatcher explicitly rejects them.
         def event_attributes
           attrs = event_params.to_h
           if params.key?(:external_original_reference)
             raw_ref = params[:external_original_reference]
             attrs["external_original_reference"] = raw_ref.is_a?(ActionController::Parameters) ? raw_ref.to_unsafe_h : raw_ref
+          end
+          if params.key?(:reject_codes)
+            raw_codes = params[:reject_codes]
+            attrs["reject_codes"] = raw_codes.is_a?(ActionController::Parameters) ? raw_codes.to_unsafe_h : raw_codes
+          end
+          if params.key?(:mef_rejection)
+            raw_mef = params[:mef_rejection]
+            attrs["mef_rejection"] = raw_mef.is_a?(ActionController::Parameters) ? raw_mef.to_unsafe_h : raw_mef
           end
           attrs
         end
@@ -564,6 +576,7 @@ module Api
             file_digest: event.file_digest,
             correction_record_type: event.correction_record_type,
             correction_record_id: event.correction_record_id,
+            mef_rejection: event.mef_rejection_metadata,
             evidence_document: event.evidence_document && {
               id: event.evidence_document.id,
               file_name: event.evidence_document.file_name,

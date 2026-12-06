@@ -65,10 +65,12 @@ module Api
         end
 
         before_action :require_eligible_company!
-        before_action :reject_imprecise_json_amounts!, only: %i[preview create update record_disposition]
+        before_action :reject_imprecise_json_amounts!, only: %i[
+          preview create update record_disposition create_paired_group split_into_paired_group
+        ]
         before_action :set_correction, only: %i[
           show update verify_baseline review mark_ready reopen_after_rejection void record_disposition
-          external_original_evidence statute_extension_evidence download_document worksheet_pdf
+          split_into_paired_group external_original_evidence statute_extension_evidence download_document worksheet_pdf
         ]
 
         def index
@@ -110,6 +112,9 @@ module Api
               cawr_comparison: certifications.cawr_comparison,
               includes_employee_share: certifications.includes_employee_share,
               within_protective_claim_window: certifications.within_protective_claim_window,
+              mixed_errors_detected: result.mixed_errors_detected == true,
+              paired_claim_credit_prohibited: statute.paired_claim_credit_prohibited == true,
+              paired_claim_credit_notice: statute.paired_claim_credit_notice,
               process_bars: payload.fetch(:process_bars),
               baseline_previously_reported: baseline.previously_reported,
               baseline_fingerprint: baseline.fingerprint,
@@ -138,6 +143,41 @@ module Api
           end
           skip_default_audit_log!
           render json: { data: detail(correction.reload) }, status: :created
+        end
+
+        def create_paired_group
+          group = paired_group_service.create_paired_group!(
+            company: current_company,
+            attributes: paired_group_params(include_identity: true)
+          ) do |locked|
+            revalidate_current_company_write_access!(company: locked)
+          end
+          skip_default_audit_log!
+          render json: {
+            data: {
+              correction_group_id: group.fetch(:correction_group_id),
+              adjustment: detail(group.fetch(:adjustment).reload),
+              claim: detail(group.fetch(:claim).reload)
+            }
+          }, status: :created
+        end
+
+        def split_into_paired_group
+          group = paired_group_service.split_into_paired_group!(
+            correction: @correction,
+            lock_version: params[:lock_version],
+            attributes: paired_group_params(include_identity: false)
+          ) do |locked|
+            revalidate_current_company_write_access!(company: locked)
+          end
+          skip_default_audit_log!
+          render json: {
+            data: {
+              correction_group_id: group.fetch(:correction_group_id),
+              adjustment: detail(group.fetch(:adjustment).reload),
+              claim: detail(group.fetch(:claim).reload)
+            }
+          }
         end
 
         def update
@@ -368,6 +408,15 @@ module Api
           )
         end
 
+        def paired_group_service
+          @paired_group_service ||= Form941x::PairedGroupService.new(
+            actor: current_user,
+            ip_address: request.remote_ip,
+            user_agent: request.user_agent,
+            expected_organization_id: current_company.organization_id
+          )
+        end
+
         def switch_on?
           @switch_on = ModuleSwitch.on?(current_company, Form941xCorrection::SWITCH_KEY) unless defined?(@switch_on)
           @switch_on
@@ -404,8 +453,8 @@ module Api
           }
         end
 
-        def correction_params(include_identity:)
-          source = params[:form_941x_correction].is_a?(ActionController::Parameters) ? params[:form_941x_correction] : params
+        def correction_params(include_identity:, source_params: nil)
+          source = source_params || (params[:form_941x_correction].is_a?(ActionController::Parameters) ? params[:form_941x_correction] : params)
           keys = Form941x::CorrectionService::EDITABLE_ATTRIBUTES -
             %i[qualifying_postmark_proof amended_schedule_b part2_certifications cawr_w2_certification]
           keys += %i[tax_year quarter] if include_identity
@@ -421,6 +470,30 @@ module Api
             permitted[:line_values] = raw.permit(
               Form941x::Calculator::LINE_KEYS.index_with { Form941x::CorrectionService::LINE_INPUT_KEYS }
             ).to_h
+          end
+          permitted
+        end
+
+        def paired_group_params(include_identity:)
+          source = params[:form_941x_correction].is_a?(ActionController::Parameters) ? params[:form_941x_correction] : params
+          permitted = correction_params(include_identity: include_identity, source_params: source)
+          if source.key?(:external_original_reference)
+            permitted[:external_original_reference] = object_param(source[:external_original_reference], "External original reference")
+          end
+          if source.key?(:external_original_document_id)
+            permitted[:external_original_document_id] = source[:external_original_document_id]
+          end
+          if source.key?(:adjustment_attributes)
+            raw_adj = source[:adjustment_attributes]
+            raise Form941x::CorrectionService::ValidationError, "adjustment_attributes must be an object." unless raw_adj.nil? || raw_adj.is_a?(ActionController::Parameters)
+
+            permitted[:adjustment_attributes] = raw_adj ? correction_params(include_identity: false, source_params: raw_adj) : {}
+          end
+          if source.key?(:claim_attributes)
+            raw_claim = source[:claim_attributes]
+            raise Form941x::CorrectionService::ValidationError, "claim_attributes must be an object." unless raw_claim.nil? || raw_claim.is_a?(ActionController::Parameters)
+
+            permitted[:claim_attributes] = raw_claim ? correction_params(include_identity: false, source_params: raw_claim) : {}
           end
           permitted
         end

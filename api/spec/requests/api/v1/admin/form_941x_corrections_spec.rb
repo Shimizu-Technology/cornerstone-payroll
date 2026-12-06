@@ -464,14 +464,52 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
   end
 
   describe "review regressions" do
-    def filed_correction
+    def filed_correction(with_mef_rejection: false)
       data = create_correction
-      Form941xCorrection.find(data["id"]).update_columns(status: "filed")
+      record = Form941xCorrection.find(data["id"])
+      if with_mef_rejection
+        orig = PayrollFilingRecord.create!(
+          company: company, filing_type: "federal_941", tax_year: record.tax_year, quarter: record.quarter,
+          status: "accepted", submitted_at: Time.utc(2026, 10, 30, 2, 0, 0), confirmation_number: "MEF-ORIG",
+          source_fingerprint: "a" * 64
+        )
+        ev_doc = create(:client_document, company: company, uploaded_by: org_admin, category: "filing_evidence",
+          visible_to_client: false, scan_status: "clean")
+        attempt = PayrollFilingRecord.create!(
+          company: company, filing_type: "federal_941", tax_year: record.tax_year, quarter: record.quarter,
+          agency: "", filing_kind: "amendment", sequence_number: 1, amendment_track: record.amendment_track,
+          lineage_preserved: true, supersedes_filing_record: orig, effective_baseline_filing_record: orig,
+          status: "rejected", submitted_at: Time.utc(2026, 12, 10, 1, 0, 0), resolved_at: Time.utc(2026, 12, 10, 1, 5, 0),
+          confirmation_number: "MEF-ATT-1", source_fingerprint: "b" * 64
+        )
+        PayrollFilingEvent.create!(
+          payroll_filing_record: attempt, company: company, recorded_by: org_admin, evidence_document: ev_doc,
+          event_type: "submitted", from_status: nil, to_status: "submitted", occurred_at: Time.utc(2026, 12, 10, 1, 0, 0),
+          reference_number: "MEF-ATT-1", preparer_name: "Staff", source_fingerprint: "b" * 64,
+          correction_record_type: "Form941xCorrection", correction_record_id: record.id, idempotency_key: SecureRandom.uuid
+        )
+        PayrollFilingEvent.create!(
+          payroll_filing_record: attempt, company: company, recorded_by: org_admin, evidence_document: ev_doc,
+          event_type: "rejected", from_status: "submitted", to_status: "rejected", occurred_at: Time.utc(2026, 12, 10, 1, 5, 0),
+          reference_number: "MEF-REJ-1", preparer_name: "Staff", source_fingerprint: "b" * 64,
+          source_snapshot: {
+            "mef_rejection" => {
+              "mef_processing_rejection" => true, "mef_submission_id" => "MEF-SUB-1",
+              "rejected_at" => "2026-12-10T01:05:00Z", "reject_codes" => [ "F941X-001" ],
+              "filing_record_id" => attempt.id
+            }
+          },
+          idempotency_key: SecureRandom.uuid
+        )
+        record.update_columns(status: "filed", amendment_filing_record_id: attempt.id)
+      else
+        record.update_columns(status: "filed")
+      end
       data
     end
 
     it "rejects non-string outcome proof and a non-affirmative unfiled confirmation" do
-      data = filed_correction
+      data = filed_correction(with_mef_rejection: true)
       path = "#{base}/#{data['id']}/record_disposition"
       [
         { irs_disposition: "denied", reference: {}, note: "Checked" },
@@ -1162,6 +1200,203 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
       expect(reopened.dig("permissions", "can_edit")).to be(true)
       expect(reopened.dig("permissions", "can_void")).to be(false)
       expect(reopened.dig("filing_submission", "can_resubmit")).to be(false)
+    end
+  end
+
+  describe "paired mixed-error Adjustment + Claim correction groups" do
+    let!(:original_q3) do
+      PayrollFilingRecord.create!(
+        company: company,
+        filing_type: "federal_941",
+        tax_year: 2026,
+        quarter: 3,
+        status: "accepted",
+        submitted_at: Time.utc(2026, 10, 30, 2, 0, 0),
+        confirmation_number: "MEF-Q3-ORIG",
+        source_fingerprint: "a" * 64
+      )
+    end
+
+    let(:paired_payload) do
+      {
+        tax_year: 2026,
+        quarter: 3,
+        original_filing_record_id: original_q3.id,
+        discovery_date: "2026-11-15",
+        expected_filing_date: "2026-12-15",
+        amended_schedule_b: { depositor_schedule: "monthly" },
+        cawr_w2_certification: {
+          line_3_certified: true,
+          w2_status: "w2_not_yet_filed",
+          w2c_required: false,
+          explanation: "Current-year 2026 Forms W-2 have not been filed yet."
+        },
+        part4_explanation: "Omitted bonus SS wages and overstated Medicare wages.",
+        line_values: {
+          line_8_ss_wages: { corrected: "101000.00", previously_reported: "100000.00" },
+          line_12_medicare_wages_tips: { corrected: "50000.00", previously_reported: "100000.00" }
+        },
+        claim_attributes: {
+          overreporting_recovery_kind: "paid_refund_or_credit",
+          overpayment_paid_on: "2026-10-30",
+          lookback_eligible_payment_total: "20000.00",
+          part2_certifications: { line_5a_repaid_or_reimbursed: true }
+        }
+      }
+    end
+
+    it "creates a paired group, enforces Claim credit prohibition on Adjustment, and exposes paired_sibling in detail" do
+      post "#{base}/create_paired_group", params: paired_payload, as: :json
+      expect(response).to have_http_status(:created), response.body
+
+      data = json.fetch("data")
+      group_id = data.fetch("correction_group_id")
+      adjustment = data.fetch("adjustment")
+      claim = data.fetch("claim")
+
+      expect(group_id).to match(/\A[0-9a-f-]{36}\z/)
+      expect(adjustment).to include(
+        "process_type" => "underreported",
+        "amendment_track" => "adjustment",
+        "correction_group_id" => group_id,
+        "paired_941x_correction_id" => claim["id"],
+        "paired_claim_credit_prohibited" => true,
+        "paired_claim_credit_notice" => Form941x::StatuteEngine::PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE
+      )
+      expect(adjustment.dig("statute_evaluation", "interest_free_eligible")).to be(false)
+      expect(adjustment.dig("paired_sibling", "id")).to eq(claim["id"])
+      expect(claim).to include(
+        "process_type" => "overreported_claim",
+        "amendment_track" => "claim",
+        "correction_group_id" => group_id,
+        "paired_941x_correction_id" => adjustment["id"]
+      )
+      expect(claim.dig("paired_sibling", "id")).to eq(adjustment["id"])
+
+      # Claim-credit payment reference on paired Adjustment is refused with 422
+      patch "#{base}/#{adjustment['id']}", params: {
+        lock_version: adjustment["lock_version"],
+        underpayment_paid_on: "2026-12-10",
+        underpayment_payment_reference: "Paired Claim credit"
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("prohibit applying a paired Form 941-X Claim credit")
+
+      # Unrelated 3rd correction in Q3 2026 is blocked with 409 quarter_hold
+      post base, params: create_payload.merge(original_filing_record_id: original_q3.id), as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(json["code"]).to eq("quarter_hold")
+    end
+
+    it "splits an existing unfiled draft into a paired group via split_into_paired_group" do
+      draft = create_correction
+      post "#{base}/#{draft['id']}/split_into_paired_group", params: {
+        lock_version: draft["lock_version"],
+        claim_attributes: {
+          overreporting_recovery_kind: "paid_refund_or_credit",
+          line_values: {
+            line_12_medicare_wages_tips: { corrected: "9000.00", previously_reported: "10000.00" }
+          }
+        }
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      data = json.fetch("data")
+      expect(data.dig("adjustment", "id")).to eq(draft["id"])
+      expect(data.dig("adjustment", "paired_941x_correction_id")).to eq(data.dig("claim", "id"))
+      expect(data.dig("claim", "paired_941x_correction_id")).to eq(draft["id"])
+    end
+
+    it "enforces attempt-bound MeF rejection verification over HTTP when attempt #1 lacks confirmed MeF rejection and attempt #2 was MeF-rejected" do
+      allow_any_instance_of(Api::V1::Admin::PayrollFilingRecordsController).to receive(:current_user) { User.find(@acting_user.id) }
+      allow_any_instance_of(Api::V1::Admin::PayrollFilingRecordsController).to receive(:current_company_id) { @acting_company_id }
+
+      post "#{base}/create_paired_group", params: paired_payload, as: :json
+      expect(response).to have_http_status(:created), response.body
+      adj = json.dig("data", "adjustment")
+      group_id = json.dig("data", "correction_group_id")
+
+      post "#{base}/#{adj['id']}/verify_baseline", params: {
+        lock_version: adj["lock_version"],
+        expected_baseline_fingerprint: adj.dig("baseline", "fingerprint")
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      post "#{base}/#{adj['id']}/review", params: { lock_version: json.dig("data", "lock_version") }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      post "#{base}/#{adj['id']}/mark_ready", params: { lock_version: json.dig("data", "lock_version") }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      # Submit attempt #1
+      post "/api/v1/admin/payroll_filing_records/events", params: {
+        filing_type: "federal_941", tax_year: 2026, quarter: 3, filing_kind: "amendment", amendment_track: "adjustment",
+        event_type: "submitted", expected_head_id: original_q3.id, expected_effective_baseline_id: original_q3.id,
+        correction_group_id: group_id, correction_record_type: "Form941xCorrection", correction_record_id: adj["id"],
+        occurred_at: Time.utc(2026, 12, 10, 1, 0, 0).iso8601, reference_number: "MEF-ATT-1", preparer_name: "Staff",
+        notes: "Attempt 1", idempotency_key: SecureRandom.uuid,
+        file: Rack::Test::UploadedFile.new(fixture_path, "text/plain")
+      }
+      expect(response).to have_http_status(:created), response.body
+      attempt_1_id = json.dig("recorded_filing", "id")
+
+      # Reject attempt #1 WITHOUT confirmed MeF processing rejection proof
+      post "/api/v1/admin/payroll_filing_records/events", params: {
+        filing_type: "federal_941", tax_year: 2026, quarter: 3, filing_kind: "amendment", amendment_track: "adjustment",
+        event_type: "rejected", filing_record_id: attempt_1_id, expected_head_id: attempt_1_id,
+        expected_effective_baseline_id: original_q3.id, occurred_at: Time.utc(2026, 12, 10, 1, 5, 0).iso8601,
+        reference_number: "REJ-1", preparer_name: "Staff", notes: "Unconfirmed rejection",
+        idempotency_key: SecureRandom.uuid, file: Rack::Test::UploadedFile.new(fixture_path, "text/plain")
+      }
+      expect(response).to have_http_status(:created), response.body
+
+      # Resubmit attempt #2 and record confirmed MeF processing rejection
+      post "/api/v1/admin/payroll_filing_records/events", params: {
+        filing_type: "federal_941", tax_year: 2026, quarter: 3, filing_kind: "amendment", amendment_track: "adjustment",
+        event_type: "resubmitted", filing_record_id: attempt_1_id, expected_head_id: attempt_1_id,
+        expected_effective_baseline_id: original_q3.id, correction_group_id: group_id,
+        correction_record_type: "Form941xCorrection", correction_record_id: adj["id"],
+        occurred_at: Time.utc(2026, 12, 10, 1, 10, 0).iso8601, reference_number: "MEF-ATT-2", preparer_name: "Staff",
+        notes: "Attempt 2", idempotency_key: SecureRandom.uuid,
+        file: Rack::Test::UploadedFile.new(fixture_path, "text/plain")
+      }
+      expect(response).to have_http_status(:created), response.body
+      attempt_2_id = json.dig("recorded_filing", "id")
+
+      post "/api/v1/admin/payroll_filing_records/events", params: {
+        filing_type: "federal_941", tax_year: 2026, quarter: 3, filing_kind: "amendment", amendment_track: "adjustment",
+        event_type: "rejected", filing_record_id: attempt_2_id, expected_head_id: attempt_2_id,
+        expected_effective_baseline_id: original_q3.id, occurred_at: Time.utc(2026, 12, 10, 1, 15, 0).iso8601,
+        reference_number: "REJ-2", preparer_name: "Staff", notes: "MeF duplicate reject",
+        mef_processing_rejection: "true", mef_submission_id: "MEF-DUP-002",
+        rejected_at: Time.utc(2026, 12, 10, 1, 15, 0).iso8601, reject_codes: [ "R0000-902" ],
+        idempotency_key: SecureRandom.uuid, file: Rack::Test::UploadedFile.new(fixture_path, "text/plain")
+      }
+      expect(response).to have_http_status(:created), response.body
+
+      get "#{base}/#{adj['id']}"
+      expect(response).to have_http_status(:ok)
+      detail_data = json.fetch("data")
+      expect(detail_data["submission_attempts"].map { |a| a["id"] }).to eq([ attempt_1_id, attempt_2_id ])
+      expect(detail_data.dig("abandoned_unfiled_eligibility", "eligible")).to be(false)
+      expect(detail_data.dig("abandoned_unfiled_eligibility", "unconfirmed_attempt_ids")).to eq([ attempt_1_id ])
+
+      # abandoned_unfiled MUST be refused (422)
+      post "#{base}/#{adj['id']}/record_disposition", params: {
+        lock_version: detail_data["lock_version"],
+        irs_disposition: "abandoned_unfiled",
+        unfiled_confirmation: true,
+        irs_disposition_metadata: { reference: "MEF-DUP-002", note: "Attempt 2 rejected" }
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("withdrawn_or_resolved")
+
+      # withdrawn_or_resolved succeeds
+      post "#{base}/#{adj['id']}/record_disposition", params: {
+        lock_version: detail_data["lock_version"],
+        irs_disposition: "withdrawn_or_resolved",
+        irs_disposition_metadata: { reference: "IRS-TRANSCRIPT-W1", note: "Confirmed withdrawn with IRS" }
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(json.dig("data", "irs_disposition")).to eq("withdrawn_or_resolved")
     end
   end
 end

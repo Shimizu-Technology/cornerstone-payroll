@@ -407,6 +407,9 @@ module Form941x
           if fresh.amendment_filing_record_id.present? && attrs.key?(:process_type) && attrs[:process_type].to_s != fresh.process_type
             raise ValidationError, "Process type cannot be changed after a Form 941-X submission attempt."
           end
+          if fresh.paired_941x_correction_id.present? && attrs.key?(:process_type) && attrs[:process_type].to_s != fresh.process_type
+            raise ValidationError, "Process type cannot be changed while this Form 941-X is paired in a correction group."
+          end
 
           assign_attributes!(fresh, attrs)
           unlinked_document_id = switch_to_in_app_original!(fresh)
@@ -523,11 +526,33 @@ module Form941x
       reason_text = reason.to_s.strip
       raise ValidationError, "Say why this correction is being voided." if reason_text.empty?
 
-      with_locked_correction(correction, lock_version, revalidate) do |fresh|
+      with_write_locks(correction.company) do |locked_company|
+        revalidate&.call(locked_company)
+
+        target_ids = [ correction.id ]
+        current_partner_id = Form941xCorrection.where(id: correction.id, company_id: locked_company.id)
+          .pick(:paired_941x_correction_id)
+        target_ids << current_partner_id if current_partner_id.present?
+        locked_rows = Form941xCorrection.where(id: target_ids.uniq, company_id: locked_company.id)
+          .order(:id)
+          .lock
+          .index_by(&:id)
+
+        fresh = locked_rows[correction.id]
+        raise NotFound, "Form 941-X correction not found" unless fresh
+
+        fresh.company = locked_company
+        expected = parse_lock_version!(lock_version)
+        raise ActiveRecord::StaleObjectError.new(fresh, "update") if fresh.lock_version != expected
+
         unless fresh.locally_voidable?
           raise ValidationError, "This Form 941-X was filed or submitted, so it cannot be voided here. " \
             "Record the verified IRS disposition to release the quarter."
         end
+
+        partner_id = fresh.paired_941x_correction_id
+        partner = partner_id.present? ? (locked_rows[partner_id] || Form941xCorrection.lock.find_by(id: partner_id, company_id: locked_company.id)) : nil
+        group_id = fresh.correction_group_id
 
         now = Time.current
         fresh.status = "voided"
@@ -535,9 +560,25 @@ module Form941x
         fresh.verified_applied_deltas = {}
         fresh.irs_disposition_recorded_at = now
         fresh.irs_disposition_recorded_by = @actor
-        fresh.irs_disposition_metadata = { "source" => "local_void", "reason" => reason_text.first(1_000), "never_submitted" => true }
+        fresh.paired_941x_correction_id = nil
+        fresh.irs_disposition_metadata = {
+          "source" => "local_void",
+          "reason" => reason_text.first(1_000),
+          "never_submitted" => true,
+          "correction_group_id" => group_id,
+          "former_paired_941x_correction_id" => partner_id
+        }.compact
         fresh.save!
-        audit!(fresh, "form_941x_corrections#void", reason: reason_text.first(1_000))
+
+        if partner && partner.paired_941x_correction_id == fresh.id
+          partner.company = locked_company
+          partner.update!(paired_941x_correction_id: nil)
+        end
+
+        audit!(fresh, "form_941x_corrections#void",
+          reason: reason_text.first(1_000),
+          correction_group_id: group_id,
+          former_paired_941x_correction_id: partner_id)
         fresh
       end
     end
@@ -561,6 +602,11 @@ module Form941x
 
         date = verify_disposition_proof!(disposition.to_s, reference_text, note_text, disposition_date)
         deltas = disposition_deltas!(fresh, disposition.to_s, verified_applied_deltas, note_text, confirmed)
+        mef_attempt_metadata = if disposition.to_s == "abandoned_unfiled"
+          verify_attempt_bound_mef_rejections!(fresh)
+        else
+          {}
+        end
 
         fresh.irs_disposition = disposition.to_s
         fresh.verified_applied_deltas = deltas
@@ -571,10 +617,12 @@ module Form941x
           "note" => note_text,
           "notice_date" => date&.iso8601,
           "unfiled_confirmation" => disposition.to_s == "abandoned_unfiled" ? true : nil
-        }.compact
+        }.merge(mef_attempt_metadata).compact
         fresh.save!
         audit!(fresh, "form_941x_corrections#record_disposition", irs_disposition: fresh.irs_disposition,
-          verified_applied_deltas: deltas, reference: reference_text)
+          verified_applied_deltas: deltas, reference: reference_text,
+          attempt_ids: mef_attempt_metadata["attempt_ids"],
+          mef_submission_ids: mef_attempt_metadata["mef_submission_ids"])
         fresh
       end
     end
@@ -757,6 +805,10 @@ module Form941x
       correction.overreporting_recovery_kind = nil if correction.process_type == "underreported"
       if correction.discovery_date.present? && correction.discovery_date > current_today
         raise ValidationError, "Discovery date cannot be in the future."
+      end
+      if correction.paired_with_claim? &&
+          StatuteEngine.paired_claim_credit_reference?(correction.underpayment_payment_reference)
+        raise ValidationError, StatuteEngine::PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE
       end
       validate_consent_dates!(correction)
     end
@@ -1083,6 +1135,9 @@ module Form941x
     end
 
     def verified_partial_deltas!(correction, raw)
+      unless raw.nil? || raw.is_a?(Hash) || raw.is_a?(ActionController::Parameters)
+        raise ValidationError, "verified_applied_deltas must be an object."
+      end
       hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h
       lines = correction.line_values.to_h
       deltas = hash.stringify_keys.each_with_object({}) do |(key, value), acc|
@@ -1103,6 +1158,28 @@ module Form941x
       raise ValidationError, "Enter the IRS-allowed delta for at least one line." if deltas.empty?
 
       deltas
+    end
+
+    def verify_attempt_bound_mef_rejections!(correction)
+      attempts = SubmissionAttempts.for(correction)
+      eligibility = SubmissionAttempts.abandoned_unfiled_eligibility(correction, attempts: attempts)
+      raise ValidationError, eligibility.fetch(:reason) unless eligibility.fetch(:eligible)
+
+      {
+        "attempt_ids" => attempts.map(&:id),
+        "mef_submission_ids" => attempts.map { |attempt| attempt.mef_rejection_metadata["mef_submission_id"] },
+        "reject_codes" => attempts.flat_map { |attempt| Array(attempt.mef_rejection_metadata["reject_codes"]) }.uniq,
+        "attempt_rejections" => attempts.map do |attempt|
+          meta = attempt.mef_rejection_metadata
+          {
+            "attempt_id" => attempt.id,
+            "sequence_number" => attempt.sequence_number,
+            "mef_submission_id" => meta["mef_submission_id"],
+            "rejected_at" => meta["rejected_at"],
+            "reject_codes" => Array(meta["reject_codes"])
+          }
+        end
+      }
     end
 
     def normalize_external_reference!(raw, tax_year)

@@ -95,6 +95,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   qualifying_postmark_proof tracking_or_receipt_reference underpayment_payment_reference lookback_eligible_payment_total
   statute_extension_recoverable_cap
   irs_disposition_reference disposition_reference
+  mef_submission_id reject_codes mef_rejection
 ].freeze
 
 # A separated SSN needs only non-digit boundaries (`ref123-45-6789`). For a
