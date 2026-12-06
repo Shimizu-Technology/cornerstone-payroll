@@ -237,7 +237,7 @@ function W2cWorkspace({ companyId, companyName, initialBatchId }: {
         <section aria-labelledby="w2c-batches-heading" className="rounded-xl border border-neutral-200 bg-white shadow-2xs">
           <div className="flex items-center justify-between gap-3 border-b border-neutral-200 px-4 py-3">
             <h2 id="w2c-batches-heading" className="text-sm font-semibold text-neutral-900">Batches</h2>
-            <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>
+            <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => void load()} disabled={loading}>
               <RefreshCw className="mr-1 h-4 w-4" aria-hidden="true" />
               Refresh
             </Button>
@@ -265,7 +265,7 @@ function W2cWorkspace({ companyId, companyName, initialBatchId }: {
                     <span className="min-w-0">
                       <span className="block text-sm font-semibold text-neutral-900">{batch.display_name}</span>
                       <span className="block text-xs text-neutral-600">
-                        {batch.target_agencies.map((agency) => AGENCY_LABELS[agency]).join(' + ')} · {batch.item_count} employee{batch.item_count === 1 ? '' : 's'} · {batch.furnished_count} copies furnished
+                        {batch.target_agencies.map((agency) => AGENCY_LABELS[agency]).join(' + ')} · {batch.item_count} employee{batch.item_count === 1 ? '' : 's'} · {batch.furnished_count} {batch.furnished_count === 1 ? 'copy' : 'copies'} furnished
                       </span>
                     </span>
                     <Badge variant={statusVariant(batch.status)}>{STATUS_LABELS[batch.status]}</Badge>

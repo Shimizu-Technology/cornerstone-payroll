@@ -193,13 +193,42 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
             end.to raise_error(ActiveRecord::StatementInvalid, /requires system RLS mode/)
           end
 
-          # Refused in system mode when the company does NOT belong to destination org.
+          # Refused in system mode when the company does NOT belong to the source org.
           TenantScope.as_system(reason: "Verify rehome preconditions") do
+            stray_audit = AuditLog.record!(
+              user: super_admin,
+              organization_id: other_org.id,
+              company_id: payroll_company.id,
+              action: "payroll#stray",
+              record_type: "pay_periods",
+              record_id: 1001
+            )
+
             expect do
               connection.transaction(requires_new: true) do
+                connection.select_value("SELECT rehome_company_audit_logs(#{payroll_company.id}, #{other_org.id}, #{source_org.id})")
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid, /does not belong to source organization/)
+
+            # A no-op write on companies plus a rehome call can no longer move logs
+            # (#943: the definer function performs the source -> dest move itself).
+            expect do
+              connection.transaction(requires_new: true) do
+                connection.execute("UPDATE companies SET updated_at = updated_at WHERE id = #{payroll_company.id}")
+                connection.select_value("SELECT rehome_company_audit_logs(#{payroll_company.id}, #{other_org.id}, #{source_org.id})")
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid, /does not belong to source organization/)
+            expect(stray_audit.reload.organization_id).to eq(other_org.id)
+            expect(AuditLog.where(action: "audit_logs#rehomed", company_id: payroll_company.id)).not_to exist
+
+            # Updating companies.organization_id externally before calling rehome also fails.
+            expect do
+              connection.transaction(requires_new: true) do
+                payroll_company.update!(organization: other_org)
                 connection.select_value("SELECT rehome_company_audit_logs(#{payroll_company.id}, #{source_org.id}, #{other_org.id})")
               end
-            end.to raise_error(ActiveRecord::StatementInvalid, /does not belong to destination organization/)
+            end.to raise_error(ActiveRecord::StatementInvalid, /does not belong to source organization/)
+            expect(payroll_company.reload.organization_id).to eq(source_org.id)
 
             # Legitimate OrganizationCompanyTransfer#transfer! succeeds as the runtime role.
             destination = OrganizationCompanyTransfer.new(company: payroll_company).transfer!(
@@ -209,12 +238,32 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
               actor: super_admin
             )
 
+            expect(payroll_company.reload.organization_id).to eq(destination.id)
             original_audit.reload
             expect(original_audit.organization_id).to eq(destination.id)
             expect(original_audit.action).to eq("payroll#reviewed")
             expect(original_audit.subject_name).to eq("Payroll Run 1")
             expect(original_audit.metadata).to eq({ "note" => "immutable" })
+            expect(stray_audit.reload.organization_id).to eq(other_org.id)
             expect(connection.select_value("SELECT COALESCE(current_setting('app.audit_log_maintenance_op', true), '')")).to eq("")
+
+            rehomed_audit = AuditLog.find_by!(organization_id: destination.id, company_id: payroll_company.id, action: "audit_logs#rehomed")
+            expect(rehomed_audit).to be_valid
+            expect(rehomed_audit.actor_type).to eq("system_job")
+            expect(rehomed_audit.actor_name).to eq("rehome_company_audit_logs")
+            expect(rehomed_audit.actor_role).to eq("system_job")
+            expect(rehomed_audit.record_type).to eq("companies")
+            expect(rehomed_audit.record_id).to eq(payroll_company.id)
+            expect(rehomed_audit.subject_name).to eq(payroll_company.name)
+            expect(rehomed_audit.event_category).to eq("activity")
+            expect(rehomed_audit.metadata).to include(
+              "company_id" => payroll_company.id,
+              "source_organization_id" => source_org.id,
+              "destination_organization_id" => destination.id,
+              "rehomed_count" => 1
+            )
+            expect(rehomed_audit.metadata["session_user"]).to be_present
+
             expect(AuditLog.where(organization_id: source_org.id, action: "organizations#company_transferred_out")).to exist
             expect(AuditLog.where(organization_id: destination.id, action: "organizations#company_transferred_in")).to exist
           end
@@ -337,6 +386,27 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
                 connection.execute("TRUNCATE TABLE audit_logs")
               end
             end.to raise_error(ActiveRecord::StatementInvalid) { |e| expect(e.cause).to be_a(PG::InsufficientPrivilege) }
+          end
+
+          # Under literal payroll_app in system mode, a no-op company write +
+          # rehome call is rejected, while a real move succeeds and records audit_logs#rehomed.
+          TenantScope.as_system(reason: "Verify literal payroll_app rehome behavior") do
+            other_org = create(:organization, slug: "g8-literal-rehome-#{SecureRandom.hex(4)}")
+
+            expect do
+              connection.transaction(requires_new: true) do
+                connection.execute("UPDATE companies SET updated_at = updated_at WHERE id = #{company.id}")
+                connection.select_value("SELECT rehome_company_audit_logs(#{company.id}, #{other_org.id}, #{company.organization_id})")
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid, /does not belong to source organization/)
+
+            rehomed = connection.select_value(
+              "SELECT rehome_company_audit_logs(#{company.id}, #{company.organization_id}, #{other_org.id})"
+            )
+            expect(rehomed.to_i).to eq(2)
+            expect(company.reload.organization_id).to eq(other_org.id)
+            expect(existing_log.reload.organization_id).to eq(other_org.id)
+            expect(AuditLog.where(organization_id: other_org.id, company_id: company.id, action: "audit_logs#rehomed")).to exist
           end
 
           raise ActiveRecord::Rollback
@@ -485,20 +555,58 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
           end
         end.to raise_error(PG::CheckViolation, /audit_logs are append-only/)
 
-        # Rehome requires the company row to have been modified in the current transaction (xmin check).
-        other_org = TenantScope.as_system(reason: "Create second org for xmin check") do
-          create(:organization, slug: "g8-xmin-#{SecureRandom.hex(4)}")
+        # Rehome requires the company to actually belong to the source org;
+        # a no-op write on companies cannot bypass it (#943).
+        other_org = TenantScope.as_system(reason: "Create second org for real-session rehome check") do
+          create(:organization, slug: "g8-rehome-#{SecureRandom.hex(4)}")
         end
         begin
           expect do
             non_owner_conn.transaction do |tx|
               tx.exec("SET LOCAL app.rls_mode = 'system'")
+              tx.exec_params("UPDATE public.companies SET updated_at = updated_at WHERE id = $1::bigint", [ company.id ])
               tx.exec_params("SELECT public.rehome_company_audit_logs($1::bigint, $2::bigint, $3::bigint)",
                 [ company.id, other_org.id, organization.id ])
             end
-          end.to raise_error(PG::CheckViolation, /was not moved to destination organization.*in the current transaction/)
+          end.to raise_error(PG::CheckViolation, /does not belong to source organization/)
+
+          # A real move from organization -> other_org moves the company,
+          # rehomes its logs, and appends an audit_logs#rehomed row with session_user.
+          rehomed_row = nil
+          begin
+            non_owner_conn.transaction do |tx|
+              tx.exec("SET LOCAL app.rls_mode = 'system'")
+              moved_count = tx.exec_params(
+                "SELECT public.rehome_company_audit_logs($1::bigint, $2::bigint, $3::bigint)",
+                [ company.id, organization.id, other_org.id ]
+              ).getvalue(0, 0).to_i
+              expect(moved_count).to eq(2)
+              expect(
+                tx.exec_params("SELECT organization_id FROM public.companies WHERE id = $1::bigint", [ company.id ]).getvalue(0, 0).to_i
+              ).to eq(other_org.id)
+              rehomed_row = tx.exec_params(
+                "SELECT actor_type, actor_name, actor_role, metadata::text FROM public.audit_logs " \
+                "WHERE company_id = $1::bigint AND organization_id = $2::bigint AND action = 'audit_logs#rehomed'",
+                [ company.id, other_org.id ]
+              ).first
+              raise ActiveRecord::Rollback
+            end
+          rescue ActiveRecord::Rollback
+            # Rolled back intentionally so outer fixture cleanup remains unchanged.
+          end
+          expect(rehomed_row).to be_present
+          expect(rehomed_row.fetch("actor_type")).to eq("system_job")
+          expect(rehomed_row.fetch("actor_name")).to eq("rehome_company_audit_logs")
+          expect(rehomed_row.fetch("actor_role")).to eq("system_job")
+          expect(JSON.parse(rehomed_row.fetch("metadata"))).to eq(
+            "company_id" => company.id,
+            "source_organization_id" => organization.id,
+            "destination_organization_id" => other_org.id,
+            "rehomed_count" => 2,
+            "session_user" => role_name
+          )
         ensure
-          TenantScope.as_system(reason: "Clean up xmin check org") do
+          TenantScope.as_system(reason: "Clean up real-session rehome check org") do
             FinanceBook.where(organization_id: other_org.id).delete_all
             Organization.where(id: other_org.id).delete_all
           end

@@ -77,7 +77,7 @@ function WageWarning({ payPeriod, warning, canReview }: Props & { warning: Payro
               <Button type="button" variant="ghost" disabled={saving} onClick={() => { setEditing(false); setError(''); }}>Cancel</Button>
             </div>
           </form>
-        ) : <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => setEditing(true)}>Record review</Button>
+        ) : <Button type="button" variant="outline" size="sm" className="mt-2 min-h-11 sm:min-h-9" onClick={() => setEditing(true)}>Record review</Button>
       )}
     </li>
   );

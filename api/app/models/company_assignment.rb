@@ -10,6 +10,7 @@ class CompanyAssignment < ApplicationRecord
   validates :user_id, uniqueness: { scope: :company_id }
   validates :workspace_access_level, inclusion: { in: WORKSPACE_ACCESS_LEVELS }, allow_nil: true
   validate :company_must_belong_to_user_organization
+  validate :user_cannot_be_tax_only
   validate :test_workspace_requires_staff_user
   before_validation :set_practice_client_grant
   after_create :mark_user_explicit_company_assignments
@@ -72,6 +73,12 @@ class CompanyAssignment < ApplicationRecord
     return if user.organization_id.present? && user.organization_id == company.organization_id
 
     errors.add(:company, "must belong to the user's organization")
+  end
+
+  def user_cannot_be_tax_only
+    return unless user&.tax_only?
+
+    errors.add(:user, "with tax_only role cannot be assigned to payroll companies")
   end
 
   def test_workspace_requires_staff_user

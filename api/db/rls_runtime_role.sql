@@ -9,7 +9,8 @@ REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM payroll_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO payroll_app;
 -- The only cross-company read the runtime role gets: a decision, never rows.
 GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
--- Narrowly scoped organization-transfer rehome (updates only organization_id for an already-transferred company).
+-- Narrowly scoped organization-transfer rehome (atomically moves companies.organization_id,
+-- rehomes only organization_id on that company's audit_logs, and appends audit_logs#rehomed).
 GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO payroll_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO payroll_app;
