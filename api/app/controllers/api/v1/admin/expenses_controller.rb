@@ -116,6 +116,8 @@ module Api
           artifact = @expense.expense_artifacts.find(params[:artifact_id])
           bytes = ExpenseArtifactStorageService.new.download(artifact)
           send_data bytes, type: artifact.content_type, filename: artifact.filename, disposition: "attachment"
+        rescue ClientDocumentScanner::Blocked => e
+          render json: { error: e.message }, status: :unprocessable_entity
         rescue R2StorageService::DownloadError => e
           Rails.logger.warn("Expense receipt download failed: #{e.class}: #{e.message}")
           render json: { error: "Expense receipt is unavailable" }, status: :not_found
