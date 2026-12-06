@@ -39,7 +39,9 @@ class W2FilingInputsFingerprint
     ids = Array(report[:employees]).map { |row| row.fetch(:employee_id) }
     snapshot = {
       rule_version: RULE_VERSION,
-      ss_wage_base: AnnualTaxConfig.historical_ss_wage_base(year) || W2GuAggregator::SS_WAGE_BASE_BY_YEAR[year]&.to_d,
+      ss_wage_base: AnnualTaxConfig.for_year(year)&.ss_wage_base ||
+        W2GuAggregator::SS_WAGE_BASE_BY_YEAR[year] ||
+        AnnualTaxConfig::HISTORICAL_SS_WAGE_BASES[year.to_i]&.to_f,
       report: report,
       filing_settings: company.attributes.slice("filing_contact_name", "phone", "email", "kind_of_employer", "employment_code", "establishment_number"),
       locked_history: company.historical_import_batches.joins(:historical_paychecks)
