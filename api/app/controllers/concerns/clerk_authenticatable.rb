@@ -79,11 +79,11 @@ module ClerkAuthenticatable
       return render json: { error: "Account inactive" }, status: :unauthorized
     end
 
-    # An employee-only login's sessions from before it was deactivated stay
-    # refused after it is reactivated (M4-2).
-    if EmployeeLinks::SessionFence.fenced?(@current_user, @clerk_token_payload)
+    # Sessions created at or before users.deactivated_at + skew allowance stay
+    # refused for any deactivated/reactivated user identity (M4-2, Tax staff #866).
+    if SharedIdentity::SessionFence.fenced?(@current_user, @clerk_token_payload)
       @current_user = nil
-      return render json: EmployeeLinks::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
+      return render json: SharedIdentity::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
     end
 
     # A facilitator's bound Clerk session is fenced immediately once an

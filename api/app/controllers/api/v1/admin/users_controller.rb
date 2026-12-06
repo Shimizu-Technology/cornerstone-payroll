@@ -765,7 +765,7 @@ module Api
         end
 
         def role_manageable?(role, from: nil)
-          %w[super_admin org_admin admin manager accountant client].include?(role) &&
+          %w[super_admin org_admin admin manager accountant client tax_only].include?(role) &&
             StaffRolePolicy.privileged_role_write_allowed?(current_user, role, from)
         end
 

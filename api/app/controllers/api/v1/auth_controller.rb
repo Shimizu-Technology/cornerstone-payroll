@@ -16,10 +16,12 @@ module Api
           current_company_id
         elsif current_user.client?
           company_ids.include?(current_user.company_id) ? current_user.company_id : nil
+        elsif current_user.tax_only?
+          nil
         else
           current_user.company_id
         end
-        links = Current.view_as_grant ? [] : openable_employee_links
+        links = (Current.view_as_grant || current_user.tax_only?) ? [] : openable_employee_links
         payload = {
           user: {
             id: current_user.id,
@@ -41,7 +43,8 @@ module Api
           roles: {
             staff: StaffRolePolicy.allowed?(current_user, :staff_workspace),
             client: current_user.client?,
-            employee_links_count: links.size
+            employee_links_count: links.size,
+            tax_staff: !Current.view_as_grant && current_user.active_tax_staff_access_grant?
           },
           features: current_company ? CompanyFeatures.for(current_company).summary : nil
         }
@@ -49,7 +52,7 @@ module Api
           url = employee_app_url
           payload[:user][:employee_app_url] = url if url
         end
-        if @clerk_token_payload && MfaPolicy.enabled?
+        if @clerk_token_payload && (MfaPolicy.enabled? || MfaPolicy.required_for?(user: current_user))
           payload[:mfa_required] = MfaPolicy.required_for?(user: current_user)
           payload[:mfa_verified] = MfaPolicy.verified_second_factor?(@clerk_token_payload)
         end

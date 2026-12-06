@@ -15,6 +15,7 @@ This is the approved staff authorization contract for Cornerstone Payroll. The b
 | `accountant` | Assigned companies | Payroll operator. Maintains employees, imports time and payroll evidence, calculates/processes payroll, checks, corrections, reports, transmittals, and other assigned-client operations. |
 | `client` | Assigned companies | Portal-safe employee requests, documents, completed pay periods, and approved reports only. |
 | `employee` | Home company | Reserved for future employee self-service; it has no staff-console access. |
+| `tax_only` | Organization (Tax only) | Shared Payroll Clerk identity with zero Payroll console, company, employee, or pay access. Requires MFA and an explicit `TaxStaffAccessGrant` for Cornerstone Tax staff entrance (#866). |
 
 ## Capability matrix
 
@@ -56,7 +57,7 @@ Every endpoint below is registered in `StaffRolePolicy` and is enforced by `Admi
 | Required capability | Endpoint groups |
 | --- | --- |
 | Platform administration | all organization endpoints; employee tax-classification record transition |
-| Organization administration | all user, invitation, company-assignment, audit-log, tax-config, and invoice controllers; client creation; time-source create/update/delete/test; pay-component tax-rule create/update |
+| Organization administration | all user, invitation, company-assignment, tax-staff-access-grant (`api/v1/admin/tax_staff_access_grants`), audit-log, tax-config, and invoice controllers; client creation; time-source create/update/delete/test; pay-component tax-rule create/update |
 | Client configuration | pay-schedule update; reminder update/test; check settings and next-number update; employee-change review/approve/reject; terminate; work-profile create |
 | Client configuration and staff workspace | Timekeeping employer attestation on an activated demo company. Managers need an active assignment to that company, and accountants need a company assignment with Client management. Workers cannot attest their own time or worker reports they submitted. |
 | Payroll fields and printer profiles (accountants included) | payroll-field definition create/update/archive (`manage_payroll_fields`); printer-profile create/clone (`create_printer_profiles`); printer-profile apply/clear and selection (`use_printer_profiles`); apply-to-all-companies and library defaults (`manage_printer_profile_library`, managers and admins only) |
