@@ -12,7 +12,8 @@ module TaxWorkHours
       "invalid_request" => "Cornerstone Tax couldn't read the date range Payroll asked for.",
       "network" => "Payroll couldn't reach Cornerstone Tax. Check the address and try again in a few minutes.",
       "server_error" => "Cornerstone Tax had a problem answering. Try again in a few minutes.",
-      "bad_response" => "Cornerstone Tax sent hours in a format Payroll doesn't understand. Nothing was changed."
+      "bad_response" => "Cornerstone Tax sent hours in a format Payroll doesn't understand. Nothing was changed.",
+      "module_not_entitled" => "Firm Operations is not in this organization's plan, so hours were not refreshed. Nothing was changed."
     }.freeze
 
     attr_reader :code
