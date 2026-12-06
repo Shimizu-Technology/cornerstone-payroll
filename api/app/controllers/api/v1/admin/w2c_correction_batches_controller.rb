@@ -14,7 +14,7 @@ module Api
         rescue_from ActiveRecord::RecordInvalid do |error|
           render json: { error: error.record.errors.full_messages.join(", ") }, status: :unprocessable_entity
         end
-        rescue_from W2c::BatchService::Error, W2c::CorrectValueSuggester::Unavailable do |error|
+        rescue_from W2c::BatchService::Error, W2c::CorrectValueSuggester::Unavailable, Efw2cW2GuGenerator::InvalidFile, ReportValidationError do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
         rescue_from ClientDocumentScanner::Blocked, ClientDocument::RetainedEvidenceError, R2StorageService::UploadError do |error|
@@ -150,6 +150,83 @@ module Api
 
         def confirm_ssa_complete
           render_detail(service.confirm_ssa_complete!(batch: @batch, attributes: params.permit(:verified_on, :reference_or_note, :lock_version)))
+        end
+
+        def record_form_8508_waiver
+          attrs = params.permit(:reference, :approved_on, :notes, :select_paper_ssa, :clear, :lock_version)
+          render_detail(service.record_form_8508_waiver!(batch: @batch, attributes: attrs))
+        end
+
+        def attest_manual_ssa_review
+          attrs = params.permit(:reviewed_on, :exception_proof_reference, :notes, :lock_version)
+          render_detail(service.attest_manual_ssa_review!(batch: @batch, attributes: attrs))
+        end
+
+        def efw2c_download
+          company = Company.find(current_company.id)
+          company.with_lock do
+            revalidate_current_company_write_access!(company: company, capability: :manage_client_administration)
+            return render json: { error: W2c::BatchService::PRACTICE_COPY_MESSAGE, code: "practice_copy" }, status: :forbidden if company.practice_copy?
+            return render json: { error: Company::DEMO_UNAVAILABLE_MESSAGE }, status: :unprocessable_entity if company.demo? && !LocalDeployment.local?
+
+            batch = W2cCorrectionBatch.includes(:company, :items, :ssa_original_filing_record).find_by(id: @batch.id, company_id: company.id)
+            return render json: { error: "W-2c batch not found" }, status: :not_found unless batch
+            unless batch.targets?("ssa")
+              return render json: { error: "This W-2c batch does not target SSA" }, status: :unprocessable_entity
+            end
+            unless batch.status.in?(%w[ready_to_file filed]) && batch.inputs_fingerprint.present? && batch.baseline_verified_at.present?
+              return render json: { error: "Mark the W-2c batch ready to file before downloading the SSA EFW2C file" }, status: :unprocessable_entity
+            end
+            unless batch.ssa_original_complete_verified?
+              return render json: { error: "Confirm SSA Complete for the original filing before downloading the SSA EFW2C file" }, status: :unprocessable_entity
+            end
+
+            eligibility = W2c::ChannelEligibility.evaluate(batch)
+            unless eligibility.effective_channel == "efw2c_upload" && eligibility.channel_allowed?("efw2c_upload") && eligibility.eligible?
+              msg = eligibility.blocked_channels["efw2c_upload"] || eligibility.blockers.first || "EFW2C upload is not permitted for this batch"
+              return render json: { error: msg }, status: :unprocessable_entity
+            end
+
+            current_fp = batch.compute_inputs_fingerprint
+            unless current_fp == batch.inputs_fingerprint
+              return render json: { error: "This batch's inputs changed after it was marked ready. Review and mark it ready again before downloading EFW2C." }, status: :conflict
+            end
+
+            submitter = FilingSubmitter.find_by(organization_id: company.organization_id)
+            generator = Efw2cW2GuGenerator.new(batch: batch, submitter: submitter)
+            content = generator.generate
+            digest = Digest::SHA256.hexdigest(content)
+
+            AuditLog.record!(
+              user: current_user,
+              company_id: batch.company_id,
+              organization_id: company.organization_id,
+              action: W2cCorrectionBatch::EFW2C_DOWNLOAD_AUDIT_ACTION,
+              record_type: "w2c_correction_batches",
+              record_id: batch.id,
+              subject_name: batch.display_name,
+              event_category: "document_access",
+              ip_address: request.remote_ip,
+              user_agent: request.user_agent,
+              metadata: {
+                batch_id: batch.id,
+                w2c_correction_batch_id: batch.id,
+                tax_year: batch.tax_year,
+                sequence_number: batch.sequence_number,
+                file_digest: digest,
+                batch_fingerprint: batch.inputs_fingerprint,
+                rcw_count: generator.rcw_count,
+                rco_count: generator.rco_count
+              }
+            )
+            skip_default_audit_log!
+            response.set_header("Cache-Control", "private, no-store")
+            response.set_header("X-Content-Type-Options", "nosniff")
+            send_data content,
+              filename: W2c::Fields.redact_ssn_text(generator.filename),
+              type: "text/plain; charset=US-ASCII",
+              disposition: "attachment"
+          end
         end
 
         def mark_ready
@@ -289,7 +366,7 @@ module Api
         def batch_params
           source = params[:w2c_correction_batch].is_a?(ActionController::Parameters) ? params[:w2c_correction_batch] : params
           permitted = source.permit(:tax_year, :reason_summary, :ssa_original_filing_record_id, :drt_original_filing_record_id,
-            :lock_version, target_agencies: []).to_h
+            :ssa_submission_channel, :original_return_count, :lock_version, target_agencies: []).to_h
           %i[ssa_external_original_reference drt_external_original_reference].each do |key|
             next unless source.key?(key)
 

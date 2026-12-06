@@ -4,6 +4,7 @@ import type {
   W2cDrtSiblingChannel,
   W2cDrtSiblingStatus,
   W2cFurnishingMethod,
+  W2cSsaChannel,
   W2cStatus,
   W2cValues,
 } from '@/lib/w2c-corrections';
@@ -27,6 +28,10 @@ export interface W2cBatchSummary {
   item_count: number;
   furnished_count: number;
   ssa_original_complete_verified: boolean;
+  ssa_submission_channel?: W2cSsaChannel | null;
+  manual_ssa_review_required?: boolean;
+  ssa_filing_record_id?: number | null;
+  drt_filing_record_id?: number | null;
   baseline_verified: boolean;
   prepared_by_name: string | null;
   lock_version: number;
@@ -119,6 +124,91 @@ export interface W2cTotalsRow {
   difference: string;
 }
 
+export interface W2cForm8508Waiver {
+  reference: string;
+  approved_on: string;
+  notes?: string | null;
+  recorded_by_id?: number | null;
+  recorded_by_name?: string | null;
+  recorded_at?: string | null;
+}
+
+export interface W2cManualSsaReview {
+  attested: boolean;
+  reviewed_on: string;
+  exception_proof_reference: string;
+  reason_codes?: string[];
+  notes?: string | null;
+  reviewed_by_id?: number | null;
+  reviewed_by_name?: string | null;
+  reviewed_at?: string | null;
+}
+
+export interface W2cChannelEligibility {
+  targets_ssa: boolean;
+  required_filing_year: number;
+  threshold_applied: number;
+  threshold_rule: string;
+  original_medium: 'electronic' | 'paper' | null;
+  efile_required_for_original: boolean | null;
+  original_return_count: number | null;
+  ssa_reportable_count: number;
+  guam_only_excluded_count: number;
+  recommended_channel: W2cSsaChannel | null;
+  selected_channel: W2cSsaChannel | null;
+  effective_channel: W2cSsaChannel | null;
+  allowed_channels: W2cSsaChannel[];
+  blocked_channels: Partial<Record<W2cSsaChannel, string>>;
+  form_8508_waiver_documented: boolean;
+  form_8508_waiver: W2cForm8508Waiver | null;
+  wage_reduction_cutoff_date: string | null;
+  wage_reduction_item_ids: number[];
+  wage_reduction_outside_window: boolean;
+  manual_ssa_review_required: boolean;
+  manual_ssa_review_reasons: string[];
+  manual_ssa_review_reason_codes?: string[];
+  manual_ssa_review_attested: boolean;
+  manual_ssa_review: W2cManualSsaReview | null;
+  eligible: boolean;
+  blockers: string[];
+}
+
+export interface W2cEfw2cDownloadInfo {
+  recorded: boolean;
+  latest_digest: string | null;
+  downloaded_at: string | null;
+  downloaded_by_name: string | null;
+  rcw_count: number | null;
+  rco_count: number | null;
+}
+
+export interface W2cAmendmentChainInfo {
+  chain_head_id: number | null;
+  effective_baseline_id: number | null;
+  in_flight_amendment_id: number | null;
+  linked_filing_record_id: number | null;
+  linked_status: string | null;
+  can_record_submission: boolean;
+  event_type: 'submitted' | 'resubmitted';
+}
+
+export interface RecordW2cFilingInput {
+  tax_year: number;
+  agency: W2cAgency;
+  correction_record_id: number;
+  event_type: 'submitted' | 'resubmitted';
+  expected_head_id?: number | null;
+  expected_effective_baseline_id?: number | null;
+  external_original_reference?: W2cExternalReference | null;
+  external_original_document_id?: number | null;
+  reference_number: string;
+  preparer_name: string;
+  occurred_at: string;
+  notes: string;
+  idempotency_key: string;
+  file: File;
+}
+
 export interface W2cBatchDetail extends W2cBatchSummary {
   company_id: number;
   company_name: string;
@@ -131,6 +221,13 @@ export interface W2cBatchDetail extends W2cBatchSummary {
     verified_by_name: string | null;
     original_source: string | null;
   };
+  channel_eligibility?: W2cChannelEligibility;
+  efw2c_download?: W2cEfw2cDownloadInfo;
+  filing_records?: {
+    ssa: W2cFilingRecordSummary | null;
+    drt: W2cFilingRecordSummary | null;
+  };
+  amendment_chains?: Partial<Record<W2cAgency, W2cAmendmentChainInfo>>;
   drt_sibling_tracking: {
     channel: W2cDrtSiblingChannel | null;
     status: W2cDrtSiblingStatus;
@@ -161,7 +258,15 @@ export interface W2cBatchDetail extends W2cBatchSummary {
     box12: Record<string, W2cTotalsRow>;
   };
   readiness: { review_blockers: string[]; ready_blockers: string[] };
-  permissions: { writable: boolean; switch_on: boolean; editable: boolean; can_mark_ready: boolean };
+  permissions: {
+    writable: boolean;
+    switch_on: boolean;
+    editable: boolean;
+    can_mark_ready: boolean;
+    can_download_efw2c?: boolean;
+    demo_efw2c_blocked?: boolean;
+    can_attest_manual_ssa_review?: boolean;
+  };
 }
 
 export interface W2cDetailResponse {
@@ -193,6 +298,8 @@ export interface UpdateW2cBatchInput {
   lock_version: number;
   reason_summary?: string | null;
   target_agencies?: W2cAgency[];
+  ssa_submission_channel?: W2cSsaChannel | null;
+  original_return_count?: number | null;
   ssa_original_filing_record_id?: number | null;
   drt_original_filing_record_id?: number | null;
   ssa_external_original_reference?: W2cExternalReference | null;
@@ -275,6 +382,50 @@ export const w2cCorrectionsApi = {
   },
   confirmSsaComplete(companyId: number, id: number, input: { lock_version: number; verified_on: string; reference_or_note: string }) {
     return api.post<W2cDetailResponse>(`${base}/${id}/ssa_complete`, input, { companyId });
+  },
+  recordForm8508Waiver(
+    companyId: number,
+    id: number,
+    input: { lock_version: number; reference?: string; approved_on?: string; notes?: string; select_paper_ssa?: boolean; clear?: boolean },
+  ) {
+    return api.post<W2cDetailResponse>(`${base}/${id}/form_8508_waiver`, input, { companyId });
+  },
+  attestManualSsaReview(
+    companyId: number,
+    id: number,
+    input: { lock_version: number; reviewed_on: string; exception_proof_reference: string; notes?: string },
+  ) {
+    return api.post<W2cDetailResponse>(`${base}/${id}/manual_ssa_review`, input, { companyId });
+  },
+  efw2cDownload(companyId: number, id: number) {
+    return api.getBlobWithParams(`${base}/${id}/efw2c_download`, undefined, { companyId });
+  },
+  recordAmendmentFiling(companyId: number, input: RecordW2cFilingInput) {
+    const formData = new FormData();
+    formData.append('filing_type', 'w2_gu_w3_ss');
+    formData.append('tax_year', String(input.tax_year));
+    formData.append('agency', input.agency);
+    formData.append('filing_kind', 'amendment');
+    formData.append('event_type', input.event_type);
+    formData.append('correction_record_type', 'W2cCorrectionBatch');
+    formData.append('correction_record_id', String(input.correction_record_id));
+    if (input.expected_head_id != null) formData.append('expected_head_id', String(input.expected_head_id));
+    if (input.expected_effective_baseline_id != null) {
+      formData.append('expected_effective_baseline_id', String(input.expected_effective_baseline_id));
+    }
+    if (input.external_original_reference) {
+      formData.append('external_original_reference', JSON.stringify(input.external_original_reference));
+    }
+    if (input.external_original_document_id != null) {
+      formData.append('external_original_document_id', String(input.external_original_document_id));
+    }
+    formData.append('reference_number', input.reference_number);
+    formData.append('preparer_name', input.preparer_name);
+    formData.append('occurred_at', input.occurred_at);
+    formData.append('notes', input.notes);
+    formData.append('idempotency_key', input.idempotency_key);
+    formData.append('file', input.file);
+    return api.postForm<unknown>('/admin/payroll_filing_records/events', formData, { companyId });
   },
   updateDrtSibling(
     companyId: number,

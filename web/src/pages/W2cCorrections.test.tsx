@@ -23,6 +23,10 @@ const apiMocks = vi.hoisted(() => ({
   step: vi.fn(),
   void: vi.fn(),
   confirmSsaComplete: vi.fn(),
+  recordForm8508Waiver: vi.fn(),
+  attestManualSsaReview: vi.fn(),
+  efw2cDownload: vi.fn(),
+  recordAmendmentFiling: vi.fn(),
   updateDrtSibling: vi.fn(),
   uploadEvidence: vi.fn(),
   linkEvidence: vi.fn(),
@@ -194,6 +198,143 @@ describe('W2cCorrections', () => {
     expect(((await screen.findByRole('button', { name: /Summary PDF/ })) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: /Add employee/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Verify Previously Reported' })).toBeNull();
+  });
+
+  it('displays SSA channel eligibility, wage-reduction manual review, admin-gated EFW2C download, and records SSA/DRT filings', async () => {
+    const channelDetail = detail({
+      status: 'ready_to_file',
+      ssa_submission_channel: 'efw2c_upload',
+      manual_ssa_review_required: true,
+      ssa_complete: { verified: true, verified_on: '2026-02-05', reference_or_note: 'BSO Complete', verified_by_name: 'Admin', original_source: 'in_app' },
+      channel_eligibility: {
+        targets_ssa: true,
+        required_filing_year: 2026,
+        threshold_applied: 10,
+        threshold_rule: '2024_plus_10_aggregate',
+        original_medium: 'electronic',
+        efile_required_for_original: true,
+        original_return_count: 18,
+        ssa_reportable_count: 1,
+        guam_only_excluded_count: 1,
+        recommended_channel: 'efw2c_upload',
+        selected_channel: 'efw2c_upload',
+        effective_channel: 'efw2c_upload',
+        allowed_channels: ['efw2c_upload', 'bso_direct_entry'],
+        blocked_channels: { paper_ssa: 'Original return was required to be e-filed.' },
+        form_8508_waiver_documented: false,
+        form_8508_waiver: null,
+        wage_reduction_cutoff_date: '2026-04-15',
+        wage_reduction_item_ids: [501],
+        wage_reduction_outside_window: true,
+        manual_ssa_review_required: true,
+        manual_ssa_review_reasons: ['SSA wage reduction is outside the 3-year, 3-month, 15-day statutory correction window.'],
+        manual_ssa_review_attested: true,
+        manual_ssa_review: { attested: true, reviewed_on: '2026-03-01', exception_proof_reference: 'CPA-MEMO-1', reviewed_by_name: 'Admin' },
+        eligible: true,
+        blockers: [],
+      },
+      efw2c_download: { recorded: false, latest_digest: null, downloaded_at: null, downloaded_by_name: null, rcw_count: null, rco_count: null },
+      filing_records: { ssa: null, drt: null },
+      amendment_chains: {
+        ssa: { chain_head_id: 10, effective_baseline_id: 10, in_flight_amendment_id: null, linked_filing_record_id: null, linked_status: null, can_record_submission: true, event_type: 'submitted' },
+        drt: { chain_head_id: 11, effective_baseline_id: 11, in_flight_amendment_id: null, linked_filing_record_id: null, linked_status: null, can_record_submission: true, event_type: 'submitted' },
+      },
+      permissions: {
+        writable: true,
+        switch_on: true,
+        editable: false,
+        can_mark_ready: true,
+        can_download_efw2c: true,
+        demo_efw2c_blocked: false,
+        can_attest_manual_ssa_review: true,
+      },
+    });
+    apiMocks.show.mockResolvedValue({ data: channelDetail, meta: meta() });
+    apiMocks.efw2cDownload.mockResolvedValue({ blob: new Blob(['RCA']), filename: 'harbor-2025-W2C-1-EFW2C.txt' });
+    apiMocks.recordAmendmentFiling.mockResolvedValue({});
+    const createObjectUrl = vi.fn(() => 'blob:efw2c');
+    const revokeObjectUrl = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL: createObjectUrl, revokeObjectURL: revokeObjectUrl });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+
+    expect(await screen.findByTestId('ssa-channel-panel')).toBeTruthy();
+    expect(screen.getByText(/Required filing year 2026/)).toBeTruthy();
+    expect(screen.getByText(/1 Guam-only Box 1-2 employee excluded/)).toBeTruthy();
+    expect(screen.getByTestId('ssa-wage-reduction-warning')).toBeTruthy();
+    expect(screen.getByTestId('ssa-blocked-channels').textContent).toContain('Original return was required to be e-filed.');
+
+    fireEvent.click(screen.getByRole('button', { name: /Download SSA EFW2C \(1,024-byte\)/ }));
+    await waitFor(() => expect(apiMocks.efw2cDownload).toHaveBeenCalledWith(7, 41));
+
+    const ssaPanel = screen.getByTestId('w2c-filing-ssa');
+    fireEvent.change(within(ssaPanel).getByLabelText('Confirmation / receipt number'), { target: { value: 'BSO-9988' } });
+    fireEvent.change(within(ssaPanel).getByLabelText('Filing date'), { target: { value: '2026-03-10' } });
+    fireEvent.change(within(ssaPanel).getByLabelText('Preparer name'), { target: { value: 'Payroll Admin' } });
+    const receiptFile = new File(['%PDF-1.4'], 'bso-receipt.pdf', { type: 'application/pdf' });
+    fireEvent.change(within(ssaPanel).getByLabelText('Receipt / filing PDF'), { target: { files: [receiptFile] } });
+    fireEvent.click(within(ssaPanel).getByRole('button', { name: /Record SSA W-2c filing/ }));
+
+    await waitFor(() => expect(apiMocks.recordAmendmentFiling).toHaveBeenCalledWith(7, expect.objectContaining({
+      agency: 'ssa',
+      correction_record_id: 41,
+      reference_number: 'BSO-9988',
+      expected_head_id: 10,
+      expected_effective_baseline_id: 10,
+    })));
+    vi.unstubAllGlobals();
+  });
+
+  it('shows deployed demo block note when demo_efw2c_blocked is true', async () => {
+    apiMocks.show.mockResolvedValue({
+      data: detail({
+        demo: true,
+        status: 'ready_to_file',
+        channel_eligibility: {
+          targets_ssa: true,
+          required_filing_year: 2026,
+          threshold_applied: 10,
+          threshold_rule: '2024_plus_10_aggregate',
+          original_medium: 'electronic',
+          efile_required_for_original: true,
+          original_return_count: 10,
+          ssa_reportable_count: 1,
+          guam_only_excluded_count: 0,
+          recommended_channel: 'efw2c_upload',
+          selected_channel: 'efw2c_upload',
+          effective_channel: 'efw2c_upload',
+          allowed_channels: ['efw2c_upload', 'bso_direct_entry'],
+          blocked_channels: {},
+          form_8508_waiver_documented: false,
+          form_8508_waiver: null,
+          wage_reduction_cutoff_date: '2029-04-15',
+          wage_reduction_item_ids: [],
+          wage_reduction_outside_window: false,
+          manual_ssa_review_required: false,
+          manual_ssa_review_reasons: [],
+          manual_ssa_review_attested: false,
+          manual_ssa_review: null,
+          eligible: true,
+          blockers: [],
+        },
+        permissions: {
+          writable: true,
+          switch_on: true,
+          editable: false,
+          can_mark_ready: true,
+          can_download_efw2c: false,
+          demo_efw2c_blocked: true,
+          can_attest_manual_ssa_review: true,
+        },
+      }),
+      meta: meta(),
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    expect(await screen.findByTestId('efw2c-demo-blocked')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Download SSA EFW2C/ })).toBeNull();
   });
 
   it('suggests Correct Information only and saves the item with a live difference', async () => {
