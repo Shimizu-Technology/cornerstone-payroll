@@ -84,6 +84,12 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
     bearer(subject, **{ fva: [ 1, 1 ], two_factor_enabled: true }.merge(options))
   end
 
+  def stub_monotonic_clock(offset)
+    allow(Process).to receive(:clock_gettime).and_wrap_original do |original, *args|
+      args == [ Process::CLOCK_MONOTONIC ] ? original.call(*args) + offset.first : original.call(*args)
+    end
+  end
+
   def live_context_headers(link_id: live_link.id.to_s)
     mfa_bearer(live_worker.clerk_id, azp: live_origin).merge("X-Employee-Link-Id" => link_id, "Origin" => live_origin)
   end
@@ -184,12 +190,6 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
       expect(enforcement.live_runtime_reasons(live_company)).to eq([])
     end
 
-    def stub_monotonic_clock(offset)
-      allow(Process).to receive(:clock_gettime).and_wrap_original do |original, *args|
-        args == [ Process::CLOCK_MONOTONIC ] ? original.call(*args) + offset.first : original.call(*args)
-      end
-    end
-
     it "caches transient runtime role errors only briefly, logs error class, reports :rls_check_unavailable, and recovers" do
       clock_offset = [ 0.0 ]
       stub_monotonic_clock(clock_offset)
@@ -279,7 +279,61 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
       expect(enforcement.live_runtime_reasons(live_company)).to eq([ :rls_check_unavailable ])
     end
 
-    it "distinguishes verified-bad runtime role (:rls_runtime_role_invalid, cached) from transient errors (:rls_check_unavailable, uncached)" do
+    it "keeps a wrapped non-privilege PG error (a real cause) on the role check as :rls_check_unavailable" do
+      raised = nil
+      allow(RlsDatabase).to receive(:verify_runtime!) do
+        begin
+          raise PG::QueryCanceled, "canceling statement due to statement timeout"
+        rescue PG::QueryCanceled => error
+          raised = ActiveRecord::StatementInvalid.new(error.message)
+          raise raised
+        end
+      end
+      enforcement.reset_cache!
+
+      expect(enforcement.live_runtime_reasons(live_company)).to eq([ :rls_check_unavailable ])
+      expect(raised.cause).to be_a(PG::QueryCanceled)
+    end
+
+    it "lets a verified answer replace a sibling's unavailable entry that landed first, but not a sibling's verified one" do
+      # A sibling thread stores its fast unavailable answer while this check runs.
+      allow(RlsDatabase).to receive(:verify_runtime!) do
+        enforcement::ROLE_CACHE.set([ :unavailable, enforcement.monotonic_now + enforcement::UNAVAILABLE_CACHE_SECONDS ].freeze)
+        true
+      end
+      enforcement.reset_cache!
+      expect(enforcement.runtime_role_status).to eq(:valid)
+      expect(enforcement::ROLE_CACHE.get.first).to eq(:valid)
+
+      allow(enforcement).to receive(:database_state) do
+        enforcement::STATE_CACHE.set([ { phase: "unknown", enforced: false, kill_switch_bypass: nil, unavailable: true }.freeze,
+          enforcement.monotonic_now + enforcement::UNAVAILABLE_CACHE_SECONDS ].freeze)
+        enforced_db_state
+      end
+      expect(enforcement.cached_state).to include(enforced: true)
+      expect(enforcement::STATE_CACHE.get.first).to include(enforced: true)
+
+      # A sibling's verified answer is kept.
+      allow(RlsDatabase).to receive(:verify_runtime!) do
+        enforcement::ROLE_CACHE.set([ :invalid, enforcement.monotonic_now + enforcement::ROLE_CACHE_SECONDS ].freeze)
+        true
+      end
+      enforcement.reset_cache!
+      expect(enforcement.runtime_role_status).to eq(:valid)
+      expect(enforcement::ROLE_CACHE.get.first).to eq(:invalid)
+
+      # An unavailable answer never replaces a sibling's verified one.
+      allow(RlsDatabase).to receive(:verify_runtime!) do
+        enforcement::ROLE_CACHE.set([ :valid, enforcement.monotonic_now + enforcement::ROLE_CACHE_SECONDS ].freeze)
+        raise ActiveRecord::ConnectionTimeoutError, "pool exhausted"
+      end
+      enforcement.reset_cache!
+      allow(Rails.logger).to receive(:warn)
+      expect(enforcement.runtime_role_status).to eq(:unavailable)
+      expect(enforcement::ROLE_CACHE.get.first).to eq(:valid)
+    end
+
+    it "distinguishes verified-bad runtime role (:rls_runtime_role_invalid, cached) from transient errors (:rls_check_unavailable, cached briefly)" do
       calls = 0
       allow(RlsDatabase).to receive(:verify_runtime!) do
         calls += 1
@@ -360,10 +414,12 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
 
     it "logs telemetry and warns when PostEmployeePayStubsJob runs under drift, and posts no live stubs" do
       company = live_company
-      employee = create(:employee, company: company, updated_at: 2.days.ago)
       period = create(:pay_period, :committed, company: company, committed_at: 3.days.ago,
         start_date: 20.days.ago.to_date, end_date: 7.days.ago.to_date, pay_date: 2.days.ago.to_date)
-      create(:payroll_item, pay_period: period, employee: employee, gross_pay: 1_200, net_pay: 960, payment_delivery_method: "direct_deposit")
+      2.times do
+        employee = create(:employee, company: company, updated_at: 2.days.ago)
+        create(:payroll_item, pay_period: period, employee: employee, gross_pay: 1_200, net_pay: 960, payment_delivery_method: "direct_deposit")
+      end
       company.client_operating_profiles.update_all(options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "stubs" => true } } })
       expect(CompanyFeatures.for(company).employee_portal_feature?(:stubs)).to be(true)
 
@@ -374,16 +430,29 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
 
       expect { PostEmployeePayStubsJob.perform_now }.not_to raise_error
       expect(PayrollTelemetry).to have_received(:log).with(:warn, enforcement::DENIED_EVENT,
-        hash_including(surface: "pay_stub_posting", reasons: [ "rls_database_not_enforced" ]))
+        hash_including(surface: "pay_stub_posting", reasons: [ "rls_database_not_enforced" ])).once
       expect(EmployeeDocuments::PostPayStub).not_to have_received(:new)
       expect(EmployeeDocument.where(company: company)).to be_empty
 
-      # Once protections return, the same item is due again.
+      # Once protections return, the same items are due again.
       allow(enforcement).to receive(:database_state).and_return(enforced_db_state)
       enforcement.reset_cache!
       allow(EmployeeDocuments::PostPayStub).to receive(:new).and_return(instance_double(EmployeeDocuments::PostPayStub, call: nil))
       PostEmployeePayStubsJob.perform_now
-      expect(EmployeeDocuments::PostPayStub).to have_received(:new).once
+      expect(EmployeeDocuments::PostPayStub).to have_received(:new).twice
+    end
+
+    it "logs pay stub drift for a run scoped to a live company, but not for one scoped to a demo company" do
+      allow(enforcement).to receive(:database_state).and_return(shadow_db_state)
+      enforcement.reset_cache!
+      allow(PayrollTelemetry).to receive(:log).and_call_original
+
+      PostEmployeePayStubsJob.perform_now(demo_company.id)
+      expect(PayrollTelemetry).not_to have_received(:log).with(:warn, enforcement::DENIED_EVENT, anything)
+
+      PostEmployeePayStubsJob.perform_now(live_company.id)
+      expect(PayrollTelemetry).to have_received(:log).with(:warn, enforcement::DENIED_EVENT,
+        hash_including(surface: "pay_stub_posting", company_id: live_company.id)).once
     end
   end
 
@@ -473,7 +542,9 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
       expect_unavailable_403!
     end
 
-    it "still refuses with 403 when the denial audit write fails, and retries the audit on the next denial" do
+    it "still refuses with 403 when the denial audit write fails, and retries the audit after a brief backoff" do
+      clock_offset = [ 0.0 ]
+      stub_monotonic_clock(clock_offset)
       allow(enforcement).to receive(:database_state).and_return(shadow_db_state)
       enforcement.reset_cache!
       allow(Rails.logger).to receive(:warn).and_call_original
@@ -488,12 +559,33 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
       expect(response.parsed_body).to eq("error" => enforcement::UNAVAILABLE_MESSAGE, "code" => enforcement::UNAVAILABLE_CODE)
       expect(Rails.logger).to have_received(:warn).with(/could not audit #{Regexp.escape(enforcement::DENIED_ACTION)}: ActiveRecord::ConnectionNotEstablished/)
 
-      # The failed write did not start the 60s throttle window.
+      # The failed write held off retries only for the brief backoff, not the 60s throttle window.
       allow(AuditLog).to receive(:record!).and_call_original
+      clock_offset[0] += enforcement::UNAVAILABLE_CACHE_SECONDS + 0.5
       expect do
         get "/api/v1/employee/context", headers: live_context_headers
       end.to change { AuditLog.where(action: enforcement::DENIED_ACTION).count }.by(1)
       expect(response).to have_http_status(:forbidden)
+    end
+
+    it "makes no audit write for a second denial inside the failure backoff" do
+      clock_offset = [ 0.0 ]
+      stub_monotonic_clock(clock_offset)
+      allow(enforcement).to receive(:database_state).and_return(shadow_db_state)
+      enforcement.reset_cache!
+      allow(Rails.logger).to receive(:warn).and_call_original
+      allow(AuditLog).to receive(:record!).and_call_original
+      allow(AuditLog).to receive(:record!).with(hash_including(action: enforcement::DENIED_ACTION))
+        .and_raise(ActiveRecord::ConnectionTimeoutError, "could not obtain a connection from the pool")
+
+      get "/api/v1/employee/context", headers: live_context_headers
+      expect_unavailable_403!
+      expect(AuditLog).to have_received(:record!).with(hash_including(action: enforcement::DENIED_ACTION)).once
+
+      clock_offset[0] += enforcement::UNAVAILABLE_CACHE_SECONDS - 0.5
+      get "/api/v1/employee/context", headers: live_context_headers
+      expect_unavailable_403!
+      expect(AuditLog).to have_received(:record!).with(hash_including(action: enforcement::DENIED_ACTION)).once
     end
 
     it "refuses live employee portal requests when REQUIRE_MFA drifts off" do

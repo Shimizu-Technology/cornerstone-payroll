@@ -10,18 +10,11 @@ class PostEmployeePayStubsJob < ApplicationJob
     guam_now = now.in_time_zone(PayStubGenerator::GUAM_TIME_ZONE)
     through_date = guam_now.hour >= 6 ? guam_now.to_date : guam_now.to_date.yesterday
 
-    # Live companies' stubs wait while runtime protections are off (G-20):
-    # CompanyFeatures reads their employee app as closed, so nothing posts
-    # until protections return. Demo companies keep their own gate.
-    reasons = EmployeeAppSwitch::Enforcement.live_runtime_reasons
-    if reasons.any?
-      PayrollTelemetry.log(:warn, EmployeeAppSwitch::Enforcement::DENIED_EVENT,
-        surface: "pay_stub_posting", reasons: reasons.map(&:to_s), company_id: company_id)
-    end
-
     # Demo companies post like a live client; the stubs stay inside Payroll.
     companies = Company.operating
     companies = companies.where(id: company_id) if company_id
+    log_live_drift(companies, company_id)
+
     companies.find_each do |company|
       features = CompanyFeatures.for(company)
       next unless features.employee_portal_feature?(:stubs)
@@ -38,6 +31,21 @@ class PostEmployeePayStubsJob < ApplicationJob
   end
 
   private
+
+  # Live companies' stubs wait while runtime protections are off (G-20):
+  # CompanyFeatures reads their employee app as closed, so nothing posts
+  # until protections return. Demo companies keep their own gate, so a run
+  # for one demo company logs nothing.
+  def log_live_drift(companies, company_id)
+    company = companies.first if company_id
+    return if company_id && (company.nil? || company.demo?)
+
+    reasons = EmployeeAppSwitch::Enforcement.live_runtime_reasons(company)
+    return if reasons.empty?
+
+    PayrollTelemetry.log(:warn, EmployeeAppSwitch::Enforcement::DENIED_EVENT,
+      surface: "pay_stub_posting", reasons: reasons.map(&:to_s), company_id: company_id)
+  end
 
   def due_items(company_id, through_date)
     eligible_periods = PayPeriod.reportable_committed.where(company_id: company_id, pay_date: ..through_date)

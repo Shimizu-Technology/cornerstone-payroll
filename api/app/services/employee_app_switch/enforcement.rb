@@ -120,7 +120,7 @@ module EmployeeAppSwitch
 
       raw = database_state
       state = raw.slice(:phase, :enforced, :kill_switch_bypass, :unavailable).freeze
-      STATE_CACHE.compare_and_set(cached, [ state, cache_expiry(state[:unavailable], now, CACHE_SECONDS) ].freeze)
+      store_check!(STATE_CACHE, cached, [ state, cache_expiry(state[:unavailable], now, CACHE_SECONDS) ].freeze)
       state
     rescue StandardError => error
       Rails.logger.warn("[EmployeeAppSwitch] database state unavailable: #{error.class}")
@@ -257,10 +257,11 @@ module EmployeeAppSwitch
       else
         TenantScope.as_system(reason: "Record live employee app protection denial", &record)
       end
-      # Only a written row starts the throttle window, so a failed write is
-      # retried on the next denial.
-      live_denial_audited!(audit_key)
+      hold_live_denial_audit!(audit_key, DENIAL_AUDIT_THROTTLE_SECONDS)
     rescue StandardError => error
+      # A failed write (say, an exhausted pool) is retried after a brief
+      # backoff, so denials during an outage don't each wait on a checkout.
+      hold_live_denial_audit!(audit_key, UNAVAILABLE_CACHE_SECONDS) if audit_key
       Rails.logger.warn("[EmployeeAppSwitch::Enforcement] could not audit #{DENIED_ACTION}: #{error.class}")
     end
 
@@ -268,26 +269,29 @@ module EmployeeAppSwitch
     # not per user: the first denied user in a company each minute gets the
     # row, and telemetry logs every denial with its user. Two requests racing
     # past the check can both write a row; an extra row is harmless.
+    # DENIAL_AUDIT_CACHE maps each key to when its next audit attempt is due.
     def live_denial_audit_due?(key)
       now = monotonic_now
       DENIAL_AUDIT_LOCK.synchronize do
-        last_recorded_at = DENIAL_AUDIT_CACHE[key]
-        last_recorded_at.nil? || (now - last_recorded_at) >= DENIAL_AUDIT_THROTTLE_SECONDS
+        due_at = DENIAL_AUDIT_CACHE[key]
+        due_at.nil? || now >= due_at
       end
     end
     private_class_method :live_denial_audit_due?
 
-    def live_denial_audited!(key)
+    # Never shortens a hold already set, so a racing failure doesn't cut a
+    # written row's window down to the failure backoff.
+    def hold_live_denial_audit!(key, seconds)
       now = monotonic_now
       DENIAL_AUDIT_LOCK.synchronize do
         if DENIAL_AUDIT_CACHE.size >= DENIAL_AUDIT_CACHE_MAX_ENTRIES
-          DENIAL_AUDIT_CACHE.delete_if { |_k, recorded_at| (now - recorded_at) >= DENIAL_AUDIT_THROTTLE_SECONDS }
+          DENIAL_AUDIT_CACHE.delete_if { |_k, due_at| now >= due_at }
           DENIAL_AUDIT_CACHE.clear if DENIAL_AUDIT_CACHE.size >= DENIAL_AUDIT_CACHE_MAX_ENTRIES
         end
-        DENIAL_AUDIT_CACHE[key] = now
+        DENIAL_AUDIT_CACHE[key] = [ DENIAL_AUDIT_CACHE[key], now + seconds ].compact.max
       end
     end
-    private_class_method :live_denial_audited!
+    private_class_method :hold_live_denial_audit!
 
     # The full gate every reader uses (CompanyFeatures, so requests, jobs and
     # mail alike):
@@ -484,6 +488,23 @@ module EmployeeAppSwitch
       unavailable ? monotonic_now + UNAVAILABLE_CACHE_SECONDS : started_at + ttl
     end
 
+    # Keeps a sibling's answer if it landed first, except that a verified
+    # answer replaces a sibling's brief unavailable one rather than being
+    # dropped for UNAVAILABLE_CACHE_SECONDS.
+    def store_check!(cache, expected, entry)
+      return if cache.compare_and_set(expected, entry)
+      return if unavailable_check?(entry.first)
+
+      current = cache.get
+      cache.compare_and_set(current, entry) if current && unavailable_check?(current.first)
+    end
+    private_class_method :store_check!
+
+    def unavailable_check?(value)
+      value == :unavailable || (value.is_a?(Hash) && value[:unavailable] == true)
+    end
+    private_class_method :unavailable_check?
+
     # Only the network ask runs under the deadline; nothing here touches the
     # database.
     def fetch_attestation(env)
@@ -531,7 +552,7 @@ module EmployeeAppSwitch
         Rails.logger.warn("[EmployeeAppSwitch::Enforcement] runtime role check failed: #{error.class}")
         :unavailable
       end
-      ROLE_CACHE.compare_and_set(cached, [ status, cache_expiry(status == :unavailable, now, ROLE_CACHE_SECONDS) ].freeze)
+      store_check!(ROLE_CACHE, cached, [ status, cache_expiry(status == :unavailable, now, ROLE_CACHE_SECONDS) ].freeze)
       status
     end
 
