@@ -106,6 +106,25 @@ RSpec.describe "Client portal entitlement enforcement", type: :request do
     expect(response).to have_http_status(:ok), response.body
   end
 
+  it "re-checks terminate and rehire inside the company lock when the plan changes after the pre-check" do
+    terminated = create(:employee, company: company, department: department, status: "terminated",
+      termination_date: PayrollBusinessClock.today - 30)
+    assign!("base")
+    # The plan was downgraded after the before_action passed.
+    allow_any_instance_of(Api::V1::Client::EmployeesController).to receive(:refuse_unentitled_client_portal_write!)
+    expect(PlatformEntitlements).to receive(:require_module!).twice
+      .with(having_attributes(id: company.id), "company.portals_and_hr").and_call_original
+
+    post "/api/v1/client/employees/#{employee.id}/terminate", headers: headers, as: :json,
+      params: { reason_category: EmployeeStatusEvent::TERMINATION_REASONS.first, effective_date: PayrollBusinessClock.today.iso8601 }
+    expect_not_entitled("terminate")
+    post "/api/v1/client/employees/#{terminated.id}/rehire", headers: headers, as: :json,
+      params: { effective_date: PayrollBusinessClock.today.iso8601 }
+    expect_not_entitled("rehire")
+    expect(employee.reload.status).to eq("active")
+    expect(terminated.reload.status).to eq("terminated")
+  end
+
   it "keeps advisory and entitled companies writing" do
     post "/api/v1/client/portal_threads", params: { subject: "Legacy", body: "Hello" }, headers: headers, as: :json
     expect(response).to have_http_status(:created), response.body
