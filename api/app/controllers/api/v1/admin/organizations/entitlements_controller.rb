@@ -44,7 +44,7 @@ module Api
 
           def target_organization
             raw_id = params[:organization_id].to_s
-            unless raw_id.match?(/\A[1-9]\d{0,18}\z/)
+            unless raw_id.match?(/\A[1-9]\d{0,18}\z/) && raw_id.to_i <= 2**63 - 1
               render json: { error: "Organization not found" }, status: :not_found
               return
             end
@@ -55,14 +55,14 @@ module Api
               return
             end
 
-            organization = Organization.find_by(id: raw_id.to_i)
-            unless organization
-              render json: { error: "Organization not found" }, status: :not_found
+            unless current_user.super_admin? || raw_id.to_i == current_user.organization_id
+              render json: { error: "You do not have access to this organization" }, status: :forbidden
               return
             end
 
-            unless current_user.super_admin? || organization.id == current_user.organization_id
-              render json: { error: "You do not have access to this organization" }, status: :forbidden
+            organization = Organization.find_by(id: raw_id.to_i)
+            unless organization
+              render json: { error: "Organization not found" }, status: :not_found
               return
             end
 

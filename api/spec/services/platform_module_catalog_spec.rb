@@ -17,8 +17,9 @@ RSpec.describe PlatformModuleCatalog do
   end
 
   it "maps every registered ModuleSwitch key to exactly one known owning module" do
-    expect(registered(:module_switch)).to match_array(ModuleSwitch::KEYS)
-    expect(ModuleSwitch::KEYS - switches.keys).to be_empty
+    catalog_keys = described_class.switch_keys_for(:module_switch)
+    expect(ModuleSwitch::KEYS - catalog_keys).to be_empty
+    expect(registered(:module_switch) - ModuleSwitch::KEYS).to be_empty
   end
 
   it "maps every registered EmployeeAppSwitch key to Portals & HR" do

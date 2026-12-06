@@ -152,6 +152,28 @@ RSpec.describe PlatformEntitlements do
       org_record = assigner.assign_organization!(organization: organization, enforcement_mode: "advisory")
       expect(org_record).to be_persisted
     end
+
+    it "rejects conflicting tenant scopes and allows system scope for company assignment" do
+      allow(RlsContextGuard).to receive(:mode).and_return("raise")
+      other_company = create(:company, organization: organization)
+
+      expect do
+        TenantScope.with_company(other_company.id) do
+          assigner.assign_company!(company: company, plan_key: "base", enforcement_mode: "advisory")
+        end
+      end.to raise_error(TenantScope::ConflictingContextError)
+
+      expect do
+        TenantScope.with_company(company.id) do
+          assigner.assign_organization!(organization: organization, enforcement_mode: "advisory")
+        end
+      end.to raise_error(TenantScope::ConflictingContextError)
+
+      record = TenantScope.as_system(reason: "Verify system scope assignment") do
+        assigner.assign_company!(company: company, plan_key: "base", enforcement_mode: "advisory")
+      end
+      expect(record).to be_persisted
+    end
   end
 
   describe PlatformEntitlements::Capacity do
@@ -185,7 +207,7 @@ RSpec.describe PlatformEntitlements do
       end
       view = system { PlatformEntitlements.for_organization(organization) }
 
-      travel_to Time.utc(2026, 12, 5, 13, 59) do # Dec 6, 23:59 Guam
+      travel_to Time.utc(2026, 12, 6, 13, 59) do # Dec 6, 23:59 Guam
         expect(described_class.seasonal_boost_active?(view)).to be(true)
         expect(described_class.staff_seat_capacity(view)).to eq(5)
       end

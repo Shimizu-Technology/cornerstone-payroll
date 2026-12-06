@@ -23,7 +23,7 @@ module PlatformEntitlements
     end
 
     def assign_organization!(organization:, enforcement_mode:, enabled_module_keys: [], limits: {}, seasonal_seats_active_until: nil)
-      @today = PayrollBusinessClock.today
+      today = PayrollBusinessClock.today
       in_scope do
         ApplicationRecord.transaction do
           locked = Organization.lock("FOR NO KEY UPDATE").find(organization.id)
@@ -32,9 +32,11 @@ module PlatformEntitlements
           previous = OrganizationEntitlement.current.lock.find_by(organization_id: locked.id)
           record = OrganizationEntitlement.new(
             organization: locked, enforcement_mode: enforcement_mode, enabled_module_keys: Array(enabled_module_keys).map(&:to_s),
-            limits: limits, seasonal_seats_active_until: seasonal_seats_active_until, **version_attributes(OrganizationEntitlement.where(organization_id: locked.id))
+            limits: limits, seasonal_seats_active_until: seasonal_seats_active_until,
+            **version_attributes(OrganizationEntitlement.where(organization_id: locked.id), today: today)
           )
-          close!(previous)
+          record.validate!
+          close!(previous, today: today)
           record.save!
           locked.update!(client_limit: record.limits["client_limit"]) if locked.client_limit != record.limits["client_limit"]
           audit!(record, previous, organization_id: locked.id, company_id: nil)
@@ -46,7 +48,7 @@ module PlatformEntitlements
     def assign_company!(company:, plan_key:, enforcement_mode:, addon_module_keys: [], payer_type: "firm", limits: {})
       raise PracticeCopyRefused, CompanyEntitlement::PRACTICE_COPY_ERROR if company.practice_copy?
 
-      @today = PayrollBusinessClock.today
+      today = PayrollBusinessClock.today
       in_scope(company_id: company.id) do
         ApplicationRecord.transaction do
           organization = Organization.lock("FOR SHARE").find(company.organization_id)
@@ -58,9 +60,10 @@ module PlatformEntitlements
           record = CompanyEntitlement.new(
             company: locked, organization: organization, plan_key: plan_key, enforcement_mode: enforcement_mode,
             addon_module_keys: Array(addon_module_keys).map(&:to_s), payer_type: payer_type, limits: (limits || {}).to_h.stringify_keys,
-            **version_attributes(CompanyEntitlement.where(company_id: locked.id))
+            **version_attributes(CompanyEntitlement.where(company_id: locked.id), today: today)
           )
-          close!(previous)
+          record.validate!
+          close!(previous, today: today)
           record.save!
           audit!(record, previous, organization_id: organization.id, company_id: locked.id)
           record
@@ -70,17 +73,16 @@ module PlatformEntitlements
 
     private
 
-    # Fixed at the start of each assignment.
-    attr_reader :actor, :reason, :today
+    attr_reader :actor, :reason
 
-    def version_attributes(history)
+    def version_attributes(history, today:)
       {
         effective_on: today, ends_on: nil, superseded_at: nil, version: history.maximum(:version).to_i + 1,
         changed_by: (actor if actor.is_a?(User)), reason: reason
       }
     end
 
-    def close!(previous)
+    def close!(previous, today:)
       return unless previous
 
       attributes = { superseded_at: Time.current }
@@ -108,9 +110,13 @@ module PlatformEntitlements
     end
 
     def in_scope(company_id: nil, &block)
-      return yield if TenantScope.current
+      if company_id
+        return yield if TenantScope.current&.mode == "system"
 
-      company_id ? TenantScope.with_company(company_id, &block) : TenantScope.as_system(reason: SYSTEM_REASON, &block)
+        TenantScope.with_company(company_id, &block)
+      else
+        TenantScope.as_system(reason: SYSTEM_REASON, &block)
+      end
     end
   end
 end

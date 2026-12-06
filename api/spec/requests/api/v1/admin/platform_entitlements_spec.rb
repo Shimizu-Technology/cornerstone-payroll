@@ -104,6 +104,12 @@ RSpec.describe "Platform catalog and entitlement read APIs", type: :request do
       sign_in(super_admin)
       get "/api/v1/admin/organizations/#{other_org.id}/entitlements"
       expect(response).to have_http_status(:ok)
+
+      get "/api/v1/admin/organizations/#{Organization.maximum(:id).to_i + 1000}/entitlements"
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/admin/organizations/9223372036854775808/entitlements"
+      expect(response).to have_http_status(:not_found)
     end
 
     it "refuses another organization, a mismatched organization header and unauthorized roles" do
@@ -112,10 +118,17 @@ RSpec.describe "Platform catalog and entitlement read APIs", type: :request do
       expect(response).to have_http_status(:forbidden)
       expect_no_store
 
+      get "/api/v1/admin/organizations/#{Organization.maximum(:id).to_i + 1000}/entitlements"
+      expect(response).to have_http_status(:forbidden)
+      expect_no_store
+
       get path, headers: { "X-Organization-Id" => other_org.id.to_s }
       expect(response).to have_http_status(:forbidden)
 
       get "/api/v1/admin/organizations/0/entitlements"
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/admin/organizations/9223372036854775808/entitlements"
       expect(response).to have_http_status(:not_found)
 
       [ manager, accountant, create(:user, company: company, role: :tax_only), create(:user, company: company, role: :client) ].each do |user|

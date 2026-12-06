@@ -32,6 +32,11 @@ RSpec.describe "Platform entitlement records" do
       expect(organization_entitlement(limits: { "seasonal_seat_limit" => -1 })).not_to be_valid
       expect(organization_entitlement(limits: { "custom_domain_limit" => nil })).to be_valid # defaults below
       expect(organization_entitlement(limits: { "monthly_fee" => 1 })).not_to be_valid
+      [ [], "unlimited" ].each do |invalid_limits|
+        record = organization_entitlement(limits: invalid_limits)
+        expect(record).not_to be_valid
+        expect(record.errors[:limits]).to include("must be an object")
+      end
       expect(organization_entitlement(reason: "")).not_to be_valid
       expect(organization_entitlement(reason: "x" * 501)).not_to be_valid
       expect(organization_entitlement(ends_on: Date.new(2026, 12, 5))).not_to be_valid
@@ -89,6 +94,11 @@ RSpec.describe "Platform entitlement records" do
       expect(company_entitlement(payer_type: "agency")).not_to be_valid
       expect(company_entitlement(limits: { "client_limit" => 3 })).not_to be_valid
       expect(company_entitlement(limits: { "custom_domain_limit" => -1 })).not_to be_valid
+      [ [], "unlimited" ].each do |invalid_limits|
+        record = company_entitlement(limits: invalid_limits)
+        expect(record).not_to be_valid
+        expect(record.errors[:limits]).to include("must be an object")
+      end
       expect(company_entitlement(organization: create(:organization))).not_to be_valid
     end
 

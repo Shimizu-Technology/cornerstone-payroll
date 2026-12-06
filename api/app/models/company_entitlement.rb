@@ -36,7 +36,10 @@ class CompanyEntitlement < ApplicationRecord
   private
 
   def apply_limit_defaults
-    self.limits = (limits.is_a?(Hash) ? limits : {}).stringify_keys
+    self.limits = {} if limits.nil?
+    return unless limits.is_a?(Hash)
+
+    self.limits = limits.stringify_keys
     return unless addon_module_keys.is_a?(Array)
 
     limits["custom_domain_limit"] = DEFAULT_CUSTOM_DOMAIN_LIMIT if website_entitled? && limits["custom_domain_limit"].nil?

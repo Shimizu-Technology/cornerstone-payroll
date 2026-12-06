@@ -29,7 +29,10 @@ class OrganizationEntitlement < ApplicationRecord
   private
 
   def apply_limit_defaults
-    self.limits = (limits.is_a?(Hash) ? limits : {}).stringify_keys
+    self.limits = {} if limits.nil?
+    return unless limits.is_a?(Hash)
+
+    self.limits = limits.stringify_keys
     return unless enabled_module_keys.is_a?(Array)
 
     limits["seasonal_seat_limit"] = DEFAULT_SEASONAL_SEAT_LIMIT unless limits.key?("seasonal_seat_limit")
