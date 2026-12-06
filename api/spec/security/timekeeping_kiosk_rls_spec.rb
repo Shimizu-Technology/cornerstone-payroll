@@ -35,11 +35,12 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
     enforce_as_runtime_role!
   end
 
-  it "registers all three kiosk tables as direct-protected in RlsTables" do
+  it "registers every kiosk table as direct-protected in RlsTables" do
     %w[
       timekeeping_kiosk_devices
       timekeeping_kiosk_worker_credentials
       timekeeping_kiosk_sessions
+      timekeeping_kiosk_lock_events
     ].each do |table|
       expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
       expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key(table)
@@ -116,5 +117,48 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
     expect { TimekeepingKioskDevice.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_devices/)
     expect { TimekeepingKioskWorkerCredential.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_worker_credentials/)
     expect { TimekeepingKioskSession.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_sessions/)
+  end
+
+  it "isolates kiosk lock events by company and refuses updates and deletes under RLS" do
+    auth = ->(_locked) { admin_a }
+    kiosk = Timekeeping::Kiosk.new
+    event_id, device_id = TenantScope.with_company(company_a.id) do
+      ModuleSwitch.turn_on_for_demo!(company_a, Timekeeping::Kiosk::SWITCH_KEY, actor: admin_a, expected_id: nil)
+      site_id = Timekeeping::Assignments.new.create_site!(company: company_a, params: { name: "Lobby Site" }, authorize: auth)[:id]
+      created = kiosk.create_device!(company: company_a, site_id: site_id, name: "Lobby", authorize: auth)
+      device_id = created[:device][:id].to_i
+      paired = kiosk.pair_device!(company_id: company_a.id, device_id: device_id, pairing_code: created[:pairing_code])
+      expect do
+        kiosk.start_worker_session!(company_id: company_a.id, device_id: device_id, device_token: paired["device_token"],
+          worker_code: "4040", pin: "1111")
+      end.to raise_error(Timekeeping::Kiosk::UnauthorizedError)
+
+      event = TimekeepingKioskLockEvent.sole
+      expect(event).to have_attributes(kind: "failure", scope: "device", kiosk_device_id: device_id)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          TimekeepingKioskLockEvent.where(id: event.id).update_all(occurred_at: 1.day.ago)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) { TimekeepingKioskLockEvent.where(id: event.id).delete_all }
+      end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+      [ event.id, device_id ]
+    end
+
+    TenantScope.with_company(company_b.id) do
+      expect(TimekeepingKioskLockEvent.where(id: event_id)).to be_empty
+      expect(TimekeepingKioskLockEvent.where(id: event_id).update_all(occurred_at: 1.day.ago)).to eq(0)
+      expect(TimekeepingKioskLockEvent.where(id: event_id).delete_all).to eq(0)
+      # A row naming another company is refused by the policy's WITH CHECK.
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          TimekeepingKioskLockEvent.create!(company_id: company_a.id, kiosk_device_id: device_id, kind: "failure",
+            scope: "device", occurred_at: Time.current)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+    end
+
+    expect { TimekeepingKioskLockEvent.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_lock_events/)
   end
 end

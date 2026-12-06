@@ -9,10 +9,6 @@ module Timekeeping
     PAIRING_CODE_TTL = 15.minutes
     DEFAULT_DEVICE_TTL_DAYS = 30
     SESSION_TTL = 2.minutes
-    CREDENTIAL_MAX_FAILED_ATTEMPTS = 5
-    DEVICE_MAX_FAILED_ATTEMPTS = 10
-    PIN_ATTEMPT_WINDOW = 15.minutes
-    PIN_LOCKOUT_DURATION = 15.minutes
     MAX_ACTION_KEY_LENGTH = Timekeeping::PhoneClock::MAX_ACTION_KEY_LENGTH
     ACTION_KEY_PATTERN = Timekeeping::PhoneClock::ACTION_KEY_PATTERN
     POSITIVE_ID_PATTERN = Timekeeping::PhoneClock::POSITIVE_ID_PATTERN
@@ -60,8 +56,8 @@ module Timekeeping
     end
 
     class RateLimitError < Error
-      def initialize(code = "pin_attempts_limited", message = "Too many incorrect PIN attempts. Try again later.", retry_after: 900)
-        super(code, message, status: :too_many_requests, details: { "retry_after_seconds" => retry_after }, retry_after: retry_after)
+      def initialize(code = "pin_attempts_limited", message = "Too many incorrect PIN attempts. Try again later.", retry_after: 900, details: {})
+        super(code, message, status: :too_many_requests, details: { "retry_after_seconds" => retry_after }.merge(details), retry_after: retry_after)
       end
     end
 
@@ -145,9 +141,11 @@ module Timekeeping
           serialize_admin_device(
             device,
             active_session: active_session_device_ids.include?(device.id),
-            current_activation_id: open_activation_id
+            current_activation_id: open_activation_id,
+            lockout: KioskLockout.new(company: company, device: device, identification_mode: identification_mode_for(company))
           )
         end,
+        company_lock: company_lock_payload(company),
         workers: employees.map do |emp|
           cred = credentials_by_emp[emp.id]
           assignment = assignments_by_emp[emp.id]
@@ -412,6 +410,101 @@ module Timekeeping
       end
     end
 
+    # Manager unlocks (spec 7.2, 8.8). Each writes an append-only unlock event
+    # and an audit row; counts covered by it start again. They work while the
+    # switch is paused so a paused site can always be reopened.
+    def unlock_device!(company:, device_id:, authorize:)
+      parsed_device_id = parse_positive_id!(device_id, code: "invalid_device", message: "Invalid kiosk device ID.")
+
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
+        device = TimekeepingKioskDevice.where(company_id: locked_company.id)
+          .lock("FOR UPDATE")
+          .find_by(id: parsed_device_id)
+        raise NotFoundError.new("device_not_found", "Kiosk device not found.") unless device
+        if device.revoked?
+          raise ConflictError.new("already_revoked", "This kiosk device has been revoked and can't be unlocked.")
+        end
+
+        lockout = KioskLockout.new(company: locked_company, device: device)
+        lockout.acquire!
+        event = lockout.unlock_device!(actor: actor)
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#device_unlocked",
+          record_type: "TimekeepingKioskDevice",
+          record_id: device.id,
+          event_category: "security",
+          metadata: { kiosk_device_id: device.id, site_id: device.site_id, name: device.name, lock_event_id: event.id }
+        )
+
+        open_activation_id = CompanyModuleSwitch.open.where(company_id: locked_company.id, key: SWITCH_KEY).pick(:id)
+        serialize_admin_device(device, active_session: false, current_activation_id: open_activation_id,
+          lockout: KioskLockout.new(company: locked_company, device: device))
+      end
+    end
+
+    def unlock_all_devices!(company:, authorize:)
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
+        devices = TimekeepingKioskDevice.where(company_id: locked_company.id).order(:id).lock("FOR UPDATE").to_a
+        event = KioskLockout.unlock_company!(company: locked_company, devices: devices, actor: actor)
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#company_unlocked",
+          record_type: "Company",
+          record_id: locked_company.id,
+          event_category: "security",
+          metadata: { lock_event_id: event.id, devices_count: devices.count { |device| !device.revoked? } }
+        )
+
+        { unlocked: true, devices_count: devices.count { |device| !device.revoked? } }
+      end
+    end
+
+    # Clears a typed-number lock for this worker's number; no device involved.
+    def unlock_worker_code!(company:, employee_id:, authorize:)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
+
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
+        # Advisory lock before the worker rows, the order sign-in uses.
+        KioskLockout.acquire!(locked_company.id)
+        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: parsed_employee_id)
+        raise NotFoundError.new("employee_not_found", "Worker not found.") unless employee
+
+        subject = lock_clock_subject!(locked_company, employee, create_if_missing: false)
+        credential = if subject
+          TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id, clock_subject_id: subject.id)
+            .lock("FOR UPDATE")
+            .first
+        end
+        raise NotFoundError.new("credential_not_found", "Kiosk credential not found for this worker.") unless credential
+
+        events = KioskLockout.unlock_worker_code!(company: locked_company, code: credential.worker_code, actor: actor)
+        # Retired per-credential counters; cleared so an old lock can't linger.
+        if credential.failed_attempts.positive? || credential.locked_until.present?
+          credential.update!(failed_attempts: 0, failed_window_started_at: nil, locked_until: nil)
+        end
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#worker_code_unlocked",
+          record_type: "TimekeepingKioskWorkerCredential",
+          record_id: credential.id,
+          event_category: "security",
+          metadata: { employee_id: employee.id, clock_subject_id: subject.id, lock_event_ids: events.map(&:id) }
+        )
+
+        serialize_admin_credential(credential)
+      end
+    end
+
     # --- Kiosk Tablet Operations (employee_web only) ---
 
     def pair_device!(company_id:, device_id:, pairing_code:)
@@ -472,7 +565,8 @@ module Timekeeping
 
         {
           "device_token" => raw_token,
-          "device" => serialize_public_device(locked_company, device, site)
+          "device" => serialize_public_device(locked_company, device, site),
+          "lock" => public_lock_state(locked_company, device, now)
         }
       end
     end
@@ -499,7 +593,8 @@ module Timekeeping
           "device" => serialize_public_device(locked_company, device, site),
           "timezone" => calendar[:timezone],
           "server_now" => format_instant(now, calendar[:timezone]),
-          "local_date" => calendar[:work_date].iso8601
+          "local_date" => calendar[:work_date].iso8601,
+          "lock" => public_lock_state(locked_company, device, now)
         }
       end
     end
@@ -509,7 +604,7 @@ module Timekeeping
       raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless token_digest
 
       clean_code = worker_code.to_s.strip.upcase
-      unless clean_code.present? && KioskPinVerifier.valid_pin_format?(pin)
+      unless clean_code.present? && pin.is_a?(String)
         raise ValidationError.new("invalid_credentials_format", "Enter your worker code and 4 to 8 digit PIN.")
       end
 
@@ -528,48 +623,48 @@ module Timekeeping
         now = Time.current
         assert_device_current!(device, now)
 
-        if device.pin_locked?(now)
-          retry_after = [ (device.pin_locked_until - now).ceil, 1 ].max
-          raise RateLimitError.new(
-            "pin_attempts_limited",
-            "Too many incorrect PIN attempts on this kiosk. Try again later.",
-            retry_after: retry_after
-          )
-        end
+        # Device checks come first and reveal nothing about any PIN. The
+        # lockout counts run under the company advisory lock.
+        lockout = KioskLockout.new(
+          company: locked_company,
+          device: device,
+          identification_mode: identification_mode_for(locked_company),
+          now: now
+        )
+        lockout.acquire!
+        lockout_code = lockout.pin_only? ? nil : clean_code
+        lockout.assert_attempt_allowed!(code: lockout_code)
 
-        credential, employee, subject = lock_worker_by_code(locked_company, clean_code)
-        assignment = lock_site_assignment(company: locked_company, clock_subject: subject, site_id: site.id) if subject && credential&.active?
+        credential = employee = subject = assignment = nil
+        if KioskPinVerifier.valid_pin_format?(pin)
+          credential, employee, subject = lock_worker_by_code(locked_company, clean_code)
+          assignment = lock_site_assignment(company: locked_company, clock_subject: subject, site_id: site.id) if subject && credential&.active?
+        end
         now = Time.current
         assert_device_current!(device, now)
 
-        # Only a kiosk authorized for this worker can check their PIN or affect
-        # their credential. All other attempts go through the device limit.
-        unless assignment && employee_eligible_for_kiosk?(employee, now)
-          failure_to_raise = record_failed_pin_attempt!(device: device, credential: nil, now: now)
-          next
+        # Only a kiosk authorized for this worker can check their PIN. Every
+        # other attempt (unknown number, wrong site, wrong-length PIN) runs
+        # the same one scrypt derivation and counts as a miss.
+        pin_valid = if assignment && employee_eligible_for_kiosk?(employee, now)
+          KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
+        else
+          KioskPinVerifier.dummy_verify!
         end
-
-        if credential.locked?(now)
-          retry_after = [ (credential.locked_until - now).ceil, 1 ].max
-          raise RateLimitError.new(
-            "pin_attempts_limited",
-            "Too many incorrect PIN attempts. Try again later.",
-            retry_after: retry_after
-          )
-        end
-
-        pin_valid = KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
         now = Time.current
         assert_device_current!(device, now)
-        site_credential = credential if employee_eligible_for_kiosk?(employee, now)
-        unless pin_valid && site_credential
-          failure_to_raise = record_failed_pin_attempt!(device: device, credential: site_credential, now: now)
+        unless pin_valid && employee_eligible_for_kiosk?(employee, now)
+          failure_to_raise = KioskLockout.new(
+            company: locked_company,
+            device: device,
+            identification_mode: lockout.identification_mode,
+            now: now
+          ).record_failure!(code: lockout_code)
           next
         end
 
-        # Reset failure counters on valid sign-in.
-        credential.update!(failed_attempts: 0, failed_window_started_at: nil, locked_until: nil)
-        device.update!(failed_pin_attempts: 0, failed_pin_window_started_at: nil, pin_locked_until: nil, last_seen_at: now)
+        lockout.record_success!
+        device.update!(last_seen_at: now)
 
         # End any prior open session on this kiosk so no two worker sessions ever overlap.
         close_active_sessions_for_device!(
@@ -1218,72 +1313,8 @@ module Timekeeping
       occurred_at
     end
 
-    def record_failed_pin_attempt!(device:, credential:, now:)
-      device_locked_retry = increment_device_failures!(device, now)
-      cred_locked_retry = credential ? increment_credential_failures!(credential, now) : nil
-
-      retry_after = [ device_locked_retry, cred_locked_retry ].compact.max
-      if retry_after
-        RateLimitError.new(
-          "pin_attempts_limited",
-          "Too many incorrect PIN attempts. Try again later.",
-          retry_after: retry_after
-        )
-      else
-        invalid_credentials_error
-      end
-    end
-
     def invalid_credentials_error
       UnauthorizedError.new("invalid_credentials", "Invalid worker code or PIN.")
-    end
-
-    def increment_device_failures!(device, now)
-      in_window = device.failed_pin_window_started_at.present? &&
-        (now - device.failed_pin_window_started_at) < PIN_ATTEMPT_WINDOW
-      attempts = in_window ? device.failed_pin_attempts + 1 : 1
-      window_start = in_window ? device.failed_pin_window_started_at : now
-
-      if attempts >= DEVICE_MAX_FAILED_ATTEMPTS
-        locked_until = now + PIN_LOCKOUT_DURATION
-        device.update!(
-          failed_pin_attempts: attempts,
-          failed_pin_window_started_at: window_start,
-          pin_locked_until: locked_until
-        )
-        PIN_LOCKOUT_DURATION.to_i
-      else
-        device.update!(
-          failed_pin_attempts: attempts,
-          failed_pin_window_started_at: window_start,
-          pin_locked_until: nil
-        )
-        nil
-      end
-    end
-
-    def increment_credential_failures!(credential, now)
-      in_window = credential.failed_window_started_at.present? &&
-        (now - credential.failed_window_started_at) < PIN_ATTEMPT_WINDOW
-      attempts = in_window ? credential.failed_attempts + 1 : 1
-      window_start = in_window ? credential.failed_window_started_at : now
-
-      if attempts >= CREDENTIAL_MAX_FAILED_ATTEMPTS
-        locked_until = now + PIN_LOCKOUT_DURATION
-        credential.update!(
-          failed_attempts: attempts,
-          failed_window_started_at: window_start,
-          locked_until: locked_until
-        )
-        PIN_LOCKOUT_DURATION.to_i
-      else
-        credential.update!(
-          failed_attempts: attempts,
-          failed_window_started_at: window_start,
-          locked_until: nil
-        )
-        nil
-      end
     end
 
     def close_active_sessions_for_device!(company_id:, device_id:, status:, reason:, now:)
@@ -1590,7 +1621,7 @@ module Timekeeping
       end
     end
 
-    def serialize_admin_device(device, active_session:, current_activation_id:)
+    def serialize_admin_device(device, active_session:, current_activation_id:, lockout: nil)
       re_pair_required = !device.revoked? && device.module_switch_id != current_activation_id
       expired = device.expired?
       {
@@ -1608,10 +1639,27 @@ module Timekeeping
         revoked_at: device.revoked_at&.iso8601,
         revocation_reason: device.revocation_reason,
         pin_locked_until: device.pin_locked? ? device.pin_locked_until.iso8601 : nil,
+        lock: lockout&.public_state,
+        pause_count_24h: lockout&.device_pause_count_24h,
         re_pair_required: re_pair_required,
         # A session issued under an earlier activation can no longer punch.
         active_session_present: active_session && device.paired? && !expired && !re_pair_required && device.site.active?
       }
+    end
+
+    # PR B2 reads the company's kiosk settings here; until then every company
+    # identifies workers by number and PIN.
+    def identification_mode_for(_company)
+      KioskLockout::DEFAULT_MODE
+    end
+
+    def public_lock_state(company, device, now)
+      KioskLockout.new(company: company, device: device, identification_mode: identification_mode_for(company), now: now).public_state
+    end
+
+    def company_lock_payload(company)
+      lockout = KioskLockout.new(company: company, device: nil)
+      lockout.company_state.merge("pause_count_24h" => lockout.company_pause_count_24h)
     end
 
     def serialize_admin_credential(credential)

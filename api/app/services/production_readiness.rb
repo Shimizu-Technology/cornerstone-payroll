@@ -93,6 +93,8 @@ class ProductionReadiness
     primary_pool_size: -> { ActiveRecord::Base.connection_pool.db_config.max_connections },
     rate_limit_store: -> { Rack::Attack.cache.store },
     rate_limit_probe: -> { Rack::Attack.cache.store.shared_round_trip },
+    kiosk_lookup_key_versions: -> { Timekeeping::KioskLookupKey.required_versions },
+    kiosk_lookup_credentials: Rails.application.credentials,
     http_get: nil
   )
     @env = env
@@ -118,6 +120,8 @@ class ProductionReadiness
     @primary_pool_size = primary_pool_size
     @rate_limit_store = rate_limit_store
     @rate_limit_probe = rate_limit_probe
+    @kiosk_lookup_key_versions = kiosk_lookup_key_versions
+    @kiosk_lookup_credentials = kiosk_lookup_credentials
     @http_get = http_get || method(:default_http_get)
   end
 
@@ -148,7 +152,8 @@ class ProductionReadiness
   attr_reader :env, :environment, :config, :primary_record, :cache, :cache_record,
     :queue_record, :queue_process, :cable_record, :job_adapter, :cable_adapter,
     :storage_factory, :time_sources, :encryption_credentials, :encrypted_data_probe, :tax_configuration_valid, :http_get,
-    :process_role, :route_paths, :cable_mount_path, :primary_pool_size, :rate_limit_store, :rate_limit_probe
+    :process_role, :route_paths, :cable_mount_path, :primary_pool_size, :rate_limit_store, :rate_limit_probe,
+    :kiosk_lookup_key_versions, :kiosk_lookup_credentials
 
   def configuration_checks
     checks = base_configuration_checks + employee_web_checks
@@ -272,7 +277,8 @@ class ProductionReadiness
           credentials: encryption_credentials
         )
       end,
-      check("official 2026 payroll tax and withholding configuration is loaded") { tax_configuration_valid.call }
+      check("official 2026 payroll tax and withholding configuration is loaded") { tax_configuration_valid.call },
+      check("timekeeping kiosk lookup keys are configured for every version in use") { kiosk_lookup_keys_configured? }
     ] + @tax_year_readiness.call.fetch(:warnings).map do |warning|
       Check.new(name: "#{warning.fetch(:tax_year)} payroll tax tables are verified", passed: false, detail: warning.fetch(:message))
     end
@@ -451,6 +457,15 @@ class ProductionReadiness
     Mail::Address.new(email).domain.to_s.downcase.presence
   rescue Mail::Field::ParseError
     nil
+  end
+
+  # Whenever a company uses a kiosk, in either identification mode, sign-in
+  # computes lookup digests (kiosk spec 6.2), so a missing key would fail every
+  # sign-in with KeyUnavailable.
+  def kiosk_lookup_keys_configured?
+    kiosk_lookup_key_versions.call.all? do |version|
+      Timekeeping::KioskLookupKey.configured?(version, credentials: kiosk_lookup_credentials)
+    end
   end
 
   def time_tracking_configuration_valid?

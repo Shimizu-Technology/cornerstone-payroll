@@ -167,6 +167,48 @@ RSpec.describe ProductionReadiness do
     expect(report.failures.map(&:name)).to include("2070 payroll tax tables are verified")
   end
 
+  describe "kiosk lookup keys" do
+    let(:check_name) { "timekeeping kiosk lookup keys are configured for every version in use" }
+    let(:kiosk_credentials) { ActiveSupport::InheritableOptions.new }
+
+    def kiosk_readiness(versions)
+      described_class.new(env: env, environment: environment, config: config, time_sources: -> { [] },
+        tax_configuration_valid: -> { true }, tax_year_readiness: -> { { warnings: [] } },
+        kiosk_lookup_key_versions: -> { versions }, kiosk_lookup_credentials: kiosk_credentials).run(live: false)
+    end
+
+    it "passes while no company uses a kiosk" do
+      expect(kiosk_readiness([]).failures.map(&:name)).not_to include(check_name)
+    end
+
+    it "fails when a number + PIN company has the kiosk on and the current lookup key is missing" do
+      expect(kiosk_readiness([ Timekeeping::KioskLookupKey::CURRENT_VERSION ]).failures.map(&:name)).to include(check_name)
+
+      kiosk_credentials[:TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V1] = "configured-v1"
+      expect(kiosk_readiness([ 1 ]).failures.map(&:name)).not_to include(check_name)
+      expect(kiosk_readiness([ 1, 2 ]).failures.map(&:name)).to include(check_name)
+    end
+
+    it "reads the real kiosk state by default", :rls do
+      organization = create(:organization)
+      company = create(:company, organization: organization, name: "Readiness Kiosk Demo", payroll_environment: "live", demo: true,
+        subdomain_slug: "readiness-kiosk-#{SecureRandom.hex(3)}",
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "readiness-kiosk" })
+      admin = create(:user, role: :super_admin, organization: organization, company: company)
+      auth = ->(_locked) { admin }
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        site_id = Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
+        Timekeeping::Kiosk.new.create_device!(company: company, site_id: site_id, name: "Desk", authorize: auth)
+      end
+
+      report = described_class.new(env: env, environment: environment, config: config, time_sources: -> { [] },
+        tax_configuration_valid: -> { true }, tax_year_readiness: -> { { warnings: [] } },
+        kiosk_lookup_credentials: kiosk_credentials).run(live: false)
+      expect(report.failures.map(&:name)).to include(check_name)
+    end
+  end
+
   it "checks runtime role and the staged policy phase when RLS is configured" do
     env["RLS_CONTEXT_GUARD_MODE"] = "raise"
     env["RLS_DATABASE_URL"] = "postgres://payroll_app@localhost/test"
@@ -216,7 +258,7 @@ RSpec.describe ProductionReadiness do
     report = with_sample_token { readiness.run(live: true) }
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(35)
+    expect(report.checks.length).to eq(36)
     expect(cache.values).to be_empty
     expect(cache.deleted.length).to eq(1)
     expect(storage.objects).to be_empty
@@ -389,7 +431,7 @@ RSpec.describe ProductionReadiness do
     report = readiness.run(live: false)
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(22)
+    expect(report.checks.length).to eq(23)
   end
 
   it "warns when a process runs the RLS guard in raise mode on the default process role" do
@@ -757,7 +799,7 @@ RSpec.describe ProductionReadiness do
       report = employee_report
 
       expect(report).to be_passed
-      expect(report.checks.length).to eq(25)
+      expect(report.checks.length).to eq(26)
       expect(report.checks.map(&:name).grep(/\Aemployee_web:/).length).to eq(4)
     end
 

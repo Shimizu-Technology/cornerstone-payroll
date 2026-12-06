@@ -14,6 +14,8 @@ module Timekeeping
     SCRYPT_P = 1
     SCRYPT_KEY_LENGTH = 32
     VERIFIER_PATTERN = /\Ascrypt\$(\d+)\$(\d+)\$(\d+)\$([0-9a-f]{32})\$([0-9a-f]{64})\z/
+    DUMMY_PIN = "000000"
+    DUMMY_SALT = ("\0" * 16).b.freeze
 
     module_function
 
@@ -51,6 +53,14 @@ module Timekeeping
       derived = OpenSSL::KDF.scrypt(raw_pin, salt: salt, N: n, r: r, p: p, length: SCRYPT_KEY_LENGTH)
       ActiveSupport::SecurityUtils.secure_compare(derived.unpack1("H*"), expected_hex)
     rescue OpenSSL::KDF::KDFError, ArgumentError
+      false
+    end
+
+    # A failure that checked no real verifier (unknown number, wrong site,
+    # wrong-length PIN) runs one derivation with the same cost parameters, so
+    # every sign-in failure takes the same time (spec 6.2, Non-enumeration).
+    def dummy_verify!
+      OpenSSL::KDF.scrypt(DUMMY_PIN, salt: DUMMY_SALT, N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, length: SCRYPT_KEY_LENGTH)
       false
     end
 
