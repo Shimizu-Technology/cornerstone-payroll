@@ -123,7 +123,7 @@ module TaxStaffAccess
 
     def update_shared_login_setting!(organization_id:, enabled:, reason: nil)
       ActiveRecord::Base.transaction do
-        organization = Organization.lock("FOR NO KEY UPDATE").find(organization_id)
+        organization = OrganizationLock.acquire!(organization_id, mode: "FOR NO KEY UPDATE")
         unless @actor.super_admin? || @actor.organization_id == organization.id
           raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
         end
@@ -168,7 +168,7 @@ module TaxStaffAccess
     # Canonical lock order: Organization -> User -> TaxStaffAccessGrant.
     def with_canonical_locks(organization_id:, user_id:, check_role_eligibility: true)
       ActiveRecord::Base.transaction do
-        organization = Organization.lock("FOR NO KEY UPDATE").find(organization_id)
+        organization = OrganizationLock.acquire!(organization_id, mode: "FOR NO KEY UPDATE")
         unless @actor.super_admin? || @actor.organization_id == organization.id
           raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
         end

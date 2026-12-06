@@ -45,7 +45,7 @@ class OrganizationCompanyTransfer
     raise Conflict, "Invoice issuer legal name is required" if billing_profile && issuer_legal_name.to_s.strip.empty?
 
     ApplicationRecord.transaction do
-      source.lock!
+      OrganizationLock.acquire!(source, mode: "FOR UPDATE")
       company.lock!
       raise Conflict, "Company moved; preview again" unless company.organization_id == source.id
       problems = blockers

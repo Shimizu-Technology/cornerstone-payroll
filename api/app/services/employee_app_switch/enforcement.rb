@@ -316,7 +316,7 @@ module EmployeeAppSwitch
     def retire_organization_window!(organization_id, now:, actor:)
       EmployeeAppEarlyAccessWindow.transaction(requires_new: true) do
         # Set, end, and emergency stop lock the organization before the window.
-        next 0 unless Organization.where(id: organization_id).lock("FOR KEY SHARE SKIP LOCKED").pick(:id)
+        next 0 unless OrganizationLock.acquire(organization_id, mode: "FOR KEY SHARE", skip_locked: true)
 
         window = EmployeeAppEarlyAccessWindow.open.lock("FOR UPDATE SKIP LOCKED").find_by(organization_id: organization_id)
         next 0 unless window
