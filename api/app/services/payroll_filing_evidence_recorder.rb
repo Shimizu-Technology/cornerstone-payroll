@@ -1442,9 +1442,15 @@ class PayrollFilingEvidenceRecorder
     end
 
     previous_at = record&.events&.maximum(:occurred_at)
-    return if previous_at.blank? || occurred_at >= previous_at
+    return if previous_at.blank?
 
-    raise Error, "Event date and time cannot be before the previous filing event"
+    if PayrollFilingEventRequestMatcher.date_only?(attributes[:occurred_at])
+      if PayrollBusinessClock.date_for(occurred_at) < PayrollBusinessClock.date_for(previous_at)
+        raise Error, "Filing date cannot be before the previous filing event"
+      end
+    elsif occurred_at < previous_at
+      raise Error, "Event date and time cannot be before the previous filing event"
+    end
   end
 
   def return_filing?

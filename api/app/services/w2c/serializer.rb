@@ -164,7 +164,7 @@ module W2c
       document = batch.external_document_for(agency)
       {
         source: record ? "in_app" : (batch.external_reference_for(agency).present? || document ? "external" : nil),
-        filing_record: record && filing_record(record),
+        filing_record: record && filing_record(record, include_proof: false),
         external_reference: batch.external_reference_for(agency),
         external_document: document && {
           id: document.id,
@@ -176,8 +176,8 @@ module W2c
       }
     end
 
-    def filing_record(record)
-      proof_doc = latest_proof_document(record)
+    def filing_record(record, include_proof: true)
+      proof_doc = include_proof ? latest_proof_document(record) : nil
       {
         id: record.id,
         filing_type: record.filing_type,

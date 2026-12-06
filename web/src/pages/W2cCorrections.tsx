@@ -532,7 +532,7 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
         ))}
       </div>
 
-      {batch.target_agencies.length === 2 && (
+      {batch.target_agencies.length === 2 && (batch.shared_baseline.required || batch.shared_baseline.attested || (editable && batch.items.length === 0)) && (
         <SharedBaselinePanel batch={batch} editable={editable} busy={busy}
           onConfirm={(input) => void run('shared', () => w2cCorrectionsApi.attestSharedBaseline(companyId, batch.id, { lock_version: batch.lock_version, ...input }), 'Could not confirm the SSA and Guam DRT originals.')} />
       )}
@@ -845,7 +845,9 @@ function SharedBaselinePanel({ batch, editable, busy, onConfirm }: {
     <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
       <h3 className="text-sm font-semibold text-neutral-900">SSA and Guam DRT originals</h3>
       <p className="text-sm text-neutral-700">
-        No accepted W-2c history shows that SSA and Guam DRT hold the same names, SSN, and Boxes 3-14. Check each agency's filed original before one combined batch corrects both.
+        {shared.required || shared.attested
+          ? "No accepted W-2c history shows that SSA and Guam DRT hold the same names, SSN, and Boxes 3-14. Check each agency's filed original before one combined batch corrects both."
+          : "Combined SSA and Guam DRT batches require checking each agency's filed original before verifying Previously Reported values unless accepted W-2c history already aligns both agencies."}
       </p>
       {shared.attested ? (
         <Alert tone="success" role="status" data-testid="shared-baseline-confirmed">
@@ -872,14 +874,14 @@ function SharedBaselinePanel({ batch, editable, busy, onConfirm }: {
               <Input id="shared-baseline-note" value={note} onChange={(event) => setNote(event.target.value)} />
             </div>
           </div>
-          <Button size="sm" disabled={!ssaChecked || !drtChecked || !verifiedOn || !note.trim() || busy !== null} loading={busy === 'shared'}
+          <Button size="sm" className="min-h-11 sm:min-h-9" disabled={!ssaChecked || !drtChecked || !verifiedOn || !note.trim() || busy !== null} loading={busy === 'shared'}
             onClick={() => onConfirm({ ssa_baseline_verified: ssaChecked, drt_baseline_verified: drtChecked, verified_on: verifiedOn, reference_or_note: note })}>
             Confirm both originals
           </Button>
         </div>
-      ) : (
+      ) : shared.required ? (
         <p className="text-sm text-neutral-600">Not confirmed.</p>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -1439,6 +1441,12 @@ function DrtSiblingPanel({ batch, writable, busy, onSave }: {
       reference !== draftBase.reference ||
       submittedOn !== draftBase.submittedOn ||
       notes !== draftBase.notes;
+    const incomingDiffersFromLocal =
+      status !== tracking.status ||
+      channel !== (tracking.channel ?? '') ||
+      reference !== (tracking.reference ?? '') ||
+      submittedOn !== (tracking.submitted_on ?? '') ||
+      notes !== (tracking.notes ?? '');
     setStatus(tracking.status);
     setChannel(tracking.channel ?? '');
     setReference(tracking.reference ?? '');
@@ -1453,7 +1461,7 @@ function DrtSiblingPanel({ batch, writable, busy, onSave }: {
       submittedOn: tracking.submitted_on ?? '',
       notes: tracking.notes ?? '',
     });
-    setReloaded(hasLocalEdits);
+    setReloaded(hasLocalEdits && incomingDiffersFromLocal);
   }, [snapshot, batch.lock_version, draftBase, tracking, status, channel, reference, submittedOn, notes]);
 
   return (

@@ -746,6 +746,7 @@ describe('W2cCorrections', () => {
       data: detail({
         status: 'draft',
         target_agencies: ['ssa', 'drt'],
+        items: [],
         shared_baseline: { required: false, attested: false, verified_on: null, reference_or_note: null, verified_by_name: null },
       }),
       meta: meta(),
@@ -753,7 +754,7 @@ describe('W2cCorrections', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
 
-    // Confirm both originals panel is visible immediately on dual-agency batches
+    // Confirm both originals panel is visible immediately on empty editable dual-agency drafts
     expect(await screen.findByRole('button', { name: 'Confirm both originals' })).toBeTruthy();
 
     // Opening Add employee excludes contractor options
@@ -761,6 +762,21 @@ describe('W2cCorrections', () => {
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => expect(within(dialog).getByRole('option', { name: /Ana Reyes/ })).toBeTruthy());
     expect(within(dialog).queryByRole('option', { name: /Casey Contractor/ })).toBeNull();
+    cleanup();
+
+    // When a dual-agency batch already has items and accepted W-2c history satisfies shared_baseline (required=false, attested=false), the panel is hidden
+    apiMocks.show.mockResolvedValueOnce({
+      data: detail({
+        status: 'draft',
+        target_agencies: ['ssa', 'drt'],
+        shared_baseline: { required: false, attested: false, verified_on: null, reference_or_note: null, verified_by_name: null },
+      }),
+      meta: meta(),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    await screen.findByText('W-2c batch 2025-1', { selector: 'h2' });
+    expect(screen.queryByRole('button', { name: 'Confirm both originals' })).toBeNull();
     cleanup();
 
     // Filed batch shows plain English receipt label (not "Record #") and Download proof button
@@ -811,6 +827,21 @@ describe('W2cCorrections', () => {
     fireEvent.change(screen.getByLabelText('Employee copy'), { target: { value: 'portal' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save copy status' }));
     await waitFor(() => expect((screen.getByLabelText('Status') as HTMLSelectElement).value).toBe('submitted'));
+    expect(screen.queryByTestId('drt-sibling-reloaded')).toBeNull();
+
+    // Saving own W-2cGU status edit does NOT trigger false conflict alert
+    apiMocks.updateDrtSibling.mockResolvedValueOnce({
+      data: {
+        ...filedBatch,
+        lock_version: 6,
+        drt_sibling_tracking: { channel: 'guamtax_upload', status: 'accepted', reference: 'DRT-1', submitted_on: '2026-12-07', notes: null, updated_at: '2026-12-07T00:15:00+10:00', updated_by_name: 'Admin Operator' },
+      },
+      meta: meta(),
+    });
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'accepted' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save W-2cGU status' }));
+    await waitFor(() => expect(apiMocks.updateDrtSibling).toHaveBeenCalled());
+    await waitFor(() => expect((screen.getByLabelText('Status') as HTMLSelectElement).value).toBe('accepted'));
     expect(screen.queryByTestId('drt-sibling-reloaded')).toBeNull();
   });
 });

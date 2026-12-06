@@ -1325,5 +1325,77 @@ RSpec.describe PayrollFilingEvidenceRecorder do
         )
       end.to raise_error(described_class::Error, "Filing date and time cannot be in the future")
     end
+
+    it "allows same-day date-only follow-up after an earlier timed event or pre-deploy UTC-midnight event, while rejecting prior-day dates" do
+      packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 3, user: actor)
+      packet.quarterly_compliance_tasks.update_all(status: "ready_to_file")
+
+      # Timed submission at 2026-12-07 00:03 ChST (2026-12-06 14:03 UTC)
+      record_event(
+        event_type: "submitted",
+        quarter: 3,
+        occurred_at: "2026-12-07T00:03:00+10:00",
+        reference_number: "W1-TIMED-SAME-DAY",
+        notes: "Timed submission"
+      )
+
+      # Same-day date-only rejection ("2026-12-07" -> 00:00 ChST) is allowed on the same Guam calendar date
+      same_day_reject = record_event(
+        event_type: "rejected",
+        quarter: 3,
+        occurred_at: "2026-12-07",
+        reference_number: "W1-SAME-DAY-REJECT",
+        notes: "Date-only same-day rejection"
+      )
+      expect(same_day_reject.event_type).to eq("rejected")
+
+      # Prior-day date-only resubmission ("2026-12-06") is still rejected
+      expect do
+        record_event(
+          event_type: "resubmitted",
+          quarter: 3,
+          occurred_at: "2026-12-06",
+          reference_number: "W1-PRIOR-DAY-RESUB",
+          notes: "Prior-day date must fail"
+        )
+      end.to raise_error(described_class::Error, "Filing date cannot be before the previous filing event")
+
+      # Same-day date-only resubmission ("2026-12-07") after same-day rejection succeeds
+      resub = record_event(
+        event_type: "resubmitted",
+        quarter: 3,
+        occurred_at: "2026-12-07",
+        reference_number: "W1-SAME-DAY-RESUB",
+        notes: "Date-only same-day retry"
+      )
+      expect(resub.event_type).to eq("resubmitted")
+    end
+
+    it "allows same-day date-only outcome after a pre-deploy UTC-midnight event on that Guam calendar date" do
+      # Simulate pre-deploy record submitted on 2026-08-01 stored as 2026-08-01T00:00:00Z (10:00 ChST)
+      prior_record = PayrollFilingRecord.create!(
+        company: company, filing_type: "swica", tax_year: 2026, quarter: 2,
+        status: "submitted", submitted_at: Time.utc(2026, 8, 1, 0, 0, 0),
+        confirmation_number: "SWICA-PREDEPLOY-UTC", source_fingerprint: "b" * 64
+      )
+      prior_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+      PayrollFilingEvent.create!(
+        company: company, payroll_filing_record: prior_record, recorded_by: actor,
+        evidence_document: prior_doc, event_type: "submitted", from_status: nil, to_status: "submitted",
+        occurred_at: Time.utc(2026, 8, 1, 0, 0, 0), reference_number: "SWICA-PREDEPLOY-UTC",
+        preparer_name: "Payroll Admin", source_fingerprint: "b" * 64, idempotency_key: SecureRandom.uuid
+      )
+
+      outcome_event = record_event(
+        filing_type: "swica",
+        quarter: 2,
+        event_type: "accepted",
+        occurred_at: "2026-08-01",
+        reference_number: "SWICA-SAME-DAY-ACC",
+        notes: "Same-day acceptance after pre-deploy UTC midnight submission"
+      )
+      expect(outcome_event.event_type).to eq("accepted")
+      expect(prior_record.reload.status).to eq("accepted")
+    end
   end
 end

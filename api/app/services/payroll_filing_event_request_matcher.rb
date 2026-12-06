@@ -10,6 +10,7 @@ require "time"
 class PayrollFilingEventRequestMatcher
   MEF_REJECTION_KEYS = %w[mef_processing_rejection mef_submission_id rejected_at reject_codes].freeze
   ISO_TIMESTAMP_PATTERN = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[zZ]|[+-]\d{2}:\d{2})\z/
+  DATE_ONLY_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
   STRICT_TRUE_VALUES = [ true, "true", "1" ].freeze
   STRICT_FALSE_VALUES = [ false, "false", "0" ].freeze
 
@@ -224,6 +225,10 @@ class PayrollFilingEventRequestMatcher
     # Pacific/Guam (ChST, UTC+10) so same-day Guam filings before 10:00 AM ChST
     # are not treated as future UTC instants; explicit Z or ±HH:MM offsets are
     # preserved by ActiveSupport::TimeZone#parse.
+    def date_only?(raw)
+      raw.to_s.strip.match?(DATE_ONLY_PATTERN)
+    end
+
     def parse_occurred_at(raw)
       value = raw.to_s
       parts = Date._parse(value)
