@@ -23,6 +23,7 @@ import {
   Route,
   ScanLine,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   UserCog,
   Users,
@@ -352,6 +353,19 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         kind: 'navigation',
         href: '/settings/client-documents',
       });
+
+      if (activeCompanyId && hasCapability('start_view_as')) {
+        add({
+          id: 'sign-in-as',
+          label: 'Sign in as',
+          description: 'View the client portal as a client user without signing out.',
+          group: 'Client Portal',
+          keywords: ['view as', 'sign in as', 'impersonate', 'client portal', 'preview client', 'portal'],
+          icon: <ShieldCheck className="h-4 w-4" />,
+          kind: 'navigation',
+          href: '/app/sign-in-as',
+        });
+      }
     } else {
       add({
         id: 'client-documents',

@@ -158,8 +158,15 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
   const changeEmployee = (value: string) => {
     generation.current += 1;
     setEmployeeId(value);
-    setBefore(emptyValues());
-    setAfter(emptyValues());
+    const selected = employees.find((option) => String(option.id) === value);
+    const base = emptyValues();
+    if (selected) {
+      base.first_name = selected.first_name ?? '';
+      base.middle_name = selected.middle_name ?? '';
+      base.last_name = selected.last_name ?? '';
+    }
+    setBefore(base);
+    setAfter({ ...base, box12: {}, box13: { ...base.box13 }, box14b: [] });
     setRows([]);
     setBox14bBefore('');
     setBox14bAfter('');
@@ -406,6 +413,10 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
               )}
             </div>
           </div>
+
+          <p className="text-xs text-neutral-600">
+            Names pre-fill from the employee&apos;s current profile. If correcting a name, update Previously Reported to match the original W-2.
+          </p>
 
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px]">

@@ -875,7 +875,11 @@ describe('QuarterlyCompliancePacketPanel audit polish', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View Packet' }));
     expect(await screen.findByText('Accepted')).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'needs_review' } });
+    const statusSelect = screen.getByLabelText('Status') as HTMLSelectElement;
+    expect(statusSelect.disabled).toBe(true);
+    expect(screen.getByText('Agency acceptance recorded — preparation is complete.')).toBeTruthy();
+
+    fireEvent.change(statusSelect, { target: { value: 'needs_review' } });
     await waitFor(() => expect(apiMocks.updateQuarterlyComplianceTask).toHaveBeenCalledWith(101, { status: 'needs_review' }));
     expect(screen.getByText('Accepted')).toBeTruthy();
   });
