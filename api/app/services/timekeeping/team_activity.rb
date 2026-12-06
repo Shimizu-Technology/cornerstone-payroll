@@ -131,7 +131,7 @@ module Timekeeping
         entry["currently"] = shift.status if shift.active?
       end
 
-      refusals = visible_refusals(company, assigned_group_ids, first_day, last_day)
+      refusals, refusals_truncated = visible_refusals(company, assigned_group_ids, first_day, last_day)
 
       {
         "company_id" => company.id,
@@ -149,7 +149,7 @@ module Timekeeping
           "late_count" => rows.values.sum { |row| row["late_count"] },
           "review_flag_count" => rows.values.sum { |row| row["review_flag_count"] },
           "refused_clock_in_count" => refusals.length,
-          "refused_clock_ins_truncated" => refusals.length >= REFUSALS_LIMIT
+          "refused_clock_ins_truncated" => refusals_truncated
         }
       }
     end
@@ -246,16 +246,19 @@ module Timekeeping
         .where("#{effective_group} IN (?)", assigned_group_ids)
         .includes(clock_subject: :employee)
         .order(created_at: :desc, id: :desc)
-        .limit(REFUSALS_LIMIT)
+        .limit(REFUSALS_LIMIT + 1)
         .to_a
-      return [] if actions.empty?
+      return [ [], false ] if actions.empty?
+
+      truncated = actions.length > REFUSALS_LIMIT
+      actions = actions.first(REFUSALS_LIMIT)
 
       recorded = TimekeepingRecoveryEvent.where(company_id: company.id, clock_subject_id: actions.map(&:clock_subject_id).uniq)
         .where("changes_summary ->> 'refused_clock_action_id' IN (?)", actions.map { |a| a.id.to_s })
         .pluck(Arel.sql("changes_summary ->> 'refused_clock_action_id'"))
         .to_set
 
-      actions.map do |action|
+      items = actions.map do |action|
         {
           "clock_action_id" => action.id.to_s,
           "employee_id" => action.clock_subject.employee_id,
@@ -267,6 +270,7 @@ module Timekeeping
           "work_recorded" => recorded.include?(action.id.to_s)
         }
       end
+      [ items, truncated ]
     end
 
     def resolve_week(company, raw)

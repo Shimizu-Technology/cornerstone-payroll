@@ -208,6 +208,16 @@ module Timekeeping
         raise ValidationError.new("invalid_refused_clock_action", "That refused clock-in does not belong to this worker.")
       end
 
+      refusal_group_id = TimekeepingWorkerAssignment
+        .where(company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id)
+        .where("assigned_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)", action.created_at, action.created_at)
+        .order(version: :desc, assigned_at: :desc, id: :desc)
+        .lock("FOR SHARE")
+        .pick(:review_group_id)
+      unless refusal_group_id && ctx[:assigned_group_ids].include?(refusal_group_id)
+        raise ValidationError.new("invalid_refused_clock_action", "That refused clock-in does not belong to this worker.")
+      end
+
       already = TimekeepingRecoveryEvent.where(company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id)
         .where("changes_summary ->> 'refused_clock_action_id' = ?", action.id.to_s)
         .exists?

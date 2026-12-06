@@ -80,7 +80,6 @@ export default function TimekeepingSchedule() {
   const [clearWeekOpen, setClearWeekOpen] = useState(false);
   const [clearWeekReason, setClearWeekReason] = useState('');
   const [clearWeekError, setClearWeekError] = useState('');
-  const clearWeekButtonRef = useRef<HTMLButtonElement>(null);
   const requestSeqRef = useRef(0);
   // Where focus goes when a dialog closes: the opener, or the status banner
   // after a save removes or disables the opener.
@@ -434,7 +433,6 @@ export default function TimekeepingSchedule() {
               <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(undefined)}>This week</Button>
               <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(board.next_week_start)}>Next week</Button>
               <Button
-                ref={clearWeekButtonRef}
                 variant="outline"
                 size="sm"
                 className={SMALL_BUTTON}

@@ -76,10 +76,12 @@ export function ScheduleScreen(): ReactElement {
     { refreshOnEntry: true },
   );
   // Keep the last loaded week on screen while another week loads or fails,
-  // so week navigation never blanks the page or strands the worker.
-  const [shown, setShown] = useState<WorkerScheduleState | null>(null);
-  if (dataState.status === 'ready' && dataState.data !== shown) setShown(dataState.data);
-  const current = dataState.status === 'ready' ? dataState.data : shown;
+  // scoped to the current employer link so switching links never flashes a prior employer.
+  const [shown, setShown] = useState<{ linkId: string; data: WorkerScheduleState } | null>(null);
+  if (dataState.status === 'ready' && (shown?.linkId !== session.link.id || shown.data !== dataState.data)) {
+    setShown({ linkId: session.link.id, data: dataState.data });
+  }
+  const current = dataState.status === 'ready' ? dataState.data : (shown?.linkId === session.link.id ? shown.data : null);
 
   if (!enabled) {
     return (

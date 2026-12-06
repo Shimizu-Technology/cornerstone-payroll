@@ -724,10 +724,15 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
         expect(back["refused_clock_ins"].map { |row| row["clock_action_id"] }).to eq([ refused_id.to_s ])
         expect(back["workers"].find { |row| row["employee_id"] == cora.id }).to include("scheduled_count" => 1, "shift_count" => 1)
 
-        # Front cannot record against Back's refusal; Back can.
+        # Front cannot record against Back's refusal (neither at Back's time nor
+        # by pairing Back's refusal ID with a time inside Front's own period).
         staff_entry(cora, "front-try", "2026-12-07T17:30:00+10:00", "2026-12-07T19:00:00+10:00", refused_id: refused_id, headers: staff_headers(reviewer))
         expect(response).to have_http_status(:forbidden)
         expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+
+        staff_entry(cora, "front-cross-refusal", "2026-12-08T09:30:00+10:00", "2026-12-08T10:00:00+10:00", refused_id: refused_id, headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["code"]).to eq("invalid_refused_clock_action")
 
         staff_entry(cora, "back-record", "2026-12-07T17:30:00+10:00", "2026-12-07T19:00:00+10:00", refused_id: refused_id, headers: staff_headers(back_reviewer))
         expect(response).to have_http_status(:created), response.body
