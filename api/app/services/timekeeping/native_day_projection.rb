@@ -480,11 +480,16 @@ module Timekeeping
 
       break_summary = aggregate_break_summary(entries, work_date: work_date)
       meal_waiver = extract_meal_waiver_trace(entries, work_date: work_date)
-      global_split_shift = extract_split_shift_trace(entries, now: now)
-      actor_split_shift = if global_split_shift.fetch("related_shift_ids").all? { |id| accessible_shift_ids.include?(id) }
-        global_split_shift
+      global_split_shift, global_split_shift_pairs = extract_split_shift_trace(entries, now: now)
+      if global_split_shift.fetch("related_shift_ids").all? { |id| accessible_shift_ids.include?(id) }
+        actor_split_shift = global_split_shift
+        actor_split_shift_pairs = global_split_shift_pairs
       else
-        extract_split_shift_trace(entries, now: now, accessible_shift_ids: accessible_shift_ids)
+        actor_split_shift, actor_split_shift_pairs = extract_split_shift_trace(
+          entries,
+          now: now,
+          accessible_shift_ids: accessible_shift_ids
+        )
       end
       overtime_disposition = extract_overtime_disposition(entries)
       contributing_shifts = entries.map { |entry| serialize_shift_ref(entry) }
@@ -515,6 +520,12 @@ module Timekeeping
         "split_shift" => global_split_shift,
         "overtime_disposition" => overtime_disposition
       }
+      # Only include custom overtime thresholds in evidence/fingerprint when non-default
+      # so existing default-threshold DailyTimeRecords keep byte-identical fingerprints.
+      if (custom_thresholds = CompanyWorkweek.overtime_thresholds_evidence(workweek_row))
+        evidence["workweek_weekly_overtime_threshold_hours"] = custom_thresholds["weekly_overtime_threshold_hours"]
+        evidence["workweek_daily_overtime_threshold_hours"] = custom_thresholds["daily_overtime_threshold_hours"]
+      end
       evidence["cleared_shift_ids"] = cleared_shift_ids if entries.empty? && cleared_shift_ids.any?
 
       actor_evidence = evidence.merge("split_shift" => actor_split_shift)
@@ -537,6 +548,7 @@ module Timekeeping
         projection_fingerprint: fingerprint,
         projection_evidence: evidence,
         actor_evidence: actor_evidence,
+        actor_split_shift_pairs: actor_split_shift_pairs,
         workweek_started_on: workweek_started_on,
         workweek_starts_on_weekday: start_weekday,
         workweek_confirmed: workweek_confirmed,
@@ -767,9 +779,13 @@ module Timekeeping
     end
 
     # Only closed pairs have a stable span to include in an approved day revision.
+    # Evaluates emergency attestation per exact shift pair so an attested pair
+    # can never mark a separate unattested >14h pair as attested.
     def extract_split_shift_trace(entries, now:, accessible_shift_ids: nil)
       related_shift_ids = []
-      summaries = entries.map do |entry|
+      pairs_by_key = {}
+
+      entries.each do |entry|
         snapshot = entry[:snapshot]
         related = snapshot[:all_subject_proxies].select do |shift|
           shift.completed? && shift.clocked_out_at.present? &&
@@ -781,26 +797,57 @@ module Timekeeping
           now: now
         )
         related_shift_ids.concat(split[:pairs].map { |pair| pair[:related_shift_id] })
+        next if split[:pairs].empty?
 
-        Timekeeping::PolicyEvaluator.shift_policy_summary(
+        applicable_exceptions = Timekeeping::PolicyEvaluator.applicable_exceptions_for_shift(
           shift: snapshot[:effective_proxy],
-          breaks: snapshot[:breaks],
-          exceptions: snapshot[:exceptions],
+          own_exceptions: snapshot[:exceptions],
           related_shifts: related,
-          now: now
+          affected_dates: [],
+          split_pairs: split[:pairs]
         )
+
+        split[:pairs].each do |pair|
+          pair_key = [ pair[:first_shift].id, pair[:second_shift].id ].compact.sort
+          next if pairs_by_key.key?(pair_key)
+
+          exceeds = pair[:exceeds_14_hours] == true
+          recorded = exceeds && applicable_exceptions.any? do |exc|
+            Timekeeping::PolicyEvaluator.exception_matches_split_pair?(exc, pair: pair)
+          end
+          approved = exceeds && pair[:completed_pair] && applicable_exceptions.any? do |exc|
+            exc.employer_attestation? && Timekeeping::PolicyEvaluator.exception_matches_split_pair?(exc, pair: pair)
+          end
+          pending_approval = recorded && !approved
+
+          pairs_by_key[pair_key] = {
+            "first_shift_id" => pair[:first_shift].id,
+            "second_shift_id" => pair[:second_shift].id,
+            "span_seconds" => pair[:span_seconds],
+            "overnight" => pair[:overnight] == true,
+            "exceeds_14_hours" => exceeds,
+            "emergency_recorded" => recorded,
+            "emergency_approved" => approved,
+            "emergency_pending_approval" => pending_approval
+          }
+        end
       end
 
-      {
-        "detected" => summaries.any? { |s| s["split_shift_detected"] },
-        "overnight" => summaries.any? { |s| s["overnight_split_shift"] },
-        "span_seconds" => summaries.filter_map { |s| s["split_shift_span_seconds"] }.max,
-        "exceeds_14_hours" => summaries.any? { |s| s["split_shift_exceeds_14_hours"] },
-        "emergency_recorded" => summaries.any? { |s| s["split_shift_emergency_recorded"] },
-        "emergency_approved" => summaries.any? { |s| s["split_shift_emergency_approved"] },
-        "emergency_pending_approval" => summaries.any? { |s| s["split_shift_emergency_pending_approval"] },
+      pairs = pairs_by_key.values.sort_by { |p| [ p["first_shift_id"].to_i, p["second_shift_id"].to_i ] }
+      exceeding_pairs = pairs.select { |p| p["exceeds_14_hours"] }
+
+      trace = {
+        "detected" => pairs.any?,
+        "overnight" => pairs.any? { |p| p["overnight"] },
+        "span_seconds" => pairs.filter_map { |p| p["span_seconds"] }.max,
+        "exceeds_14_hours" => exceeding_pairs.any?,
+        "emergency_recorded" => exceeding_pairs.any? && exceeding_pairs.all? { |p| p["emergency_recorded"] },
+        "emergency_approved" => exceeding_pairs.any? && exceeding_pairs.all? { |p| p["emergency_approved"] },
+        "emergency_pending_approval" => exceeding_pairs.any? { |p| p["emergency_pending_approval"] },
         "related_shift_ids" => related_shift_ids.compact.uniq.sort
       }
+
+      [ trace, pairs ]
     end
 
     def extract_overtime_disposition(entries)

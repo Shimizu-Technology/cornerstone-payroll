@@ -25,8 +25,7 @@ module Timekeeping
     ADAPTER_KEY = "native_clock_preview"
     SWITCH_KEY = Timekeeping::ShiftReview::SWITCH_KEY
     CONTROLLER_PATH = Timekeeping::NativeDayProjection::CONTROLLER_PATH
-    WEEKLY_OVERTIME_THRESHOLD_SECONDS = 40 * 3600
-    MANIFEST_VERSION = 3
+    MANIFEST_VERSION = 4
 
     def initialize(projection: Timekeeping::NativeDayProjection.new)
       @projection = projection
@@ -46,6 +45,10 @@ module Timekeeping
 
       parsed_pay_period_id = parse_required_positive_id!(pay_period_id, "invalid_pay_period_id", "Supply a valid pay period ID.")
       parsed_employee_id = parse_optional_positive_id!(employee_id, "invalid_employee_id", "Supply a valid employee ID.")
+
+      @company_workweek_cache = {}
+      @employee_work_profile_cache = {}
+      @employee_work_profiles_by_employee_id = nil
 
       Timekeeping::NativeDayProjection.with_locked_preview_company(company) do |locked_organization, locked_company, activation|
         pay_period = PayPeriod.where(company_id: locked_company.id).find_by(id: parsed_pay_period_id)
@@ -97,6 +100,13 @@ module Timekeeping
           []
         end
         employees_by_id = locked_employees.index_by(&:id)
+        @employee_work_profiles_by_employee_id = if probed_employee_ids.any?
+          EmployeeWorkProfile.where(employee_id: probed_employee_ids)
+            .order(effective_on: :desc)
+            .group_by(&:employee_id)
+        else
+          {}
+        end
 
         _fresh_actor, assigned_group_ids = Timekeeping::NativeDayProjection.authorize_preview_actor!(
           organization: locked_organization,
@@ -151,7 +161,8 @@ module Timekeeping
             pay_period: pay_period,
             projected_days: result.projected_days,
             held_days: result.held_days,
-            inaccessible_dates: result.inaccessible_dates
+            inaccessible_dates: result.inaccessible_dates,
+            now: now
           )
           next unless row
 
@@ -203,6 +214,7 @@ module Timekeeping
             "projected_day_count" => manifest_revisions.length,
             "pending_projection_day_count" => manifest_pending_days.length,
             "held_day_count" => manifest_held_days.length,
+            "difference_count" => employee_rows.sum { |row| Array(row["differences"]).length },
             "daily_time_record_revisions" => manifest_revisions,
             "boundary_workweek_revisions" => manifest_boundary_revisions,
             "pending_projection_days" => manifest_pending_days,
@@ -212,11 +224,15 @@ module Timekeeping
           "employees" => employee_rows
         }
       end
+    ensure
+      @company_workweek_cache = nil
+      @employee_work_profile_cache = nil
+      @employee_work_profiles_by_employee_id = nil
     end
 
     private
 
-    def build_employee_preview_row(company:, employee:, pay_period:, projected_days:, held_days:, inaccessible_dates:)
+    def build_employee_preview_row(company:, employee:, pay_period:, projected_days:, held_days:, inaccessible_dates:, now:)
       period_range = pay_period.start_date..pay_period.end_date
       period_dates = (projected_days.keys + held_days.keys).select { |d| period_range.cover?(d) }.uniq.sort
       return nil if period_dates.empty?
@@ -245,19 +261,31 @@ module Timekeeping
         ww_end = ww_start + 6.days
         ww_entries = projected_by_ww[ww_start].sort_by(&:first)
 
-        ww_rows = (ww_start..ww_end).map { |d| CompanyWorkweek.for_date(company.id, d) }
+        ww_rows = (ww_start..ww_end).map { |d| company_workweek_for(company.id, d) }
+        first_ww_row = ww_rows.first
         workweek_confirmed = ww_rows.all? { |row| row&.confirmed? == true && row.starts_at_minutes.to_i.zero? } &&
-          ww_rows.map(&:starts_on_weekday).uniq.size == 1
-        ww_starts_on_weekday = ww_rows.first&.starts_on_weekday || 0
+          ww_rows.map(&:starts_on_weekday).uniq.size == 1 &&
+          ww_rows.all? { |row| row.same_overtime_thresholds_as?(first_ww_row) }
+        ww_starts_on_weekday = first_ww_row&.starts_on_weekday || 0
         ww_confirmation_status = workweek_confirmed ? "confirmed" : "needs_confirmation"
+        thresholds = CompanyWorkweek.overtime_thresholds_for(first_ww_row)
+        weekly_threshold_hours = thresholds[:weekly_overtime_threshold_hours]
+        daily_threshold_hours = thresholds[:daily_overtime_threshold_hours]
 
         all_profiles_confirmed = ww_entries.all? { |_date, entry| entry[:work_profile_confirmed] == true }
+        ww_profile_exempt_flags = (ww_start..ww_end).filter_map { |d| employee_work_profile_for(employee.id, d) }
+          .select { |p| p.confirmed? && p.overtime_status != "needs_review" }
+          .map(&:exempt?)
+        entry_exempt_flags = ww_entries.map { |_date, entry| entry[:work_profile_exempt] == true }
+        has_mixed_exemption = entry_exempt_flags.uniq.size > 1 || ww_profile_exempt_flags.uniq.size > 1
         has_held_or_inaccessible = held_dates_by_ww[ww_start].any? || inaccessible_dates_by_ww[ww_start].any?
 
         incomplete_reason = if !workweek_confirmed
           "unconfirmed_workweek"
         elsif !all_profiles_confirmed
           "unconfirmed_work_profile"
+        elsif has_mixed_exemption
+          "mixed_exemption_workweek"
         elsif has_held_or_inaccessible
           "incomplete_workweek_context"
         end
@@ -265,38 +293,29 @@ module Timekeeping
         ww_worked_total = ww_entries.sum { |_date, entry| entry[:reported_seconds] }
 
         if incomplete_reason.nil?
-          cumulative_exact = 0r
-          ww_regular_total = 0
-          ww_overtime_total = 0
-          ww_exact_overtime = false
+          alloc = Timekeeping::PolicyEvaluator.allocate_workweek_overtime(
+            day_entries: ww_entries.map do |work_date, entry|
+              {
+                work_date: work_date,
+                exact_seconds: entry[:exact_seconds],
+                reported_seconds: entry[:reported_seconds],
+                exempt: entry[:work_profile_exempt] == true
+              }
+            end,
+            weekly_threshold_seconds: weekly_threshold_hours.to_r * 3600,
+            daily_threshold_seconds: daily_threshold_hours ? (daily_threshold_hours.to_r * 3600) : nil
+          )
 
-          ww_entries.each do |work_date, entry|
-            exact_sec = entry[:exact_seconds]
-            reported_sec = entry[:reported_seconds]
-            exempt = entry[:work_profile_exempt] == true
-
-            if exempt
-              reg_exact = exact_sec
-              ot_exact = 0r
-            else
-              reg_exact = [ [ WEEKLY_OVERTIME_THRESHOLD_SECONDS.to_r - cumulative_exact, 0r ].max, exact_sec ].min
-              ot_exact = [ exact_sec - reg_exact, 0r ].max
-            end
-
-            cumulative_exact += exact_sec
-            reported_ot = ot_exact.round
-            reported_reg = [ reported_sec - reported_ot, 0 ].max
-            ww_exact_overtime ||= ot_exact.positive?
-
-            ww_regular_total += reported_reg
-            ww_overtime_total += reported_ot
-
+          ww_entries.each do |work_date, _entry|
+            day_alloc = alloc[:days].fetch(work_date)
             day_split_by_date[work_date] = {
               allocation_complete: true,
-              worked_seconds: reported_sec,
-              regular_seconds: reported_reg,
-              overtime_seconds: reported_ot,
-              exact_overtime: ot_exact.positive?
+              worked_seconds: day_alloc[:worked_seconds],
+              regular_seconds: day_alloc[:regular_seconds],
+              overtime_seconds: day_alloc[:overtime_seconds],
+              daily_overtime_seconds: day_alloc[:daily_overtime_seconds],
+              weekly_overtime_seconds: day_alloc[:weekly_overtime_seconds],
+              exact_overtime: day_alloc[:exact_overtime]
             }
           end
 
@@ -305,15 +324,22 @@ module Timekeeping
             "workweek_ended_on" => ww_end.iso8601,
             "starts_on_weekday" => ww_starts_on_weekday,
             "confirmation_status" => ww_confirmation_status,
+            "weekly_overtime_threshold_hours" => weekly_threshold_hours.to_f,
+            "daily_overtime_threshold_hours" => daily_threshold_hours&.to_f,
             "allocation_complete" => true,
             "incomplete_reason" => nil,
-            "worked_seconds" => ww_worked_total,
-            "regular_seconds" => ww_regular_total,
-            "overtime_seconds" => ww_overtime_total,
-            "worked_hours" => seconds_to_hours(ww_worked_total),
-            "regular_hours" => seconds_to_hours(ww_regular_total),
-            "overtime_hours" => seconds_to_hours(ww_overtime_total),
-            "exact_overtime" => ww_exact_overtime,
+            "worked_seconds" => alloc[:worked_seconds],
+            "regular_seconds" => alloc[:regular_seconds],
+            "overtime_seconds" => alloc[:overtime_seconds],
+            "daily_overtime_seconds" => alloc[:daily_overtime_seconds],
+            "weekly_overtime_seconds" => alloc[:weekly_overtime_seconds],
+            "worked_hours" => seconds_to_hours(alloc[:worked_seconds]),
+            "regular_hours" => seconds_to_hours(alloc[:regular_seconds]),
+            "overtime_hours" => seconds_to_hours(alloc[:overtime_seconds]),
+            "daily_overtime_hours" => seconds_to_hours(alloc[:daily_overtime_seconds]),
+            "weekly_overtime_hours" => seconds_to_hours(alloc[:weekly_overtime_seconds]),
+            "exact_overtime" => alloc[:exact_overtime],
+            "overtime_counted_once" => true,
             "crosses_period_boundary" => ww_start < pay_period.start_date || ww_end > pay_period.end_date
           }
         else
@@ -323,6 +349,8 @@ module Timekeeping
               worked_seconds: entry[:reported_seconds],
               regular_seconds: nil,
               overtime_seconds: nil,
+              daily_overtime_seconds: nil,
+              weekly_overtime_seconds: nil,
               exact_overtime: nil
             }
           end
@@ -332,15 +360,22 @@ module Timekeeping
             "workweek_ended_on" => ww_end.iso8601,
             "starts_on_weekday" => ww_starts_on_weekday,
             "confirmation_status" => ww_confirmation_status,
+            "weekly_overtime_threshold_hours" => weekly_threshold_hours.to_f,
+            "daily_overtime_threshold_hours" => daily_threshold_hours&.to_f,
             "allocation_complete" => false,
             "incomplete_reason" => incomplete_reason,
             "worked_seconds" => ww_worked_total,
             "regular_seconds" => nil,
             "overtime_seconds" => nil,
+            "daily_overtime_seconds" => nil,
+            "weekly_overtime_seconds" => nil,
             "worked_hours" => seconds_to_hours(ww_worked_total),
             "regular_hours" => nil,
             "overtime_hours" => nil,
+            "daily_overtime_hours" => nil,
+            "weekly_overtime_hours" => nil,
             "exact_overtime" => nil,
+            "overtime_counted_once" => nil,
             "crosses_period_boundary" => ww_start < pay_period.start_date || ww_end > pay_period.end_date
           }
         end
@@ -352,6 +387,8 @@ module Timekeeping
 
       period_regular_seconds = 0
       period_overtime_seconds = 0
+      period_daily_overtime_seconds = 0
+      period_weekly_overtime_seconds = 0
       period_worked_seconds = 0
       period_projected_dates = []
       ot_statuses = []
@@ -373,6 +410,8 @@ module Timekeeping
           if split[:allocation_complete]
             period_regular_seconds += split[:regular_seconds]
             period_overtime_seconds += split[:overtime_seconds]
+            period_daily_overtime_seconds += split[:daily_overtime_seconds]
+            period_weekly_overtime_seconds += split[:weekly_overtime_seconds]
           end
 
           day_ot_statuses = Array(actor_evidence.dig("overtime_disposition", "statuses"))
@@ -396,9 +435,13 @@ module Timekeeping
             "worked_seconds" => split[:worked_seconds],
             "regular_seconds" => split[:regular_seconds],
             "overtime_seconds" => split[:overtime_seconds],
+            "daily_overtime_seconds" => split[:daily_overtime_seconds],
+            "weekly_overtime_seconds" => split[:weekly_overtime_seconds],
             "worked_hours" => seconds_to_hours(split[:worked_seconds]),
             "regular_hours" => split[:regular_seconds] ? seconds_to_hours(split[:regular_seconds]) : nil,
             "overtime_hours" => split[:overtime_seconds] ? seconds_to_hours(split[:overtime_seconds]) : nil,
+            "daily_overtime_hours" => split[:daily_overtime_seconds] ? seconds_to_hours(split[:daily_overtime_seconds]) : nil,
+            "weekly_overtime_hours" => split[:weekly_overtime_seconds] ? seconds_to_hours(split[:weekly_overtime_seconds]) : nil,
             "break_summary" => actor_evidence["break_summary"],
             "meal_waiver" => actor_evidence["meal_waiver"],
             "split_shift" => actor_evidence["split_shift"],
@@ -441,9 +484,13 @@ module Timekeeping
             "worked_seconds" => 0,
             "regular_seconds" => nil,
             "overtime_seconds" => nil,
+            "daily_overtime_seconds" => nil,
+            "weekly_overtime_seconds" => nil,
             "worked_hours" => 0.0,
             "regular_hours" => nil,
             "overtime_hours" => nil,
+            "daily_overtime_hours" => nil,
+            "weekly_overtime_hours" => nil,
             "break_summary" => nil,
             "meal_waiver" => nil,
             "split_shift" => nil,
@@ -479,19 +526,25 @@ module Timekeeping
         "allocation_complete" => allocation_complete,
         "regular_seconds" => allocation_complete ? period_regular_seconds : nil,
         "overtime_seconds" => allocation_complete ? period_overtime_seconds : nil,
+        "daily_overtime_seconds" => allocation_complete ? period_daily_overtime_seconds : nil,
+        "weekly_overtime_seconds" => allocation_complete ? period_weekly_overtime_seconds : nil,
         "total_seconds" => period_worked_seconds,
         "regular_hours" => allocation_complete ? seconds_to_hours(period_regular_seconds) : nil,
         "overtime_hours" => allocation_complete ? seconds_to_hours(period_overtime_seconds) : nil,
+        "daily_overtime_hours" => allocation_complete ? seconds_to_hours(period_daily_overtime_seconds) : nil,
+        "weekly_overtime_hours" => allocation_complete ? seconds_to_hours(period_weekly_overtime_seconds) : nil,
         "total_hours" => seconds_to_hours(period_worked_seconds)
       }
 
       pay_preview = build_pay_preview(
         employee: employee,
-        worked_dates: period_workweek_starts.flat_map { |week| projected_by_ww[week].map(&:first) },
+        pay_period: pay_period,
+        period_workweek_starts: period_workweek_starts,
+        projected_by_ww: projected_by_ww,
+        day_split_by_date: day_split_by_date,
         allocation_complete: allocation_complete,
         incomplete_reason: first_incomplete_reason,
-        regular_seconds: period_regular_seconds,
-        overtime_seconds: period_overtime_seconds
+        now: now
       )
 
       review_disposition = {
@@ -506,12 +559,26 @@ module Timekeeping
         "has_denied_overtime_authorization" => distinct_ot_statuses.include?("denied_unauthorized")
       }
 
+      split_shift_pairs_by_date = projected_days.each_with_object({}) do |(work_date, entry), acc|
+        acc[work_date.iso8601] = entry[:actor_split_shift_pairs] if period_range.cover?(work_date)
+      end
+
+      differences = build_differences(
+        days_payload: days_payload,
+        workweek_summaries: workweek_summaries,
+        relevant_workweeks: relevant_workweeks,
+        compensable_hours: compensable_hours,
+        pay_preview: pay_preview,
+        split_shift_pairs_by_date: split_shift_pairs_by_date
+      )
+
       manifest_employee_evidence = {
         "employee_id" => employee.id,
         "compensable_hours" => compensable_hours,
         "pay_preview" => pay_preview,
         "review_disposition" => review_disposition,
-        "workweeks" => relevant_workweeks
+        "workweeks" => relevant_workweeks,
+        "differences" => differences
       }
 
       {
@@ -523,6 +590,7 @@ module Timekeeping
           "pay_preview" => pay_preview,
           "review_disposition" => review_disposition,
           "workweeks" => relevant_workweeks,
+          "differences" => differences,
           "days" => days_payload
         },
         manifest_revisions: manifest_revisions,
@@ -533,7 +601,16 @@ module Timekeeping
       }
     end
 
-    def build_pay_preview(employee:, worked_dates:, allocation_complete:, incomplete_reason:, regular_seconds:, overtime_seconds:)
+    def build_pay_preview(
+      employee:,
+      pay_period:,
+      period_workweek_starts:,
+      projected_by_ww:,
+      day_split_by_date:,
+      allocation_complete:,
+      incomplete_reason:,
+      now:
+    )
       unless allocation_complete
         status = incomplete_reason || "incomplete_workweek_context"
         reason = case status
@@ -541,92 +618,703 @@ module Timekeeping
           "Company workweek must be confirmed before calculating overtime or preview pay."
         when "unconfirmed_work_profile"
           "Employee work profile must be confirmed before calculating overtime or preview pay."
+        when "mixed_exemption_workweek"
+          "Workweek contains both exempt and nonexempt work profile days; weekly overtime allocation and preview pay are suppressed while worked hours remain preserved."
         else
           "Weekly overtime allocation and preview pay are unavailable while the workweek has unapproved or out-of-scope time."
         end
         return suppressed_pay_preview(status, reason)
       end
 
-      effective_rates = []
-      worked_dates.each do |work_date|
-        work_profile = EmployeeWorkProfile.for_date(employee.id, work_date)
-        unless work_profile&.confirmed? && work_profile.overtime_status != "needs_review"
-          return suppressed_pay_preview(
-            "unconfirmed_work_profile",
-            "Employee work profile must be confirmed before calculating preview pay."
-          )
-        end
+      period_range = pay_period.start_date..pay_period.end_date
+      business_today = PayrollBusinessClock.date_for(now)
+      resolved_by_ww = {}
 
-        comp = employee.payroll_compensation_on(work_date)
-        if comp.employment_type != "hourly" || work_profile.pay_basis != "hourly" || work_profile.exempt?
-          return suppressed_pay_preview(
-            "unsupported_pay_basis",
-            "Preview pay estimate is only available for single-rate nonexempt hourly workers."
-          )
-        end
+      period_workweek_starts.each do |ww_start|
+        ww_entries = projected_by_ww[ww_start].sort_by(&:first)
+        resolved_by_ww[ww_start] = []
 
-        active_rates_on_date = employee.wage_rates_on(work_date)
-        if active_rates_on_date.size > 1
+        ww_entries.each do |work_date, _entry|
+          work_profile = employee_work_profile_for(employee.id, work_date)
+          unless work_profile&.confirmed? && work_profile.overtime_status != "needs_review"
+            return suppressed_pay_preview(
+              "unconfirmed_work_profile",
+              "Employee work profile must be confirmed before calculating preview pay."
+            )
+          end
+
+          comp = employee.payroll_compensation_on(work_date)
+          if comp.employment_type != "hourly" || work_profile.pay_basis != "hourly" || work_profile.exempt?
+            return suppressed_pay_preview(
+              "unsupported_pay_basis",
+              "Preview pay estimate is only available for nonexempt hourly workers with verified rate profiles."
+            )
+          end
+
+          active_rates_on_date = employee.wage_rates_on(work_date)
+          if active_rates_on_date.size > 1
+            return suppressed_pay_preview(
+              "unsupported_mixed_rate",
+              "Unverified mixed-rate profile is not supported in Phase 1 native hours preview."
+            )
+          end
+
+          if active_rates_on_date.one?
+            active_rate = active_rates_on_date.first
+            rate_on_date = active_rate.rate.to_d
+            rate_label = active_rate.label
+            wage_rate_id = active_rate.id
+          else
+            rate_on_date = comp.pay_rate.to_d
+            rate_label = "Base Hourly"
+            wage_rate_id = nil
+          end
+
+          if rate_on_date <= 0
+            return suppressed_pay_preview(
+              "missing_hourly_rate",
+              "No verified hourly rate is configured for preview pay calculation."
+            )
+          end
+
+          split = day_split_by_date.fetch(work_date)
+          resolved_by_ww[ww_start] << {
+            work_date: work_date,
+            workweek_started_on: ww_start,
+            in_period: period_range.cover?(work_date),
+            work_profile: work_profile,
+            rate: rate_on_date,
+            label: rate_label,
+            employee_wage_rate_id: wage_rate_id,
+            worked_seconds: split[:worked_seconds],
+            regular_seconds: split[:regular_seconds],
+            overtime_seconds: split[:overtime_seconds]
+          }
+        end
+      end
+
+      # Classify mixed-rate strictly per workweek (29 CFR §778.104): a rate change
+      # strictly between two separate workweeks keeps each workweek single-rate.
+      mixed_workweek_starts = resolved_by_ww.keys.select do |ww_start|
+        entries = resolved_by_ww[ww_start]
+        worked = entries.select { |entry| entry[:worked_seconds].positive? }
+        (worked.any? ? worked : entries).map { |entry| entry[:rate] }.uniq.size > 1
+      end
+
+      # Fail closed for any mixed-rate workweek lacking explicit verified weighted-average eligibility.
+      mixed_workweek_starts.each do |ww_start|
+        unless resolved_by_ww[ww_start].all? { |entry| entry[:work_profile].verified_weighted_mixed_rate? }
           return suppressed_pay_preview(
             "unsupported_mixed_rate",
             "Unverified mixed-rate profile is not supported in Phase 1 native hours preview."
           )
         end
+      end
 
-        rate_on_date = if active_rates_on_date.one?
-          active_rates_on_date.first.rate.to_d
+      # Suppress weighted mixed-rate pay while a spanning boundary workweek extending
+      # past pay_period.end_date is not yet complete/final, preventing partial-week drift.
+      resolved_by_ww.each do |ww_start, entries|
+        ww_end = ww_start + 6.days
+        next unless ww_end > pay_period.end_date && business_today <= ww_end
+
+        if mixed_workweek_starts.include?(ww_start) || entries.any? { |entry| entry[:work_profile].verified_weighted_mixed_rate? }
+          return suppressed_pay_preview(
+            "provisional_mixed_rate_boundary_workweek",
+            "Weighted mixed-rate pay preview is suppressed while a workweek extending past the pay-period cutoff is still in progress; compensable hours remain preserved."
+          )
+        end
+      end
+
+      rate_segments = build_rate_segments(resolved_by_ww)
+      workweek_calcs, totals = build_workweek_rate_calculations(
+        resolved_by_ww: resolved_by_ww,
+        pay_period: pay_period,
+        mixed_workweek_starts: mixed_workweek_starts
+      )
+
+      distinct_ww_effective_rates = workweek_calcs.filter_map { |calc| calc["effective_regular_rate"] }.uniq
+      period_effective_rate = distinct_ww_effective_rates.one? ? distinct_ww_effective_rates.first : nil
+
+      if mixed_workweek_starts.empty?
+        return {
+          "supported" => true,
+          "rate_profile_status" => "verified_single_rate",
+          "calculation_method" => "single_rate",
+          "suppression_reason" => nil,
+          "pay_rate" => period_effective_rate,
+          "effective_regular_rate" => period_effective_rate,
+          "estimated_straight_time_pay" => totals[:straight_time_pay].to_f,
+          "estimated_overtime_premium_pay" => totals[:overtime_premium_pay].to_f,
+          "estimated_regular_pay" => totals[:regular_pay].to_f,
+          "estimated_overtime_pay" => totals[:overtime_pay].to_f,
+          "estimated_gross_pay" => totals[:gross_pay].to_f,
+          "rate_segments" => rate_segments,
+          "workweek_rate_calculations" => workweek_calcs
+        }
+      end
+
+      # Verified mixed-rate profile: 29 CFR §778.115 weighted average weekly regular rate
+      # calculated strictly per workweek (never blended across workweeks per §778.104).
+      {
+        "supported" => true,
+        "rate_profile_status" => "verified_mixed_rate_weighted",
+        "calculation_method" => "weighted_average_29_cfr_778_115",
+        "suppression_reason" => nil,
+        "pay_rate" => nil,
+        "effective_regular_rate" => period_effective_rate,
+        "estimated_straight_time_pay" => totals[:straight_time_pay].to_f,
+        "estimated_overtime_premium_pay" => totals[:overtime_premium_pay].to_f,
+        "estimated_regular_pay" => totals[:regular_pay].to_f,
+        "estimated_overtime_pay" => totals[:overtime_pay].to_f,
+        "estimated_gross_pay" => totals[:gross_pay].to_f,
+        "rate_segments" => rate_segments,
+        "workweek_rate_calculations" => workweek_calcs
+      }
+    end
+
+    def build_rate_segments(resolved_by_ww)
+      segments = []
+      resolved_by_ww.keys.sort.each do |ww_start|
+        grouped = resolved_by_ww[ww_start].select { |entry| entry[:worked_seconds].positive? }
+          .group_by { |entry| [ entry[:rate], entry[:label], entry[:employee_wage_rate_id] ] }
+
+        grouped.keys.sort_by { |rate, label, id| [ rate, label.to_s, id.to_i ] }.each do |key|
+          rate, label, wage_rate_id = key
+          entries = grouped.fetch(key)
+          ww_seconds = entries.sum { |e| e[:worked_seconds] }
+          period_seconds = entries.sum { |e| e[:in_period] ? e[:worked_seconds] : 0 }
+          ww_straight_r = Rational(ww_seconds, 3600) * rate.to_r
+          period_straight_r = Rational(period_seconds, 3600) * rate.to_r
+
+          segments << {
+            "workweek_started_on" => ww_start.iso8601,
+            "rate" => rate.to_f,
+            "label" => label,
+            "employee_wage_rate_id" => wage_rate_id,
+            "workweek_worked_seconds" => ww_seconds,
+            "workweek_worked_hours" => seconds_to_hours(ww_seconds),
+            "workweek_straight_time_pay" => ww_straight_r.to_d(12).round(2).to_f,
+            "period_worked_seconds" => period_seconds,
+            "period_worked_hours" => seconds_to_hours(period_seconds),
+            "period_straight_time_pay" => period_straight_r.to_d(12).round(2).to_f,
+            "dates" => entries.map { |e| e[:work_date].iso8601 }.sort
+          }
+        end
+      end
+      segments
+    end
+
+    def build_workweek_rate_calculations(resolved_by_ww:, pay_period:, mixed_workweek_starts:)
+      calculations = []
+      total_straight_d = 0.to_d
+      total_ot_premium_d = 0.to_d
+      total_regular_d = 0.to_d
+      total_overtime_d = 0.to_d
+      total_gross_d = 0.to_d
+
+      resolved_by_ww.keys.sort.each do |ww_start|
+        entries = resolved_by_ww[ww_start]
+        is_mixed_ww = mixed_workweek_starts.include?(ww_start)
+        before_entries = entries.select { |e| e[:work_date] < pay_period.start_date }
+        in_entries = entries.select { |e| e[:in_period] }
+
+        ww_worked_sec = entries.sum { |e| e[:worked_seconds] }
+        ww_ot_sec = entries.sum { |e| e[:overtime_seconds] }
+        ww_straight_r = entries.sum(0r) { |e| Rational(e[:worked_seconds], 3600) * e[:rate].to_r }
+        ww_effective_rate_r = ww_worked_sec.positive? ? (ww_straight_r / Rational(ww_worked_sec, 3600)) : 0r
+
+        period_ww_worked_sec = in_entries.sum { |e| e[:worked_seconds] }
+        period_ww_reg_sec = in_entries.sum { |e| e[:regular_seconds] }
+        period_ww_ot_sec = in_entries.sum { |e| e[:overtime_seconds] }
+
+        # Conserve cents across period-spanning workweeks via cumulative rounding:
+        # round(prior + in_period) - round(prior) guarantees Period 1 + Period 2 == full workweek.
+        before_straight_r = before_entries.sum(0r) { |e| Rational(e[:worked_seconds], 3600) * e[:rate].to_r }
+        in_straight_r = in_entries.sum(0r) { |e| Rational(e[:worked_seconds], 3600) * e[:rate].to_r }
+        period_ww_straight_d = ((before_straight_r + in_straight_r).to_d(12).round(2) - before_straight_r.to_d(12).round(2)).round(2)
+
+        before_ot_sec = before_entries.sum { |e| e[:overtime_seconds] }
+        prior_period_ot_hours = nil
+        prior_period_partial_rate = nil
+        prior_period_ot_true_up = nil
+
+        if is_mixed_ww
+          before_ot_prem_r = Rational(1, 2) * ww_effective_rate_r * Rational(before_ot_sec, 3600)
+          in_ot_prem_r = Rational(1, 2) * ww_effective_rate_r * Rational(period_ww_ot_sec, 3600)
+          period_ww_ot_premium_d = ((before_ot_prem_r + in_ot_prem_r).to_d(12).round(2) - before_ot_prem_r.to_d(12).round(2)).round(2)
+          period_ww_gross_d = (period_ww_straight_d + period_ww_ot_premium_d).round(2)
+
+          before_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(before_ot_sec, 3600)
+          in_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(period_ww_ot_sec, 3600)
+          period_ww_ot_pay_d = ((before_ot_pay_r + in_ot_pay_r).to_d(12).round(2) - before_ot_pay_r.to_d(12).round(2)).round(2)
+          period_ww_reg_pay_d = (period_ww_gross_d - period_ww_ot_pay_d).round(2)
+
+          if ww_start < pay_period.start_date && before_ot_sec.positive?
+            before_worked_sec = before_entries.sum { |e| e[:worked_seconds] }
+            before_partial_rate_r = before_worked_sec.positive? ? (before_straight_r / Rational(before_worked_sec, 3600)) : nil
+            if before_partial_rate_r && before_partial_rate_r != ww_effective_rate_r
+              before_partial_ot_prem_d = (Rational(1, 2) * before_partial_rate_r * Rational(before_ot_sec, 3600)).to_d(12).round(2)
+              before_final_ot_prem_d = before_ot_prem_r.to_d(12).round(2)
+              prior_period_ot_hours = seconds_to_hours(before_ot_sec)
+              prior_period_partial_rate = before_partial_rate_r.to_d(12).round(4).to_f
+              prior_period_ot_true_up = (before_final_ot_prem_d - before_partial_ot_prem_d).round(2).to_f
+            end
+          end
         else
-          comp.pay_rate.to_d
+          before_reg_sec = before_entries.sum { |e| e[:regular_seconds] }
+          before_reg_pay_r = Rational(before_reg_sec, 3600) * ww_effective_rate_r
+          in_reg_pay_r = Rational(period_ww_reg_sec, 3600) * ww_effective_rate_r
+          period_ww_reg_pay_d = ((before_reg_pay_r + in_reg_pay_r).to_d(12).round(2) - before_reg_pay_r.to_d(12).round(2)).round(2)
+
+          before_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(before_ot_sec, 3600)
+          in_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(period_ww_ot_sec, 3600)
+          period_ww_ot_pay_d = ((before_ot_pay_r + in_ot_pay_r).to_d(12).round(2) - before_ot_pay_r.to_d(12).round(2)).round(2)
+
+          period_ww_gross_d = (period_ww_reg_pay_d + period_ww_ot_pay_d).round(2)
+          period_ww_ot_premium_d = (period_ww_gross_d - period_ww_straight_d).round(2)
         end
 
-        if rate_on_date <= 0
-          return suppressed_pay_preview(
-            "missing_hourly_rate",
-            "No verified hourly rate is configured for preview pay calculation."
+        total_straight_d += period_ww_straight_d
+        total_ot_premium_d += period_ww_ot_premium_d
+        total_regular_d += period_ww_reg_pay_d
+        total_overtime_d += period_ww_ot_pay_d
+        total_gross_d += period_ww_gross_d
+
+        calc = {
+          "workweek_started_on" => ww_start.iso8601,
+          "workweek_ended_on" => (ww_start + 6.days).iso8601,
+          "calculation_method" => is_mixed_ww ? "weighted_average_29_cfr_778_115" : "single_rate",
+          "workweek_worked_seconds" => ww_worked_sec,
+          "workweek_worked_hours" => seconds_to_hours(ww_worked_sec),
+          "workweek_overtime_seconds" => ww_ot_sec,
+          "workweek_overtime_hours" => seconds_to_hours(ww_ot_sec),
+          "workweek_straight_time_pay" => ww_straight_r.to_d(12).round(2).to_f,
+          "effective_regular_rate" => ww_worked_sec.positive? ? ww_effective_rate_r.to_d(12).round(4).to_f : nil,
+          "period_worked_seconds" => period_ww_worked_sec,
+          "period_worked_hours" => seconds_to_hours(period_ww_worked_sec),
+          "period_overtime_seconds" => period_ww_ot_sec,
+          "period_overtime_hours" => seconds_to_hours(period_ww_ot_sec),
+          "period_straight_time_pay" => period_ww_straight_d.to_f,
+          "period_overtime_premium_pay" => period_ww_ot_premium_d.to_f,
+          "period_regular_pay" => period_ww_reg_pay_d.to_f,
+          "period_overtime_pay" => period_ww_ot_pay_d.to_f,
+          "period_gross_pay" => period_ww_gross_d.to_f
+        }
+        if prior_period_ot_true_up
+          calc["prior_period_overtime_hours"] = prior_period_ot_hours
+          calc["prior_period_partial_regular_rate"] = prior_period_partial_rate
+          calc["prior_period_ot_true_up"] = prior_period_ot_true_up
+          calc["prior_period_ot_true_up_applied_to_gross"] = false
+        end
+        calculations << calc
+      end
+
+      totals = {
+        straight_time_pay: total_straight_d.round(2),
+        overtime_premium_pay: total_ot_premium_d.round(2),
+        regular_pay: total_regular_d.round(2),
+        overtime_pay: total_overtime_d.round(2),
+        gross_pay: total_gross_d.round(2)
+      }
+
+      [ calculations, totals ]
+    end
+
+    def difference(
+      code:,
+      category:,
+      severity:,
+      summary:,
+      work_date: nil,
+      workweek_started_on: nil,
+      compensable_preserved: true,
+      payable_impact: "included_in_compensable_hours",
+      details: {}
+    )
+      {
+        "code" => code,
+        "category" => category,
+        "severity" => severity,
+        "work_date" => work_date,
+        "workweek_started_on" => workweek_started_on,
+        "compensable_preserved" => compensable_preserved,
+        "payable_impact" => payable_impact,
+        "summary" => summary,
+        "details" => details
+      }
+    end
+
+    def build_differences(days_payload:, workweek_summaries:, relevant_workweeks:, compensable_hours:, pay_preview:, split_shift_pairs_by_date: {})
+      differences = []
+      seen_split_shift_pairs = Set.new
+
+      days_payload.each do |day|
+        next unless %w[approved_projected approved_unprojected].include?(day["status"])
+
+        work_date = day["work_date"]
+        ww_start_str = day["workweek_started_on"]
+        ww_summary = workweek_summaries[Date.iso8601(ww_start_str)]
+        crosses_cutoff = ww_summary&.fetch("crosses_period_boundary", false) == true
+
+        breaks = day["break_summary"] || {}
+        paid_rest_sec = breaks["paid_rest_seconds"].to_i
+        if paid_rest_sec.positive?
+          differences << difference(
+            code: "paid_rest_included_as_work",
+            category: "paid_break",
+            severity: "info",
+            work_date: work_date,
+            workweek_started_on: ww_start_str,
+            summary: "Paid rest (#{(paid_rest_sec / 60.0).round}m) counted as compensable worked time (not deducted).",
+            details: {
+              "paid_rest_seconds" => paid_rest_sec,
+              "paid_rest_minutes" => (paid_rest_sec / 60.0).round
+            }
           )
         end
 
-        effective_rates << rate_on_date
+        on_duty_meal_sec = breaks["on_duty_meal_seconds"].to_i
+        if on_duty_meal_sec.positive?
+          differences << difference(
+            code: "on_duty_meal_included_as_work",
+            category: "paid_break",
+            severity: "info",
+            work_date: work_date,
+            workweek_started_on: ww_start_str,
+            summary: "On-duty meal (#{(on_duty_meal_sec / 60.0).round}m) counted as compensable worked time (not deducted).",
+            details: {
+              "on_duty_meal_seconds" => on_duty_meal_sec,
+              "on_duty_meal_minutes" => (on_duty_meal_sec / 60.0).round
+            }
+          )
+        end
+
+        waiver = day["meal_waiver"]
+        if waiver && waiver["status"] != "none"
+          case waiver["status"]
+          when "qualifying_effective"
+            differences << difference(
+              code: "meal_waiver_eligible_effective",
+              category: "meal_waiver",
+              severity: "info",
+              work_date: work_date,
+              workweek_started_on: ww_start_str,
+              summary: "Documented mutual meal waiver verified for workday <= 6h; full worked time preserved.",
+              details: {
+                "status" => waiver["status"],
+                "worked_seconds" => day["worked_seconds"],
+                "worked_hours" => day["worked_hours"]
+              }
+            )
+          when "ineligible_over_6h"
+            differences << difference(
+              code: "meal_waiver_ineligible_over_6h",
+              category: "meal_waiver",
+              severity: "exception",
+              work_date: work_date,
+              workweek_started_on: ww_start_str,
+              summary: "Meal waiver attempted on workday over 6h is ineligible; exception flagged while compensable worked time remains preserved.",
+              details: {
+                "status" => waiver["status"],
+                "worked_seconds" => day["worked_seconds"],
+                "worked_hours" => day["worked_hours"]
+              }
+            )
+          else
+            differences << difference(
+              code: "meal_waiver_incomplete",
+              category: "meal_waiver",
+              severity: "warning",
+              work_date: work_date,
+              workweek_started_on: ww_start_str,
+              summary: "Meal waiver documentation incomplete (#{waiver['status']}); compensable worked time remains preserved.",
+              details: {
+                "status" => waiver["status"],
+                "worked_seconds" => day["worked_seconds"],
+                "worked_hours" => day["worked_hours"]
+              }
+            )
+          end
+        elsif waiver && waiver["meal_required"] && waiver["status"] == "none" &&
+              breaks["qualifying_unpaid_meal_count"].to_i.zero? &&
+              breaks["on_duty_meal_seconds"].to_i.zero? &&
+              breaks["paid_meal_seconds"].to_i.zero?
+          differences << difference(
+            code: "missed_meal_break_no_waiver",
+            category: "meal_waiver",
+            severity: "warning",
+            work_date: work_date,
+            workweek_started_on: ww_start_str,
+            summary: "Workday exceeded 5h without a qualifying meal break or documented meal waiver; compensable worked time remains preserved.",
+            details: {
+              "worked_seconds" => day["worked_seconds"],
+              "worked_hours" => day["worked_hours"]
+            }
+          )
+        end
+
+        split_pairs = Array(split_shift_pairs_by_date[work_date])
+        if split_pairs.any?
+          split_pairs.each do |pair|
+            pair_key = [ pair["first_shift_id"], pair["second_shift_id"] ]
+            next unless seen_split_shift_pairs.add?(pair_key)
+
+            span_seconds = pair["span_seconds"]
+            span_hours = span_seconds ? seconds_to_hours(span_seconds) : nil
+            overnight = pair["overnight"] == true
+
+            if pair["exceeds_14_hours"]
+              approved = pair["emergency_approved"] == true
+              code = if overnight
+                approved ? "overnight_split_shift_emergency_approved" : "overnight_split_shift_over_14h_unattested"
+              else
+                approved ? "split_shift_over_14h_emergency_approved" : "split_shift_over_14h_unattested"
+              end
+              label = overnight ? "Overnight split shift" : "Split shift"
+              summary = if approved
+                "#{label} exceeded 14h span (#{span_hours}h) with documented extraordinary emergency attestation; compensable worked time preserved."
+              else
+                "#{label} exceeded 14h span (#{span_hours}h) without approved extraordinary emergency attestation; compensable worked time preserved."
+              end
+
+              differences << difference(
+                code: code,
+                category: "split_shift",
+                severity: approved ? "warning" : "exception",
+                work_date: work_date,
+                workweek_started_on: ww_start_str,
+                summary: summary,
+                details: {
+                  "first_shift_id" => pair["first_shift_id"],
+                  "second_shift_id" => pair["second_shift_id"],
+                  "overnight" => overnight,
+                  "span_seconds" => span_seconds,
+                  "span_hours" => span_hours,
+                  "exceeds_14_hours" => true,
+                  "emergency_recorded" => pair["emergency_recorded"] == true,
+                  "emergency_approved" => approved
+                }
+              )
+            elsif overnight
+              differences << difference(
+                code: "overnight_split_shift_within_14h",
+                category: "split_shift",
+                severity: "info",
+                work_date: work_date,
+                workweek_started_on: ww_start_str,
+                summary: "Overnight split shift spanning Guam dates within 14h span (#{span_hours}h); compensable worked time preserved.",
+                details: {
+                  "first_shift_id" => pair["first_shift_id"],
+                  "second_shift_id" => pair["second_shift_id"],
+                  "overnight" => true,
+                  "span_seconds" => span_seconds,
+                  "span_hours" => span_hours,
+                  "exceeds_14_hours" => false
+                }
+              )
+            end
+          end
+        end
+
+        ot_disp = day["overtime_disposition"]
+        day_has_or_may_have_ot = !day["allocation_complete"] || day["overtime_seconds"].to_i.positive?
+        if ot_disp && ot_disp["any_pending"] && day_has_or_may_have_ot
+          cutoff_note = crosses_cutoff ? " across pay-period cutoff" : ""
+          differences << difference(
+            code: "overtime_authorization_pending_preserved",
+            category: "overtime_authorization",
+            severity: "warning",
+            work_date: work_date,
+            workweek_started_on: ww_start_str,
+            summary: "Overtime authorization is pending#{cutoff_note}; known compensable overtime remains included for payment by deadline.",
+            details: {
+              "overtime_authorization_status" => "pending",
+              "overtime_seconds" => day["overtime_seconds"],
+              "overtime_hours" => day["overtime_hours"],
+              "crosses_period_boundary" => crosses_cutoff
+            }
+          )
+        end
+
+        if ot_disp && ot_disp["any_denied_unauthorized"] && day_has_or_may_have_ot
+          cutoff_note = crosses_cutoff ? " across pay-period cutoff" : ""
+          differences << difference(
+            code: "overtime_authorization_denied_preserved",
+            category: "overtime_authorization",
+            severity: "exception",
+            work_date: work_date,
+            workweek_started_on: ww_start_str,
+            summary: "Overtime authorization was denied as unauthorized#{cutoff_note}; known compensable overtime remains included for payment by deadline.",
+            details: {
+              "overtime_authorization_status" => "denied_unauthorized",
+              "overtime_seconds" => day["overtime_seconds"],
+              "overtime_hours" => day["overtime_hours"],
+              "crosses_period_boundary" => crosses_cutoff
+            }
+          )
+        end
       end
 
-      distinct_rates = effective_rates.uniq
-      if distinct_rates.size > 1
-        return suppressed_pay_preview(
-          "unsupported_mixed_rate",
-          "Multiple effective hourly rates in the previewed workweeks are not supported in Phase 1."
+      relevant_workweeks.each do |ww|
+        next unless ww["allocation_complete"] && ww["daily_overtime_threshold_hours"].present? && ww["daily_overtime_seconds"].to_i.positive?
+
+        differences << difference(
+          code: "daily_overtime_applied",
+          category: "overtime_threshold",
+          severity: "info",
+          workweek_started_on: ww["workweek_started_on"],
+          summary: "Configured #{ww['daily_overtime_threshold_hours']}h daily / #{ww['weekly_overtime_threshold_hours']}h weekly overtime thresholds applied without pyramiding " \
+                   "(#{ww['daily_overtime_hours']}h daily OT + #{ww['weekly_overtime_hours']}h weekly OT = #{ww['overtime_hours']}h total OT counted once).",
+          details: {
+            "daily_overtime_threshold_hours" => ww["daily_overtime_threshold_hours"],
+            "weekly_overtime_threshold_hours" => ww["weekly_overtime_threshold_hours"],
+            "daily_overtime_seconds" => ww["daily_overtime_seconds"],
+            "weekly_overtime_seconds" => ww["weekly_overtime_seconds"],
+            "total_overtime_seconds" => ww["overtime_seconds"],
+            "daily_overtime_hours" => ww["daily_overtime_hours"],
+            "weekly_overtime_hours" => ww["weekly_overtime_hours"],
+            "total_overtime_hours" => ww["overtime_hours"],
+            "overtime_counted_once" => ww["overtime_counted_once"]
+          }
         )
       end
 
-      rate = distinct_rates.first
-      regular_pay = ((regular_seconds.to_d / 3600) * rate).round(2)
-      overtime_pay = ((overtime_seconds.to_d / 3600) * rate * 1.5.to_d).round(2)
-      gross_pay = (regular_pay + overtime_pay).round(2)
+      if pay_preview["rate_profile_status"] == "verified_mixed_rate_weighted"
+        ww_calcs = Array(pay_preview["workweek_rate_calculations"])
+        rate_summary = if pay_preview["effective_regular_rate"].present?
+          "$#{format('%.4f', pay_preview['effective_regular_rate'].to_f)}/hr"
+        else
+          per_ww = ww_calcs.filter_map do |calc|
+            next unless calc["effective_regular_rate"]
 
-      {
-        "supported" => true,
-        "rate_profile_status" => "verified_single_rate",
-        "suppression_reason" => nil,
-        "pay_rate" => rate.to_f,
-        "estimated_regular_pay" => regular_pay.to_f,
-        "estimated_overtime_pay" => overtime_pay.to_f,
-        "estimated_gross_pay" => gross_pay.to_f
-      }
+            "#{calc['workweek_started_on']} $#{format('%.4f', calc['effective_regular_rate'].to_f)}/hr"
+          end
+          "per-workweek rates (#{per_ww.join(', ')})"
+        end
+
+        differences << difference(
+          code: "mixed_rate_weighted_average_applied",
+          category: "wage_rate",
+          severity: "info",
+          payable_impact: "weighted_regular_rate_applied",
+          summary: "Verified mixed-rate workweek evaluated using 29 CFR §778.115 weighted average regular rate (#{rate_summary}).",
+          details: {
+            "effective_regular_rate" => pay_preview["effective_regular_rate"],
+            "calculation_method" => pay_preview["calculation_method"],
+            "segment_count" => Array(pay_preview["rate_segments"]).length,
+            "workweek_count" => ww_calcs.length,
+            "estimated_straight_time_pay" => pay_preview["estimated_straight_time_pay"],
+            "estimated_overtime_premium_pay" => pay_preview["estimated_overtime_premium_pay"],
+            "estimated_gross_pay" => pay_preview["estimated_gross_pay"]
+          }
+        )
+
+        differences << difference(
+          code: "mixed_rate_pay_path_dependency",
+          category: "wage_rate",
+          severity: "warning",
+          payable_impact: "pay_path_dependency_unverified",
+          summary: "Preview uses verified 29 CFR §778.115 weighted average pay, but the live payroll worksheet (PayrollItem) still calculates single-rate overtime and does not yet reproduce weighted mixed-rate pay (dependency before payable activation).",
+          details: {
+            "calculation_method" => pay_preview["calculation_method"],
+            "live_payroll_item_supported" => false
+          }
+        )
+
+        ww_calcs.each do |calc|
+          true_up = calc["prior_period_ot_true_up"]
+          next if true_up.nil? || true_up.zero?
+
+          differences << difference(
+            code: "weighted_rate_boundary_true_up",
+            category: "wage_rate",
+            severity: "warning",
+            workweek_started_on: calc["workweek_started_on"],
+            payable_impact: "boundary_weighted_rate_true_up",
+            summary: "Boundary workweek #{calc['workweek_started_on']} had #{calc['prior_period_overtime_hours']}h OT before cutoff " \
+                     "(partial-week regular rate $#{format('%.4f', calc['prior_period_partial_regular_rate'].to_f)}/hr vs final " \
+                     "$#{format('%.4f', calc['effective_regular_rate'].to_f)}/hr; prior-period OT premium delta $#{format('%.2f', true_up)}).",
+            details: {
+              "prior_period_overtime_hours" => calc["prior_period_overtime_hours"],
+              "prior_period_partial_regular_rate" => calc["prior_period_partial_regular_rate"],
+              "final_effective_regular_rate" => calc["effective_regular_rate"],
+              "prior_period_ot_true_up" => true_up,
+              "prior_period_ot_true_up_applied_to_gross" => calc["prior_period_ot_true_up_applied_to_gross"]
+            }
+          )
+        end
+      elsif !pay_preview["supported"]
+        differences << difference(
+          code: "pay_preview_suppressed_hours_preserved",
+          category: "wage_rate",
+          severity: "warning",
+          payable_impact: "pay_preview_suppressed_hours_preserved",
+          summary: "Pay preview suppressed (#{pay_preview['rate_profile_status']}): #{pay_preview['suppression_reason']} " \
+                   "Compensable worked hours remain preserved for review and payment.",
+          details: {
+            "rate_profile_status" => pay_preview["rate_profile_status"],
+            "suppression_reason" => pay_preview["suppression_reason"],
+            "preserved_total_hours" => compensable_hours["total_hours"],
+            "preserved_regular_hours" => compensable_hours["regular_hours"],
+            "preserved_overtime_hours" => compensable_hours["overtime_hours"]
+          }
+        )
+      end
+
+      differences.sort_by do |d|
+        [
+          d["work_date"].to_s,
+          d["workweek_started_on"].to_s,
+          d["category"],
+          d["code"],
+          d.dig("details", "first_shift_id").to_i,
+          d.dig("details", "second_shift_id").to_i
+        ]
+      end
     end
 
     def suppressed_pay_preview(status, reason)
       {
         "supported" => false,
         "rate_profile_status" => status,
+        "calculation_method" => nil,
         "suppression_reason" => reason,
         "pay_rate" => nil,
+        "effective_regular_rate" => nil,
+        "estimated_straight_time_pay" => nil,
+        "estimated_overtime_premium_pay" => nil,
         "estimated_regular_pay" => nil,
         "estimated_overtime_pay" => nil,
-        "estimated_gross_pay" => nil
+        "estimated_gross_pay" => nil,
+        "rate_segments" => [],
+        "workweek_rate_calculations" => []
       }
     end
 
+    def company_workweek_for(company_id, date)
+      cache = (@company_workweek_cache ||= {})
+      key = [ company_id, date ]
+      return cache[key] if cache.key?(key)
+
+      cache[key] = CompanyWorkweek.for_date(company_id, date)
+    end
+
+    def employee_work_profile_for(employee_id, date)
+      cache = (@employee_work_profile_cache ||= {})
+      key = [ employee_id, date ]
+      return cache[key] if cache.key?(key)
+
+      cache[key] = if @employee_work_profiles_by_employee_id
+        Array(@employee_work_profiles_by_employee_id[employee_id]).find do |profile|
+          profile.effective_on <= date && (profile.ends_on.nil? || profile.ends_on >= date)
+        end
+      else
+        EmployeeWorkProfile.for_date(employee_id, date)
+      end
+    end
+
     def workweek_start_for(company_id, date)
-      ww = CompanyWorkweek.for_date(company_id, date)
+      ww = company_workweek_for(company_id, date)
       start_weekday = ww&.starts_on_weekday || 0
       date - ((date.wday - start_weekday) % 7).days
     end

@@ -6,6 +6,7 @@ class EmployeeWorkProfile < ApplicationRecord
   TIMEKEEPING_MODES = %w[imported manual schedule_with_exceptions].freeze
   SOURCES = %w[operator_confirmed production_migration imported legacy_system_default].freeze
   CONFIRMATION_STATUSES = %w[confirmed needs_confirmation].freeze
+  MIXED_RATE_PAY_BASES = %w[weighted_average_778_115].freeze
   WEEKDAY_KEYS = %w[sunday monday tuesday wednesday thursday friday saturday].freeze
 
   belongs_to :company
@@ -20,6 +21,7 @@ class EmployeeWorkProfile < ApplicationRecord
   validates :timekeeping_mode, inclusion: { in: TIMEKEEPING_MODES }
   validates :source, inclusion: { in: SOURCES }
   validates :confirmation_status, inclusion: { in: CONFIRMATION_STATUSES }
+  validates :mixed_rate_pay_basis, inclusion: { in: MIXED_RATE_PAY_BASES }, allow_nil: true
   validates :standard_weekly_hours, numericality: { greater_than: 0, less_than_or_equal_to: 168 }, allow_nil: true
   validates :salary_covers_weekly_hours,
             numericality: { greater_than_or_equal_to: 40, less_than_or_equal_to: 168 },
@@ -55,6 +57,10 @@ class EmployeeWorkProfile < ApplicationRecord
 
   def nonexempt?
     overtime_status == "nonexempt"
+  end
+
+  def verified_weighted_mixed_rate?
+    confirmed? && pay_basis == "hourly" && nonexempt? && mixed_rate_pay_basis == "weighted_average_778_115"
   end
 
   def scheduled_hours_for(date)

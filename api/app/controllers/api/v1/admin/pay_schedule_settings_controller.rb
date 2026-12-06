@@ -39,7 +39,8 @@ module Api
             pay_schedule: [ :frequency, :period_rule, :period_start_weekday, :period_anchor_date, :pay_date_rule, :pay_date_offset_days,
                             :payroll_cutoff_days_before, :payroll_cutoff_at_minutes, :time_tracking_cutoff_rule,
                             :time_tracking_cutoff_days, :timezone, :notes, :payday_exception_reason, :payday_exception_ends_on ],
-            workweek: [ :starts_on_weekday, :starts_at_minutes, :timezone, :notes ]
+            workweek: [ :starts_on_weekday, :starts_at_minutes, :timezone, :notes,
+                        :weekly_overtime_threshold_hours, :daily_overtime_threshold_hours ]
           )
         end
 
@@ -112,7 +113,10 @@ module Api
           workweek.as_json(only: [
             :id, :starts_on_weekday, :starts_at_minutes, :timezone, :source,
             :confirmation_status, :confirmed_at, :effective_on, :ends_on, :notes
-          ])
+          ]).merge(
+            "weekly_overtime_threshold_hours" => workweek.effective_weekly_overtime_threshold_hours.to_f,
+            "daily_overtime_threshold_hours" => workweek.daily_overtime_threshold_hours&.to_f
+          )
         end
       end
     end

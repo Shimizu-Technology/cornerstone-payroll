@@ -440,4 +440,170 @@ RSpec.describe "Api::V1::Admin::PayScheduleSettings", type: :request do
       expect(response.parsed_body.fetch("error")).to include("at least two days")
     end
   end
+
+  describe "overtime threshold configuration, preservation, validation, and audit logging" do
+    let(:today) { Date.new(2026, 8, 3) }
+
+    before do
+      allow(PayrollBusinessClock).to receive(:today).and_return(today)
+      allow_any_instance_of(Api::V1::Admin::PayScheduleSettingsController)
+        .to receive(:configuration_date).and_return(today)
+      company.company_pay_schedules.create!(
+        frequency: "biweekly",
+        period_rule: "manual",
+        pay_date_rule: "manual",
+        timezone: "Pacific/Guam",
+        source: "legacy_system_default",
+        confirmation_status: "needs_confirmation",
+        effective_on: Date.new(2026, 1, 1)
+      )
+      @initial_workweek = company.company_workweeks.create!(
+        starts_on_weekday: 0,
+        starts_at_minutes: 0,
+        timezone: "Pacific/Guam",
+        weekly_overtime_threshold_hours: 36.0,
+        daily_overtime_threshold_hours: 8.0,
+        source: "legacy_system_default",
+        confirmation_status: "needs_confirmation",
+        effective_on: Date.new(2026, 1, 1)
+      )
+    end
+
+    def full_schedule_payload(effective_on:, workweek: {})
+      {
+        pay_schedule_settings: {
+          effective_on: effective_on.iso8601,
+          pay_schedule: {
+            frequency: "biweekly",
+            period_rule: "manual",
+            pay_date_rule: "manual",
+            timezone: "Pacific/Guam",
+            notes: "Confirmed schedule update"
+          },
+          workweek: {
+            starts_on_weekday: 0,
+            starts_at_minutes: 0,
+            timezone: "Pacific/Guam",
+            notes: "Confirmed workweek update"
+          }.merge(workweek)
+        }
+      }
+    end
+
+    it "preserves existing thresholds when omitted from a routine save and serializes them" do
+      get "/api/v1/admin/pay_schedule_settings"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("pay_schedule_settings", "workweek")).to include(
+        "weekly_overtime_threshold_hours" => 36.0,
+        "daily_overtime_threshold_hours" => 8.0
+      )
+
+      # Routine save omits weekly_overtime_threshold_hours and daily_overtime_threshold_hours
+      put "/api/v1/admin/pay_schedule_settings", params: full_schedule_payload(effective_on: Date.new(2026, 8, 5)), as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      latest_ww = company.company_workweeks.find_by!(ends_on: nil)
+      expect(latest_ww.weekly_overtime_threshold_hours).to eq(36.0.to_d)
+      expect(latest_ww.daily_overtime_threshold_hours).to eq(8.0.to_d)
+      expect(response.parsed_body.dig("pay_schedule_settings", "workweek")).to include(
+        "weekly_overtime_threshold_hours" => 36.0,
+        "daily_overtime_threshold_hours" => 8.0
+      )
+
+      audit = AuditLog.find_by!(company_id: company.id, action: "update_company_workweek", record_id: latest_ww.id)
+      expect(audit.metadata).to include(
+        "previous_weekly_overtime_threshold_hours" => 36.0,
+        "weekly_overtime_threshold_hours" => 36.0,
+        "previous_daily_overtime_threshold_hours" => 8.0,
+        "daily_overtime_threshold_hours" => 8.0
+      )
+    end
+
+    it "rejects threshold changes on workweek_only confirmation, mid-week dates, and weekly > 40" do
+      # 1. Confirm-only refuses threshold change
+      put "/api/v1/admin/pay_schedule_settings", params: {
+        pay_schedule_settings: {
+          effective_on: Date.new(2026, 8, 2).iso8601,
+          workweek_only: true,
+          workweek: {
+            starts_on_weekday: 0,
+            starts_at_minutes: 0,
+            timezone: "Pacific/Guam",
+            weekly_overtime_threshold_hours: 40.0,
+            daily_overtime_threshold_hours: nil,
+            notes: "Attempted threshold change on confirm-only"
+          }
+        }
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("full schedule change to update overtime thresholds")
+
+      # 2. Full schedule change refuses mid-week threshold change (2026-08-05 is Wednesday, workweek starts Sunday)
+      put "/api/v1/admin/pay_schedule_settings",
+        params: full_schedule_payload(
+          effective_on: Date.new(2026, 8, 5),
+          workweek: { weekly_overtime_threshold_hours: 40.0, daily_overtime_threshold_hours: nil }
+        ),
+        as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("workweek start date")
+
+      # 3. Weekly > 40 is rejected with 422 even on a workweek start date (2026-08-09 is Sunday)
+      put "/api/v1/admin/pay_schedule_settings",
+        params: full_schedule_payload(
+          effective_on: Date.new(2026, 8, 9),
+          workweek: { weekly_overtime_threshold_hours: 45.0, daily_overtime_threshold_hours: 8.0 }
+        ),
+        as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("errors").join(" ")).to match(/must be less than or equal to 40/)
+
+      # 4. Valid threshold change on workweek start date (Sunday 2026-08-09) succeeds and audits old & new thresholds
+      put "/api/v1/admin/pay_schedule_settings",
+        params: full_schedule_payload(
+          effective_on: Date.new(2026, 8, 9),
+          workweek: { weekly_overtime_threshold_hours: 40.0, daily_overtime_threshold_hours: nil }
+        ),
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      updated_ww = company.company_workweeks.find_by!(ends_on: nil)
+      expect(updated_ww.weekly_overtime_threshold_hours).to eq(40.0.to_d)
+      expect(updated_ww.daily_overtime_threshold_hours).to be_nil
+      audit = AuditLog.find_by!(company_id: company.id, action: "update_company_workweek", record_id: updated_ww.id)
+      expect(audit.metadata).to include(
+        "previous_weekly_overtime_threshold_hours" => 36.0,
+        "weekly_overtime_threshold_hours" => 40.0,
+        "previous_daily_overtime_threshold_hours" => 8.0,
+        "daily_overtime_threshold_hours" => nil
+      )
+    end
+
+    it "preserves omitted thresholds on confirm_workweek_only and records them in audit metadata" do
+      put "/api/v1/admin/pay_schedule_settings", params: {
+        pay_schedule_settings: {
+          effective_on: Date.new(2026, 8, 2).iso8601,
+          workweek_only: true,
+          workweek: {
+            starts_on_weekday: 0,
+            starts_at_minutes: 0,
+            timezone: "Pacific/Guam",
+            notes: "Confirmed existing thresholds"
+          }
+        }
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      confirmed_ww = CompanyWorkweek.for_date(company.id, Date.new(2026, 8, 2))
+      expect(confirmed_ww.weekly_overtime_threshold_hours).to eq(36.0.to_d)
+      expect(confirmed_ww.daily_overtime_threshold_hours).to eq(8.0.to_d)
+      audit = AuditLog.find_by!(company_id: company.id, action: "confirm_company_workweek", record_id: confirmed_ww.id)
+      expect(audit.metadata).to include(
+        "previous_weekly_overtime_threshold_hours" => 36.0,
+        "weekly_overtime_threshold_hours" => 36.0,
+        "previous_daily_overtime_threshold_hours" => 8.0,
+        "daily_overtime_threshold_hours" => 8.0
+      )
+    end
+  end
 end

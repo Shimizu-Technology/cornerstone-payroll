@@ -90,9 +90,13 @@ export interface NativeHoursDayTrace {
   worked_seconds: number;
   regular_seconds: number | null;
   overtime_seconds: number | null;
+  daily_overtime_seconds?: number | null;
+  weekly_overtime_seconds?: number | null;
   worked_hours: number;
   regular_hours: number | null;
   overtime_hours: number | null;
+  daily_overtime_hours?: number | null;
+  weekly_overtime_hours?: number | null;
   break_summary: NativeHoursBreakSummary | null;
   meal_waiver: NativeHoursMealWaiverTrace | null;
   split_shift: NativeHoursSplitShiftTrace | null;
@@ -105,16 +109,80 @@ export interface NativeHoursWorkweekSummary {
   workweek_ended_on: string;
   starts_on_weekday: number;
   confirmation_status?: string;
+  weekly_overtime_threshold_hours?: number;
+  daily_overtime_threshold_hours?: number | null;
   allocation_complete: boolean;
   incomplete_reason: string | null;
   worked_seconds: number;
   regular_seconds: number | null;
   overtime_seconds: number | null;
+  daily_overtime_seconds?: number | null;
+  weekly_overtime_seconds?: number | null;
   worked_hours: number;
   regular_hours: number | null;
   overtime_hours: number | null;
+  daily_overtime_hours?: number | null;
+  weekly_overtime_hours?: number | null;
   exact_overtime?: boolean | null;
+  overtime_counted_once?: boolean | null;
   crosses_period_boundary: boolean;
+}
+
+export interface NativeHoursRateSegment {
+  workweek_started_on: string;
+  rate: number;
+  label: string;
+  employee_wage_rate_id: number | null;
+  workweek_worked_seconds: number;
+  workweek_worked_hours: number;
+  workweek_straight_time_pay: number;
+  period_worked_seconds: number;
+  period_worked_hours: number;
+  period_straight_time_pay: number;
+  dates: string[];
+}
+
+export interface NativeHoursWorkweekRateCalculation {
+  workweek_started_on: string;
+  workweek_ended_on: string;
+  calculation_method?: 'single_rate' | 'weighted_average_29_cfr_778_115';
+  workweek_worked_seconds: number;
+  workweek_worked_hours: number;
+  workweek_overtime_seconds: number;
+  workweek_overtime_hours: number;
+  workweek_straight_time_pay: number;
+  effective_regular_rate: number | null;
+  period_worked_seconds: number;
+  period_worked_hours: number;
+  period_overtime_seconds: number;
+  period_overtime_hours: number;
+  period_straight_time_pay: number;
+  period_overtime_premium_pay: number;
+  period_regular_pay?: number;
+  period_overtime_pay?: number;
+  period_gross_pay?: number;
+  prior_period_overtime_hours?: number;
+  prior_period_partial_regular_rate?: number;
+  prior_period_ot_true_up?: number;
+  prior_period_ot_true_up_applied_to_gross?: boolean;
+}
+
+export interface NativeHoursPreviewDifference {
+  code: string;
+  category:
+    | 'paid_break'
+    | 'meal_waiver'
+    | 'split_shift'
+    | 'overtime_authorization'
+    | 'overtime_threshold'
+    | 'wage_rate';
+  severity: 'info' | 'warning' | 'exception';
+  work_date: string | null;
+  workweek_started_on: string | null;
+  compensable_preserved: boolean;
+  payable_impact: string;
+  summary: string;
+  details: Record<string, unknown>;
 }
 
 export interface NativeHoursEmployeePreview {
@@ -125,19 +193,29 @@ export interface NativeHoursEmployeePreview {
     allocation_complete: boolean;
     regular_seconds: number | null;
     overtime_seconds: number | null;
+    daily_overtime_seconds?: number | null;
+    weekly_overtime_seconds?: number | null;
     total_seconds: number;
     regular_hours: number | null;
     overtime_hours: number | null;
+    daily_overtime_hours?: number | null;
+    weekly_overtime_hours?: number | null;
     total_hours: number;
   };
   pay_preview: {
     supported: boolean;
     rate_profile_status: string;
+    calculation_method?: 'single_rate' | 'weighted_average_29_cfr_778_115' | null;
     suppression_reason: string | null;
     pay_rate: number | null;
+    effective_regular_rate?: number | null;
+    estimated_straight_time_pay?: number | null;
+    estimated_overtime_premium_pay?: number | null;
     estimated_regular_pay: number | null;
     estimated_overtime_pay: number | null;
     estimated_gross_pay: number | null;
+    rate_segments?: NativeHoursRateSegment[];
+    workweek_rate_calculations?: NativeHoursWorkweekRateCalculation[];
   };
   review_disposition: {
     all_days_approved: boolean;
@@ -151,6 +229,7 @@ export interface NativeHoursEmployeePreview {
     has_denied_overtime_authorization: boolean;
   };
   workweeks: NativeHoursWorkweekSummary[];
+  differences?: NativeHoursPreviewDifference[];
   days: NativeHoursDayTrace[];
 }
 
@@ -160,6 +239,7 @@ export interface NativeHoursPreviewManifest {
   projected_day_count: number;
   pending_projection_day_count: number;
   held_day_count: number;
+  difference_count?: number;
   daily_time_record_revisions: Array<{
     employee_id: number;
     work_date: string;
