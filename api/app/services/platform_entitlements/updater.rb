@@ -416,7 +416,7 @@ module PlatformEntitlements
     end
 
     def cast_boolean(value)
-      ActiveModel::Type::Boolean.new.cast(value) == true
+      value == true || value == "true"
     end
 
     def in_scope(company_id: nil, &block)

@@ -543,6 +543,50 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
         )
       end
     end
+
+    context "client_limit reduction detection" do
+      before do
+        company
+        second_company
+        create(:company, organization: organization, name: "Gamma Co")
+      end
+
+      it "uses the legacy organization client_limit as the prior limit when no entitlement row exists" do
+        organization.update!(client_limit: 1)
+        expect(OrganizationEntitlement.where(organization: organization)).not_to exist
+
+        patch org_path,
+          params: { limits: { client_limit: 2 }, reason: "Raise legacy client limit" },
+          headers: step_up_headers, as: :json
+
+        expect(response).to have_http_status(:ok), response.body
+        expect(organization.reload.client_limit).to eq(2)
+      end
+
+      it "still requires confirmation when lowering an explicitly unlimited entitlement row" do
+        assign_initial_plans!(org_limits: { client_limit: nil, staff_seat_limit: 5, seasonal_seat_limit: 1 })
+
+        patch org_path,
+          params: { limits: { client_limit: 2 }, reason: "Lower unlimited client limit" },
+          headers: step_up_headers, as: :json
+
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "client_limit_below_current", "requires_confirmation" => true)
+        expect(organization.reload.client_limit).to be_nil
+      end
+
+      it "does not treat a non-affirmative confirm_limit_below_current string as confirmation" do
+        assign_initial_plans!(org_limits: { client_limit: 5, staff_seat_limit: 5, seasonal_seat_limit: 1 })
+
+        patch org_path,
+          params: { limits: { client_limit: 2 }, confirm_limit_below_current: "no", reason: "Lower without real confirmation" },
+          headers: step_up_headers, as: :json
+
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "client_limit_below_current", "requires_confirmation" => true)
+        expect(organization.reload.client_limit).to eq(5)
+      end
+    end
   end
 
   describe "PATCH /api/v1/admin/companies/:id/entitlements" do
