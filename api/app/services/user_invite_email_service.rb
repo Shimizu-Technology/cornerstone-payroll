@@ -183,148 +183,48 @@ class UserInviteEmailService
     end
 
     def invite_html(user:, invited_by:, button_link:, display_url:)
-      return tax_only_invite_html(user: user, invited_by: invited_by, button_link: button_link, display_url: display_url) if user.tax_only?
-
-      inviter = h(invited_by&.name.presence || invited_by&.email.presence || "An administrator")
-      role = h(role_label(user))
-
-      <<~HTML
-        <!doctype html>
-        <html>
-          <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>#{h(BRAND_NAME)} Invitation</title>
-          </head>
-          <body style="margin: 0; padding: 0; background-color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
-            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f3f4f6;">
-              <tr>
-                <td align="center" style="padding: 40px 16px;">
-
-                  <!-- Card -->
-                  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width: 500px; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden;">
-
-                    <!-- Brand accent -->
-                    <tr><td style="height: 4px; background: linear-gradient(90deg, #2563eb, #3b82f6); font-size: 0; line-height: 0;">&nbsp;</td></tr>
-
-                    <!-- Logo -->
-                    <tr>
-                      <td style="padding: 32px 32px 0 32px; text-align: center;">
-                        <table role="presentation" cellspacing="0" cellpadding="0" style="margin: 0 auto;">
-                          <tr>
-                            <td style="width: 36px; height: 36px; background-color: #2563eb; border-radius: 8px; text-align: center; vertical-align: middle;">
-                              <span style="color: #ffffff; font-weight: bold; font-size: 16px; line-height: 36px;">CP</span>
-                            </td>
-                            <td style="padding-left: 10px; vertical-align: middle;">
-                              <span style="font-size: 18px; font-weight: 700; color: #111827;">#{h(BRAND_NAME)}</span>
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
-
-                    <!-- Divider -->
-                    <tr>
-                      <td style="padding: 24px 32px 0 32px;">
-                        <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-                          <tr><td style="height: 1px; background-color: #e5e7eb; font-size: 0;">&nbsp;</td></tr>
-                        </table>
-                      </td>
-                    </tr>
-
-                    <!-- Heading -->
-                    <tr>
-                      <td style="padding: 28px 32px 0 32px; text-align: center;">
-                        <p style="margin: 0 0 10px 0; color: #2563eb; font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; font-weight: 700;">
-                          Team Invitation
-                        </p>
-                        <h1 style="margin: 0; color: #111827; font-size: 22px; line-height: 1.4; font-weight: 700;">
-                          You've been invited to join<br>#{h(BRAND_NAME)}
-                        </h1>
-                      </td>
-                    </tr>
-
-                    <!-- Body -->
-                    <tr>
-                      <td style="padding: 20px 32px 0 32px; text-align: center;">
-                        <p style="margin: 0; font-size: 14px; line-height: 1.7; color: #6b7280;">
-                          #{inviter} has added you as <strong style="color: #111827;">#{role}</strong>.
-                        </p>
-                      </td>
-                    </tr>
-
-                    <!-- Info box -->
-                    <tr>
-                      <td style="padding: 20px 32px 0 32px;">
-                        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px;">
-                          <tr>
-                            <td style="padding: 16px;">
-                              <p style="margin: 0 0 4px 0; color: #2563eb; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; font-weight: 700;">
-                                Getting started
-                              </p>
-                              <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #374151;">
-                                Click the button below to finish setting up your account for
-                                <strong style="color: #111827;">#{h(user.email)}</strong>.
-                                This link opens account setup directly.
-                              </p>
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
-
-                    <!-- CTA -->
-                    <tr>
-                      <td style="padding: 24px 32px 0 32px;" align="center">
-                        <table role="presentation" cellspacing="0" cellpadding="0">
-                          <tr>
-                            <td style="border-radius: 6px; background-color: #2563eb;">
-                              <a href="#{h(button_link)}" target="_blank" style="display: inline-block; padding: 13px 36px; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; letter-spacing: 0.01em;">
-                                Accept Invitation
-                              </a>
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
-
-                    <!-- Fallback URL -->
-                    <tr>
-                      <td style="padding: 16px 32px 0 32px; text-align: center;">
-                        <p style="margin: 0 0 3px 0; font-size: 11px; color: #6b7280;">Or open this link in your browser:</p>
-                        <p style="margin: 0; font-size: 11px; word-break: break-all;">
-                          <a href="#{h(button_link)}" style="color: #2563eb; text-decoration: none;">#{h(display_url)}</a>
-                        </p>
-                      </td>
-                    </tr>
-
-                    <!-- Footer -->
-                    <tr>
-                      <td style="padding: 28px 32px 32px 32px;">
-                        <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-                          <tr><td style="height: 1px; background-color: #e5e7eb; font-size: 0;">&nbsp;</td></tr>
-                        </table>
-                        <p style="margin: 16px 0 0 0; font-size: 11px; line-height: 1.6; color: #6b7280; text-align: center;">
-                          If you already have an account, sign in normally.<br>
-                          If you were not expecting this invite, you can ignore this email.
-                        </p>
-                      </td>
-                    </tr>
-
-                  </table>
-                  <!-- /Card -->
-
-                </td>
-              </tr>
-            </table>
-          </body>
-        </html>
-      HTML
+      if user.tax_only?
+        render_invite_template(
+          user: user,
+          invited_by: invited_by,
+          button_link: button_link,
+          display_url: display_url,
+          title: "#{TAX_STAFF_BRAND_NAME} Staff Invitation",
+          monogram: "CT",
+          brand_heading: "#{TAX_STAFF_BRAND_NAME} Staff",
+          eyebrow: "Tax Staff Invitation",
+          heading_html: "Set up your sign-in for<br>#{h(TAX_STAFF_BRAND_NAME)}",
+          info_body_html: tax_only_info_body_html(user),
+          footer_first_line: "Complete account and two-step sign-in setup first, then sign in at the Cornerstone Tax staff entrance."
+        )
+      else
+        render_invite_template(
+          user: user,
+          invited_by: invited_by,
+          button_link: button_link,
+          display_url: display_url,
+          title: "#{BRAND_NAME} Invitation",
+          monogram: "CP",
+          brand_heading: BRAND_NAME,
+          eyebrow: "Team Invitation",
+          heading_html: "You've been invited to join<br>#{h(BRAND_NAME)}",
+          info_body_html: payroll_info_body_html(user),
+          footer_first_line: "If you already have an account, sign in normally."
+        )
+      end
     end
 
-    def tax_only_invite_html(user:, invited_by:, button_link:, display_url:)
-      inviter = h(invited_by&.name.presence || invited_by&.email.presence || "An administrator")
-      role = h(role_label(user))
+    def payroll_info_body_html(user)
+      <<~SNIPPET
+        <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #374151;">
+          Click the button below to finish setting up your account for
+          <strong style="color: #111827;">#{h(user.email)}</strong>.
+          This link opens account setup directly.
+        </p>
+      SNIPPET
+    end
+
+    def tax_only_info_body_html(user)
       entrance_url = TaxStaffAccess::EntranceUrl.resolve
       entrance_block = if entrance_url.present?
         <<~SNIPPET
@@ -343,13 +243,42 @@ class UserInviteEmailService
         SNIPPET
       end
 
+      <<~SNIPPET
+        <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #374151;">
+          Click the button below to complete your Payroll identity account setup and enroll in two-step sign-in (MFA) for
+          <strong style="color: #111827;">#{h(user.email)}</strong>.
+          This link opens account setup directly.
+        </p>
+        #{entrance_block}
+        <p style="margin: 10px 0 0 0; font-size: 12px; line-height: 1.6; color: #4b5563;">
+          This Tax-only sign-in is for Cornerstone Tax staff access only and does not open the Payroll console or payroll records.
+        </p>
+      SNIPPET
+    end
+
+    def render_invite_template(
+      user:,
+      invited_by:,
+      button_link:,
+      display_url:,
+      title:,
+      monogram:,
+      brand_heading:,
+      eyebrow:,
+      heading_html:,
+      info_body_html:,
+      footer_first_line:
+    )
+      inviter = h(invited_by&.name.presence || invited_by&.email.presence || "An administrator")
+      role = h(role_label(user))
+
       <<~HTML
         <!doctype html>
         <html>
           <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>#{h(TAX_STAFF_BRAND_NAME)} Staff Invitation</title>
+            <title>#{h(title)}</title>
           </head>
           <body style="margin: 0; padding: 0; background-color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f3f4f6;">
@@ -368,10 +297,10 @@ class UserInviteEmailService
                         <table role="presentation" cellspacing="0" cellpadding="0" style="margin: 0 auto;">
                           <tr>
                             <td style="width: 36px; height: 36px; background-color: #2563eb; border-radius: 8px; text-align: center; vertical-align: middle;">
-                              <span style="color: #ffffff; font-weight: bold; font-size: 16px; line-height: 36px;">CT</span>
+                              <span style="color: #ffffff; font-weight: bold; font-size: 16px; line-height: 36px;">#{h(monogram)}</span>
                             </td>
                             <td style="padding-left: 10px; vertical-align: middle;">
-                              <span style="font-size: 18px; font-weight: 700; color: #111827;">#{h(TAX_STAFF_BRAND_NAME)} Staff</span>
+                              <span style="font-size: 18px; font-weight: 700; color: #111827;">#{h(brand_heading)}</span>
                             </td>
                           </tr>
                         </table>
@@ -391,10 +320,10 @@ class UserInviteEmailService
                     <tr>
                       <td style="padding: 28px 32px 0 32px; text-align: center;">
                         <p style="margin: 0 0 10px 0; color: #2563eb; font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; font-weight: 700;">
-                          Tax Staff Invitation
+                          #{h(eyebrow)}
                         </p>
                         <h1 style="margin: 0; color: #111827; font-size: 22px; line-height: 1.4; font-weight: 700;">
-                          Set up your sign-in for<br>#{h(TAX_STAFF_BRAND_NAME)}
+                          #{heading_html}
                         </h1>
                       </td>
                     </tr>
@@ -417,15 +346,7 @@ class UserInviteEmailService
                               <p style="margin: 0 0 4px 0; color: #2563eb; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; font-weight: 700;">
                                 Getting started
                               </p>
-                              <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #374151;">
-                                Click the button below to complete your Payroll identity account setup and enroll in two-step sign-in (MFA) for
-                                <strong style="color: #111827;">#{h(user.email)}</strong>.
-                                This link opens account setup directly.
-                              </p>
-                              #{entrance_block}
-                              <p style="margin: 10px 0 0 0; font-size: 12px; line-height: 1.6; color: #4b5563;">
-                                This Tax-only sign-in is for Cornerstone Tax staff access only and does not open the Payroll console or payroll records.
-                              </p>
+                              #{info_body_html}
                             </td>
                           </tr>
                         </table>
@@ -464,7 +385,7 @@ class UserInviteEmailService
                           <tr><td style="height: 1px; background-color: #e5e7eb; font-size: 0;">&nbsp;</td></tr>
                         </table>
                         <p style="margin: 16px 0 0 0; font-size: 11px; line-height: 1.6; color: #6b7280; text-align: center;">
-                          Complete account and two-step sign-in setup first, then sign in at the Cornerstone Tax staff entrance.<br>
+                          #{h(footer_first_line)}<br>
                           If you were not expecting this invite, you can ignore this email.
                         </p>
                       </td>

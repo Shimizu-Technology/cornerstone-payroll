@@ -169,7 +169,8 @@ RSpec.describe UserInviteEmailService do
 
   it "sends dedicated Cornerstone Tax staff setup + MFA copy for tax_only users while keeping Payroll emails untouched" do
     saved_env = ENV.to_h.slice("TAX_STAFF_ENTRANCE_URL", "TAX_STAFF_ALLOWED_ORIGINS")
-    ENV["TAX_STAFF_ENTRANCE_URL"] = "https://tax.example.test/staff/login"
+    ENV["TAX_STAFF_ALLOWED_ORIGINS"] = "https://tax.example.test"
+    ENV["TAX_STAFF_ENTRANCE_URL"] = "https://tax.example.test/staff/sign-in"
     sent = []
     allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_tax_only" } }
 
@@ -191,7 +192,7 @@ RSpec.describe UserInviteEmailService do
     expect(payload[:html]).to include("Cornerstone Tax Staff (Admin)")
     expect(payload[:html]).to include("two-step sign-in (MFA)")
     expect(payload[:html]).to include("Cornerstone Tax staff entrance")
-    expect(payload[:html]).to include("https://tax.example.test/staff/login")
+    expect(payload[:html]).to include("https://tax.example.test/staff/sign-in")
     expect(payload[:html]).to include("does not open the Payroll console")
 
     # Payroll staff & client invites keep the original Cornerstone Payroll subject & copy.

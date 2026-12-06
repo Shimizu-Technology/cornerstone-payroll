@@ -594,6 +594,8 @@ import type {
   PaginationMeta,
   User,
   ClientAccessLevel,
+  TaxStaffAccessGrantRecord,
+  TaxStaffRole,
   CheckListResponse,
   CheckPrintQueueResponse,
   CheckPrintGeneration,
@@ -984,6 +986,13 @@ export const usersApi = {
     api.post<Partial<UserCreateResponse> & { data: User; moved_from: { id: number; name: string } }>(`/admin/users/${id}/move_practice_copy`, data),
   delete: (id: number) =>
     api.delete(`/admin/users/${id}`),
+};
+
+export const taxStaffAccessGrantsApi = {
+  update: (grantId: number, data: { tax_role?: TaxStaffRole; tax_user_id?: number | null }) =>
+    api.patch<{ data: TaxStaffAccessGrantRecord }>(`/admin/tax_staff_access_grants/${grantId}`, {
+      tax_staff_access_grant: data,
+    }),
 };
 
 export interface OrganizationAdminSummary {

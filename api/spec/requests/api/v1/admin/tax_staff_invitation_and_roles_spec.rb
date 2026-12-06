@@ -64,7 +64,7 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
     )
     ENV["TAX_STAFF_AUTH_SHARED_SECRET"] = shared_secret
     ENV["TAX_STAFF_ALLOWED_ORIGINS"] = tax_origin
-    ENV["TAX_STAFF_ENTRANCE_URL"] = "#{tax_origin}/staff/login"
+    ENV["TAX_STAFF_ENTRANCE_URL"] = "#{tax_origin}/staff/sign-in"
     ENV["CLERK_ISSUER"] = payroll_issuer
     ENV["CLERK_AUTHORIZED_PARTIES"] = payroll_origin
     ENV["REQUIRE_MFA"] = "false"
@@ -150,14 +150,15 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       expect(AuditLog.where(action: "tax_staff_access_grants#granted", record_id: created_grant.id, event_category: "security")).to exist
     end
 
-    it "rolls back atomically without leaving an orphan user on missing/invalid tax_role, duplicate tax_user_id, or duplicate email" do
+    it "rolls back atomically without leaving an orphan user on missing/invalid tax_role, missing/invalid tax_user_id, duplicate tax_user_id, or duplicate email" do
       expect(clerk_provider).not_to receive(:create_invitation)
 
       # Missing tax_role
       expect do
         post "/api/v1/admin/tax_staff_access_grants/invite", params: {
           email: "missing-role@example.test",
-          name: "Missing Role"
+          name: "Missing Role",
+          tax_user_id: 9001
         }
       end.to change(User, :count).by(0).and change(TaxStaffAccessGrant, :count).by(0)
       expect(response).to have_http_status(:unprocessable_content)
@@ -168,11 +169,29 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
         post "/api/v1/admin/tax_staff_access_grants/invite", params: {
           email: "bad-role@example.test",
           name: "Bad Role",
-          tax_role: "client"
+          tax_role: "client",
+          tax_user_id: 9002
         }
       end.to change(User, :count).by(0).and change(TaxStaffAccessGrant, :count).by(0)
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["code"]).to eq("invalid_tax_role")
+
+      # Missing / blank / non-positive / non-numeric tax_user_id
+      [ nil, "", "   ", 0, -5, "abc" ].each_with_index do |invalid_tax_user_id, idx|
+        params = {
+          email: "bad-tax-id-#{idx}@example.test",
+          name: "Bad Tax Id",
+          tax_role: "employee"
+        }
+        params[:tax_user_id] = invalid_tax_user_id unless invalid_tax_user_id.nil?
+
+        expect do
+          post "/api/v1/admin/tax_staff_access_grants/invite", params: params
+        end.to change(User, :count).by(0).and change(TaxStaffAccessGrant, :count).by(0)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["code"]).to eq("tax_user_id_required")
+        expect(response.parsed_body["error"]).to eq("Tax User ID is required when inviting a Tax-only staff member.")
+      end
 
       # Duplicate tax_user_id collision
       existing_tax_user = create(:user, organization: organization, company: company, role: :tax_only)
@@ -197,24 +216,14 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("tax_user_already_bound")
 
-      # Invalid tax_user_id rolls back User creation too
-      expect do
-        post "/api/v1/admin/tax_staff_access_grants/invite", params: {
-          email: "bad-tax-id@example.test",
-          name: "Bad Tax Id",
-          tax_role: "employee",
-          tax_user_id: -5
-        }
-      end.to change(User, :count).by(0).and change(TaxStaffAccessGrant, :count).by(0)
-      expect(response).to have_http_status(:unprocessable_content)
-
       # Existing email refuses without hijacking or modifying existing user
       existing_client_email = client_user.email
       expect do
         post "/api/v1/admin/tax_staff_access_grants/invite", params: {
           email: existing_client_email,
           name: "Hijack Attempt",
-          tax_role: "admin"
+          tax_role: "admin",
+          tax_user_id: 9010
         }
       end.to change(User, :count).by(0).and change(TaxStaffAccessGrant, :count).by(0)
       expect(response).to have_http_status(:unprocessable_content)
@@ -246,7 +255,8 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       post "/api/v1/admin/tax_staff_access_grants/invite", params: {
         organization_id: other_org.id,
         email: "super-invited@example.test",
-        tax_role: "employee"
+        tax_role: "employee",
+        tax_user_id: 9102
       }
       expect(response).to have_http_status(:created)
       expect(response.parsed_body.dig("data", "organization_id")).to eq(other_org.id)
@@ -274,16 +284,24 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
   end
 
   describe "POST /api/v1/admin/users with role: tax_only" do
-    it "refuses tax_only creation without a valid tax_role or with Payroll company_ids" do
+    it "refuses tax_only creation without a valid tax_role, without a positive tax_user_id, or with Payroll company_ids" do
       expect(clerk_provider).not_to receive(:create_invitation)
 
       expect do
         post "/api/v1/admin/users", params: {
-          user: { email: "no-tax-role@example.test", name: "No Tax Role", role: "tax_only" }
+          user: { email: "no-tax-role@example.test", name: "No Tax Role", role: "tax_only", tax_user_id: 5201 }
         }
       end.to change(User, :count).by(0).and change(TaxStaffAccessGrant, :count).by(0)
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["code"]).to eq("tax_role_required")
+
+      expect do
+        post "/api/v1/admin/users", params: {
+          user: { email: "no-tax-user-id@example.test", name: "No Tax User ID", role: "tax_only", tax_role: "employee" }
+        }
+      end.to change(User, :count).by(0).and change(TaxStaffAccessGrant, :count).by(0)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("tax_user_id_required")
 
       expect do
         post "/api/v1/admin/users", params: {
@@ -292,6 +310,7 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
             name: "With Companies",
             role: "tax_only",
             tax_role: "employee",
+            tax_user_id: 5203,
             company_ids: [ client_company.id ]
           }
         }
@@ -421,7 +440,7 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
         invite_nonce_digest: nil
       )
       expect(response.parsed_body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true)
-      expect(response.parsed_body.dig("user", "tax_staff_entrance_url")).to eq("#{tax_origin}/staff/login")
+      expect(response.parsed_body.dig("user", "tax_staff_entrance_url")).to eq("#{tax_origin}/staff/sign-in")
       expect(response.parsed_body).to include("mfa_required" => true, "mfa_verified" => true)
 
       # Still blocked from Payroll console, client portal, and employee portal routes
@@ -496,7 +515,7 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       expect(audit.metadata.dig("before_values", "assigned_company_ids")).to eq([ client_company.id ])
       expect(audit.metadata.dig("after_values", "assigned_company_ids")).to eq([])
       expect(audit.metadata["tax_staff_access_grant_id"]).to eq(grant.id)
-      expect(audit.metadata["preserved_tax_staff_access_grant_id"]).to eq(grant.id)
+      expect(audit.metadata).not_to have_key("preserved_tax_staff_access_grant_id")
       expect(audit.metadata["preserved_tax_role"]).to eq("admin")
 
       # Preserved Tax grant still verifies via internal endpoint
@@ -532,7 +551,7 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       expect(audit.metadata.dig("before_values", "role")).to eq("tax_only")
       expect(audit.metadata.dig("after_values", "role")).to eq("accountant")
       expect(audit.metadata["tax_staff_access_grant_id"]).to eq(grant.id)
-      expect(audit.metadata["preserved_tax_staff_access_grant_id"]).to eq(grant.id)
+      expect(audit.metadata).not_to have_key("preserved_tax_staff_access_grant_id")
 
       post_tax_verify(token: mint_jwt(sub: tax_staff.clerk_id, azp: tax_origin))
       expect(response).to have_http_status(:ok)
@@ -596,27 +615,44 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("tax_grant_revoked")
 
-      # Fresh client -> tax_only also never auto-grants Tax access; requires explicit new grant
+      # Refuses changing accountant/manager/client -> tax_only without an active TaxStaffAccessGrant
+      # so an admin cannot strand an account with zero Payroll and zero Tax access.
+      [ accountant, manager ].each do |staff_without_grant|
+        patch "/api/v1/admin/users/#{staff_without_grant.id}", params: { user: { role: "tax_only" } }
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["code"]).to eq("tax_grant_required")
+        expect(staff_without_grant.reload.role).not_to eq("tax_only")
+      end
+
       fresh_client = create(:user, organization: organization, company: company, role: :client, clerk_id: "user_fresh_client_868")
       create(:company_assignment, user: fresh_client, company: client_company)
 
       patch "/api/v1/admin/users/#{fresh_client.id}", params: { user: { role: "tax_only" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("tax_grant_required")
+      expect(fresh_client.reload.role).to eq("client")
+      expect(TaxStaffAccessGrant.where(user: fresh_client)).to be_empty
+
+      # Moving client -> staff never auto-grants Tax access; explicit grant then allows switching to tax_only.
+      patch "/api/v1/admin/users/#{fresh_client.id}", params: { user: { role: "accountant", company_ids: [ client_company.id ] } }
       expect(response).to have_http_status(:ok)
-      expect(fresh_client.reload.role).to eq("tax_only")
-      expect(fresh_client.company_assignments).to be_empty
       expect(TaxStaffAccessGrant.where(user: fresh_client)).to be_empty
 
       post_tax_verify(token: mint_jwt(sub: fresh_client.clerk_id, azp: tax_origin))
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("tax_grant_missing")
 
-      # Explicit new grant by admin unlocks Tax verification
-      post "/api/v1/admin/tax_staff_access_grants", params: { user_id: fresh_client.id, tax_role: "employee" }
+      post "/api/v1/admin/tax_staff_access_grants", params: { user_id: fresh_client.id, tax_role: "employee", tax_user_id: 8804 }
       expect(response).to have_http_status(:created)
+
+      patch "/api/v1/admin/users/#{fresh_client.id}", params: { user: { role: "tax_only" } }
+      expect(response).to have_http_status(:ok)
+      expect(fresh_client.reload.role).to eq("tax_only")
+      expect(fresh_client.company_assignments).to be_empty
 
       post_tax_verify(token: mint_jwt(sub: fresh_client.clerk_id, azp: tax_origin))
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body).to include("authorized" => true, "tax_role" => "employee")
+      expect(response.parsed_body).to include("authorized" => true, "tax_role" => "employee", "tax_user_id" => 8804)
     end
 
     it "leaves an otherwise valid Payroll role and company assignments intact when revoking a TaxStaffAccessGrant" do
@@ -638,6 +674,66 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       post_tax_verify(token: mint_jwt(sub: mgr.clerk_id, azp: tax_origin))
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("tax_grant_revoked")
+    end
+
+    it "updates tax_role and tax_user_id on an active grant, refuses clearing tax_user_id for tax_only, and returns active_tax_staff_access_grant on users index" do
+      tax_staff = create(:user, organization: organization, company: company, role: :tax_only, clerk_id: "user_tax_edit_868")
+      grant = TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: tax_staff,
+        tax_role: "employee",
+        tax_user_id: 8910,
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
+
+      patch "/api/v1/admin/tax_staff_access_grants/#{grant.id}", params: {
+        tax_staff_access_grant: { tax_role: "admin", tax_user_id: 8911 }
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "tax_role")).to eq("admin")
+      expect(response.parsed_body.dig("data", "tax_user_id")).to eq(8911)
+
+      patch "/api/v1/admin/tax_staff_access_grants/#{grant.id}", params: {
+        tax_staff_access_grant: { tax_user_id: "" }
+      }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("tax_user_id_required")
+      expect(grant.reload.tax_user_id).to eq(8911)
+
+      get "/api/v1/admin/users"
+      expect(response).to have_http_status(:ok)
+      row = response.parsed_body.fetch("data").find { |u| u["id"] == tax_staff.id }
+      expect(row["active_tax_staff_access_grant"]).to include(
+        "id" => grant.id,
+        "tax_role" => "admin",
+        "tax_user_id" => 8911,
+        "status" => "active"
+      )
+    end
+
+    it "falls back to TAX_STAFF_ALLOWED_ORIGINS + /staff/sign-in on /api/v1/auth/me when TAX_STAFF_ENTRANCE_URL is unset" do
+      ENV.delete("TAX_STAFF_ENTRANCE_URL")
+      tax_staff = create(:user, organization: organization, company: company, role: :tax_only, clerk_id: "user_tax_fallback_868")
+      TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: tax_staff,
+        tax_role: "employee",
+        tax_user_id: 8912,
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
+
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
+      allow_any_instance_of(ApplicationController).to receive(:current_user).and_call_original
+
+      get "/api/v1/auth/me", headers: {
+        "Authorization" => "Bearer #{mint_jwt(sub: tax_staff.clerk_id, azp: payroll_origin, two_factor_enabled: true, fva: [ 0, 0 ])}"
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("user", "tax_staff_entrance_url")).to eq("#{tax_origin}/staff/sign-in")
     end
   end
 end

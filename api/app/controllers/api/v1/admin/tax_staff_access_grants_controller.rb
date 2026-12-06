@@ -6,6 +6,7 @@ module Api
       class TaxStaffAccessGrantsController < BaseController
         include InvitationDeliveryOutcome
         include RecentVerification
+        include TaxStaffInviteWorkflow
 
         rescue_from KeyError, ActionController::ParameterMissing do |error|
           render json: { error: error.message }, status: :unprocessable_content
@@ -68,19 +69,17 @@ module Api
           return unless organization
 
           permitted = invite_params
-          result = grant_service.invite_tax_only!(
+          outcome = perform_tax_only_invitation!(
             organization_id: organization.id,
             email: permitted[:email],
             name: permitted[:name],
             tax_role: permitted[:tax_role],
-            tax_user_id: permitted[:tax_user_id].presence,
-            metadata: permitted[:metadata]&.to_h || {}
+            tax_user_id: permitted[:tax_user_id],
+            metadata: permitted[:metadata]
           )
-          skip_default_audit_log!
+          return unless outcome
 
-          clerk_result = create_clerk_invitation(result.user)
-          invitation_delivery = invitation_delivery_response(result.user, clerk_result)
-
+          result, invitation_delivery = outcome
           user = result.user.reload
           grant = TaxStaffAccessGrant.includes(:user, :granted_by, :revoked_by).find(result.grant.id)
           render json: {
@@ -218,10 +217,6 @@ module Api
         def update_params
           source = params[:tax_staff_access_grant].is_a?(ActionController::Parameters) ? params.require(:tax_staff_access_grant) : params
           source.permit(:tax_role, :tax_user_id, metadata: {})
-        end
-
-        def create_clerk_invitation(user, ignore_existing: false)
-          PayrollInvitation.new.send_invite(user, redirect_url: invitation_redirect_url, actor: current_user, ignore_existing: ignore_existing)
         end
 
         def invited_user_json(user)

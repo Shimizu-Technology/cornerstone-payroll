@@ -46,6 +46,22 @@ export interface ActiveTaxStaffAccessGrant {
   granted_at: string | null;
 }
 
+export interface TaxStaffAccessGrantRecord extends ActiveTaxStaffAccessGrant {
+  organization_id: number;
+  user_id: number;
+  user_email?: string | null;
+  user_name?: string | null;
+  user_role?: UserRole | null;
+  user_active?: boolean | null;
+  granted_by_id: number | null;
+  revoked_by_id: number | null;
+  revoked_at: string | null;
+  revocation_reason: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AssignedCompanySummary {
   id: number;
   name: string;

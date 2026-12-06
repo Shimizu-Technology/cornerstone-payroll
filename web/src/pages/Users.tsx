@@ -20,7 +20,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { usersApi, companiesApi, ApiError } from '@/services/api';
+import { usersApi, companiesApi, taxStaffAccessGrantsApi, ApiError } from '@/services/api';
 import type { ClientAccessLevel, TaxStaffRole, User, UserRole } from '@/types';
 import type { CompanyListItem, InvitationDeliveryResponse } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
@@ -120,21 +120,35 @@ function TaxRoleField({ value, onChange, disabled }: { value: TaxStaffRole; onCh
   );
 }
 
-type InviteFieldErrors = { email?: string; clients?: string };
+type InviteFieldErrors = { email?: string; clients?: string; taxUserId?: string };
 const CLIENT_REQUIRED_MESSAGE = 'Choose at least one client for a client portal user.';
+const TAX_USER_ID_REQUIRED_MESSAGE = 'Enter a valid positive Tax User ID from Cornerstone Tax.';
+const TAX_USER_ID_HELPER_TEXT = 'Copy the Tax User ID from Cornerstone Tax → Admin → Users.';
 
-function inviteFieldErrors(email: string, role: UserRole, companyIds: number[]): InviteFieldErrors {
+function parsePositiveIntegerId(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function inviteFieldErrors(email: string, role: UserRole, companyIds: number[], taxUserId: string): InviteFieldErrors {
   const errors: InviteFieldErrors = {};
   const trimmed = email.trim();
   if (!trimmed) errors.email = 'Enter the email address to send the invitation to.';
   else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) errors.email = 'Enter a full email address, like name@example.com.';
   if (role === 'client' && companyIds.length === 0) errors.clients = CLIENT_REQUIRED_MESSAGE;
+  if (role === 'tax_only' && parsePositiveIntegerId(taxUserId) === null) errors.taxUserId = TAX_USER_ID_REQUIRED_MESSAGE;
   return errors;
 }
 
 // Server refusals that name one field go under that field.
 function inviteServerFieldErrors(err: ApiError): InviteFieldErrors {
-  if (errorCode(err) === 'client_required') return { clients: CLIENT_REQUIRED_MESSAGE };
+  const code = errorCode(err);
+  if (code === 'client_required') return { clients: CLIENT_REQUIRED_MESSAGE };
+  if (code === 'tax_user_id_required' || code === 'tax_user_already_bound') {
+    return { taxUserId: err.message || TAX_USER_ID_REQUIRED_MESSAGE };
+  }
   const raw = err.data && typeof err.data === 'object' ? (err.data as { error?: unknown }).error : undefined;
   const messages = (Array.isArray(raw) ? raw : [raw]).filter((value): value is string => typeof value === 'string');
   if (messages.length === 0 || !messages.every((message) => /^Email\b/.test(message))) return {};
@@ -148,6 +162,7 @@ export function Users() {
   const { user: currentUser } = useAuth();
   const inviteEmailId = useId();
   const inviteClientsId = useId();
+  const inviteTaxUserIdId = useId();
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const roleOptions = isSuperAdmin
     ? allRoleOptions
@@ -180,6 +195,7 @@ export function Users() {
   const [newRole, setNewRole] = useState<UserRole>('accountant');
   const [newClientAccess, setNewClientAccess] = useState<ClientAccessLevel>('manager');
   const [newTaxRole, setNewTaxRole] = useState<TaxStaffRole>('employee');
+  const [newTaxUserId, setNewTaxUserId] = useState('');
   const [newError, setNewError, newErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // Errors that belong to one field are shown under that field, not as a notice.
   const [newFieldErrors, setNewFieldErrors] = useState<InviteFieldErrors>({});
@@ -200,6 +216,8 @@ export function Users() {
   // change someone else made (expected_client_access_level).
   const [editOpenedAccess, setEditOpenedAccess] = useState<ClientAccessLevel>('manager');
   const [editClientIds, setEditClientIds] = useState<number[]>([]);
+  const [editTaxRole, setEditTaxRole] = useState<TaxStaffRole>('employee');
+  const [editTaxUserId, setEditTaxUserId] = useState('');
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const editRoleOptions = roleOptions.filter((role) =>
@@ -300,6 +318,7 @@ export function Users() {
     setNewRole('accountant');
     setNewClientAccess('manager');
     setNewTaxRole('employee');
+    setNewTaxUserId('');
     setNewError(null);
     setNewFieldErrors({});
     setNewClientIds([]);
@@ -307,21 +326,29 @@ export function Users() {
 
   const handleAddNew = async (): Promise<void> => {
     const companyIds = assignmentCompanyIdsForRole(newRole, newClientIds, availableCompanies);
-    const fieldErrors = inviteFieldErrors(newEmail, newRole, companyIds);
+    const fieldErrors = inviteFieldErrors(newEmail, newRole, companyIds, newTaxUserId);
     setNewFieldErrors(fieldErrors);
     setNewError(null);
     if (Object.keys(fieldErrors).length > 0) {
-      document.getElementById(fieldErrors.email ? inviteEmailId : inviteClientsId)?.focus();
+      const focusTargetId = fieldErrors.email
+        ? inviteEmailId
+        : fieldErrors.taxUserId
+          ? inviteTaxUserIdId
+          : inviteClientsId;
+      document.getElementById(focusTargetId)?.focus();
       return;
     }
     setIsSavingNew(true);
     try {
+      const parsedTaxUserId = newRole === 'tax_only' ? parsePositiveIntegerId(newTaxUserId) : null;
       const payload = {
         email: newEmail.trim(),
         name: newName.trim() || newEmail.trim().split('@')[0],
         role: newRole,
         ...(newRole === 'client' ? { client_access_level: newClientAccess } : {}),
-        ...(newRole === 'tax_only' ? { tax_role: newTaxRole } : {}),
+        ...(newRole === 'tax_only' && parsedTaxUserId !== null
+          ? { tax_role: newTaxRole, tax_user_id: parsedTaxUserId }
+          : {}),
         company_ids: companyIds,
       };
       const response = await usersApi.create(payload);
@@ -371,16 +398,46 @@ export function Users() {
     setEditClientAccess(user.client_access_level ?? 'manager');
     setEditOpenedAccess(user.client_access_level ?? 'manager');
     setEditClientIds(user.assigned_company_ids || []);
+    setEditTaxRole(user.active_tax_staff_access_grant?.tax_role ?? 'employee');
+    setEditTaxUserId(
+      user.active_tax_staff_access_grant?.tax_user_id != null
+        ? String(user.active_tax_staff_access_grant.tax_user_id)
+        : ''
+    );
     setEditError(null);
     void loadCompanies();
   };
 
   const handleSaveEdit = async (): Promise<void> => {
     if (!editingId || !editName.trim()) { setEditError('Name is required'); return; }
+    const editingUser = users.find(user => user.id === editingId);
+    const activeTaxGrant = editingUser?.active_tax_staff_access_grant ?? null;
+
+    let nextGrantTaxUserId: number | null = activeTaxGrant?.tax_user_id ?? null;
+    let grantChanged = false;
+    if (activeTaxGrant) {
+      const trimmedTaxUserId = editTaxUserId.trim();
+      if (trimmedTaxUserId === '') {
+        if (editRole === 'tax_only') {
+          setEditError(TAX_USER_ID_REQUIRED_MESSAGE);
+          return;
+        }
+        nextGrantTaxUserId = null;
+      } else {
+        const parsed = parsePositiveIntegerId(trimmedTaxUserId);
+        if (parsed === null) {
+          setEditError(TAX_USER_ID_REQUIRED_MESSAGE);
+          return;
+        }
+        nextGrantTaxUserId = parsed;
+      }
+      grantChanged = editTaxRole !== activeTaxGrant.tax_role || nextGrantTaxUserId !== (activeTaxGrant.tax_user_id ?? null);
+    }
+
     setIsSavingEdit(true);
     setEditError(null);
+    let userUpdated = false;
     try {
-      const editingUser = users.find(user => user.id === editingId);
       const loadedAccess = editOpenedAccess;
       const payload: {
         name: string; role: UserRole; client_access_level?: ClientAccessLevel; expected_client_access_level?: ClientAccessLevel; company_ids?: number[];
@@ -402,11 +459,33 @@ export function Users() {
         payload.company_ids = assignmentCompanyIdsForRole(editRole, editClientIds, availableCompanies);
       }
 
-      await usersApi.update(editingId, payload);
+      const existingCompanyIds = editingUser?.assigned_company_ids || [];
+      const nextCompanyIds = payload.company_ids ?? existingCompanyIds;
+      const userFieldsChanged = !editingUser
+        || payload.name !== editingUser.name
+        || payload.role !== editingUser.role
+        || payload.client_access_level !== undefined
+        || !sameIds(
+          [...existingCompanyIds].sort((a, b) => a - b),
+          [...nextCompanyIds].sort((a, b) => a - b),
+        );
+
+      if (!grantChanged || userFieldsChanged) {
+        await usersApi.update(editingId, payload);
+        userUpdated = true;
+      }
+      if (activeTaxGrant && grantChanged) {
+        await taxStaffAccessGrantsApi.update(activeTaxGrant.id, {
+          tax_role: editTaxRole,
+          tax_user_id: nextGrantTaxUserId,
+        });
+      }
       setEditingId(null);
       setEditClientIds([]);
+      setEditTaxUserId('');
       fetchUsers();
     } catch (err) {
+      if (userUpdated) void fetchUsers({ keepFeedback: true });
       setEditError(err instanceof ApiError ? err.message : 'Failed to update user');
     } finally {
       setIsSavingEdit(false);
@@ -416,6 +495,7 @@ export function Users() {
   const handleCancelEdit = (): void => {
     setEditingId(null);
     setEditClientIds([]);
+    setEditTaxUserId('');
     setEditError(null);
   };
 
@@ -545,6 +625,7 @@ export function Users() {
           {activeTaxGrant && (
             <span className="inline-flex items-center rounded-full bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700">
               Tax staff: {activeTaxGrant.tax_role === 'admin' ? 'Admin' : 'Employee'}
+              {activeTaxGrant.tax_user_id ? ` · Tax User ID #${activeTaxGrant.tax_user_id}` : ''}
             </span>
           )}
           {assignedCompanies.map((company) => (
@@ -571,6 +652,36 @@ export function Users() {
       {size === 'full' ? 'Move to practice copy' : 'Move'}
     </Button>
   ) : null;
+
+  const renderTaxGrantEditPanel = (user: User) => {
+    if (!user.active_tax_staff_access_grant) return null;
+    return (
+      <div className="rounded-lg border border-primary-200 bg-white p-3">
+        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-primary-700">
+          Active Cornerstone Tax Staff Access Grant
+        </p>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-start">
+          <TaxRoleField value={editTaxRole} onChange={setEditTaxRole} disabled={isSavingEdit} />
+          <Input
+            label="Tax User ID"
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            required={editRole === 'tax_only'}
+            aria-required={editRole === 'tax_only' ? 'true' : undefined}
+            placeholder="e.g. 42"
+            value={editTaxUserId}
+            helperText={TAX_USER_ID_HELPER_TEXT}
+            disabled={isSavingEdit}
+            onChange={(e) => {
+              setEditTaxUserId(e.target.value);
+              setEditError(null);
+            }}
+          />
+        </div>
+      </div>
+    );
+  };
 
   // A practice-only login is fixed to one copy. Edit shows that copy instead of
   // the picker; a closed copy is changed with Move.
@@ -784,7 +895,29 @@ export function Users() {
             </div>
             <RoleHint role={roleOptions.find((role) => role.value === newRole)} />
             {newRole === 'client' && <div className="mt-3 max-w-md"><ClientAccessField value={newClientAccess} onChange={setNewClientAccess} disabled={isSavingNew} /></div>}
-            {newRole === 'tax_only' && <div className="mt-3 max-w-md"><TaxRoleField value={newTaxRole} onChange={setNewTaxRole} disabled={isSavingNew} /></div>}
+            {newRole === 'tax_only' && (
+              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 md:items-start">
+                <TaxRoleField value={newTaxRole} onChange={setNewTaxRole} disabled={isSavingNew} />
+                <Input
+                  id={inviteTaxUserIdId}
+                  label="Tax User ID"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  required
+                  aria-required="true"
+                  placeholder="e.g. 42"
+                  value={newTaxUserId}
+                  error={newFieldErrors.taxUserId}
+                  helperText={TAX_USER_ID_HELPER_TEXT}
+                  disabled={isSavingNew}
+                  onChange={(e) => {
+                    setNewTaxUserId(e.target.value);
+                    setNewFieldErrors((current) => ({ ...current, taxUserId: undefined }));
+                  }}
+                />
+              </div>
+            )}
 
             {needsClientAssignment(newRole) && (
               <div className="mt-4 pt-4 border-t border-neutral-200">
@@ -841,6 +974,7 @@ export function Users() {
                             ))}
                           </Select>
                           {editRole === 'client' && <ClientAccessField value={editClientAccess} onChange={setEditClientAccess} disabled={isSavingEdit} />}
+                          {renderTaxGrantEditPanel(user)}
                           {user.practice_company_id ? renderPracticeLoginPanel(user) : needsClientAssignment(editRole) ? renderClientAssignmentPicker(editClientIds, setEditClientIds, editRole) : (
                             <p className="rounded-xl bg-neutral-50 p-3 text-sm text-neutral-500">
                               This role does not use payroll client assignments. Saving will clear any existing client assignments.
@@ -1020,7 +1154,8 @@ export function Users() {
                     {editingId === user.id && (
                       <TableRow>
                         <TableCell colSpan={5} className="bg-neutral-50 p-0">
-                          <div className="px-6 py-4">
+                          <div className="space-y-4 px-6 py-4">
+                            {renderTaxGrantEditPanel(user)}
                             {user.practice_company_id ? renderPracticeLoginPanel(user) : needsClientAssignment(editRole) ? (
                               <>
                                 <div className="mb-3 flex items-center justify-between">

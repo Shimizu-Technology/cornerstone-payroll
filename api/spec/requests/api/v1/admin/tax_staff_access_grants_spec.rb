@@ -315,6 +315,15 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
 
     it "refuses changing a user's role to tax_only while they have an active portal-eligible employee link" do
       staff = create(:user, organization: organization, company: company, role: :accountant)
+      TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: staff,
+        tax_role: "employee",
+        tax_user_id: 9123,
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
       emp = create(:employee, company: company)
       link = EmployeeAccountLink.create!(user: staff, company: company, employee: emp, status: "active", activated_at: 1.day.ago)
 

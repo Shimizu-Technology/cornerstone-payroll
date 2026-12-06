@@ -7,6 +7,7 @@ module Api
         include Auditable
         include InvitationDeliveryOutcome
         include RecentVerification
+        include TaxStaffInviteWorkflow
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
         before_action :set_user, only: [ :show, :update, :destroy, :activate, :deactivate, :resend_invitation, :move_practice_copy, :lookup_clerk_id, :bind_clerk_id, :two_step_setup, :reset_two_step, :sign_out_everywhere ]
@@ -205,6 +206,12 @@ module Api
                 code: "active_employee_links_exist"
               }, status: :unprocessable_entity
             end
+            if role_changing && requested_role == "tax_only" && active_tax_grant.blank?
+              return render json: {
+                error: "Grant this user active Tax staff access before changing their role to tax_only.",
+                code: "tax_grant_required"
+              }, status: :unprocessable_entity
+            end
             if permitted.key?(:email) && permitted[:email] != @user.email &&
                 !StaffRolePolicy.privileged_role_write_allowed?(current_user, @user.role, requested_role)
               return render json: { error: PayrollInvitation::PRIVILEGED_INVITATION_MESSAGE, code: "privileged_role" }, status: :forbidden
@@ -247,7 +254,6 @@ module Api
             extra_metadata = {}
             if role_changing && active_tax_grant.present?
               extra_metadata[:tax_staff_access_grant_id] = active_tax_grant.id
-              extra_metadata[:preserved_tax_staff_access_grant_id] = active_tax_grant.id
               extra_metadata[:preserved_tax_role] = active_tax_grant.tax_role
             end
             record_user_audit!(
@@ -700,34 +706,18 @@ module Api
         end
 
         def create_tax_only_user(permitted:, company_ids:, tax_role:, tax_user_id:, tax_grant_metadata:)
-          if Current.view_as_grant
-            return render json: {
-              error: "Tax staff access grants cannot be managed while viewing as another user.",
-              code: "view_as_forbidden"
-            }, status: :forbidden
-          end
-          return render_write_maintenance if WriteMaintenance.enabled?
-
-          if normalize_company_ids(company_ids).any?
-            return render json: {
-              error: "Tax-only users cannot be assigned to Payroll companies.",
-              code: "tax_only_cannot_have_company_assignments"
-            }, status: :unprocessable_entity
-          end
-
-          result = TaxStaffAccess::GrantService.new(actor: current_user).invite_tax_only!(
+          outcome = perform_tax_only_invitation!(
             organization_id: current_user.organization_id,
             email: permitted[:email],
             name: permitted[:name],
             tax_role: tax_role,
             tax_user_id: tax_user_id,
-            metadata: tax_grant_metadata&.to_h || {}
+            metadata: tax_grant_metadata,
+            company_ids: normalize_company_ids(company_ids)
           )
-          skip_default_audit_log!
+          return unless outcome
 
-          clerk_result = create_clerk_invitation(result.user)
-          invitation_delivery = invitation_delivery_response(result.user, clerk_result)
-
+          result, invitation_delivery = outcome
           user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(result.user.id)
           render json: {
             data: user_json(user),
@@ -955,24 +945,11 @@ module Api
         end
 
         def user_audit_snapshot(user)
-          {
-            "id" => user.id,
-            "name" => user.name,
-            "email" => user.email,
-            "role" => user.role,
-            "client_access_level" => (user.client_access_level if user.client?),
-            "active" => user.active,
-            "platform_owner" => user.platform_owner?,
-            "invitation_status" => user.invitation_status,
-            "invited_at" => user.invited_at&.iso8601,
-            "assigned_company_ids" => current_assignment_ids_for(user).sort
-          }
+          Users::AuditSnapshot.call(user)
         end
 
         def record_user_audit!(verb, target, before_values:, after_values:, extra_metadata: {})
-          changed_fields = (before_values.keys | after_values.keys).select do |field|
-            before_values[field] != after_values[field]
-          end
+          changed_fields = Users::AuditSnapshot.changed_fields(before_values, after_values)
 
           AuditLog.record!(
             user: current_user,

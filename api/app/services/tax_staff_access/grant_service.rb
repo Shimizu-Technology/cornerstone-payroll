@@ -21,8 +21,9 @@ module TaxStaffAccess
 
     # Atomically provisions a new tax_only Payroll identity and its initial
     # active TaxStaffAccessGrant under the canonical Organization lock.
-    # Always requires an explicit valid tax_role ("admin" or "employee") and
-    # enforces tax_user_id uniqueness before committing.
+    # Always requires an explicit valid tax_role ("admin" or "employee") and a
+    # positive integer tax_user_id, and enforces tax_user_id uniqueness before
+    # committing.
     def invite_tax_only!(organization_id:, email:, tax_role:, name: nil, tax_user_id: nil, metadata: {})
       normalized_tax_role = tax_role.to_s.strip
       if normalized_tax_role.blank?
@@ -40,6 +41,8 @@ module TaxStaffAccess
           status: :unprocessable_content
         )
       end
+
+      parsed_tax_user_id = parse_required_positive_tax_user_id!(tax_user_id)
 
       normalized_email = email.to_s.strip
       normalized_name = name.to_s.strip.presence || normalized_email.split("@").first.to_s.titleize
@@ -59,7 +62,7 @@ module TaxStaffAccess
           )
         end
 
-        ensure_tax_user_id_available!(tax_user_id)
+        ensure_tax_user_id_available!(parsed_tax_user_id)
 
         now = ApplicationRecord.database_now
         user = User.create!(
@@ -79,13 +82,15 @@ module TaxStaffAccess
           organization: organization,
           user: user,
           tax_role: normalized_tax_role,
-          tax_user_id: tax_user_id.presence,
+          tax_user_id: parsed_tax_user_id,
           status: "active",
           granted_by: @actor,
           granted_at: now,
           metadata: normalized_metadata(metadata)
         )
 
+        before_values = {}
+        after_values = Users::AuditSnapshot.call(user, assigned_company_ids: [])
         AuditLog.record!(
           user: @actor,
           organization_id: organization.id,
@@ -95,20 +100,9 @@ module TaxStaffAccess
           record_id: user.id,
           subject_name: user.name.presence || user.email,
           metadata: {
-            "before_values" => {},
-            "after_values" => {
-              "id" => user.id,
-              "name" => user.name,
-              "email" => user.email,
-              "role" => user.role,
-              "client_access_level" => nil,
-              "active" => user.active,
-              "platform_owner" => false,
-              "invitation_status" => user.invitation_status,
-              "invited_at" => user.invited_at&.iso8601,
-              "assigned_company_ids" => []
-            },
-            "changed_fields" => %w[id name email role active invitation_status invited_at],
+            "before_values" => before_values,
+            "after_values" => after_values,
+            "changed_fields" => Users::AuditSnapshot.changed_fields(before_values, after_values),
             "tax_staff_access_grant_id" => grant.id,
             "tax_role" => grant.tax_role,
             "tax_user_id" => grant.tax_user_id
@@ -178,12 +172,23 @@ module TaxStaffAccess
           raise Error.new("Cannot update a revoked Tax staff access grant", code: "grant_revoked", status: :unprocessable_content)
         end
 
-        ensure_tax_user_id_available!(tax_user_id, excluding_grant_id: grant.id) unless tax_user_id == :unset
+        resolved_tax_user_id = if tax_user_id == :unset
+          :unset
+        elsif target_user.tax_only?
+          parse_required_positive_tax_user_id!(
+            tax_user_id,
+            message: "Tax User ID must be a positive integer for a Tax-only staff member."
+          )
+        else
+          tax_user_id
+        end
+
+        ensure_tax_user_id_available!(resolved_tax_user_id, excluding_grant_id: grant.id) unless resolved_tax_user_id == :unset
 
         before_values = audit_snapshot(grant)
         updates = {}
         updates[:tax_role] = tax_role unless tax_role == :unset
-        updates[:tax_user_id] = tax_user_id unless tax_user_id == :unset
+        updates[:tax_user_id] = resolved_tax_user_id unless resolved_tax_user_id == :unset
         updates[:metadata] = normalized_metadata(metadata) unless metadata == :unset
 
         grant.update!(updates) if updates.any?
@@ -310,6 +315,23 @@ module TaxStaffAccess
 
         yield organization, target_user, existing_grants
       end
+    end
+
+    def parse_required_positive_tax_user_id!(value, message: "Tax User ID is required when inviting a Tax-only staff member.")
+      parsed = case value
+      when Integer
+        value
+      when String
+        trimmed = value.strip
+        Integer(trimmed, 10) if trimmed.match?(/\A[1-9]\d*\z/)
+      end
+      return parsed if parsed&.positive?
+
+      raise Error.new(
+        message,
+        code: "tax_user_id_required",
+        status: :unprocessable_content
+      )
     end
 
     def ensure_tax_user_id_available!(tax_user_id, excluding_grant_id: nil)
