@@ -115,7 +115,7 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
       TenantScope.as_system(reason: "Clean W-2c migration rollback fixture") do
         W2cCorrectionBatch.where(company_id: company.id).delete_all
         organization_id = company.organization_id
-        AuditLog.where(organization_id: organization_id).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization_id).delete_all }
         Organization.where(id: organization_id).update_all(primary_company_id: nil)
         FinanceBook.where(organization_id: organization_id).delete_all
         Company.where(id: company.id).delete_all

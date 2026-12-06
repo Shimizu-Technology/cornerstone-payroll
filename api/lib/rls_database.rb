@@ -15,6 +15,47 @@ module RlsDatabase
   SWITCH_CACHE = Concurrent::AtomicReference.new
 
   LOGIN_LINK_DECISION = "payroll_employee_login_link_decision(bigint, bigint, bigint[])"
+  REHOME_AUDIT_LOGS = "rehome_company_audit_logs(bigint, bigint, bigint)"
+  AUDIT_LOGS_APPEND_ONLY_STATUS = <<~SQL.squish.freeze
+    SELECT
+      EXISTS (
+        SELECT 1 FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema() AND c.relname = 'audit_logs'
+          AND t.tgname = 'audit_logs_append_only' AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
+      ) AS append_only_trigger_enabled,
+      EXISTS (
+        SELECT 1 FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema() AND c.relname = 'audit_logs'
+          AND t.tgname = 'audit_logs_no_truncate' AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
+      ) AS no_truncate_trigger_enabled,
+      EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payroll_app') AS runtime_role_present,
+      (SELECT has_table_privilege(r.oid, to_regclass('audit_logs'), 'SELECT') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_select,
+      (SELECT has_table_privilege(r.oid, to_regclass('audit_logs'), 'INSERT') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_insert,
+      (SELECT has_table_privilege(r.oid, to_regclass('audit_logs'), 'UPDATE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_update,
+      (SELECT has_table_privilege(r.oid, to_regclass('audit_logs'), 'DELETE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_delete,
+      (SELECT has_table_privilege(r.oid, to_regclass('audit_logs'), 'TRUNCATE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_truncate
+  SQL
+  REHOME_AUDIT_LOGS_STATUS = <<~SQL.squish.freeze
+    WITH fn AS (
+      SELECT p.*, coalesce(p.proacl, acldefault('f', p.proowner)) AS acl
+      FROM pg_proc p WHERE p.oid = to_regprocedure('#{REHOME_AUDIT_LOGS}')
+    )
+    SELECT fn.prosecdef AS security_definer,
+           coalesce('search_path=pg_catalog, pg_temp' = ANY (fn.proconfig), false) AS search_path_pinned,
+           coalesce('row_security=off' = ANY (fn.proconfig), false) AS row_security_off,
+           o.rolname AS owner, (o.rolbypassrls OR o.rolsuper) AS owner_bypasses_rls,
+           (SELECT string_agg(g, ',' ORDER BY g) FROM (
+              SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS g
+              FROM aclexplode(fn.acl) a WHERE a.privilege_type = 'EXECUTE') grantees) AS execute_grantees,
+           EXISTS (SELECT FROM aclexplode(fn.acl) a WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS public_can_execute,
+           EXISTS (SELECT FROM aclexplode(fn.acl) a WHERE a.is_grantable AND a.grantee <> fn.proowner) AS grant_option_granted,
+           (SELECT has_function_privilege(r.oid, fn.oid, 'EXECUTE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_execute
+    FROM fn JOIN pg_roles o ON o.oid = fn.proowner
+  SQL
   # Read-only facts about the cross-company login link decision function.
   # The owner must bypass RLS to see every company; only the owner and the
   # runtime role may execute it, and nobody else may hold a grant option.
@@ -187,6 +228,33 @@ module RlsDatabase
     status.values_at("installed", "security_definer", "stable", "search_path_pinned", "row_security_off", "owner_bypasses_rls").all?(true) &&
       status["execute_grantees"].sort == expected && status["grant_option_granted"] == false &&
       status["runtime_can_execute"] != false
+  end
+
+  def self.audit_logs_append_only_status(connection)
+    row = connection.select_one(AUDIT_LOGS_APPEND_ONLY_STATUS)
+    fn_row = connection.select_one(REHOME_AUDIT_LOGS_STATUS)
+    rehome = if fn_row
+      { "installed" => true }.merge(fn_row).merge("execute_grantees" => fn_row["execute_grantees"].to_s.split(","))
+    else
+      { "installed" => false }
+    end
+    row.merge("rehome_function" => rehome)
+  end
+
+  def self.audit_logs_append_only_ready?(connection)
+    status = audit_logs_append_only_status(connection)
+    return false unless status.values_at("append_only_trigger_enabled", "no_truncate_trigger_enabled").all?(true)
+
+    if status["runtime_role_present"]
+      return false unless status["runtime_can_select"] == true && status["runtime_can_insert"] == true &&
+        status.values_at("runtime_can_update", "runtime_can_delete", "runtime_can_truncate").all?(false)
+    end
+
+    rehome = status.fetch("rehome_function")
+    expected = [ rehome["owner"], ("payroll_app" unless rehome["runtime_can_execute"].nil?) ].compact.uniq.sort
+    rehome.values_at("installed", "security_definer", "search_path_pinned", "row_security_off", "owner_bypasses_rls").all?(true) &&
+      rehome["execute_grantees"].sort == expected && rehome["grant_option_granted"] == false &&
+      rehome["runtime_can_execute"] != false
   end
 
   # The guard and tenant scope treat only a known bypass as a bypass, so an

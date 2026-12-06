@@ -132,7 +132,7 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
           ApplicationRecord.connection.execute("ALTER TABLE demo_shape_conversions DISABLE TRIGGER demo_shape_conversions_append_only")
           ApplicationRecord.connection.execute("DELETE FROM demo_shape_conversions WHERE organization_id = #{organization.id}")
           ApplicationRecord.connection.execute("ALTER TABLE demo_shape_conversions ENABLE TRIGGER demo_shape_conversions_append_only")
-          AuditLog.where(organization_id: organization.id).delete_all
+          with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization.id).delete_all }
           Company.where(organization_id: organization.id).update_all(migration_rehearsal_created_by_id: nil)
           User.where(organization_id: organization.id).delete_all
           Organization.where(id: organization.id).update_all(primary_company_id: nil)

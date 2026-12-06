@@ -39,7 +39,7 @@ RSpec.describe "Staff lifecycle writes serialize with payroll", :postgres_concur
       PayrollItem.where(company: company).delete_all
       without_w4_election_guard(connection) { EmployeeW4Election.where(company: company).delete_all }
       EmployeeCompensationChange.where(company: company).delete_all
-      AuditLog.where(company: company).delete_all
+      with_audit_log_owner_escape_hatch { AuditLog.where(company: company).delete_all }
       company.pay_periods.delete_all
       company.employees.delete_all
       company.departments.delete_all

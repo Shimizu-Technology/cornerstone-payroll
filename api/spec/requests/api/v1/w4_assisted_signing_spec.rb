@@ -871,7 +871,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(response.parsed_body.fetch("code")).to eq("w4_ssn_attempt_limit")
 
       # Clear lockout audit logs to test W4LockInGuard and timeouts.
-      AuditLog.where(action: W4AssistedSigning::SSN_MISMATCH_ACTION).delete_all
+      with_audit_log_owner_escape_hatch { AuditLog.where(action: W4AssistedSigning::SSN_MISMATCH_ACTION).delete_all }
       allow(W4LockInGuard).to receive(:check!)
         .and_raise(W4LockInGuard::Decrease, W4LockInGuard::DRAFT_MESSAGE)
 

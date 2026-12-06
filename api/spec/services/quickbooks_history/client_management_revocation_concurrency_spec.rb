@@ -20,7 +20,7 @@ RSpec.describe "Client management revocation while a business lock is held", :po
     HistoricalWorker.where(company_id: company.id).delete_all
     HistoricalImportSourceFile.where(historical_import_batch_id: batch.id).delete_all
     HistoricalImportBatch.where(id: batch.id).delete_all
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     CompanyAssignment.where(company_id: company.id).delete_all
     User.where(id: [ actor.id, admin.id ]).delete_all
     Company.where(id: company.id).delete_all

@@ -29,7 +29,7 @@ RSpec.describe EmployeeLinks::Verify, :postgres_concurrency do
   before { allow_any_instance_of(EmployeeAccountLink).to receive(:portal_enabled?).and_return(true) }
 
   after do
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     EmployeeAccountLink.where(company_id: company.id).delete_all
     EmployeeCompensationChange.where(employee_id: employee.id).delete_all
     Employee.where(id: employee.id).delete_all

@@ -98,7 +98,7 @@ RSpec.describe "Lifecycle PR 3 lock-order and deadlock regression", :postgres_co
         PortalNotificationRecipient.where(company_id: company.id).delete_all
         ClientOperatingProfile.where(company_id: company.id).delete_all
         CompanyAssignment.where(company_id: company.id).delete_all
-        AuditLog.where(company_id: company.id).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
         User.where(id: Array(user_ids).compact).delete_all if Array(user_ids).compact.any?
         Company.where(id: company.id).delete_all
       end

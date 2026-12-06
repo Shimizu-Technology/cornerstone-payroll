@@ -4,9 +4,13 @@ CREATE ROLE payroll_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
 \password payroll_app
 GRANT USAGE ON SCHEMA public TO payroll_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO payroll_app;
+-- audit_logs is append-only for the runtime role (WISP addendum G-8).
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM payroll_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO payroll_app;
 -- The only cross-company read the runtime role gets: a decision, never rows.
 GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
+-- Narrowly scoped organization-transfer rehome (updates only organization_id for an already-transferred company).
+GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO payroll_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO payroll_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public

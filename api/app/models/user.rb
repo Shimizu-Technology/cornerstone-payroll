@@ -22,7 +22,10 @@ class User < ApplicationRecord
   has_many :portal_notification_preferences, dependent: :delete_all
   has_many :portal_notification_recipients, dependent: :delete_all
   has_many :user_sessions, dependent: :destroy
-  has_many :audit_logs, dependent: :nullify
+  # audit_logs is append-only at the database level (WISP addendum G-8); users
+  # with recorded audit history cannot be deleted (deactivate instead), while
+  # unused logins with no audit rows can still be removed cleanly.
+  has_many :audit_logs, dependent: :restrict_with_error
   has_many :employee_account_links, dependent: :restrict_with_error
   has_many :user_invitations, foreign_key: :invited_by_id, dependent: :nullify
   has_many :company_assignments, dependent: :destroy

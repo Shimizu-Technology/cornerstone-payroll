@@ -246,7 +246,7 @@ RSpec.describe "Historical adjustment and pay-period concurrency", :postgres_con
     HistoricalImportBatch.where(company_id: company_id).delete_all
     PayrollItem.where(company_id: company_id).delete_all
     PayPeriod.where(company_id: company_id).delete_all
-    AuditLog.where(company_id: company_id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company_id).delete_all }
     EmployeeCompensationChange.where(company_id: company_id).delete_all
     Employee.where(company_id: company_id).delete_all
     Department.where(company_id: company_id).delete_all
