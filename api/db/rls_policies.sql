@@ -51,14 +51,19 @@ $$;
 -- BEGIN install_company_policy
 CREATE OR REPLACE FUNCTION pg_temp.install_company_policy(
   target_schema text, child_table text, parent_table text DEFAULT NULL, foreign_key text DEFAULT NULL, shared_read boolean DEFAULT false,
-  policy_schema text DEFAULT NULL
+  policy_schema text DEFAULT NULL, org_scoped boolean DEFAULT false
 ) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
   condition text;
   company_function text := format('%I.app_current_company_id()', target_schema);
   target text := format('%I.%I', coalesce(policy_schema, target_schema), child_table);
 BEGIN
-  IF parent_table IS NULL THEN
+  IF org_scoped THEN
+    condition := format(
+      'EXISTS (SELECT 1 FROM %I.companies AS org_company WHERE org_company.id = %s AND org_company.organization_id = %I.organization_id)',
+      target_schema, company_function, child_table
+    );
+  ELSIF parent_table IS NULL THEN
     condition := format('company_id = %s', company_function);
   ELSE
     condition := format(

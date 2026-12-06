@@ -533,4 +533,47 @@ RSpec.describe Rack::Attack do
       expect(throttled_icon["Retry-After"]).to eq("60")
     end
   end
+
+  describe "Tax staff internal verify rate limits" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:client) { Rack::MockRequest.new(described_class.new(->(_env) { [ 200, {}, [ "ok" ] ] })) }
+    let(:tax_server_ip) { "198.51.100.77" }
+    let(:verify_path) { "/api/v1/internal/tax_staff_access/verify" }
+
+    around do |example|
+      freeze_time do
+        described_class.cache.store.clear
+        example.run
+      ensure
+        described_class.cache.store.clear
+      end
+    end
+
+    it "excludes /api/v1/internal/ from api/ip and applies the dedicated internal_tax_staff_verify/ip cap" do
+      verify_request = Rack::Attack::Request.new(
+        Rack::MockRequest.env_for(verify_path, method: "POST", "REMOTE_ADDR" => tax_server_ip)
+      )
+      expect(described_class.throttles.fetch("api/ip").block.call(verify_request)).to be_nil
+      expect(described_class.throttles.fetch("internal_tax_staff_verify/ip").block.call(verify_request)).to eq(tax_server_ip)
+
+      api_limit = described_class.throttles.fetch("api/ip").limit
+      internal_limit = described_class.throttles.fetch("internal_tax_staff_verify/ip").limit
+      expect(internal_limit).to be > api_limit
+
+      # Exceeding api/ip from a single outbound Tax server IP does not throttle internal verify.
+      (api_limit + 5).times do
+        expect(client.post(verify_path, "REMOTE_ADDR" => tax_server_ip).status).to eq(200)
+      end
+
+      # Reaching internal_tax_staff_verify/ip still bounds abuse with 429.
+      described_class.cache.store.clear
+      internal_limit.times do
+        expect(client.post(verify_path, "REMOTE_ADDR" => tax_server_ip).status).to eq(200)
+      end
+      throttled = client.post(verify_path, "REMOTE_ADDR" => tax_server_ip)
+      expect(throttled.status).to eq(429)
+      expect(throttled["Retry-After"]).to eq("60")
+    end
+  end
 end

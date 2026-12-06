@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_140000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1034,7 +1034,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_140000) do
     t.datetime "confirmed_at"
     t.bigint "confirmed_by_id"
     t.datetime "created_at", null: false
-    t.decimal "daily_overtime_threshold_hours", precision: 5, scale: 2
     t.date "effective_on", null: false
     t.date "ends_on"
     t.text "notes"
@@ -1043,18 +1042,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_140000) do
     t.integer "starts_on_weekday", default: 0, null: false
     t.string "timezone", default: "Pacific/Guam", null: false
     t.datetime "updated_at", null: false
-    t.decimal "weekly_overtime_threshold_hours", precision: 5, scale: 2, default: "40.0", null: false
     t.index ["company_id", "effective_on"], name: "idx_company_workweeks_effective", unique: true
     t.index ["company_id"], name: "idx_company_workweeks_one_current", unique: true, where: "(ends_on IS NULL)"
     t.index ["company_id"], name: "index_company_workweeks_on_company_id"
     t.index ["confirmed_by_id"], name: "index_company_workweeks_on_confirmed_by_id"
     t.check_constraint "confirmation_status::text = ANY (ARRAY['confirmed'::character varying::text, 'needs_confirmation'::character varying::text])", name: "company_workweeks_confirmation_check"
-    t.check_constraint "daily_overtime_threshold_hours IS NULL OR daily_overtime_threshold_hours > 0::numeric AND daily_overtime_threshold_hours <= 24::numeric", name: "company_workweeks_daily_ot_threshold_check"
     t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "company_workweeks_dates_check"
     t.check_constraint "source::text = ANY (ARRAY['operator_confirmed'::character varying::text, 'production_inferred'::character varying::text, 'legacy_system_default'::character varying::text])", name: "company_workweeks_source_check"
     t.check_constraint "starts_at_minutes >= 0 AND starts_at_minutes <= 1439", name: "company_workweeks_time_check"
     t.check_constraint "starts_on_weekday >= 0 AND starts_on_weekday <= 6", name: "company_workweeks_weekday_check"
-    t.check_constraint "weekly_overtime_threshold_hours > 0::numeric AND weekly_overtime_threshold_hours <= 168::numeric", name: "company_workweeks_weekly_ot_threshold_check"
   end
 
   create_table "company_ytd_totals", force: :cascade do |t|
@@ -4092,6 +4088,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_140000) do
     t.bigint "primary_company_id"
     t.string "slug", null: false
     t.string "status", default: "active", null: false
+    t.boolean "tax_staff_shared_login_enabled", default: false, null: false
     t.datetime "updated_at", null: false
     t.index ["primary_company_id"], name: "index_organizations_on_primary_company_id"
     t.index ["slug"], name: "index_organizations_on_slug", unique: true
@@ -5905,6 +5902,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_140000) do
     t.index ["created_at"], name: "index_tax_config_audit_logs_on_created_at"
   end
 
+  create_table "tax_staff_access_grants", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "user_id", null: false
+    t.string "tax_role", null: false
+    t.bigint "tax_user_id"
+    t.string "status", default: "active", null: false
+    t.bigint "granted_by_id"
+    t.datetime "granted_at", null: false
+    t.bigint "revoked_by_id"
+    t.datetime "revoked_at"
+    t.string "revocation_reason", limit: 500
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["granted_by_id"], name: "index_tax_staff_access_grants_on_granted_by_id"
+    t.index ["organization_id", "status"], name: "idx_tax_staff_access_grants_org_status"
+    t.index ["organization_id", "user_id"], name: "idx_tax_staff_access_grants_one_active_per_user", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["organization_id"], name: "index_tax_staff_access_grants_on_organization_id"
+    t.index ["revoked_by_id"], name: "index_tax_staff_access_grants_on_revoked_by_id"
+    t.index ["tax_user_id"], name: "idx_tax_staff_access_grants_one_active_per_tax_user", unique: true, where: "(((status)::text = 'active'::text) AND (tax_user_id IS NOT NULL))"
+    t.index ["tax_user_id"], name: "idx_tax_staff_access_grants_tax_user_id", where: "(tax_user_id IS NOT NULL)"
+    t.index ["user_id", "status"], name: "idx_tax_staff_access_grants_user_status"
+    t.index ["user_id"], name: "index_tax_staff_access_grants_on_user_id"
+    t.check_constraint "status::text = 'active'::text AND revoked_at IS NULL AND revoked_by_id IS NULL OR status::text = 'revoked'::text AND revoked_at IS NOT NULL", name: "tax_staff_access_grants_revoked_at_consistency"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'revoked'::character varying]::text[])", name: "tax_staff_access_grants_status_check"
+    t.check_constraint "tax_role::text = ANY (ARRAY['admin'::character varying, 'employee'::character varying]::text[])", name: "tax_staff_access_grants_tax_role_check"
+  end
+
   create_table "tax_tables", force: :cascade do |t|
     t.decimal "additional_medicare_rate", precision: 6, scale: 5, default: "0.009"
     t.decimal "additional_medicare_threshold", precision: 12, scale: 2, default: "200000.0"
@@ -7135,6 +7160,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_140000) do
     t.index ["clerk_id"], name: "index_users_on_clerk_id", unique: true
     t.index ["company_id"], name: "index_users_on_company_id"
     t.index ["email"], name: "index_users_on_email", unique: true
+    t.index ["id", "organization_id"], name: "idx_users_id_organization_id", unique: true
     t.index ["last_active_at"], name: "index_users_on_last_active_at"
     t.index ["last_active_company_id"], name: "index_users_on_last_active_company_id"
     t.index ["last_active_pay_period_id"], name: "index_users_on_last_active_pay_period_id"
@@ -8282,6 +8308,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_140000) do
   add_foreign_key "solid_queue_scheduled_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "tax_brackets", "filing_status_configs"
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
+  add_foreign_key "tax_staff_access_grants", "organizations", on_delete: :restrict
+  add_foreign_key "tax_staff_access_grants", "users", column: "granted_by_id", on_delete: :nullify
+  add_foreign_key "tax_staff_access_grants", "users", column: "revoked_by_id", on_delete: :nullify
+  add_foreign_key "tax_staff_access_grants", "users", column: ["user_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_staff_access_grants_user_organization", on_delete: :restrict
+  add_foreign_key "tax_staff_access_grants", "users", on_delete: :restrict
   add_foreign_key "time_tracking_category_mappings", "companies"
   add_foreign_key "time_tracking_category_mappings", "time_tracking_sources"
   add_foreign_key "time_tracking_category_mappings", "users", column: "reviewed_by_id"
