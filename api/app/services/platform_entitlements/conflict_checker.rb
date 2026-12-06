@@ -43,14 +43,25 @@ module PlatformEntitlements
       def build_payload(organization_switches:, company_switches:, employee_app_activations:, operating_profiles:, firm_ops_usage:, limit_conflicts:)
         blocking_items = organization_switches + company_switches + employee_app_activations + operating_profiles
         has_blocking_conflicts = blocking_items.any? { |item| item[:blocking] }
-        confirmation_flags = limit_conflicts.select { |item| item[:requires_confirmation] }.map { "confirm_limit_below_current" }.uniq
+        confirmation_flags = []
+        confirmation_flags << "confirm_downgrade" if has_blocking_conflicts
+        if limit_conflicts.any? { |item| item[:requires_confirmation] }
+          confirmation_flags << "confirm_limit_below_current"
+        end
         has_conflicts = blocking_items.any? || firm_ops_usage.any? || limit_conflicts.any?
+        confirmation_payload = {
+          organization_switch_ids: organization_switches.filter_map { |item| item[:id] }.uniq.sort,
+          company_switch_ids: company_switches.filter_map { |item| item[:id] }.uniq.sort,
+          employee_app_activation_ids: employee_app_activations.filter_map { |item| item[:id] }.uniq.sort,
+          client_portal_profile_ids: operating_profiles.filter_map { |item| item[:id] }.uniq.sort
+        }
 
         {
           has_conflicts: has_conflicts,
           has_blocking_conflicts: has_blocking_conflicts,
           requires_confirmation: confirmation_flags.any?,
           confirmation_flags_required: confirmation_flags,
+          confirmation_payload: confirmation_payload,
           organization_switches: organization_switches,
           company_switches: company_switches,
           employee_app_activations: employee_app_activations,
@@ -61,18 +72,45 @@ module PlatformEntitlements
       end
 
       def organization_switch_conflicts(organization, proposed_view)
-        return [] unless organization.tax_staff_shared_login_enabled?
-        return [] if proposed_view.entitled?("org.tax_practice")
+        switches = OrganizationModuleSwitch
+          .open
+          .where(organization_id: organization.id)
+          .order(:key, :id)
+          .to_a
 
-        [
-          {
-            key: "org.tax_staff_shared_login",
-            label: "Tax staff shared login",
-            owning_module: "org.tax_practice",
-            active_grants_count: TaxStaffAccessGrant.active.where(organization_id: organization.id).count,
+        conflicts = switches.each_with_object([]) do |switch, items|
+          owning_module = PlatformModuleCatalog.owning_module(switch.key)
+          next if proposed_view.entitled?(owning_module)
+
+          item = {
+            id: switch.id,
+            key: switch.key,
+            label: OrganizationModuleSwitchService::LABELS[switch.key] || switch.key,
+            owning_module: owning_module,
+            turned_on_at: switch.turned_on_at.iso8601,
             blocking: true
           }
-        ]
+          if switch.key == OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY
+            item[:active_grants_count] = TaxStaffAccessGrant.active.where(organization_id: organization.id).count
+          end
+          items << item
+        end
+
+        has_tax_switch = conflicts.any? { |item| item[:key] == OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY }
+        if !has_tax_switch && organization.tax_staff_shared_login_enabled? && !proposed_view.entitled?("org.tax_practice")
+          conflicts << {
+            id: nil,
+            key: OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY,
+            label: OrganizationModuleSwitchService::LABELS[OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY],
+            owning_module: "org.tax_practice",
+            turned_on_at: nil,
+            active_grants_count: TaxStaffAccessGrant.active.where(organization_id: organization.id).count,
+            blocking: true,
+            legacy_flag_only: true
+          }
+        end
+
+        conflicts
       end
 
       def organization_company_switch_conflicts(organization, proposed_view)
@@ -134,10 +172,13 @@ module PlatformEntitlements
         ClientOperatingProfile
           .where(company_id: company.id)
           .where("ends_on IS NULL OR ends_on >= ?", today)
-          .where("client_portal_enabled = TRUE OR employee_portal_enabled = TRUE")
           .order(:effective_on, :version, :id)
-          .map do |profile|
-            {
+          .to_a
+          .each_with_object([]) do |profile, items|
+            enabled_employee_app_keys = EmployeeAppSwitch::KEYS.select { |key| EmployeeAppSwitch.profile_value(profile, key) }
+            next unless profile.client_portal_enabled? || profile.employee_portal_enabled? || enabled_employee_app_keys.any?
+
+            items << {
               id: profile.id,
               company_id: company.id,
               company_name: company.name,
@@ -146,6 +187,7 @@ module PlatformEntitlements
               ends_on: profile.ends_on&.iso8601,
               client_portal_enabled: profile.client_portal_enabled,
               employee_portal_enabled: profile.employee_portal_enabled,
+              employee_app_switch_keys: enabled_employee_app_keys,
               module_key: "company.portals_and_hr",
               blocking: true
             }

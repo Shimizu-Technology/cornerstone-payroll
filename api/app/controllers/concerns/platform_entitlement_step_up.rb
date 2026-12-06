@@ -63,12 +63,15 @@ module PlatformEntitlementStepUp
         can_apply: result.can_apply,
         requires_confirmation: result.requires_confirmation,
         confirmation_flags_required: result.confirmation_flags_required,
+        confirmation_payload: result.conflicts[:confirmation_payload],
         current: present_view.call(result.current_view),
         proposed: present_view.call(result.proposed_view),
         conflicts: result.conflicts
       }
     else
-      render json: present_applied.call(result).merge(conflicts: result.conflicts)
+      payload = present_applied.call(result).merge(conflicts: result.conflicts)
+      payload[:cascade] = result.cascade.except(:invalidate_subdomains) if result.cascade.present?
+      render json: payload
     end
   rescue PlatformEntitlements::Updater::StepUpRequired
     render_entitlement_second_factor_required
@@ -93,6 +96,7 @@ module PlatformEntitlementStepUp
       code: error.code,
       requires_confirmation: error.requires_confirmation,
       confirmation_flags_required: error.confirmation_flags_required,
+      confirmation_payload: error.conflicts[:confirmation_payload],
       conflicts: error.conflicts
     }, status: :conflict
   end

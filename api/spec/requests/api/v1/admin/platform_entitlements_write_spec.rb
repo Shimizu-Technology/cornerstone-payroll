@@ -358,7 +358,7 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       expect_no_store
       body = response.parsed_body
       expect(body).to include("dry_run" => true, "can_apply" => false, "requires_confirmation" => true,
-        "confirmation_flags_required" => [ "confirm_limit_below_current" ])
+        "confirmation_flags_required" => [ "confirm_downgrade", "confirm_limit_below_current" ])
       conflicts = body.fetch("conflicts")
       expect(conflicts).to include("has_conflicts" => true, "has_blocking_conflicts" => true)
       expect(conflicts.fetch("organization_switches").pluck("key")).to eq([ "org.tax_staff_shared_login" ])
