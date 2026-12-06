@@ -24,7 +24,7 @@ module DemoCompany
       raise ArgumentError, "Choose a supported pay frequency" unless PAY_FREQUENCIES.include?(pay_frequency)
 
       Company.transaction do
-        organization.lock!
+        OrganizationLock.acquire!(organization, mode: "FOR UPDATE")
         if Company.demo.where(organization_id: organization.id).where("test_workspace_manifest ->> 'demo_fixture_key' = ?", fixture_key).exists?
           raise ArgumentError, "A demo company with this fixture key already exists"
         end

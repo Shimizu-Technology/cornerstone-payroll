@@ -54,7 +54,7 @@ module Timekeeping
       DailyTimeRecord.transaction do
         ActiveRecord::Base.uncached do
           CompanyFeatures.without_cache do
-            locked_organization = Organization.lock("FOR SHARE").find(company.organization_id)
+            locked_organization = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company.id)
             unless locked_company.organization_id == locked_organization.id &&
                 locked_organization.active? && locked_company.active? &&
