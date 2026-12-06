@@ -600,6 +600,17 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
     expect(response.body).not_to include("123-45-6789", "987-65-4321")
   end
 
+  it "excludes 1099 contractors from W-2c employee_options while keeping W-2 employees" do
+    contractor = create(:employee, company: company, first_name: "Casey", last_name: "Contractor", employment_type: "contractor")
+    salary_employee = create(:employee, company: company, first_name: "Sam", last_name: "Salaried", employment_type: "salary")
+
+    get "#{base}/employee_options"
+    expect(response).to have_http_status(:ok), response.body
+    returned_ids = response.parsed_body.fetch("data").map { |row| row.fetch("id") }
+    expect(returned_ids).to include(employee.id, salary_employee.id)
+    expect(returned_ids).not_to include(contractor.id)
+  end
+
   it "lists every file not held by its safety check while scanner enforcement is off, and only clean files when it is on" do
     docs = %w[not_scanned pending clean infected error].index_with do |status|
       create(:client_document, company: company, uploaded_by: org_admin, scan_status: status, title: "Original #{status}")

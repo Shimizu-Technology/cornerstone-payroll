@@ -78,7 +78,7 @@ export function PairedGroupBanner({ detail, onSelectCorrection }: PairedGroupBan
           {groupId && (
             <span data-testid="paired-group-id-badge">
               <Badge variant="info">
-                Group {groupId.slice(0, 8)}
+                Paired group
               </Badge>
             </span>
           )}
@@ -126,6 +126,7 @@ export function PairedGroupBanner({ detail, onSelectCorrection }: PairedGroupBan
             type="button"
             variant="outline"
             size="sm"
+            className="min-h-11"
             data-testid="open-paired-sibling-button"
             onClick={() => onSelectCorrection(partner.id)}
           >

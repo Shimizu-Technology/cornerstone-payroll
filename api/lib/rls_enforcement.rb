@@ -65,6 +65,7 @@ module RlsEnforcement
 
     failures << "the login link decision function is not restricted (see rls:status)" unless RlsDatabase.login_link_decision_ready?(connection)
     failures << "audit_logs append-only protection is not ready (see rls:status)" unless RlsDatabase.audit_logs_append_only_ready?(connection)
+    failures << "the companies organization move guard is not ready (see rls:status)" unless RlsDatabase.company_move_guard_ready?(connection)
     failures << "payroll_app must exist without BYPASSRLS and with SELECT-only kill switch access" unless runtime_role_ready?(connection)
     unless connection.select_value("SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname = current_user") == true
       failures << "the migration owner must bypass RLS, or forced policies would block migrations"

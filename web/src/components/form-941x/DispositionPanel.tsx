@@ -1,5 +1,5 @@
 import { useState, type ReactElement } from 'react';
-import { CheckCircle2, ShieldAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, Download, ShieldAlert, XCircle } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { formatForm941xMoney } from '@/lib/form-941x-money';
-import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import { guamBusinessDate, guamBusinessDateFromTimestamp } from '@/lib/payrollBusinessDate';
 import type {
   Form941xDetail,
   Form941xDisposition,
@@ -31,10 +31,20 @@ type DispositionChoice = Exclude<Form941xDisposition, 'pending'>;
 interface DispositionPanelProps {
   detail: Form941xDetail;
   busy: boolean;
+  busyKey?: string | null;
+  onDownloadProof?: (documentId: number, filename: string) => void;
   onSubmit: (input: Omit<Form941xDispositionInput, 'lock_version'>) => void;
 }
 
-function SubmissionAttemptsList({ attempts }: { attempts: Form941xSubmissionAttempt[] }): ReactElement | null {
+function SubmissionAttemptsList({
+  attempts,
+  busyKey,
+  onDownloadProof,
+}: {
+  attempts: Form941xSubmissionAttempt[];
+  busyKey?: string | null;
+  onDownloadProof?: (documentId: number, filename: string) => void;
+}): ReactElement | null {
   if (attempts.length === 0) return null;
 
   return (
@@ -62,7 +72,7 @@ function SubmissionAttemptsList({ attempts }: { attempts: Form941xSubmissionAtte
                 <span className="font-medium text-neutral-900">Attempt #{attempt.sequence_number}</span>
                 {' · '}
                 {attempt.confirmation_number}
-                {attempt.submitted_at ? ` · ${attempt.submitted_at.slice(0, 10)}` : ''}
+                {attempt.submitted_at ? ` · ${guamBusinessDateFromTimestamp(attempt.submitted_at)}` : ''}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -77,6 +87,23 @@ function SubmissionAttemptsList({ attempts }: { attempts: Form941xSubmissionAtte
               ) : (
                 <Badge variant="warning">No confirmed unfiled MeF rejection</Badge>
               )}
+              {attempt.proof_document_id && onDownloadProof && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 sm:min-h-9"
+                  loading={busyKey === `download:${attempt.proof_document_id}`}
+                  disabled={Boolean(busyKey)}
+                  onClick={() => onDownloadProof(
+                    attempt.proof_document_id!,
+                    attempt.proof_filename || `form_941x_attempt_${attempt.sequence_number}_proof.pdf`,
+                  )}
+                >
+                  <Download className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Download proof
+                </Button>
+              )}
             </div>
           </li>
         ))}
@@ -85,7 +112,7 @@ function SubmissionAttemptsList({ attempts }: { attempts: Form941xSubmissionAtte
   );
 }
 
-export function DispositionPanel({ detail, busy, onSubmit }: DispositionPanelProps): ReactElement | null {
+export function DispositionPanel({ detail, busy, busyKey, onDownloadProof, onSubmit }: DispositionPanelProps): ReactElement | null {
   const [choice, setChoice] = useState<DispositionChoice>('applied_as_filed');
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
@@ -126,7 +153,13 @@ export function DispositionPanel({ detail, busy, onSubmit }: DispositionPanelPro
 
   return (
     <div className="space-y-3" data-testid="disposition-panel">
-      {attempts.length > 0 && <SubmissionAttemptsList attempts={attempts} />}
+      {attempts.length > 0 && (
+        <SubmissionAttemptsList
+          attempts={attempts}
+          busyKey={busyKey}
+          onDownloadProof={onDownloadProof}
+        />
+      )}
 
       {canRecord && (
         <form

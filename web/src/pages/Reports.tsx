@@ -53,6 +53,38 @@ import type { PayrollHistoryRecord } from '@/services/api';
 
 const QUARTERLY_PREPARATION_STATUSES = ['not_started', 'in_progress', 'needs_review', 'ready_to_file', 'not_required', 'exception'];
 
+const QUARTERLY_FILING_STATUS_BADGE: Record<
+  'submitted' | 'accepted' | 'accepted_with_errors' | 'rejected' | 'needs_correction',
+  { label: string; variant: 'info' | 'success' | 'warning' | 'danger' }
+> = {
+  submitted: { label: 'Submitted', variant: 'info' },
+  accepted: { label: 'Accepted', variant: 'success' },
+  accepted_with_errors: { label: 'Accepted with errors', variant: 'warning' },
+  rejected: { label: 'Rejected', variant: 'danger' },
+  needs_correction: { label: 'Needs correction', variant: 'warning' },
+};
+
+function formatReviewCheckStatus(status: string): string {
+  if (status === 'ok') return 'OK';
+  if (status === 'needs_review') return 'Needs review';
+  const words = status.replaceAll('_', ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function formatReviewCheckDetailKey(key: string): string {
+  const words = key.replaceAll('_', ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function formatReviewCheckDetailValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return 'blank';
+  const text = String(value);
+  if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(text)) {
+    return text.replaceAll('_', ' ');
+  }
+  return text;
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function fmt(n: number | string) {
@@ -2495,6 +2527,7 @@ export function QuarterlyCompliancePacketPanel() {
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [bridgeRecoveryPath, setBridgeRecoveryPath] = useState<string | null>(null);
   const [report, setReport] = useState<QuarterlyCompliancePacketReport | null>(null);
+  const [liveFilingStatuses, setLiveFilingStatuses] = useState<Record<string, 'submitted' | 'accepted' | 'accepted_with_errors' | 'rejected' | 'needs_correction' | null>>({});
   const [canRecordFilingResponsibility, setCanRecordFilingResponsibility] = useState(false);
 
   function handlePacketError(err: unknown) {
@@ -2517,6 +2550,7 @@ export function QuarterlyCompliancePacketPanel() {
     setError(null);
     setBridgeRecoveryPath(null);
     setReport(null);
+    setLiveFilingStatuses({});
     try {
       const res = await reportsApi.quarterlyCompliancePacket(year, quarter);
       setReport(res.report);
@@ -2594,7 +2628,11 @@ export function QuarterlyCompliancePacketPanel() {
           ...current,
           workflow: {
             ...current.workflow,
-            tasks: current.workflow.tasks.map((existing) => existing.id === task.id ? res.task : existing),
+            tasks: current.workflow.tasks.map((existing) => (
+              existing.id === task.id
+                ? { ...res.task, filing_status: res.task.filing_status ?? existing.filing_status }
+                : existing
+            )),
           },
         };
       });
@@ -2669,7 +2707,7 @@ export function QuarterlyCompliancePacketPanel() {
               <select
                 id="qcp-year"
                 value={year}
-                onChange={(e) => { setYear(Number(e.target.value)); setReport(null); setError(null); setBridgeRecoveryPath(null); setCanRecordFilingResponsibility(false); }}
+                onChange={(e) => { setYear(Number(e.target.value)); setReport(null); setLiveFilingStatuses({}); setError(null); setBridgeRecoveryPath(null); setCanRecordFilingResponsibility(false); }}
                 disabled={loading}
                 className={controlClassName('w-auto')}
               >
@@ -2681,7 +2719,7 @@ export function QuarterlyCompliancePacketPanel() {
               <select
                 id="qcp-quarter"
                 value={quarter}
-                onChange={(e) => { setQuarter(Number(e.target.value)); setReport(null); setError(null); setBridgeRecoveryPath(null); setCanRecordFilingResponsibility(false); }}
+                onChange={(e) => { setQuarter(Number(e.target.value)); setReport(null); setLiveFilingStatuses({}); setError(null); setBridgeRecoveryPath(null); setCanRecordFilingResponsibility(false); }}
                 disabled={loading}
                 className={controlClassName('w-auto')}
               >
@@ -2776,6 +2814,10 @@ export function QuarterlyCompliancePacketPanel() {
                     const preparationReady = task.status === 'ready_to_file' && (
                       task.task_type !== 'federal_941' || (deposit?.confirmed === true && Boolean(deposit.line16_box) && (!requiresScheduleB || scheduleB?.status === 'ready_to_file'))
                     );
+                    const liveFilingStatus = filingType
+                      ? (liveFilingStatuses[filingType] !== undefined ? liveFilingStatuses[filingType] : (task.filing_status ?? null))
+                      : null;
+                    const filingBadge = liveFilingStatus ? QUARTERLY_FILING_STATUS_BADGE[liveFilingStatus] : null;
                     return (
                     <div key={task.id} className="rounded-2xl border border-neutral-200 bg-white p-4">
                       <div className="flex items-start justify-between gap-3">
@@ -2790,9 +2832,13 @@ export function QuarterlyCompliancePacketPanel() {
                             Due {task.due_date || report.due_dates.official_due_date} · Target {task.internal_target_date || report.due_dates.internal_target_date}
                           </p>
                         </div>
-                        <Badge variant={task.status.includes('filed') || task.status === 'paid' ? 'success' : task.status === 'needs_review' || task.status === 'exception' ? 'warning' : 'outline'}>
-                          {task.status.replaceAll('_', ' ')}
-                        </Badge>
+                        {filingBadge ? (
+                          <Badge variant={filingBadge.variant}>{filingBadge.label}</Badge>
+                        ) : (
+                          <Badge variant={task.status.includes('filed') || task.status === 'paid' ? 'success' : task.status === 'needs_review' || task.status === 'exception' ? 'warning' : 'outline'}>
+                            {task.status.replaceAll('_', ' ')}
+                          </Badge>
+                        )}
                       </div>
                       <div className="mt-4 grid gap-3">
                         <label className="text-xs font-semibold text-neutral-600">
@@ -2825,6 +2871,9 @@ export function QuarterlyCompliancePacketPanel() {
                           taxYear={year}
                           quarter={quarter}
                           preparationReady={preparationReady}
+                          onFilingStatusChange={(status) => setLiveFilingStatuses((prev) => (
+                            prev[filingType] === status ? prev : { ...prev, [filingType]: status }
+                          ))}
                           readinessMessage={task.task_type === 'federal_941' && requiresScheduleB && !preparationReady
                             ? 'Mark both Form 941 and its Schedule B attachment ready before recording submission.'
                             : `Mark ${task.title} ready before recording external evidence.`}
@@ -3013,19 +3062,23 @@ export function QuarterlyCompliancePacketPanel() {
               <div className="space-y-2">
                 {report.review_checks.map((check) => (
                   <div key={check.key} className="rounded-md border px-3 py-2">
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <p className="text-sm text-neutral-700">{check.message}</p>
+                    <div className="flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-4">
+                      <div className="min-w-0 flex-1">
+                        <p className="break-words text-sm text-neutral-700">{check.message}</p>
                         {check.details ? (
                           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-600">
                             {Object.entries(check.details).map(([key, value]) => (
-                              <span key={key}>{key.replaceAll('_', ' ')}: <span className="font-medium text-neutral-700">{String(value ?? 'blank')}</span></span>
+                              <span key={key} className="break-words">
+                                {formatReviewCheckDetailKey(key)}: <span className="font-medium text-neutral-700">{formatReviewCheckDetailValue(value)}</span>
+                              </span>
                             ))}
                           </div>
                         ) : null}
                         {check.href ? <Link to={check.href} className="mt-2 inline-block text-xs font-medium text-primary-700">Open source records</Link> : null}
                       </div>
-                      <Badge variant={check.status === 'ok' ? 'success' : 'warning'}>{check.status}</Badge>
+                      <Badge className="shrink-0" variant={check.status === 'ok' ? 'success' : 'warning'}>
+                        {formatReviewCheckStatus(check.status)}
+                      </Badge>
                     </div>
                   </div>
                 ))}
