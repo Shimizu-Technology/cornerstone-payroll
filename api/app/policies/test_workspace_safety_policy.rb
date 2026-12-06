@@ -118,7 +118,7 @@ class TestWorkspaceSafetyPolicy
       return !(controller_path == "api/v1/admin/time_tracking_sources" && action_name.in?(%w[index show]))
     end
 
-    if controller_path == "api/v1/admin/organizations"
+    if controller_path.in?(%w[api/v1/admin/organizations api/v1/admin/organizations/entitlements])
       return !ORGANIZATION_READ_ACTIONS.include?(action_name)
     end
 

@@ -12,6 +12,8 @@ module PlatformEntitlements
   # organization row is locked FOR NO KEY UPDATE, and a company write locks
   # Organization FOR SHARE, then Company FOR UPDATE.
   class InitialAssigner
+    include Locking
+
     class Error < StandardError; end
     class PracticeCopyRefused < Error; end
 
@@ -25,7 +27,7 @@ module PlatformEntitlements
     def assign_organization!(organization:, enforcement_mode:, enabled_module_keys: [], limits: {}, seasonal_seats_active_until: nil)
       in_scope do
         ApplicationRecord.transaction do
-          locked = OrganizationLock.acquire!(organization.id, mode: "FOR NO KEY UPDATE")
+          locked = lock_organization(organization.id, mode: :for_no_key_update)
           limits = (limits || {}).to_h.stringify_keys
           limits["client_limit"] = locked.client_limit unless limits.key?("client_limit")
           previous = OrganizationEntitlement.current.lock.find_by(organization_id: locked.id)
@@ -50,7 +52,7 @@ module PlatformEntitlements
 
       in_scope(company_id: company.id) do
         ApplicationRecord.transaction do
-          organization = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
+          organization = lock_organization(company.organization_id, mode: :for_share)
           locked = Company.lock("FOR UPDATE").find(company.id)
           raise Error, "Company moved to another organization; try again" unless locked.organization_id == organization.id
           raise PracticeCopyRefused, CompanyEntitlement::PRACTICE_COPY_ERROR if locked.practice_copy?
