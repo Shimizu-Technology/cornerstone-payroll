@@ -72,9 +72,15 @@ module HoursSources
       @operation = operation
     end
 
+    NON_PAYABLE_PREVIEW_SOURCES = %w[native_clock native_clock_preview].freeze
+
     # Draft hours must have a single owner. A rejected choice raises outside
     # the transaction so an earlier employee write can never survive a retry.
     def accept?(item, source:, can_keep: true, reviewed_replace: false, remember_keep: false)
+      if NON_PAYABLE_PREVIEW_SOURCES.include?(source.to_s)
+        raise ArgumentError, "Preview-only native clock hours cannot be written to payable payroll items"
+      end
+
       saved = item.persisted? ? self.class.source_for(item) : nil
       if saved.nil? || saved == source
         item.hours_source_key = source
