@@ -33,6 +33,7 @@ class AuditLogPresenter
     "pay_periods#created" => "created the pay period",
     "authentication#signed_in" => "signed in",
     "authentication#mfa_required_denied" => "was denied payroll access because multi-factor authentication was required",
+    "employee_app#runtime_protection_denied" => "was refused employee app access because runtime security protections were not enforced",
     "client_documents#create" => "uploaded",
     "admin_client_documents#create" => "uploaded",
     "client_documents#destroy" => "deleted",

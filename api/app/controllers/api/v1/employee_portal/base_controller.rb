@@ -10,6 +10,7 @@ module Api
         before_action :set_employee_portal_no_store
         before_action :authenticate_employee_user!, :enforce_mfa!
         include ViewAsEnforcement
+        before_action :require_live_runtime_protections!
         before_action :require_employee_link!
         before_action :require_guarded_demo_process!
         include CompanyRlsScoped
@@ -56,6 +57,26 @@ module Api
           set_current_employee_user(user)
         end
 
+        # Live (non-demo) employee portal paths fail closed with 403 if runtime
+        # RLS enforcement or global MFA drifts off (WISP G-20). Checked before
+        # link resolution so the response never reveals whether a link ID exists.
+        def require_live_runtime_protections!
+          reasons = EmployeeAppSwitch::Enforcement.live_runtime_reasons
+          return if reasons.empty?
+
+          company = Current.view_as_grant ? Current.view_as_grant.company : @current_user&.company
+          return if company&.demo?
+
+          EmployeeAppSwitch::Enforcement.record_live_denial!(
+            company: company,
+            user: Current.real_user || @current_user,
+            surface: Current.view_as_grant ? "view_as" : "employee_portal",
+            reasons: reasons,
+            request: request
+          )
+          render json: EmployeeAppSwitch::Enforcement.unavailability_payload, status: :forbidden
+        end
+
         # A demo company running under the early-access waiver (database RLS
         # not yet enforced) is served only while THIS process runs the RLS
         # guard in raise mode as the restricted role; otherwise it looks like
@@ -64,6 +85,7 @@ module Api
         # (EmployeeLinks.openable?, checked again here for the resolved link).
         def require_guarded_demo_process!
           company = employee_access_context&.company
+          return unless company
           return head :not_found unless EmployeeAppSwitch::Enforcement.demo_request_allowed?(company)
           return unless @employee_link
 

@@ -38,6 +38,10 @@ module EmployeeAppSwitch
     # employee service itself.
     ATTESTATION_ROLES = [ ProcessRole::ALL, ProcessRole::PAYROLL_WEB ].freeze
     RETIRED_ACTION = "employee_app_early_access#retired"
+    UNAVAILABLE_CODE = "employee_app_unavailable"
+    UNAVAILABLE_MESSAGE = "Employee access is temporarily unavailable. Please try again later."
+    DENIED_ACTION = "employee_app#runtime_protection_denied"
+    DENIED_EVENT = "employee_app.runtime_protection_drift_denied"
 
     STATE_CACHE = Concurrent::AtomicReference.new
     ROLE_CACHE = Concurrent::AtomicReference.new
@@ -132,15 +136,101 @@ module EmployeeAppSwitch
       waiver_state? && EmployeeAppEarlyAccessWindow.current_for(company.organization_id)&.covers?(company, today: today) == true
     end
 
-    # The full gate every reader uses (CompanyFeatures, so requests, jobs and
-    # mail alike): the window rule above AND, under the waiver, the employee
-    # service's guard in raise mode as the restricted role with no bypass
-    # (demo_reader_allowed?). Without that, a job sees the demo's app as off
-    # and does nothing.
-    def demo_app_open?(company, today: PayrollBusinessClock.today, retire_windows: true)
-      return true unless company&.demo?
+    # Live (non-demo) company fail-closed gate (WISP addendum G-20).
+    # In production, live-client employee-app and view-only support paths are
+    # refused if runtime RLS enforcement or global MFA drifts off:
+    #   - RLS_CONTEXT_GUARD_MODE != "raise"
+    #   - RLS_DATABASE_URL missing or runtime role no longer non-bypass payroll_app
+    #   - protected tables/policies or kill switch not enforced in PostgreSQL
+    #   - REQUIRE_MFA not enabled
+    #
+    # Uses cached per-process checks (STATE_CACHE 5s TTL, ROLE_CACHE 30s TTL)
+    # and in-memory ENV checks, so warm requests add zero database queries.
+    # Returns [] when allowed, or internal reason symbols for telemetry/audit
+    # (never returned to callers).
+    def live_runtime_reasons(company = nil, env: ENV, environment: Rails.env)
+      return [] if company&.demo?
+      return [] unless environment.production?
 
-      demo_open?(company, today: today, retire_windows: retire_windows) && demo_reader_allowed?(company)
+      reasons = []
+      if RlsConfiguration.mode(env) == "raise"
+        reasons << :rls_runtime_role_invalid if RlsConfiguration.runtime_url(env).blank? || !runtime_role_verified?
+      else
+        reasons << :rls_guard_not_raise
+      end
+      reasons << :rls_database_not_enforced unless verified?
+      reasons << :mfa_not_enforced unless MfaPolicy.enabled?(env: env)
+      reasons
+    end
+
+    def live_runtime_allowed?(company = nil, env: ENV, environment: Rails.env)
+      live_runtime_reasons(company, env: env, environment: environment).empty?
+    end
+
+    def unavailability_payload
+      { error: UNAVAILABLE_MESSAGE, code: UNAVAILABLE_CODE }
+    end
+
+    def record_live_denial!(company:, surface:, reasons:, user: nil, request: nil)
+      reason_strings = Array(reasons).map(&:to_s)
+      request_id = request&.request_id || Current.request_id
+      PayrollTelemetry.log(
+        :warn,
+        DENIED_EVENT,
+        company_id: company&.id,
+        organization_id: company&.organization_id || user&.organization_id,
+        user_id: user&.id,
+        surface: surface.to_s,
+        reasons: reason_strings,
+        request_id: request_id
+      )
+      return unless company || user
+
+      record = lambda do
+        AuditLog.record!(
+          user: user,
+          actor: user ? AuditActor.for_user(user) : AuditActor.system_job(name),
+          organization_id: company&.organization_id || user&.organization_id,
+          company_id: company&.id,
+          action: DENIED_ACTION,
+          record_type: company ? "companies" : "users",
+          record_id: company&.id || user&.id,
+          subject_name: company&.name || user&.name,
+          event_category: "security",
+          metadata: { surface: surface.to_s, reasons: reason_strings },
+          ip_address: request&.remote_ip || Current.ip_address,
+          user_agent: request&.user_agent || Current.user_agent,
+          request_id: request_id
+        )
+      end
+
+      if TenantScope.current
+        record.call
+      else
+        TenantScope.as_system(reason: "Record live employee app protection denial", &record)
+      end
+    rescue StandardError => error
+      Rails.logger.warn("[EmployeeAppSwitch::Enforcement] could not audit #{DENIED_ACTION}: #{error.class}")
+    end
+
+    # The full gate every reader uses (CompanyFeatures, so requests, jobs and
+    # mail alike):
+    # - Demo companies keep their early-access / verified enforcement behavior
+    #   (demo_open? && demo_reader_allowed?).
+    # - Live companies fail closed in production whenever runtime RLS
+    #   enforcement or global MFA drifts off (live_runtime_allowed?).
+    def app_open?(company, today: PayrollBusinessClock.today, retire_windows: true, env: ENV, environment: Rails.env)
+      return false unless company
+
+      if company.demo?
+        demo_open?(company, today: today, retire_windows: retire_windows) && demo_reader_allowed?(company, env: env)
+      else
+        live_runtime_allowed?(company, env: env, environment: environment)
+      end
+    end
+
+    def demo_app_open?(company, today: PayrollBusinessClock.today, retire_windows: true, env: ENV, environment: Rails.env)
+      app_open?(company, today: today, retire_windows: retire_windows, env: env, environment: environment)
     end
 
     # Company and support reads can open the demo as soon as enforcement is
@@ -190,28 +280,41 @@ module EmployeeAppSwitch
       )
     end
 
-    # Request-time check for a demo company's employee portal: under the
-    # early-access waiver, THIS process must run the RLS guard in raise mode
-    # as the restricted role, with the kill switch not bypassing.
-    def demo_request_allowed?(company)
-      return true unless company&.demo?
+    # Request-time check for the employee portal:
+    # - Live companies must satisfy live_runtime_allowed? (RLS + MFA enforced).
+    # - Demo companies under the early-access waiver require THIS process to
+    #   run the RLS guard in raise mode as the restricted role with no bypass.
+    def demo_request_allowed?(company, env: ENV, environment: Rails.env)
+      return true unless company
+      return live_runtime_allowed?(company, env: env, environment: environment) unless company.demo?
       return true if verified?
 
-      waiver_state? && current_process_guarded?
+      waiver_state? && current_process_guarded?(env: env)
     end
 
-    # Whether a demo link's sign-up or claim may even be checked on this
-    # process: only a process running its own guard (the employee service)
-    # serves one, in the early-access and the verified state alike.
-    # Elsewhere Activate and Claim refuse it before Verify locks or counts
-    # anything, so a match and a miss get the same answer. Callers ask this
-    # first: the process check reads no cached database state, and a later
-    # check (a subdomain or app-open read) could ask the employee service or
-    # retire early-access windows.
-    def demo_sign_up_admitted?(company)
-      return true unless company&.demo?
+    # Whether a link's sign-up or claim may even be checked on this process:
+    # - Demo links: only a process running its own guard (the employee service)
+    #   serves one, in the early-access and the verified state alike.
+    # - Live links: refused fail-closed before Verify locks or counts anything
+    #   if runtime RLS or global MFA protections drifted off.
+    def demo_sign_up_admitted?(company, env: ENV, environment: Rails.env)
+      unless company&.demo?
+        reasons = live_runtime_reasons(company, env: env, environment: environment)
+        return true if reasons.empty?
 
-      current_process_guarded? && demo_request_allowed?(company)
+        PayrollTelemetry.log(
+          :warn,
+          DENIED_EVENT,
+          company_id: company&.id,
+          organization_id: company&.organization_id,
+          surface: "employee_sign_up",
+          reasons: reasons.map(&:to_s),
+          request_id: Current.request_id
+        )
+        return false
+      end
+
+      current_process_guarded?(env: env) && demo_request_allowed?(company, env: env, environment: environment)
     end
 
     # Whether a demo's app reads as on under the waiver. The employee service
@@ -318,18 +421,28 @@ module EmployeeAppSwitch
       false
     end
 
-    def runtime_role_verified?(connection)
+    def runtime_role_verified?(connection = nil)
       cached = ROLE_CACHE.get
-      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      now = monotonic_now
       return cached.first if cached && now < cached.last
 
-      value = begin
-        RlsDatabase.verify_runtime!(connection) == true
-      rescue StandardError
-        false
+      value = if connection
+        verify_runtime_role(connection)
+      else
+        ActiveRecord::Base.connection_pool.with_connection { |conn| verify_runtime_role(conn) }
       end
       ROLE_CACHE.compare_and_set(cached, [ value, now + ROLE_CACHE_SECONDS ].freeze)
       value
+    rescue StandardError => error
+      Rails.logger.warn("[EmployeeAppSwitch::Enforcement] runtime role check failed: #{error.class}")
+      false
     end
+
+    def verify_runtime_role(connection)
+      RlsDatabase.verify_runtime!(connection) == true
+    rescue StandardError
+      false
+    end
+    private_class_method :verify_runtime_role
   end
 end

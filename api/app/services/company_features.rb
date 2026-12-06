@@ -235,25 +235,22 @@ class CompanyFeatures
   private
 
   def switch_activated?(part)
-    activated_parts.include?(part) && demo_gate_open?
+    activated_parts.include?(part) && runtime_gate_open?
   end
 
   def activated_parts
     @activated_parts ||= company.persisted? ? EmployeeAppActivation.open_parts_for(company.id) : []
   end
 
-  # A demo company's employee app opens only while the database enforces
-  # RLS, or in the shadow state while an in-effect early-access window names
-  # it (today, Guam time) and the employee service's guard runs in raise
-  # mode as the restricted role: checked on its own process there, and from
-  # its signed answer (cached briefly) on staff web and the worker.
-  # Requests, jobs and mail all read it here, so each fails closed alike.
-  # Employee requests also pass Enforcement.demo_request_allowed?, which
-  # always needs the serving process's own guard.
-  def demo_gate_open?
-    return true unless company.demo?
-    return @demo_gate_open if defined?(@demo_gate_open)
+  # Runtime gate shared by requests, jobs and mail:
+  # - Demo companies open only while the database enforces RLS, or in the
+  #   shadow state under an in-effect early-access window with a guarded
+  #   employee service (checked locally or via its signed answer).
+  # - Live companies fail closed in production if runtime RLS enforcement or
+  #   global MFA drifts off (WISP G-20).
+  def runtime_gate_open?
+    return @runtime_gate_open if defined?(@runtime_gate_open)
 
-    @demo_gate_open = EmployeeAppSwitch::Enforcement.demo_app_open?(company, retire_windows: @retire_windows)
+    @runtime_gate_open = EmployeeAppSwitch::Enforcement.app_open?(company, retire_windows: @retire_windows)
   end
 end
