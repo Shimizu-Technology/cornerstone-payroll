@@ -73,20 +73,35 @@ module ClientOperatingProfiles
 
       differences = []
       baseline = profiles.first
-      values = OperatingProfileCatalog.values_for(baseline)
-      overrides = {}
+      by_version = profiles.index_by(&:version)
+      # Each version replays from the version it was written from: the one
+      # before it, or the parent its first audit names (a split ahead of a
+      # scheduled version takes the next number but starts from the earlier one).
+      values_by_version = { baseline.version => OperatingProfileCatalog.values_for(baseline) }
+      overrides_by_version = { baseline.version => {} }
+      stored_chain_start_by_version = { baseline.version => (baseline if stored_workbook_defaults?(baseline)) }
       effective_overrides = {}
-      stored_chain_start = baseline if stored_workbook_defaults?(baseline)
-      persisted_chain_start = stored_chain_start if baseline.id == persisted.id
+      persisted_chain_start = stored_chain_start_by_version[baseline.version] if baseline.id == persisted.id
       differences << "profile.version" unless baseline.version == 1
 
       profiles.each_cons(2) do |previous, profile|
-        if previous.inherits_legacy_workbook_defaults?
-          values = OperatingProfileCatalog.values_for(previous, on: profile.effective_on)
-        end
         differences << "profile.version" unless profile.version == previous.version + 1
         rows = audits.fetch(profile.id, [])
         differences << "profile.audit.v#{profile.version}" if rows.empty?
+        parent_version = parent_version_for(profile, rows.first, previous)
+        parent = by_version[parent_version] if values_by_version.key?(parent_version)
+        unless parent
+          differences << "profile.audit.v#{profile.version}"
+          parent = previous
+          parent_version = previous.version
+        end
+
+        values = if parent.inherits_legacy_workbook_defaults?
+          OperatingProfileCatalog.values_for(parent, on: profile.effective_on)
+        else
+          values_by_version.fetch(parent_version).dup
+        end
+        overrides = overrides_by_version.fetch(parent_version).dup
         rows.each do |audit|
           changes = audited_changes(profile, audit.metadata, values)
           if changes
@@ -99,14 +114,17 @@ module ClientOperatingProfiles
         differences.concat(changed_keys(OperatingProfileCatalog.values_for(profile), values))
         if profile.inherits_legacy_workbook_defaults?
           overrides.except!(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS)
-        elsif previous.inherits_legacy_workbook_defaults?
+        elsif parent.inherits_legacy_workbook_defaults?
           # Leaving inheritance stores the resolved values even if the audit
           # only names the intake adapter or an individual setting that changed.
           overrides.merge!(values.slice(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS))
         end
         # Stored workbook defaults were resolved where the stored chain began,
         # not at a later version that only carried them forward.
-        stored_chain_start = stored_workbook_defaults?(profile) ? (stored_chain_start || profile) : nil
+        stored_chain_start = stored_workbook_defaults?(profile) ? (stored_chain_start_by_version[parent_version] || profile) : nil
+        values_by_version[profile.version] = values
+        overrides_by_version[profile.version] = overrides
+        stored_chain_start_by_version[profile.version] = stored_chain_start
         if profile.id == persisted.id
           effective_overrides = overrides.dup
           persisted_chain_start = stored_chain_start
@@ -124,6 +142,15 @@ module ClientOperatingProfiles
         Difference.new(company_id: company.id, company_name: company.name, field: field,
           reason: schedule_fields.include?(field) ? "pay schedule changed" : nil)
       end
+    end
+
+    # Without a named parent a version follows the one numbered before it
+    # (profile.version - 1, or the previous version when numbers skip).
+    def parent_version_for(profile, audit, previous)
+      parent = audit&.metadata.is_a?(Hash) ? audit.metadata["parent_version"] : nil
+      return previous.version if parent.nil?
+
+      parent.is_a?(Integer) && parent < profile.version ? parent : nil
     end
 
     def stored_workbook_defaults?(profile)

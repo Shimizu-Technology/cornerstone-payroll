@@ -113,23 +113,26 @@ module ClientOperatingProfiles
 
     def save_profile!(previous, amend:)
       before = OperatingProfileCatalog.values_for(previous, on: @effective_on)
-      after = before.merge(@changes)
+      base = amend ? before : BaselineSplit.values(company: @company, baseline: previous, values: before, on: @effective_on)
+      after = base.merge(@changes)
       apply_workbook_overtime_defaults(previous, after)
       # A switch the Employee app switch turned on (M4-9d) may stay on through
       # an ordinary profile edit; every other forthcoming switch stays at its locked default.
       if PROFILE_SWITCH_IDS.any? { |key| after[key] != OperatingProfileCatalog.locked_default_for(key) && !switch_kept_on?(key, before, after) }
         raise Invalid, "All forthcoming feature switches must be off."
       end
-      errors = OperatingProfileCatalog.change_errors(after)
+      errors = OperatingProfileCatalog.change_errors(after, before: before)
       raise Invalid, errors.to_sentence if errors.present?
       changed_fields = after.keys.reject { |key| after.fetch(key) == before.fetch(key) }
-      raise Invalid, "Change at least one setting before saving." if changed_fields.empty?
+      # A baseline split's own carried values aren't a change anyone asked for.
+      raise Invalid, "Change at least one setting before saving." if after == base
 
       lifecycle_attrs = resolve_lifecycle_activation_attributes!(previous: previous, before: before, after: after)
       inherit_workbook_defaults = previous.inherits_legacy_workbook_defaults? &&
         intake_rules_format(after) == "cornerstone_workbook" && (@changes.keys & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS).empty?
       attributes = OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: inherit_workbook_defaults)
         .merge(lifecycle_attrs)
+        .merge(previous.carried_provenance)
         .merge(changed_by: @actor, reason: @reason.strip)
       profile = if amend
         previous.update!(**attributes)
@@ -137,14 +140,18 @@ module ClientOperatingProfiles
       else
         append_profile!(previous, attributes)
       end
+      # A version that doesn't follow its parent's number names the parent, so
+      # operating_profiles:parity replays it from there.
+      metadata = {
+        version: profile.version, effective_on: profile.effective_on.iso8601, reason: profile.reason,
+        amended: amend, changed_fields: changed_fields, before_values: before.slice(*changed_fields), after_values: after.slice(*changed_fields)
+      }
+      metadata[:parent_version] = previous.version unless amend || profile.version == previous.version + 1
       AuditLog.record!(
         user: @actor, company_id: @company.id, organization_id: @company.organization_id,
         action: AUDIT_ACTION, record_type: profile.class.name, record_id: profile.id,
         subject_name: @company.name, event_category: "configuration",
-        metadata: {
-          version: profile.version, effective_on: profile.effective_on.iso8601, reason: profile.reason,
-          amended: amend, changed_fields: changed_fields, before_values: before.slice(*changed_fields), after_values: after.slice(*changed_fields)
-        }
+        metadata: metadata
       )
       profile
     end
@@ -226,10 +233,12 @@ module ClientOperatingProfiles
         previous.update!(ends_on: @effective_on - 1)
       end
 
+      # The employee app switch can split an earlier version ahead of a
+      # scheduled one, so the next number follows the highest, not the parent.
       @company.client_operating_profiles.create!(
         **attributes,
         effective_on: @effective_on,
-        version: previous.version + 1,
+        version: @company.client_operating_profiles.maximum(:version).to_i + 1,
         lock_version: @lock_version + 1
       )
     end

@@ -89,6 +89,11 @@ class OperatingProfileCatalog
     "time_module_enabled" => 6
   }.freeze
   M4_TO_M6_TOGGLE_IDS = LOCKED_TOGGLE_MILESTONES.keys.freeze
+  # Preferences that only take effect once their portal is on. They can be set
+  # ahead of time, so they don't inherit their portal flag's milestone lock.
+  MILESTONE_LOCK_EXEMPT_IDS = %w[employee_portal.former_access_years].freeze
+  PORTAL_FLAGS = %w[client_portal_enabled employee_portal_enabled].freeze
+  DORMANT_PORTAL_OPTION_IDS = %w[client_portal.sensitive_documents_visible employee_portal.former_access_years].freeze
   # Turned on per company from the Employee app switch (M4-9d), behind its
   # readiness checks; see EmployeeAppSwitch::KEYS.
   EMPLOYEE_APP_SWITCH_IDS = %w[
@@ -704,7 +709,9 @@ class OperatingProfileCatalog
       options.except("overtime", "workweek").merge(WORKBOOK_DEFAULTS_MARKER => true)
     end
 
-    def change_errors(values)
+    # before: the values the change starts from. A portal setting it already
+    # held stays dormant when its portal turns off.
+    def change_errors(values, before: nil)
       errors = ENTRIES.flat_map do |entry|
         value = values.fetch(entry.id)
 
@@ -720,6 +727,7 @@ class OperatingProfileCatalog
         entry.requires.filter_map do |requirement|
           prerequisite, expected = requirement.split("=", 2)
           next if values[prerequisite] == (expected || true)
+          next if PORTAL_FLAGS.include?(prerequisite) && dormant_portal_value?(entry, value, before)
           next if entry.id == "intake.required_sources" && values[INTAKE_RULES_FORMAT].in?(REGISTERED_INTAKE_ADAPTERS)
 
           label = find(prerequisite)&.label || prerequisite
@@ -757,8 +765,10 @@ class OperatingProfileCatalog
 
     def locked_milestone_for(entry)
       milestones = [ LOCKED_TOGGLE_MILESTONES[entry.id] ]
-      entry.requires.each do |requirement|
-        milestones << LOCKED_TOGGLE_MILESTONES[requirement.split("=", 2).first]
+      unless MILESTONE_LOCK_EXEMPT_IDS.include?(entry.id)
+        entry.requires.each do |requirement|
+          milestones << LOCKED_TOGGLE_MILESTONES[requirement.split("=", 2).first]
+        end
       end
       milestones.compact.max
     end
@@ -789,6 +799,13 @@ class OperatingProfileCatalog
     end
 
     private
+
+    # Employee app switches still need their master switch; they turn off with it.
+    def dormant_portal_value?(entry, value, before)
+      return true if DORMANT_PORTAL_OPTION_IDS.include?(entry.id)
+
+      !EMPLOYEE_APP_SWITCH_IDS.include?(entry.id) && before.is_a?(Hash) && before.key?(entry.id) && before[entry.id] == value
+    end
 
     def incompatible_workweek_alignment?(overtime, alignment)
       alignment == "warn_if_offset" && overtime != "source_reports"

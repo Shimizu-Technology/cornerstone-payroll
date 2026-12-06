@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_190000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_200000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -649,6 +649,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_190000) do
     t.datetime "lifecycle_mode_activation_failed_at"
     t.jsonb "lifecycle_mode_activation_blockers", default: {}, null: false
     t.string "intake_rules_format", default: "inherit"
+    t.boolean "legacy_pinned", default: true, null: false
+    t.jsonb "explicit_override_keys", default: [], null: false
     t.index ["changed_by_id"], name: "index_client_operating_profiles_on_changed_by_id"
     t.index ["company_id", "effective_on"], name: "idx_client_operating_profiles_company_effective_on", unique: true
     t.index ["company_id", "version"], name: "idx_client_operating_profiles_company_version", unique: true
@@ -657,6 +659,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_190000) do
     t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "client_operating_profiles_dates_check"
     t.check_constraint "hours_source::text = 'intake_adapter'::text AND intake_adapter IS NOT NULL OR hours_source::text <> 'intake_adapter'::text AND intake_adapter IS NULL", name: "client_operating_profiles_intake_adapter_shape_check"
     t.check_constraint "hours_source::text = ANY (ARRAY['connected_app'::character varying::text, 'intake_adapter'::character varying::text, 'manual'::character varying::text, 'salaried_only'::character varying::text])", name: "client_operating_profiles_hours_source_check"
+    t.check_constraint "jsonb_typeof(explicit_override_keys) = 'array'::text", name: "client_operating_profiles_explicit_override_keys_array_check"
     t.check_constraint "jsonb_typeof(options) = 'object'::text", name: "client_operating_profiles_options_object_check"
     t.check_constraint "offering::text = ANY (ARRAY['payroll_service'::character varying::text, 'payroll_portals'::character varying::text, 'workforce_suite'::character varying::text])", name: "client_operating_profiles_offering_check"
     t.check_constraint "version >= 1", name: "client_operating_profiles_version_check"

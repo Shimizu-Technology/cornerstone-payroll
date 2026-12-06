@@ -235,29 +235,47 @@ RSpec.describe "PATCH /api/v1/admin/companies/:company_id/operating_profile", ty
   end
 
   it "validates requires against the resulting profile, including changes submitted together" do
-    update_profile(changes: { "client_portal.sensitive_documents_visible" => true })
+    update_profile(changes: { "client_portal.uploaders" => [ actor.id ] })
     expect(response).to have_http_status(422)
     expect(response.parsed_body.fetch("error")).to include("requires Client portal enabled")
     expect(company.client_operating_profiles).to be_empty
 
-    update_profile(changes: { "client_portal_enabled" => true, "client_portal.sensitive_documents_visible" => true })
+    update_profile(changes: { "client_portal_enabled" => true, "client_portal.uploaders" => [ actor.id ] })
     expect(response).to have_http_status(:ok)
   end
 
-  it "rejects switching off a prerequisite while its dependent setting is enabled" do
+  it "stores dormant portal preferences while their portal is off" do
+    update_profile(changes: { "client_portal.sensitive_documents_visible" => true, "employee_portal.former_access_years" => 5 })
+
+    expect(response).to have_http_status(:ok), response.body
+    saved = company.client_operating_profiles.find_by!(version: 2)
+    expect(saved).to have_attributes(client_portal_enabled: false, employee_portal_enabled: false)
+    expect(saved.option_value("client_portal.sensitive_documents_visible")).to be(true)
+    expect(saved.option_value("employee_portal.former_access_years")).to eq(5)
+    expect(OperatingProfileCatalog.locked_keys).not_to include("employee_portal.former_access_years")
+    expect(OperatingProfileCatalog.locked_keys).to include("employee_portal_enabled", *EmployeeAppSwitch::KEYS, *CompanyFeatures::LOCKED_OFF)
+  end
+
+  it "turns a portal off while its dependent settings stay dormant" do
     previous = create_baseline
     previous.update!(client_portal_enabled: true, options: previous.options.deep_merge(
-      "client_portal" => { "sensitive_documents_visible" => true }
+      "client_portal" => { "sensitive_documents_visible" => true, "uploaders" => [ actor.id ], "review_first" => { "pay" => false } }
     ))
 
     update_profile(lock_version: previous.lock_version, changes: { "client_portal_enabled" => false })
+    expect(response).to have_http_status(:ok), response.body
+    saved = company.client_operating_profiles.find_by!(version: 2)
+    expect(saved.client_portal_enabled).to be(false)
+    expect(saved.option_value("client_portal.uploaders")).to eq([ actor.id ])
+    expect(saved.option_value("client_portal.review_first.pay")).to be(false)
+
+    # A dependent setting the change starts can't be stored while its portal is off.
+    next_period = create(:pay_period, company: company, start_date: effective_on + 14,
+      end_date: effective_on + 27, pay_date: effective_on + 32)
+    update_profile(effective_on: next_period.start_date.iso8601, lock_version: saved.lock_version,
+      changes: { "client_portal.review_first.contact" => false })
     expect(response).to have_http_status(422)
     expect(response.parsed_body.fetch("error")).to include("requires Client portal enabled")
-
-    update_profile(lock_version: previous.lock_version, changes: {
-      "client_portal_enabled" => false, "client_portal.sensitive_documents_visible" => false
-    })
-    expect(response).to have_http_status(:ok)
   end
 
   it "rolls back the preceding interval closure when the new version is invalid" do
@@ -401,7 +419,7 @@ RSpec.describe "PATCH /api/v1/admin/companies/:company_id/operating_profile", ty
       { employee_portal: { features: { stubs: true } } },
       { employee_portal_enabled: "true" },
       { "employee_portal.features.pto" => 1 },
-      { "employee_portal.former_access_years" => 7 }
+      { "employee_portal.former_access_years" => 11 }
     ].each do |changes|
       expect { update_profile(changes: changes) }.not_to change { [ ClientOperatingProfile.count, AuditLog.count ] }
       expect(response).to have_http_status(422)
