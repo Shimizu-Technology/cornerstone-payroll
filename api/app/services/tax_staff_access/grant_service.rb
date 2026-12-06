@@ -49,7 +49,7 @@ module TaxStaffAccess
       normalized_name = name.to_s.strip.presence || normalized_email.split("@").first.to_s.titleize
 
       ActiveRecord::Base.transaction do
-        organization = Organization.lock("FOR NO KEY UPDATE").find(organization_id)
+        organization = OrganizationLock.acquire!(organization_id, mode: "FOR NO KEY UPDATE")
         unless @actor.super_admin? || @actor.organization_id == organization.id
           raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
         end
