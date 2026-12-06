@@ -407,6 +407,64 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       )
     end
 
+    it "blocks revoking org.firm_ops when a company has payroll.register_import open without company.register_import, and allows it once company.register_import is granted" do
+      assign_initial_plans!(org_modules: %w[org.firm_ops], org_mode: "advisory",
+        company_plan: "base", company_addons: [], company_mode: "advisory")
+      open_switch = CompanyModuleSwitch.new(id: 99, company: company, key: "payroll.register_import", turned_on_at: Time.current)
+      switch_relation = double("open_switches")
+      allow(switch_relation).to receive(:joins).and_return(switch_relation)
+      allow(switch_relation).to receive(:where).and_return(switch_relation)
+      allow(switch_relation).to receive(:includes).and_return(switch_relation)
+      allow(switch_relation).to receive(:order).and_return([ open_switch ])
+      allow(CompanyModuleSwitch).to receive(:open).and_return(switch_relation)
+
+      # Dry-run flags payroll.register_import as blocking even in advisory mode
+      patch org_path,
+        params: { dry_run: true, enforcement_mode: "advisory", enabled_module_keys: [] },
+        headers: step_up_headers, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("dry_run" => true, "can_apply" => false)
+      expect(response.parsed_body.dig("conflicts", "has_blocking_conflicts")).to be(true)
+      expect(response.parsed_body.dig("conflicts", "company_switches")).to contain_exactly(
+        include(
+          "key" => "payroll.register_import",
+          "company_id" => company.id,
+          "owning_module" => "company.register_import",
+          "also_entitled_by" => %w[org.firm_ops],
+          "blocking" => true
+        )
+      )
+
+      # Write returns 409 Conflict
+      patch org_path,
+        params: { enforcement_mode: "advisory", enabled_module_keys: [], reason: "Drop Firm Ops without company add-on" },
+        headers: step_up_headers, as: :json
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body["code"]).to eq("entitlement_conflicts")
+      expect(response.parsed_body.dig("conflicts", "company_switches")).to contain_exactly(
+        include("key" => "payroll.register_import", "company_id" => company.id, "blocking" => true)
+      )
+
+      # Once the company holds company.register_import, revoking org.firm_ops is no longer blocked
+      patch company_path,
+        params: { addon_module_keys: %w[company.register_import], reason: "Grant company Register Import add-on" },
+        headers: step_up_headers, as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      patch org_path,
+        params: { dry_run: true, enforcement_mode: "advisory", enabled_module_keys: [] },
+        headers: step_up_headers, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("dry_run" => true, "can_apply" => true)
+      expect(response.parsed_body.dig("conflicts", "company_switches")).to eq([])
+
+      patch org_path,
+        params: { enforcement_mode: "advisory", enabled_module_keys: [], reason: "Drop Firm Ops after company add-on granted" },
+        headers: step_up_headers, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["enabled_module_keys"]).to eq([])
+    end
+
     it "does not falsely flag the auto-created default finance book as Firm Operations usage" do
       patch org_path,
         params: {
@@ -545,7 +603,7 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       expect(TenantScope.as_system(reason: "Verify") { CompanyEntitlement.where(company: practice) }).to be_empty
     end
 
-    it "flags open switches, active Employee App activations, and current/future portal profiles on dry_run and refuses enforced downgrade or advisory->enforced flip with 409" do
+    it "flags open switches, active Employee App activations, and current/future portal profiles as blocking on dry_run and refuses downgrades with 409 in both advisory and enforced modes" do
       assign_initial_plans!(company_plan: "workforce_suite", company_mode: "advisory")
 
       today = PayrollBusinessClock.today
@@ -572,28 +630,37 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       before_count = TenantScope.as_system(reason: "Count") { CompanyEntitlement.where(company: company).count }
       before_audits = TenantScope.as_system(reason: "Count") { AuditLog.where(company_id: company.id).count }
 
-      # Dry-run downgrade to base in advisory mode: flags mismatches as non-blocking (can_apply: true)
+      # Dry-run downgrade to base in advisory mode: flags active dependents as blocking (can_apply: false) without writing
       patch company_path,
         params: { dry_run: true, plan_key: "base", enforcement_mode: "advisory" },
         headers: step_up_headers, as: :json
 
       expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body).to include("dry_run" => true, "can_apply" => true)
+      expect(response.parsed_body).to include("dry_run" => true, "can_apply" => false)
       advisory_conflicts = response.parsed_body.fetch("conflicts")
-      expect(advisory_conflicts).to include("has_conflicts" => true, "has_blocking_conflicts" => false)
-      expect(advisory_conflicts.fetch("company_switches").pluck("key")).to eq([ "hr.checklists" ])
-      expect(advisory_conflicts.fetch("employee_app_activations").pluck("part")).to eq([ "employee_portal_enabled" ])
-      expect(advisory_conflicts.fetch("operating_profiles").pluck("id")).to eq([ @current_profile_id, @future_profile_id ])
+      expect(advisory_conflicts).to include("has_conflicts" => true, "has_blocking_conflicts" => true)
+      expect(advisory_conflicts.fetch("company_switches")).to contain_exactly(include("key" => "hr.checklists", "blocking" => true))
+      expect(advisory_conflicts.fetch("employee_app_activations")).to contain_exactly(include("part" => "employee_portal_enabled", "blocking" => true))
+      expect(advisory_conflicts.fetch("operating_profiles")).to contain_exactly(
+        include("id" => @current_profile_id, "blocking" => true),
+        include("id" => @future_profile_id, "blocking" => true)
+      )
 
-      # Advisory downgrade succeeds without 409
+      # Advisory downgrade with active dependents is refused with 409 Conflict (no advisory bypass)
       patch company_path,
         params: { plan_key: "base", enforcement_mode: "advisory", reason: "Assign Base in advisory mode" },
         headers: step_up_headers, as: :json
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:conflict), response.body
+      expect_no_store
+      expect(response.parsed_body).to include("code" => "entitlement_conflicts")
+      expect(response.parsed_body.dig("conflicts", "has_blocking_conflicts")).to be(true)
+      expect(response.parsed_body.dig("conflicts", "company_switches")).to contain_exactly(include("key" => "hr.checklists", "blocking" => true))
+      expect(response.parsed_body.dig("conflicts", "employee_app_activations")).to contain_exactly(include("part" => "employee_portal_enabled", "blocking" => true))
+      expect(response.parsed_body.dig("conflicts", "operating_profiles").pluck("id")).to eq([ @current_profile_id, @future_profile_id ])
 
-      # Flipping advisory -> enforced while dependent activations remain open is refused with 409 Conflict
+      # Enforced downgrade with active dependents is also refused with 409 Conflict
       patch company_path,
-        params: { enforcement_mode: "enforced", reason: "Attempt enforced flip with open switches" },
+        params: { plan_key: "base", enforcement_mode: "enforced", reason: "Attempt enforced downgrade with open switches" },
         headers: step_up_headers, as: :json
 
       expect(response).to have_http_status(:conflict), response.body
@@ -605,9 +672,25 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       expect(enforced_conflicts.fetch("employee_app_activations")).to contain_exactly(include("part" => "employee_portal_enabled", "blocking" => true))
       expect(enforced_conflicts.fetch("operating_profiles").pluck("id")).to eq([ @current_profile_id, @future_profile_id ])
 
-      # Dry-run emitted nothing; only the 1 advisory write was recorded
-      expect(TenantScope.as_system(reason: "Count") { CompanyEntitlement.where(company: company).count }).to eq(before_count + 1)
-      expect(TenantScope.as_system(reason: "Count") { AuditLog.where(company_id: company.id).count }).to eq(before_audits + 1)
+      # Neither dry-run nor refused downgrades wrote entitlement rows or audit logs
+      expect(TenantScope.as_system(reason: "Count") { CompanyEntitlement.where(company: company).count }).to eq(before_count)
+      expect(TenantScope.as_system(reason: "Count") { AuditLog.where(company_id: company.id).count }).to eq(before_audits)
+    end
+
+    it "renders 409 Conflict when Updater raises a base Updater::Error (such as a concurrent company transfer)" do
+      allow_any_instance_of(PlatformEntitlements::Updater)
+        .to receive(:update_company!)
+        .and_raise(PlatformEntitlements::Updater::Error, "Company moved to another organization; try again")
+
+      patch company_path,
+        params: { plan_key: "base", reason: "Concurrent transfer race" },
+        headers: step_up_headers, as: :json
+
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to eq(
+        "error" => "Company moved to another organization; try again",
+        "code" => "entitlement_update_conflict"
+      )
     end
 
     it "refuses downgrading workforce_suite to portals_hr on an enforced demo company while timekeeping.phone_clock is open" do

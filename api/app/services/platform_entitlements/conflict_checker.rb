@@ -70,7 +70,7 @@ module PlatformEntitlements
             label: "Tax staff shared login",
             owning_module: "org.tax_practice",
             active_grants_count: TaxStaffAccessGrant.active.where(organization_id: organization.id).count,
-            blocking: proposed_view.enforced?
+            blocking: true
           }
         ]
       end
@@ -98,7 +98,7 @@ module PlatformEntitlements
           company_view = CompanyView.new(switch.company, records_by_company_id[switch.company_id], proposed_view)
           next if company_view.switch_entitled?(switch.key)
 
-          conflicts << serialize_company_switch_conflict(switch, definition, blocking: company_view.switch_enforced?(switch.key))
+          conflicts << serialize_company_switch_conflict(switch, definition, blocking: true)
         end
       end
 
@@ -108,14 +108,13 @@ module PlatformEntitlements
           next unless PlatformModuleCatalog.scope_of(definition[:owning_module]) == :company
           next if proposed_view.switch_entitled?(switch.key)
 
-          conflicts << serialize_company_switch_conflict(switch, definition, blocking: proposed_view.switch_enforced?(switch.key))
+          conflicts << serialize_company_switch_conflict(switch, definition, blocking: true)
         end
       end
 
       def employee_app_activation_conflicts(company, proposed_view)
         return [] if proposed_view.entitled?("company.portals_and_hr")
 
-        blocking = proposed_view.enforced?
         EmployeeAppActivation.open.where(company_id: company.id).order(:id).map do |activation|
           {
             id: activation.id,
@@ -124,7 +123,7 @@ module PlatformEntitlements
             part: activation.part,
             activated_at: activation.activated_at.iso8601,
             module_key: "company.portals_and_hr",
-            blocking: blocking
+            blocking: true
           }
         end
       end
@@ -132,7 +131,6 @@ module PlatformEntitlements
       def operating_profile_conflicts(company, proposed_view, today:)
         return [] if proposed_view.entitled?("company.portals_and_hr")
 
-        blocking = proposed_view.enforced?
         ClientOperatingProfile
           .where(company_id: company.id)
           .where("ends_on IS NULL OR ends_on >= ?", today)
@@ -149,7 +147,7 @@ module PlatformEntitlements
               client_portal_enabled: profile.client_portal_enabled,
               employee_portal_enabled: profile.employee_portal_enabled,
               module_key: "company.portals_and_hr",
-              blocking: blocking
+              blocking: true
             }
           end
       end

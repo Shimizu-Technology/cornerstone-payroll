@@ -28,49 +28,19 @@ module Api
           end
 
           def update
-            skip_default_audit_log!
             organization = target_organization
             return unless organization
 
-            dry_run = ActiveModel::Type::Boolean.new.cast(params[:dry_run]) == true
-            return unless dry_run || require_unconditional_second_factor!
-
-            result = PlatformEntitlements::Updater.new(
-              actor: current_user,
-              session_claims: @clerk_token_payload,
-              impersonated: impersonated_session?
-            ).update_organization!(
-              organization: organization,
-              params: entitlement_update_params,
-              dry_run: dry_run
-            )
-
-            if result.dry_run
-              render json: {
-                dry_run: true,
-                can_apply: result.can_apply,
-                requires_confirmation: result.requires_confirmation,
-                confirmation_flags_required: result.confirmation_flags_required,
-                current: PlatformEntitlements::Presenter.organization(result.current_view),
-                proposed: PlatformEntitlements::Presenter.organization(result.proposed_view),
-                conflicts: result.conflicts
-              }
-            else
-              render json: organization_payload(organization.reload, result.proposed_view).merge(
-                conflicts: result.conflicts
+            perform_entitlement_update(
+              present_view: ->(view) { PlatformEntitlements::Presenter.organization(view) },
+              present_applied: ->(result) { organization_payload(organization.reload, result.proposed_view) }
+            ) do |updater, dry_run|
+              updater.update_organization!(
+                organization: organization,
+                params: entitlement_update_params,
+                dry_run: dry_run
               )
             end
-          rescue PlatformEntitlements::Updater::StepUpRequired
-            render_entitlement_second_factor_required
-          rescue PlatformEntitlements::Updater::Forbidden => error
-            render json: { error: error.message }, status: :forbidden
-          rescue PlatformEntitlements::Updater::Conflict => error
-            render_entitlement_conflict(error)
-          rescue PlatformEntitlements::Updater::Invalid => error
-            render json: { error: error.message, code: error.code }, status: :unprocessable_entity
-          rescue ActiveRecord::RecordInvalid => error
-            render json: { error: error.record.errors.full_messages.join(", "), code: "invalid_entitlement" },
-              status: :unprocessable_entity
           end
 
           private
