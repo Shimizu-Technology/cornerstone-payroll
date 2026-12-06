@@ -295,11 +295,14 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
           expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
 
           # Any mutation privilege granted back to payroll_app fails the readiness check.
-          %w[UPDATE DELETE TRUNCATE].each do |privilege|
-            connection.execute("GRANT #{privilege} ON TABLE public.audit_logs TO payroll_app")
-            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(false)
-            connection.execute("REVOKE #{privilege} ON TABLE public.audit_logs FROM payroll_app")
-            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
+          # GRANT/REVOKE name audit_logs, so the spec RLS guard needs an explicit scope.
+          TenantScope.as_system(reason: "Toggle literal payroll_app G-8 grants") do
+            %w[UPDATE DELETE TRUNCATE].each do |privilege|
+              connection.execute("GRANT #{privilege} ON TABLE public.audit_logs TO payroll_app")
+              expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(false)
+              connection.execute("REVOKE #{privilege} ON TABLE public.audit_logs FROM payroll_app")
+              expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
+            end
           end
 
           connection.execute("SET LOCAL ROLE payroll_app")
