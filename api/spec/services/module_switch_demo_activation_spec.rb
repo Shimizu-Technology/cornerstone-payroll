@@ -212,6 +212,39 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
           detail: "No final Form W-4 edition is available for 2027. Electronic signing is unavailable until Payroll adds a final edition.")
       end
     end
+
+    it "keeps both Harbor Finch signing gates ready when Guam rolls into the 2027 edition" do
+      edition = register_2027_w4_edition!
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return("test-proxy-secret")
+
+      travel_to Time.utc(2026, 12, 31, 13, 59) do
+        ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
+        ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_digital", actor: admin, expected_id: nil,
+          checks: { "staff_script" => "Demo walkthrough" })
+        ModuleSwitch.turn_on_for_demo!(demo_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil)
+        expect(PayrollBusinessClock.today).to eq(Date.new(2026, 12, 31))
+        expect(W4FormEdition.offered_on.map(&:year)).to eq([ 2026 ])
+        gates = W4GoLiveGates.for(demo_company, env: { "REQUIRE_MFA" => "true" })
+        expect(gates.ready?(W4GoLiveGates::SELF_SERVICE)).to be(true)
+        expect(gates.ready?(W4GoLiveGates::ASSISTED)).to be(true)
+      end
+
+      travel_to Time.new(2027, 1, 1, 0, 0, 0, "+10:00") do
+        expect(PayrollBusinessClock.today).to eq(Date.new(2027, 1, 1))
+        expect(W4FormEdition.offered_on).to eq([ edition ])
+        expect(ModuleSwitch.on?(demo_company, W4AssistedSigning::SWITCH_KEY)).to be(true)
+        gates = W4GoLiveGates.for(demo_company, env: { "REQUIRE_MFA" => "true" })
+
+        [ W4GoLiveGates::SELF_SERVICE, W4GoLiveGates::ASSISTED ].each do |mode|
+          expect(gates.checks_for(mode).select(&:blocking?).map(&:code)).not_to include("w4_ceremony_unavailable")
+          expect(gates.ready?(mode)).to be(true)
+          ceremony = gates.ceremony_for(mode, create_demo_draft: true, edition: edition)
+          expect(ceremony.version).to include("-2027-draft-")
+          expect(ceremony.text.split("\n\n").first).to eq(edition.jurat)
+        end
+      end
+    end
   end
 
   describe "EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!" do

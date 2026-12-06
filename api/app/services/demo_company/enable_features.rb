@@ -373,10 +373,10 @@ module DemoCompany
       end
 
       W4CeremonyVersion::CEREMONY_KINDS.each do |kind|
-        ceremony, created = W4CeremonyVersion.ensure_demo_draft!(company: company, kind: kind, date: today)
+        ceremony, created = W4CeremonyVersion.ensure_demo_draft!(company: company, kind: kind, date: today, edition: edition)
         if created && ceremony
           @w4_ceremonies_created << { kind: kind, version: ceremony.version, id: ceremony.id }
-        elsif ceremony&.status == "approved" && !W4CeremonyVersion.valid_text?(ceremony.text, date: today)
+        elsif ceremony&.status == "approved" && !W4CeremonyVersion.valid_text?(ceremony.text, edition: edition)
           @notes << "Existing approved #{kind} W-4 ceremony ##{ceremony.id} on #{company.name} " \
             "(company ##{company.id}) does not match an offered edition on #{today.iso8601}; preserved without creating a draft."
         end
@@ -984,7 +984,7 @@ module DemoCompany
             {
               filing_status: "married",
               w4_step2_multiple_jobs: false,
-              w4_dependent_credit: "2200.00",
+              w4_dependent_credit: edition.step3_child_amount,
               w4_step4a_other_income: "0",
               w4_step4b_deductions: "0",
               additional_withholding: "25.00",

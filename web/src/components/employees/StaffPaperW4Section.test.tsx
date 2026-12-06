@@ -133,6 +133,24 @@ describe('StaffPaperW4Section', () => {
   });
   afterEach(cleanup);
 
+  it('defaults to the current Guam year with the next paper edition available in December', () => {
+    const editions = [
+      ...timingFixture.editions,
+      { year: 2027, available_on: '2026-12-01', exempt_renewal_deadline: '2028-02-15',
+        step3_child_amount: 2300, source_url: 'https://www.irs.gov/pub/irs-pdf/fw4.pdf' },
+    ];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-31T13:59:00Z'));
+      expect(initialStaffPaperW4Value(editions)).toMatchObject({ received_on: '2026-12-31', w4_form_version: 2026 });
+
+      vi.setSystemTime(new Date('2026-12-31T14:00:00Z'));
+      expect(initialStaffPaperW4Value(editions)).toMatchObject({ received_on: '2027-01-01', w4_form_version: 2027 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows W4Timing pay-date radio choices and never renders a raw date picker for effective_on', async () => {
     const user = userEvent.setup();
     render(<Harness />);
