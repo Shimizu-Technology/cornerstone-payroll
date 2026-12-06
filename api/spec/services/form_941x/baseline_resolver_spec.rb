@@ -205,6 +205,52 @@ RSpec.describe Form941x::BaselineResolver do
       expect(described_class.new(claim.reload).stale?).to be(false)
     end
 
+    it "does not mark a paired sibling stale when verified after partner submission and partner settles a line the sibling does not file" do
+      adj = create_paired_seed!(
+        sequence_number: 1,
+        process_type: "underreported",
+        line: "line_8_ss_wages",
+        original: "100000.00",
+        disposition: "pending",
+        deltas: nil,
+        status: "filed"
+      )
+      claim = Form941xCorrection.create!(
+        company: company,
+        tax_year: 2026,
+        quarter: 3,
+        sequence_number: 2,
+        process_type: "overreported_claim",
+        amendment_track: "claim",
+        correction_group_id: group_id,
+        paired_941x_correction_id: adj.id,
+        status: "ready_to_file",
+        irs_disposition: "pending",
+        external_original_document_id: first_proof.id,
+        external_original_reference: { "original_filed_on" => "2026-10-30", "original_form_variant" => "941" },
+        line_values: { "line_12_medicare_wages_tips" => { "corrected" => "95000.00", "previously_reported" => "100000.00" } }
+      )
+      adj.update_columns(paired_941x_correction_id: claim.id)
+
+      # Verify Claim AFTER Adjustment was submitted so Claim's frozen original includes both Line 8 and Line 12
+      claim_baseline = described_class.new(claim).call(include_own_entries: true)
+      expect(claim_baseline.original.keys).to contain_exactly("line_8_ss_wages", "line_12_medicare_wages_tips")
+      claim.update_columns(
+        baseline_verified_at: Time.current,
+        line_values: claim.line_values.merge(
+          "baseline" => claim_baseline.snapshot.merge("source" => claim.original_source_fingerprint)
+        )
+      )
+
+      # Adjustment settles Line 8 — Claim (which only files Line 12) must remain non-stale
+      adj.update_columns(
+        irs_disposition: "applied_as_filed",
+        verified_applied_deltas: { "line_8_ss_wages" => "10000.00" },
+        irs_disposition_metadata: { "reference" => "Transcript", "note" => "Verified" }
+      )
+      expect(described_class.new(claim.reload).stale?).to be(false)
+    end
+
     it "marks an unfiled paired sibling stale when partner settles an overlapping line, but not an already-submitted sibling" do
       adj = create_paired_seed!(
         sequence_number: 1,

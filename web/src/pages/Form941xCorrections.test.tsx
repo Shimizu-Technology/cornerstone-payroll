@@ -1739,6 +1739,11 @@ describe('Form941xCorrections', () => {
       fireEvent.click(screen.getByTestId('open-paired-sibling-button'));
       await waitFor(() => expect(apiMocks.show).toHaveBeenCalledWith(42, expect.any(AbortSignal)));
       expect(await screen.findByRole('button', { name: 'Open paired Adjustment' })).toBeTruthy();
+
+      // Claim partial-allowance input displays an explicit negative-sign hint
+      const claimDispForm = screen.getByRole('form', { name: 'Record IRS disposition' });
+      fireEvent.change(within(claimDispForm).getByLabelText('Outcome'), { target: { value: 'partially_allowed' } });
+      expect(within(claimDispForm).getByText(/Enter a negative amount/)).toBeTruthy();
     });
 
     it('splits an unfiled draft into a paired Adjustment + Claim group', async () => {

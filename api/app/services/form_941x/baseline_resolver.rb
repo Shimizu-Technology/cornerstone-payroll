@@ -162,7 +162,7 @@ module Form941x
       # Column 2 intact.
       return false if actively_submitted_or_settled?
 
-      relevant_keys = own_lines.keys | frozen.original.keys
+      relevant_keys = own_lines.keys
       changed_ids.any? do |sibling_id|
         old_deltas = frozen.applied[sibling_id].to_h
         new_deltas = applied[sibling_id].to_h

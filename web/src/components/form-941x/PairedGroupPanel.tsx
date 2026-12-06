@@ -91,9 +91,13 @@ export function PairedGroupBanner({ detail, onSelectCorrection }: PairedGroupBan
       </div>
 
       <p className="text-xs text-neutral-700">
-        {quarterHeld
-          ? 'This quarter hold stays locked until BOTH paired siblings (Adjustment and Claim) reach a verified terminal IRS disposition.'
-          : 'Both paired siblings have reached verified terminal IRS dispositions and released the quarter hold.'}
+        {partner && partner.status !== 'voided'
+          ? (quarterHeld
+            ? 'This quarter hold stays locked until BOTH paired siblings (Adjustment and Claim) reach a verified terminal IRS disposition.'
+            : 'Both paired siblings have reached verified terminal IRS dispositions and released the quarter hold.')
+          : (quarterHeld
+            ? 'The partner sibling was voided locally; this surviving correction keeps the quarter hold until it reaches a verified terminal IRS disposition.'
+            : 'The partner sibling was voided locally and this correction has reached a verified terminal IRS disposition, releasing the quarter hold.')}
       </p>
 
       {partner && (
@@ -162,7 +166,10 @@ export function SplitIntoPairedGroupPanel({
 }: SplitIntoPairedGroupPanelProps): ReactElement | null {
   const [open, setOpen] = useState(false);
   const partnerIsClaim = detail.process_type === 'underreported';
-  const eligibleLines = lineDefinitions.filter(def => DEFAULT_PARTNER_LINES.includes(def.key));
+  const eligibleLines = lineDefinitions.filter(def =>
+    DEFAULT_PARTNER_LINES.includes(def.key)
+      && !(partnerIsClaim && def.key === 'line_13_additional_medicare_wages'),
+  );
   const [lineKey, setLineKey] = useState<Form941xLineKey>(
     partnerIsClaim ? 'line_12_medicare_wages_tips' : 'line_8_ss_wages',
   );

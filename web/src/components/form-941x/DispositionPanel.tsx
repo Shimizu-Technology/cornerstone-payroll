@@ -173,16 +173,25 @@ export function DispositionPanel({ detail, busy, onSubmit }: DispositionPanelPro
 
           {choice === 'partially_allowed' && (
             <div className="grid gap-3 sm:grid-cols-2">
-              {lineKeys.map(key => (
-                <Input
-                  key={key}
-                  label={`Line ${detail.line_values[key]!.line_number}: IRS-allowed change`}
-                  inputMode="decimal"
-                  value={deltas[key] ?? ''}
-                  helperText={`Filed Column 3 difference: ${formatForm941xMoney(detail.line_values[key]!.difference)}`}
-                  onChange={event => setDeltas(current => ({ ...current, [key]: event.target.value }))}
-                />
-              ))}
+              {lineKeys.map(key => {
+                const isOverreported = detail.process_type !== 'underreported';
+                return (
+                  <Input
+                    key={key}
+                    label={`Line ${detail.line_values[key]!.line_number}: IRS-allowed change`}
+                    inputMode="decimal"
+                    placeholder={isOverreported ? '-1000.00' : '1000.00'}
+                    value={deltas[key] ?? ''}
+                    helperText={
+                      `Filed Column 3 difference: ${formatForm941xMoney(detail.line_values[key]!.difference)}`
+                      + (isOverreported
+                        ? ' · Enter a negative amount (e.g. -1000.00) or 0.00.'
+                        : ' · Enter a positive amount (e.g. 1000.00) or 0.00.')
+                    }
+                    onChange={event => setDeltas(current => ({ ...current, [key]: event.target.value }))}
+                  />
+                );
+              })}
             </div>
           )}
 

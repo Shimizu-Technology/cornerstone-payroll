@@ -43,6 +43,8 @@ module Form941x
 
           probe = Form941xCorrection.new(company: locked_company)
           assign_identity!(probe, attrs)
+          raw_orig = attrs[:original_filing_record_id].to_s.strip
+          probe.original_filing_record_id = raw_orig.to_i if raw_orig.match?(/\A[1-9]\d{0,18}\z/)
 
           external_ref, external_doc = resolve_optional_external_origin!(locked_company, probe.tax_year, attrs)
           external_doc_id = external_doc&.id
@@ -70,9 +72,9 @@ module Form941x
             amendment_track: "adjustment",
             attrs: adj_attrs,
             external_ref: external_ref,
-            external_doc_id: external_doc_id
+            external_doc_id: external_doc_id,
+            paired_with_claim: true
           )
-          adjustment.paired_with_claim_override = true
           apply_sibling_calculation!(adjustment, adj_attrs)
           adjustment.save!
 
@@ -365,7 +367,7 @@ module Form941x
     end
 
     def build_sibling(company:, tax_year:, quarter:, sequence_number:, correction_group_id:, process_type:, amendment_track:,
-      attrs:, external_ref:, external_doc_id:, paired_941x_correction_id: nil)
+      attrs:, external_ref:, external_doc_id:, paired_941x_correction_id: nil, paired_with_claim: false)
       sibling = Form941xCorrection.new(
         company: company,
         prepared_by: @actor,
@@ -379,6 +381,7 @@ module Form941x
         process_type: process_type,
         amendment_track: amendment_track
       )
+      sibling.paired_with_claim_override = paired_with_claim
       if external_ref.present? && attrs[:original_filing_record_id].blank?
         sibling.external_original_reference = external_ref
         sibling.external_original_document_id = external_doc_id

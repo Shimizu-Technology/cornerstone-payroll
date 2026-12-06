@@ -306,6 +306,32 @@ RSpec.describe Form941x::PairedGroupService do
       )
       expect(Form941x::CorrectionService.statute_for(paid).interest_free_eligible).to be(true)
     end
+
+    it "does not apply the paired-claim-credit payment reference check to an unpaired underreported correction" do
+      original = accepted_original
+      unpaired = correction_service.create!(
+        company: company,
+        attributes: {
+          tax_year: 2026,
+          quarter: 3,
+          process_type: "underreported",
+          original_filing_record_id: original.id,
+          discovery_date: "2026-11-15",
+          expected_filing_date: "2026-12-10",
+          amended_schedule_b: { depositor_schedule: "monthly" },
+          cawr_w2_certification: {
+            line_3_certified: true,
+            w2_status: "w2_not_yet_filed",
+            w2c_required: false,
+            explanation: "Current-year 2026 Forms W-2 have not been filed yet."
+          },
+          underpayment_paid_on: "2026-12-10",
+          underpayment_payment_reference: "EFTPS claim credit memo 1234",
+          line_values: { "line_8_ss_wages" => { "corrected" => "101000.00", "previously_reported" => "100000.00" } }
+        }
+      )
+      expect(unpaired.underpayment_payment_reference).to eq("EFTPS claim credit memo 1234")
+    end
   end
 
   describe "#split_into_paired_group!" do

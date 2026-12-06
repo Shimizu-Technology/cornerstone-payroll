@@ -806,7 +806,7 @@ module Form941x
       if correction.discovery_date.present? && correction.discovery_date > current_today
         raise ValidationError, "Discovery date cannot be in the future."
       end
-      if correction.process_type == "underreported" &&
+      if correction.paired_with_claim? &&
           StatuteEngine.paired_claim_credit_reference?(correction.underpayment_payment_reference)
         raise ValidationError, StatuteEngine::PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE
       end
