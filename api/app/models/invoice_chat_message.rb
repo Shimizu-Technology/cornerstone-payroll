@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
 class InvoiceChatMessage < ApplicationRecord
+  include ScannedUpload
+
   ROLES = %w[user assistant].freeze
+
+  scans_uploads { image_urls }
 
   belongs_to :invoice_chat_session, touch: true
 

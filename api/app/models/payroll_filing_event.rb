@@ -66,7 +66,7 @@ class PayrollFilingEvent < ApplicationRecord
 
     if evidence_document.archived?
       errors.add(:evidence_document, "must be active and unarchived")
-    elsif evidence_document.scan_status.in?(ClientDocumentScanner::BLOCKED_STATUSES)
+    elsif !ClientDocumentScanner.usable_status?(evidence_document.scan_status)
       errors.add(:evidence_document, "is blocked by safety scan status")
     end
   end

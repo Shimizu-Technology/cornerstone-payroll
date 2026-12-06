@@ -93,7 +93,8 @@ module Api
             raise ArgumentError, "Cannot send messages to an archived session" if @session.archived? || @session.status == "archived"
             @session.status = "active" if @session.status == "invoice_created"
 
-            user_message = @session.messages.create!(role: "user", content: content, image_urls: image_urls)
+            user_message = @session.messages.create!(role: "user", content: content, image_urls: image_urls,
+              scan_status: image_urls.any? ? ClientDocumentScanner.adapter.initial_status : "not_scanned")
             version = @session.store_preview!(preview, actor: current_user)
             assistant_message = @session.messages.create!(
               role: "assistant",
