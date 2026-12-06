@@ -57,6 +57,8 @@ class CreateTimekeepingPracticeChoices < ActiveRecord::Migration[8.1]
       t.bigint :merged_into_source_id
       t.bigint :current_source_id
       t.datetime :status_effective_at
+      # Tax's own order for categories and tasks (clients are listed by name).
+      t.integer :position
       t.string :first_seen_revision, null: false
       t.string :last_seen_revision, null: false
       t.datetime :last_synced_at, null: false

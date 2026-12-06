@@ -298,16 +298,21 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'incomplete_work_choice':
       return 'Select both a site and a work category, or leave both blank to clock in.';
     case 'work_choice_retired':
-      return 'That client, category or task is no longer available. Your time was not started. Choose from the refreshed list below.';
+      return 'That client, category or task is no longer available. Your time was not started. Choose from the updated list below.';
     case 'work_choice_merged':
-      return 'That client was merged into another client. Your time was not started. Choose the current client from the refreshed list below.';
+      return error.replacementName
+        ? `That client was merged into ${error.replacementName}. Your time was not started. Choose ${error.replacementName} instead.`
+        : 'That client was merged into another client. Your time was not started. Choose the current client from the updated list below.';
     case 'work_choices_unavailable':
       return 'Client choices are not available yet. You can clock in without one, or ask an administrator to refresh them.';
-    case 'invalid_work_choice':
     case 'client_required':
+      return 'Choose a client for this work, or leave the client blank to clock in without one.';
+    case 'invalid_work_choice':
+      return "One of those choices isn't on the list any more. Reload the list and choose again.";
     case 'category_required_for_task':
+      return 'Choose a category before choosing a task.';
     case 'category_not_for_client':
-      return 'Check the client, category and task you chose. A task needs its category, and Internal – Cornerstone takes internal categories.';
+      return "That category doesn't go with the client you chose. Internal work takes internal categories, and client work takes client categories.";
     case 'resource_not_found':
       return 'Time clock is not turned on for this employer.';
     case 'employee_app_unavailable':
@@ -404,6 +409,8 @@ function usePhoneClock(refreshOnEntry = false) {
   const [submitting, setSubmitting] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const [choicesNotice, setChoicesNotice] = useState<string | null>(null);
+  const [reloadingChoices, setReloadingChoices] = useState(false);
   const [pendingRecord, setPendingRecord] = useState(() => enabled ? readPendingRecord(linkId) : null);
   const [recordSubmitting, setRecordSubmitting] = useState(false);
   const [recordRetryError, setRecordRetryError] = useState<string | null>(null);
@@ -419,6 +426,8 @@ function usePhoneClock(refreshOnEntry = false) {
     setSubmitting(false);
     setSavedNotice(null);
     setErrorNotice(null);
+    setChoicesNotice(null);
+    setReloadingChoices(false);
     setPendingRecord(enabled ? readPendingRecord(linkId) : null);
     setRecordSubmitting(false);
     setRecordRetryError(null);
@@ -448,6 +457,32 @@ function usePhoneClock(refreshOnEntry = false) {
       reload();
     }
   }, [api, linkId, reload, reportError, update]);
+
+  // Reads the clock again in place, for the client and task list. Unlike reload()
+  // it never blanks the screen: the clock, the worker's current picks and any
+  // pending punch stay as they are, and a failure is a note beside the list.
+  const reloadChoices = useCallback(async () => {
+    const reloadSeq = ++refreshSeqRef.current;
+    setReloadingChoices(true);
+    setChoicesNotice(null);
+    try {
+      const fresh = await api.clockStatus(linkId);
+      if (activeLinkRef.current === linkId && refreshSeqRef.current === reloadSeq) update(fresh);
+    } catch (reloadError: unknown) {
+      if (activeLinkRef.current !== linkId) return;
+      if (isSessionError(reloadError)) {
+        reportError(reloadError);
+        return;
+      }
+      setChoicesNotice(
+        reloadError instanceof EmployeeApiError && reloadError.kind === 'offline'
+          ? "You're offline, so the list couldn't be reloaded. You can still clock in with what's shown."
+          : "The list couldn't be reloaded just now. You can still clock in with what's shown, or try again.",
+      );
+    } finally {
+      if (activeLinkRef.current === linkId) setReloadingChoices(false);
+    }
+  }, [api, linkId, reportError, update]);
 
   const applyOrRefresh = useCallback(async (
     result: PhoneClockActionResult,
@@ -673,6 +708,9 @@ function usePhoneClock(refreshOnEntry = false) {
     isViewOnly,
     state,
     reload,
+    reloadChoices,
+    choicesNotice,
+    reloadingChoices,
     pending,
     submitting,
     savedNotice,
@@ -703,7 +741,7 @@ function PracticeChoiceLine({ choice }: { choice: ClockPracticeChoice }): ReactE
   return (
     <p className="text-sm text-neutral-700" data-testid="practice-choice-line">
       {parts.map((part) => part.name).join(' · ')}
-      {retired && <span className="emp-hint"> · Since archived or merged in Cornerstone Tax. This shift keeps what you chose.</span>}
+      {retired && <span className="emp-hint"> · Since archived or merged. This shift keeps what you chose.</span>}
     </p>
   );
 }
@@ -728,7 +766,7 @@ function ClockActionControls({
   showHistoryLink: boolean;
 }): ReactElement {
   const {
-    state, reload, isViewOnly, pending, submitting, savedNotice, errorNotice,
+    state, reload, reloadChoices, choicesNotice, reloadingChoices, isViewOnly, pending, submitting, savedNotice, errorNotice,
     clockIn, clockOut, startBreak, endBreak, retryPending,
   } = clock;
   const [mealFullyRelieved, setMealFullyRelieved] = useState(false);
@@ -964,14 +1002,15 @@ function ClockActionControls({
             </label>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <EmpButton variant="secondary" className="emp-btn-small" disabled={submitting} onClick={reload}>
-              <RefreshCw aria-hidden="true" className="size-4" />
-              Refresh clients
+            <EmpButton variant="secondary" className="emp-btn-small min-h-11" disabled={submitting || reloadingChoices} onClick={() => { void reloadChoices(); }}>
+              <RefreshCw aria-hidden="true" className={`size-4${reloadingChoices ? ' animate-spin' : ''}`} />
+              Reload list
             </EmpButton>
             {practice.stale && (
-              <span className="emp-hint">These choices haven't refreshed from Cornerstone Tax lately. A client added or archived recently may not show yet.</span>
+              <span className="emp-hint">This list hasn't updated lately. A newly added client may appear after the next scheduled update or an office refresh.</span>
             )}
           </div>
+          {choicesNotice && <p className="emp-hint" role="status" data-testid="choices-notice">{choicesNotice}</p>}
         </div>
       )}
 
@@ -1397,7 +1436,7 @@ function ShiftHistoryRow({
           {shift.workChoice.siteName} · {shift.workChoice.workCategoryName}
         </p>
       )}
-
+      {shift.practiceChoice && <PracticeChoiceLine choice={shift.practiceChoice} />}
 
       <BreakTotalsLine shift={shift} />
       <PunchEvidenceList punches={shift.punches} />

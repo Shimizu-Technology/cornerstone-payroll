@@ -6610,6 +6610,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.bigint "merged_into_source_id"
     t.bigint "current_source_id"
     t.datetime "status_effective_at"
+    t.integer "position"
     t.string "first_seen_revision", null: false
     t.string "last_seen_revision", null: false
     t.datetime "last_synced_at", null: false

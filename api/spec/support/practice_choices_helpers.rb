@@ -33,7 +33,39 @@ module PracticeChoicesHelpers
     end.new(feed)
   end
 
-  def refresh_practice_choices!(company, feed = work_choices_feed, actor: nil)
+  # Makes the company its organization's practice company, the only company
+  # that gets Tax's client list. Phone clock is demo-only for now and a practice
+  # company must be live, so a spec's demo company can't be one by the real
+  # rules: this saves the setting and treats that company as live for it, and
+  # nothing else.
+  def designate_practice_company!(company)
+    setting = ClientProfitabilitySetting.for(company.organization)
+    setting.practice_company = company
+    setting.save!(validate: false)
+    allow_any_instance_of(ClientProfitabilitySetting).to receive(:effective_practice_company) do |record|
+      record.practice_company if record.practice_company&.organization_id == record.organization_id
+    end
+  end
+
+  # Phone clock on for a demo company, without the admin flow.
+  def enable_phone_clock!(company)
+    return if TenantScope.with_company(company.id) { ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY) }
+
+    admin = create(:user, role: :org_admin, organization: company.organization, company: company)
+    TenantScope.with_company(company.id) do
+      ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
+    end
+  end
+
+  # A demo company as the phone clock specs build them.
+  def demo_company_for(organization, slug)
+    create(:company, organization: organization, payroll_environment: "live", demo: true, subdomain_slug: "#{slug}-#{SecureRandom.hex(3)}",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => slug })
+  end
+
+  def refresh_practice_choices!(company, feed = work_choices_feed, actor: nil, designate: true)
+    designate_practice_company!(company) if designate
+    enable_phone_clock!(company)
     TenantScope.with_company(company.id) do
       Timekeeping::PracticeChoices::Sync.new(company: company, actor: actor, client: feed_client(feed)).call
     end

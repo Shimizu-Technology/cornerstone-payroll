@@ -11,11 +11,12 @@ import {
   type PracticeChoicesWorkspace,
 } from '@/services/timekeeping-practice-choices';
 
-const STATUS_LABEL: Record<PracticeChoiceRow['status'], string> = {
-  active: 'Available',
-  archived: 'Archived',
-  merged: 'Merged',
-};
+// Tax archives clients but deactivates categories and tasks; the same words here.
+function statusLabel(row: PracticeChoiceRow): string {
+  if (row.status === 'active') return 'Available';
+  if (row.status === 'merged') return 'Merged';
+  return row.kind === 'client' ? 'Archived' : 'Deactivated';
+}
 
 function formatWhen(iso: string | null): string {
   if (!iso) return 'never';
@@ -38,7 +39,7 @@ function ChoiceList({ rows, empty }: { rows: PracticeChoiceRow[]; empty: string 
             )}
             {row.clock_ins ? <span className="ml-2 text-xs text-muted-foreground">{row.clock_ins} clock-in{row.clock_ins === 1 ? '' : 's'}</span> : null}
           </span>
-          <Badge variant={row.status === 'active' ? 'success' : 'default'}>{STATUS_LABEL[row.status]}</Badge>
+          <Badge variant={row.status === 'active' ? 'success' : 'default'}>{statusLabel(row)}</Badge>
         </li>
       ))}
     </ul>
@@ -52,16 +53,24 @@ export default function TimekeepingPracticeChoices() {
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [switchedOff, setSwitchedOff] = useState(false);
+  const [notPracticeCompany, setNotPracticeCompany] = useState(false);
 
-  const load = useCallback(async () => {
+  // preserveError: a reload after a failed refresh must not wipe the refresh's message.
+  const load = useCallback(async ({ preserveError = false }: { preserveError?: boolean } = {}) => {
     setLoading(true);
-    setError('');
+    if (!preserveError) setError('');
     setSwitchedOff(false);
+    setNotPracticeCompany(false);
     try {
       setWorkspace(await timekeepingPracticeChoicesApi.getWorkspace());
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) setSwitchedOff(true);
-      else setError(err instanceof Error ? err.message : 'Failed to load client and task choices.');
+      if (err instanceof ApiError && err.status === 404) {
+        setSwitchedOff(true);
+        setNotPracticeCompany((err.data as { code?: string } | undefined)?.code === 'practice_company_only');
+      } else {
+        const message = err instanceof Error ? err.message : 'Failed to load client and task choices.';
+        setError((current) => (preserveError && current ? current : message));
+      }
     } finally {
       setLoading(false);
     }
@@ -81,7 +90,7 @@ export default function TimekeepingPracticeChoices() {
       setFeedback(next.changed ? 'Choices refreshed from Cornerstone Tax.' : 'Already up to date with Cornerstone Tax.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not refresh from Cornerstone Tax. The last choices are still in use.');
-      void load();
+      void load({ preserveError: true });
     } finally {
       setRefreshing(false);
     }
@@ -92,7 +101,9 @@ export default function TimekeepingPracticeChoices() {
     return (
       <div className="p-6">
         <Alert tone="warning">
-          Phone clock is switched off for this company. Turn on the demo Phone clock module switch to see client and task choices.
+          {notPracticeCompany
+            ? "Client and task choices are only available to the organization's practice company."
+            : 'Phone clock is switched off for this company. Turn on the demo Phone clock module switch to see client and task choices.'}
         </Alert>
       </div>
     );

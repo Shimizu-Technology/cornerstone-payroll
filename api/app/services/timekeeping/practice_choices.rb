@@ -10,6 +10,10 @@ module Timekeeping
   # (validate_selection!), and records the choice with its names so work
   # already recorded never changes when Tax later renames, archives or merges
   # (TimekeepingWorkAttribution, serialize_attribution).
+  #
+  # The lists name Tax's taxpayer clients, so only the organization's practice
+  # company (ClientProfitabilitySetting#effective_practice_company) ever gets
+  # them: every path below refuses any other company, whatever modules it has.
   module PracticeChoices
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     SOURCE = TimekeepingPracticeChoice::DEFAULT_SOURCE
@@ -41,25 +45,44 @@ module Timekeeping
       end
     end
 
+    # The company isn't its organization's practice company, so it has no
+    # client choices to read or refresh.
+    class NotPracticeCompany < Error
+      def initialize
+        super("practice_company_only", "Client and task choices are only available to the organization's practice company.", status: :not_found)
+      end
+    end
+
     Selection = Data.define(:client, :category, :task, :catalog_revision)
 
     class << self
+      # True only for the company its organization names as the practice
+      # company (and still owns), the one place Tax's client list may go.
+      def practice_company?(company)
+        return false unless company&.organization_id
+
+        ClientProfitabilitySetting.find_by(organization_id: company.organization_id)&.effective_practice_company&.id == company.id
+      end
+
       # What the clock offers a worker for new time, or nil when this company
-      # has no catalog yet. Only choices that are active right now.
+      # isn't the practice company or has no catalog yet. Only choices that are
+      # active right now.
       def staff_payload(company:, now: Time.current)
+        return nil unless practice_company?(company)
+
         sync = TimekeepingPracticeChoiceSync.for(company)
         return nil unless sync&.last_succeeded_at
 
         rows = TimekeepingPracticeChoice.active.where(company_id: company.id, source_instance: SOURCE).ordered.to_a
         categories = rows.select(&:category?)
-        category_ids = categories.map(&:source_id)
+        categories_by_source = categories.index_by(&:source_id)
         {
           "catalog" => catalog_summary(sync, now),
           "clients" => rows.select(&:client?).map { |row| { "id" => row.id.to_s, "name" => row.name, "internal" => row.internal_client? } },
           "categories" => categories.map { |row| { "id" => row.id.to_s, "name" => row.name, "internal" => row.internal } },
-          "tasks" => rows.select { |row| row.task? && category_ids.include?(row.parent_source_id) }.map do |row|
-            category = categories.find { |candidate| candidate.source_id == row.parent_source_id }
-            { "id" => row.id.to_s, "category_id" => category.id.to_s, "name" => row.name }
+          "tasks" => rows.select(&:task?).filter_map do |row|
+            category = categories_by_source[row.parent_source_id]
+            { "id" => row.id.to_s, "category_id" => category.id.to_s, "name" => row.name } if category
           end
         }
       end
@@ -68,6 +91,7 @@ module Timekeeping
       def admin_payload(company:, now: Time.current)
         sync = TimekeepingPracticeChoiceSync.for(company)
         rows = TimekeepingPracticeChoice.where(company_id: company.id, source_instance: SOURCE).ordered.to_a
+        by_key = rows.index_by { |row| [ row.kind, row.source_id ] }
         uses = TimekeepingWorkAttribution.where(company_id: company.id).group(:client_choice_id).count
         {
           "catalog" => sync ? catalog_summary(sync, now).merge(
@@ -78,26 +102,31 @@ module Timekeeping
             "counts" => sync.counts
           ) : nil,
           "master" => { "name" => "Cornerstone Tax", "note" => "Add, rename, archive and merge clients, categories and tasks in Cornerstone Tax. Payroll only reads them." },
-          "choices" => rows.map { |row| serialize_choice(row, uses) }
+          "choices" => rows.map { |row| serialize_choice(row, uses, by_key) }
         }
       end
 
       # Checks a worker's pick against the stored choices and returns the rows
       # to record. Raises rather than ever swapping or dropping a choice.
+      #
+      # Runs inside the clock-in's locks (organization, company, Phone clock
+      # switch). Then the refresh ledger is share-locked before the choices, in
+      # the same order Sync#apply! takes them, so the revision recorded and the
+      # names snapshotted come from one committed refresh and the two never
+      # wait on each other in opposite orders. Choices lock in ascending id.
       def validate_selection!(company:, client_id:, category_id: nil, task_id: nil)
         return nil if client_id.nil? && category_id.nil? && task_id.nil?
 
         raise ValidationError.new("client_required", "Choose a client for this work.") if client_id.nil?
         raise ValidationError.new("category_required_for_task", "Choose a category before choosing a task.") if task_id && category_id.nil?
 
-        sync = TimekeepingPracticeChoiceSync.for(company)
-        unless sync&.last_succeeded_at
-          raise ConflictError.new("work_choices_unavailable", "Client choices aren't available for this company yet. Ask an administrator to refresh them from Cornerstone Tax.")
-        end
+        unavailable = ConflictError.new("work_choices_unavailable", "Client choices aren't available for this company yet. Ask an administrator to refresh them.")
+        raise unavailable unless practice_company?(company)
 
-        client = fetch_choice!(company, client_id, "client")
-        category = category_id && fetch_choice!(company, category_id, "category")
-        task = task_id && fetch_choice!(company, task_id, "task")
+        sync = TimekeepingPracticeChoiceSync.where(company_id: company.id, source_instance: SOURCE).lock("FOR SHARE").first
+        raise unavailable unless sync&.last_succeeded_at
+
+        client, category, task = lock_choices!(company, client: client_id, category: category_id, task: task_id)
         [ client, category, task ].compact.each { |row| require_current!(row) }
         require_task_in_category!(task, category)
         require_category_fits_client!(client, category)
@@ -150,25 +179,35 @@ module Timekeeping
         }
       end
 
-      def serialize_choice(row, uses)
+      def serialize_choice(row, uses, by_key)
+        parent = row.task? ? by_key[[ "category", row.parent_source_id ]] : nil
+        replacement = by_key[[ "client", row.current_source_id ]] if row.status == "merged" && row.current_source_id
+        replacement = nil unless replacement&.active?
         {
           "id" => row.id.to_s,
           "kind" => row.kind,
           "name" => row.name,
           "status" => row.status,
           "internal" => row.kind == "client" ? row.internal_client? : row.internal,
-          "category_id" => row.task? ? row.parent_category&.id&.to_s : nil,
-          "merged_into" => row.status == "merged" ? row.current_replacement&.then { |target| { "id" => target.id.to_s, "name" => target.name } } : nil,
+          "category_id" => parent&.id&.to_s,
+          "merged_into" => replacement && { "id" => replacement.id.to_s, "name" => replacement.name },
           "status_effective_at" => row.status_effective_at&.iso8601,
           "clock_ins" => row.client? ? uses.fetch(row.id, 0) : nil
         }
       end
 
-      def fetch_choice!(company, id, kind)
-        row = TimekeepingPracticeChoice.where(company_id: company.id, source_instance: SOURCE, kind: kind, id: id).lock("FOR SHARE").first
-        raise ValidationError.new("invalid_work_choice", "That #{kind} isn't one of this company's choices.") unless row
+      # Share-locks every picked row in one statement, in ascending id order.
+      def lock_choices!(company, picks)
+        ids = picks.values.compact.uniq
+        rows = TimekeepingPracticeChoice.where(company_id: company.id, source_instance: SOURCE, id: ids).order(:id).lock("FOR SHARE").index_by(&:id)
+        picks.map do |kind, id|
+          next nil if id.nil?
 
-        row
+          row = rows[id]
+          raise ValidationError.new("invalid_work_choice", "That #{kind} isn't one of this company's choices.") unless row&.kind == kind.to_s
+
+          row
+        end
       end
 
       def require_current!(row)

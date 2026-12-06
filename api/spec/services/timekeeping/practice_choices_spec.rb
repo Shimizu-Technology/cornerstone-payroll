@@ -6,8 +6,9 @@ RSpec.describe Timekeeping::PracticeChoices do
   include ActiveSupport::Testing::TimeHelpers
 
   let(:organization) { create(:organization) }
-  let(:company) { create(:company, organization: organization, subdomain_slug: "pc-#{SecureRandom.hex(3)}") }
-  let(:other_company) { create(:company, organization: organization, subdomain_slug: "pc-o-#{SecureRandom.hex(3)}") }
+  let(:company) { demo_company_for(organization, "pc-svc") }
+  # Its own organization, so each is its organization's practice company.
+  let(:other_company) { demo_company_for(create(:organization), "pc-svc-other") }
 
   def in_company(target = company, &block)
     TenantScope.with_company(target.id, &block)
@@ -87,11 +88,44 @@ RSpec.describe Timekeeping::PracticeChoices do
 
       result = refresh_practice_choices!(company, feed)
 
-      expect(result.counts["retired"]).to eq(2)
+      # The client and task Tax stopped listing, and the category it deactivated.
+      expect(result.counts["retired"]).to eq(3)
       expect(practice_choice(company, "client", 2)).to have_attributes(status: "archived")
       expect(practice_choice(company, "category", 10)).to have_attributes(status: "archived")
       expect(practice_choice(company, "task", 20)).to have_attributes(status: "archived")
       expect(in_company { TimekeepingPracticeChoice.where(company_id: company.id).count }).to eq(5)
+    end
+
+    it "counts a choice Tax still lists but archived or merged as retired" do
+      refresh_practice_choices!(company)
+      feed = work_choices_feed(revision: "rev-2")
+      feed["clients"][1].merge!("status" => "merged", "merged_into_client_id" => 1, "current_client_id" => 1)
+      feed["tasks"][0]["is_active"] = false
+
+      expect(refresh_practice_choices!(company, feed).counts["retired"]).to eq(2)
+
+      # Already retired: a later refresh doesn't count them again.
+      feed["catalog_revision"] = "rev-3"
+      expect(refresh_practice_choices!(company, feed).counts["retired"]).to eq(0)
+    end
+
+    it "keeps Tax's order for categories and tasks, falling back to name" do
+      feed = work_choices_feed(
+        categories: [
+          { "id" => 10, "name" => "Zeta", "internal" => false, "system_key" => nil, "color" => nil, "is_active" => true, "position" => 1 },
+          { "id" => 11, "name" => "Alpha", "internal" => false, "system_key" => nil, "color" => nil, "is_active" => true, "position" => 2 },
+          { "id" => 12, "name" => "Beta", "internal" => false, "system_key" => nil, "color" => nil, "is_active" => true, "position" => nil }
+        ],
+        tasks: [
+          { "id" => 20, "category_id" => 10, "name" => "Second by name", "is_active" => true, "position" => 2 },
+          { "id" => 21, "category_id" => 10, "name" => "First by position", "is_active" => true, "position" => 1 }
+        ]
+      )
+      refresh_practice_choices!(company, feed)
+
+      payload = in_company { described_class.staff_payload(company: company) }
+      expect(payload["categories"].map { |c| c["name"] }).to eq(%w[Zeta Alpha Beta])
+      expect(payload["tasks"].map { |t| t["name"] }).to eq([ "First by position", "Second by name" ])
     end
 
     it "records a merge with the client it now belongs to" do
@@ -260,6 +294,165 @@ RSpec.describe Timekeeping::PracticeChoices do
       expect(choices[[ "client", "Alpha Co" ]]).to include("status" => "merged", "merged_into" => a_hash_including("name" => "Internal – Cornerstone"))
       expect(choices[[ "category", "Meetings with Dafne" ]]).to include("status" => "archived", "internal" => true)
       expect(choices[[ "task", "Bank reconciliation" ]]["category_id"]).to eq(practice_choice(company, "category", 10).id.to_s)
+    end
+  end
+
+  describe "only the organization's practice company" do
+    # In the same organization as the practice company, with Phone clock on.
+    let(:sibling) { demo_company_for(organization, "pc-svc-sibling") }
+
+    before do
+      refresh_practice_choices!(company)
+      enable_phone_clock!(sibling)
+    end
+
+    it "is true for the designated company and false for a sibling, another organization's company and nil" do
+      expect(described_class.practice_company?(company)).to be(true)
+      expect(described_class.practice_company?(sibling)).to be(false)
+      expect(described_class.practice_company?(other_company)).to be(false)
+      expect(described_class.practice_company?(nil)).to be(false)
+    end
+
+    it "follows the organization's setting: a company the setting no longer names has no choices" do
+      designate_practice_company!(sibling)
+
+      expect(described_class.practice_company?(company)).to be(false)
+      expect(in_company { described_class.staff_payload(company: company) }).to be_nil
+    end
+
+    it "offers a sibling nothing, even when it holds rows from an earlier refresh" do
+      in_company(sibling) do
+        TimekeepingPracticeChoiceSync.create!(company: sibling, status: "succeeded", catalog_revision: "old", last_attempted_at: Time.current, last_succeeded_at: Time.current)
+        expect(described_class.staff_payload(company: sibling)).to be_nil
+      end
+    end
+
+    it "refuses a sibling's pick as unavailable rather than serving the practice company's choices" do
+      pick = practice_choice(company, "client", 2)
+
+      expect { in_company(sibling) { described_class.validate_selection!(company: sibling, client_id: pick.id) } }
+        .to raise_error(described_class::ConflictError) { |e| expect(e.code).to eq("work_choices_unavailable") }
+    end
+
+    it "refuses to refresh a sibling, fetches nothing and writes nothing" do
+      fetched = false
+      client = Class.new { define_method(:fetch) { fetched = true } }.new
+
+      expect { in_company(sibling) { described_class::Sync.new(company: sibling, client: client).call } }
+        .to raise_error(described_class::NotPracticeCompany) { |e| expect(e.code).to eq("practice_company_only") }
+      # Payload given up front takes the same path.
+      expect { in_company(sibling) { described_class::Sync.new(company: sibling).call(payload: work_choices_feed) } }
+        .to raise_error(described_class::NotPracticeCompany)
+
+      expect(fetched).to be(false)
+      in_company(sibling) do
+        expect(TimekeepingPracticeChoice.where(company_id: sibling.id)).to be_empty
+        expect(TimekeepingPracticeChoiceSync.for(sibling)).to be_nil
+      end
+    end
+
+    it "still raises Tax's error, without a failed-attempt row, when the company stops being the practice company during the request" do
+      lose_status = -> { designate_practice_company!(sibling) }
+      failing = Class.new do
+        define_method(:fetch) do
+          lose_status.call
+          raise TaxWorkHours::Error.new("network", "Timeout")
+        end
+      end.new
+      before_status = in_company { TimekeepingPracticeChoiceSync.for(company).attributes }
+
+      expect { in_company { described_class::Sync.new(company: company, client: failing).call } }.to raise_error(TaxWorkHours::Error)
+      expect(in_company { TimekeepingPracticeChoiceSync.for(company).attributes }).to eq(before_status)
+    end
+
+    it "refuses a refresh once Phone clock is off" do
+      in_company do
+        latest = CompanyModuleSwitch.open.find_by!(company: company, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        admin = create(:user, role: :org_admin, organization: organization, company: company)
+        ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: latest.id, reason: "Pause")
+      end
+
+      expect { in_company { described_class::Sync.new(company: company, client: feed_client(work_choices_feed(revision: "rev-9"))).call } }
+        .to raise_error(ModuleSwitch::Off)
+      expect(practice_choice(company, "client", 2).last_seen_revision).to eq("rev-1")
+    end
+  end
+
+  describe "locking" do
+    def sql_during
+      statements = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| statements << payload[:sql] }
+      yield
+      statements
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+    end
+
+    def index_of(statements, pattern)
+      statements.index { |sql| sql.match?(pattern) } or raise "no statement matching #{pattern.inspect} in:\n#{statements.join("\n")}"
+    end
+
+    before { refresh_practice_choices!(company) }
+
+    it "locks organization, company, switch, ledger and then the choices in ascending id order when refreshing" do
+      statements = sql_during { refresh_practice_choices!(company, work_choices_feed(revision: "rev-2")) }
+
+      order = [
+        /FROM "organizations".*FOR SHARE/m, /FROM "companies".*FOR SHARE/m, /FROM "company_module_switches".*FOR SHARE/m,
+        /FROM "timekeeping_practice_choice_syncs".*FOR UPDATE/m, /FROM "timekeeping_practice_choices".*ORDER BY "timekeeping_practice_choices"."id" ASC.*FOR UPDATE/m
+      ].map { |pattern| index_of(statements, pattern) }
+      expect(order).to eq(order.sort)
+      expect(order.uniq.size).to eq(5)
+    end
+
+    it "share-locks the ledger first and then every pick in one ascending id statement when a clock-in checks its pick" do
+      picks = [ practice_choice(company, "task", 20), practice_choice(company, "client", 2), practice_choice(company, "category", 10) ]
+      statements = sql_during do
+        in_company do
+          described_class.validate_selection!(company: company, client_id: picks[1].id, category_id: picks[2].id, task_id: picks[0].id)
+        end
+      end
+
+      ledger = index_of(statements, /FROM "timekeeping_practice_choice_syncs".*FOR SHARE/m)
+      choices = statements.each_index.select { |i| statements[i].match?(/FROM "timekeeping_practice_choices".*FOR SHARE/m) }
+      expect(choices.size).to eq(1)
+      expect(ledger).to be < choices.first
+      expect(statements[choices.first]).to match(/ORDER BY "timekeeping_practice_choices"."id" ASC/)
+    end
+  end
+
+  describe "queries" do
+    def choice_selects
+      count = 0
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+        count += 1 if payload[:sql].match?(/FROM "timekeeping_practice_choices"/)
+      end
+      yield
+      count
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+    end
+
+    def big_feed(tasks:, merged:)
+      feed = work_choices_feed(revision: "rev-big")
+      merged.times do |i|
+        feed["clients"] << { "id" => 100 + i, "name" => "Merged #{i}", "client_type" => "business", "system_kind" => nil, "status" => "merged",
+                             "status_effective_at" => nil, "merged_into_client_id" => 2, "current_client_id" => 2 }
+      end
+      tasks.times { |i| feed["tasks"] << { "id" => 200 + i, "category_id" => 10, "name" => "Task #{i}", "is_active" => true, "position" => i } }
+      feed
+    end
+
+    it "reads the choices the same number of times however many tasks and merged clients there are" do
+      refresh_practice_choices!(company)
+      small = in_company { choice_selects { described_class.admin_payload(company: company) } }
+
+      refresh_practice_choices!(company, big_feed(tasks: 30, merged: 20))
+      big_admin = in_company { choice_selects { described_class.admin_payload(company: company) } }
+      big_staff = in_company { choice_selects { described_class.staff_payload(company: company) } }
+
+      expect(big_admin).to eq(small)
+      expect(big_staff).to eq(1)
     end
   end
 end

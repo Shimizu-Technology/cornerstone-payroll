@@ -15,9 +15,9 @@ module TimekeepingPracticeChoiceGuards
           USING ERRCODE = 'check_violation';
       END IF;
 
-      IF (NEW.id, NEW.company_id, NEW.source_instance, NEW.kind, NEW.source_id, NEW.created_at)
+      IF (NEW.id, NEW.company_id, NEW.source_instance, NEW.kind, NEW.source_id, NEW.first_seen_revision, NEW.created_at)
          IS DISTINCT FROM
-         (OLD.id, OLD.company_id, OLD.source_instance, OLD.kind, OLD.source_id, OLD.created_at) THEN
+         (OLD.id, OLD.company_id, OLD.source_instance, OLD.kind, OLD.source_id, OLD.first_seen_revision, OLD.created_at) THEN
         RAISE EXCEPTION 'Practice choice identity is immutable'
           USING ERRCODE = 'check_violation';
       END IF;

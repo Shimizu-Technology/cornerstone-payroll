@@ -3,8 +3,9 @@
 require "rails_helper"
 
 RSpec.describe TimekeepingWorkAttribution, type: :model do
-  let(:company) { create(:company, subdomain_slug: "attr-#{SecureRandom.hex(3)}") }
-  let(:other_company) { create(:company, subdomain_slug: "attr-o-#{SecureRandom.hex(3)}") }
+  # Each in its own organization, so each is its organization's practice company.
+  let(:company) { demo_company_for(create(:organization), "attr-co") }
+  let(:other_company) { demo_company_for(create(:organization), "attr-other") }
 
   before do
     refresh_practice_choices!(company)

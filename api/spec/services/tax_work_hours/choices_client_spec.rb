@@ -65,4 +65,105 @@ RSpec.describe TaxWorkHours::ChoicesClient do
     stub_tax(response_body: "not json")
     expect { client.fetch }.to raise_error(TaxWorkHours::Error, /not JSON/)
   end
+
+  describe "a feed Payroll can't mirror" do
+    def refused(feed_body, message)
+      stub_tax(response_body: feed_body.to_json)
+      expect { client.fetch }.to raise_error(TaxWorkHours::Error) { |error|
+        expect(error.code).to eq("bad_response")
+        expect(error.message).to match(message)
+      }
+    end
+
+    it "refuses a name longer than 240 characters, but takes exactly 240" do
+      long = "x" * 241
+      refused(work_choices_feed(clients: [ work_choices_feed["clients"][1].merge("name" => " #{long} ") ]), /client 1 is incomplete/)
+
+      limit = work_choices_feed(clients: [ work_choices_feed["clients"][1].merge("name" => "y" * 240) ])
+      stub_tax(response_body: limit.to_json)
+      expect(client.fetch["clients"].first["name"]).to eq("y" * 240)
+    end
+
+    it "refuses ids that aren't positive integers" do
+      refused(work_choices_feed(clients: [ work_choices_feed["clients"][1].merge("id" => 0) ]), /client 1 is incomplete/)
+      refused(work_choices_feed(clients: [ work_choices_feed["clients"][1].merge("id" => -4) ]), /client 1 is incomplete/)
+      refused(work_choices_feed(tasks: [ { "id" => 5, "category_id" => 0, "name" => "t", "is_active" => true } ]), /task 1 is incomplete/)
+      refused(work_choices_feed(clients: [ work_choices_feed["clients"][1].merge("current_client_id" => -1) ]), /client 1 is incomplete/)
+    end
+
+    it "refuses the same kind and id listed twice, but allows the same id across kinds" do
+      twice = work_choices_feed["clients"][1]
+      refused(work_choices_feed(clients: [ twice, twice.merge("name" => "Again") ]), /client 2 is listed twice/)
+
+      across = work_choices_feed(
+        clients: [ twice.merge("id" => 10) ],
+        categories: [ work_choices_feed["categories"][0] ],
+        tasks: [ { "id" => 10, "category_id" => 10, "name" => "t", "is_active" => true } ]
+      )
+      stub_tax(response_body: across.to_json)
+      expect { client.fetch }.not_to raise_error
+    end
+  end
+
+  describe "failure wording" do
+    it "never talks about hours or a date range, for any failure" do
+      TaxWorkHours::Error::MESSAGES.each_key do |code|
+        message = TaxWorkHours::Error.new(code, nil, subject: :choices).message
+        expect(message).not_to match(/\bhours\b|date range/i), "#{code}: #{message}"
+      end
+    end
+
+    it "keeps the hours wording for the hours feed" do
+      expect(TaxWorkHours::Error.new("bad_response").message).to include("hours")
+      expect(TaxWorkHours::Error.new("invalid_request").message).to include("date range")
+    end
+
+    it "words each failure the choices feed can have as choices, not hours" do
+      stub_tax(status: 503)
+      expect { client.fetch }.to raise_error(TaxWorkHours::Error) { |e| expect(e.message).to include("client and task choices").and(satisfy { |m| !m.match?(/\bhours\b/i) }) }
+      stub_tax(status: 422)
+      expect { client.fetch }.to raise_error(TaxWorkHours::Error) { |e| expect(e.message).not_to match(/date range|\bhours\b/i) }
+      stub_tax(response_body: "not json")
+      expect { client.fetch }.to raise_error(TaxWorkHours::Error) { |e| expect(e.message).not_to match(/\bhours\b/i) }
+    end
+  end
+
+  describe "bounds on the request" do
+    it "never lets Net::HTTP retry on its own, and sets every timeout" do
+      stub_tax
+      seen = {}
+      %i[max_retries= open_timeout= read_timeout= write_timeout=].each do |setter|
+        allow_any_instance_of(Net::HTTP).to receive(setter).and_wrap_original do |original, value|
+          seen[setter] = value
+          original.call(value)
+        end
+      end
+
+      client.fetch
+
+      expect(seen[:max_retries=]).to eq(0)
+      expect(seen.values_at(:open_timeout=, :read_timeout=, :write_timeout=)).to all(be_positive)
+    end
+
+    it "gives up with a plain failure once the total time is spent, not after every retry" do
+      ticks = [ 0, 0, 14.8 ].each
+      clock = -> { ticks.next }
+      slow = described_class.new(configuration: configuration, sleeper: ->(_) { }, clock: -> { now }, monotonic: clock)
+      stub_tax(status: 502)
+
+      expect { slow.fetch }.to raise_error(TaxWorkHours::Error) { |e| expect(e.code).to eq("network") }
+      expect(a_request(:get, "https://tax.example.test/api/v1/payroll/work_choices")).to have_been_made.once
+    end
+
+    it "refuses an answer larger than the limit, declared or streamed, before parsing it" do
+      stub_request(:get, "https://tax.example.test/api/v1/payroll/work_choices")
+        .to_return(status: 200, body: "x" * (TaxWorkHours::Client::MAX_RESPONSE_BYTES + 1))
+      expect(JSON).not_to receive(:parse)
+
+      expect { client.fetch }.to raise_error(TaxWorkHours::Error) { |e|
+        expect(e.code).to eq("bad_response")
+        expect(e.message).to include("client and task choices")
+      }
+    end
+  end
 end

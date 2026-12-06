@@ -60,6 +60,8 @@ interface NavItem {
   href: string;
   icon: React.ReactNode;
   count?: number;
+  /** A short second line that tells two similar names apart. */
+  hint?: string;
 }
 
 interface SidebarProps {
@@ -123,8 +125,8 @@ const clientSettingsNavigation: NavItem[] = [
   { name: 'Pay Schedule', href: '/pay-schedule-settings', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employee app branding & help', href: '/employee-app', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employee app switch', href: '/employee-app/switch', icon: <ToggleRight className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Schedules & work choices', href: '/timekeeping-assignments', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Client & task choices', href: '/timekeeping-practice-choices', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Schedules & work choices', href: '/timekeeping-assignments', hint: 'Sites and work categories for hourly staff', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Client & task choices', href: '/timekeeping-practice-choices', hint: 'The practice’s clients, categories and tasks', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Site kiosks', href: '/timekeeping-kiosks', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Shift review & corrections', href: '/timekeeping-review', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'My Printer & Checks', href: '/check-settings', icon: <Printer className="h-[18px] w-[18px] shrink-0" /> },
@@ -237,7 +239,12 @@ function CollapsedNavLink({
         }
       >
         {item.icon}
-        {!collapsed && <span>{item.name}</span>}
+        {!collapsed && (item.hint ? (
+          <span className="flex flex-col leading-tight">
+            <span>{item.name}</span>
+            <span className="text-[11px] font-normal text-neutral-500">{item.hint}</span>
+          </span>
+        ) : <span>{item.name}</span>)}
         {!!item.count && <span className={cn('rounded-full bg-primary-100 px-2 py-0.5 text-xs font-bold tabular-nums text-primary-900', collapsed ? 'absolute -right-1 -top-1' : 'ml-auto')}>{item.count > 99 ? '99+' : item.count}</span>}
       </NavLink>
       {collapsed && <FloatingTooltip anchorRef={anchorRef} label={item.name} visible={tooltipVisible} />}

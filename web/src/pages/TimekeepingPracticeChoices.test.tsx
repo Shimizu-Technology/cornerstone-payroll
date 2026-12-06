@@ -22,6 +22,7 @@ const workspace: PracticeChoicesWorkspace = {
     { id: '2', kind: 'client', name: 'Alpha Co', status: 'merged', internal: false, category_id: null, merged_into: { id: '1', name: 'Internal – Cornerstone' }, status_effective_at: '2026-12-01T03:00:00Z', clock_ins: 3 },
     { id: '3', kind: 'category', name: 'Bookkeeping', status: 'active', internal: false, category_id: null, merged_into: null, status_effective_at: null, clock_ins: null },
     { id: '4', kind: 'task', name: 'Bank reconciliation', status: 'archived', internal: false, category_id: '3', merged_into: null, status_effective_at: null, clock_ins: null },
+    { id: '6', kind: 'client', name: 'Delta Co', status: 'archived', internal: false, category_id: null, merged_into: null, status_effective_at: null, clock_ins: 0 },
   ],
 };
 
@@ -36,7 +37,9 @@ describe('TimekeepingPracticeChoices', () => {
     expect(screen.getByText('3 clock-ins')).toBeTruthy();
     expect(screen.getByText('Bank reconciliation · Bookkeeping')).toBeTruthy();
     expect(screen.getByText('Merged')).toBeTruthy();
+    // Tax archives clients and deactivates tasks and categories.
     expect(screen.getByText('Archived')).toBeTruthy();
+    expect(screen.getByText('Deactivated')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /add|rename|archive|delete/i })).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();
   });
@@ -82,5 +85,66 @@ describe('TimekeepingPracticeChoices', () => {
     render(<TimekeepingPracticeChoices />);
 
     await waitFor(() => expect(screen.getByText(/Phone clock is switched off for this company/)).toBeTruthy());
+  });
+
+  describe('refresh and load problems', () => {
+    it('keeps a refresh failure on screen after the list reloads, for a 403 and a 500', async () => {
+      for (const [status, message] of [[403, 'You do not have access to refresh client choices.'], [500, 'Something went wrong on our side.']] as const) {
+        cleanup();
+        vi.restoreAllMocks();
+        const getWorkspace = vi.spyOn(timekeepingPracticeChoicesApi, 'getWorkspace').mockResolvedValue(workspace);
+        vi.spyOn(timekeepingPracticeChoicesApi, 'refresh').mockRejectedValue(new ApiError(message, status));
+        render(<TimekeepingPracticeChoices />);
+
+        await userEvent.click(await screen.findByRole('button', { name: 'Refresh now' }));
+
+        expect(await screen.findByText(message)).toBeTruthy();
+        // The list was read again after the failure, and the message is still there.
+        await waitFor(() => expect(getWorkspace).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(screen.queryByText('Loading client and task choices…')).toBeNull());
+        expect(screen.getByText(message)).toBeTruthy();
+        expect(screen.getByText('Alpha Co')).toBeTruthy();
+      }
+    });
+
+    it('does not let a failed reload replace the refresh failure', async () => {
+      vi.spyOn(timekeepingPracticeChoicesApi, 'getWorkspace').mockResolvedValueOnce(workspace).mockRejectedValueOnce(new ApiError('Could not load the list.', 500));
+      vi.spyOn(timekeepingPracticeChoicesApi, 'refresh').mockRejectedValue(new ApiError('Cornerstone Tax did not answer.', 502));
+      render(<TimekeepingPracticeChoices />);
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Refresh now' }));
+
+      expect(await screen.findByText('Cornerstone Tax did not answer.')).toBeTruthy();
+      await waitFor(() => expect(timekeepingPracticeChoicesApi.getWorkspace).toHaveBeenCalledTimes(2));
+      expect(screen.getByText('Cornerstone Tax did not answer.')).toBeTruthy();
+      expect(screen.queryByText('Could not load the list.')).toBeNull();
+    });
+
+    it('says the list is already up to date when nothing changed', async () => {
+      vi.spyOn(timekeepingPracticeChoicesApi, 'getWorkspace').mockResolvedValue(workspace);
+      vi.spyOn(timekeepingPracticeChoicesApi, 'refresh').mockResolvedValue({ ...workspace, changed: false });
+      render(<TimekeepingPracticeChoices />);
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Refresh now' }));
+
+      expect(await screen.findByText('Already up to date with Cornerstone Tax.')).toBeTruthy();
+      expect(screen.queryByText('Choices refreshed from Cornerstone Tax.')).toBeNull();
+    });
+
+    it('shows the problem when the list cannot be loaded at first', async () => {
+      vi.spyOn(timekeepingPracticeChoicesApi, 'getWorkspace').mockRejectedValue(new ApiError('The server had a problem.', 500));
+      render(<TimekeepingPracticeChoices />);
+
+      expect(await screen.findByText('The server had a problem.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Refresh now' })).toBeNull();
+    });
+
+    it('tells a company that is not the practice company so, instead of saying Phone clock is off', async () => {
+      vi.spyOn(timekeepingPracticeChoicesApi, 'getWorkspace').mockRejectedValue(new ApiError('Not found', 404, undefined, { code: 'practice_company_only' }));
+      render(<TimekeepingPracticeChoices />);
+
+      expect(await screen.findByText(/only available to the organization's practice company/)).toBeTruthy();
+      expect(screen.queryByText(/Phone clock is switched off/)).toBeNull();
+    });
   });
 });

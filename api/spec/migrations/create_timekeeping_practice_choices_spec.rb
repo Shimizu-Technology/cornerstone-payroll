@@ -51,13 +51,10 @@ RSpec.describe CreateTimekeepingPracticeChoices do
         .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
       EmployeeAppSwitch::Enforcement.reset_cache!
       allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
-      allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
-      allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_return(true)
       TenantScope.with_company(company.id) do
         company.client_operating_profiles.create!(effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service",
                                                   hours_source: "manual", employee_portal_enabled: true)
         activate_employee_app!(company, actor: admin)
-        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
         client = TimekeepingPracticeChoice.find_by!(company_id: company.id, kind: "client", source_id: 2)
         Timekeeping::PhoneClock.new(context: link, actor: worker, link: link)
           .clock_in!(action_key: "migration-1", practice_choice: { "client_id" => client.id })

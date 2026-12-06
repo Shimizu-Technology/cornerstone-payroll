@@ -51,20 +51,14 @@ RSpec.describe "Timekeeping practice choices RLS isolation", :rls, type: :model 
   end
 
   it "isolates the mirror, the refresh ledger and the attribution evidence by company, with retention guards under RLS" do
-    TenantScope.with_company(company_b.id) do
-      Timekeeping::PracticeChoices::Sync.new(company: company_b, client: feed_client(work_choices_feed)).call
-    end
+    refresh_practice_choices!(company_b)
 
     ids = TenantScope.with_company(company_a.id) do
       company_a.client_operating_profiles.create!(effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service",
                                                   hours_source: "manual", employee_portal_enabled: true)
       activate_employee_app!(company_a, actor: admin_a)
-      ModuleSwitch.turn_on_for_demo!(company_a, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin_a, expected_id: nil)
       allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
-      allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
-      allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_return(true)
-
-      Timekeeping::PracticeChoices::Sync.new(company: company_a, client: feed_client(work_choices_feed)).call
+      refresh_practice_choices!(company_a)
       client_choice = TimekeepingPracticeChoice.find_by!(company_id: company_a.id, kind: "client", source_id: 2)
       category_choice = TimekeepingPracticeChoice.find_by!(company_id: company_a.id, kind: "category", source_id: 10)
       task_choice = TimekeepingPracticeChoice.find_by!(company_id: company_a.id, kind: "task", source_id: 20)

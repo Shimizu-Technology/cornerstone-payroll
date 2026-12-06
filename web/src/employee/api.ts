@@ -57,13 +57,21 @@ export class EmployeeApiError extends Error {
   readonly kind: EmployeeApiErrorKind;
   readonly status: number | null;
   readonly retryAfterSeconds: number | null;
+  /** The client a merged client's work now belongs to, when the API names one (work_choice_merged). */
+  readonly replacementName: string | null;
 
-  constructor(kind: EmployeeApiErrorKind, status: number | null = null, retryAfterSeconds: number | null = null) {
+  constructor(
+    kind: EmployeeApiErrorKind,
+    status: number | null = null,
+    retryAfterSeconds: number | null = null,
+    replacementName: string | null = null,
+  ) {
     super(`Employee API ${kind}${status ? ` (${status})` : ''}`);
     this.name = 'EmployeeApiError';
     this.kind = kind;
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.replacementName = replacementName;
   }
 }
 
@@ -143,7 +151,12 @@ function retryAfter(header: string | null): number | null {
 }
 
 /** Only known codes affect the user-facing error. */
-export function errorForStatus(status: number, retryAfterHeader: string | null = null, code: unknown = null): EmployeeApiError {
+export function errorForStatus(
+  status: number,
+  retryAfterHeader: string | null = null,
+  code: unknown = null,
+  body: unknown = null,
+): EmployeeApiError {
   if (status === 401) return new EmployeeApiError('unauthorized', status);
   if (status === 403 && code === 'mfa_enrollment_required') return new EmployeeApiError('mfa_enrollment_required', status);
   if (status === 403 && code === 'mfa_required') return new EmployeeApiError('mfa_required', status);
@@ -216,11 +229,18 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'work_choice_merged'
     || code === 'work_choices_unavailable'
   )) {
-    return new EmployeeApiError(code, status);
+    return new EmployeeApiError(code, status, null, code === 'work_choice_merged' ? replacementName(body) : null);
   }
   if (status === 409) return new EmployeeApiError('conflict', status);
   if (status === 422 || status === 400) return new EmployeeApiError('invalid', status);
   return new EmployeeApiError('server', status);
+}
+
+/** The name of the client a merged one now belongs to, only if it is plain, short text. */
+function replacementName(body: unknown): string | null {
+  const replacement = record(record(body)?.replacement);
+  const name = replacement?.name;
+  return typeof name === 'string' && name.trim() !== '' && name.length <= 240 ? name.trim() : null;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -361,6 +381,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 
     if (!response.ok) {
       let code: unknown = null;
+      let errorBody: unknown = null;
       let w4Problem: W4ApiProblem | undefined;
       const isW4 = url.pathname.startsWith(`${base.path}/employee/w4`);
       if ((isW4 && [403, 404, 409, 422, 503].includes(response.status)) || response.status === 403 || ((stepUp || method !== 'GET') && [409, 422, 429].includes(response.status))) {
@@ -368,12 +389,13 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         const hint = stepUp && response.status === 403 ? reverificationHint(body) : null;
         if (hint) throw new StepUpRequiredError(hint);
         code = record(body)?.code ?? null;
+        errorBody = body;
         const message = record(body)?.error;
         if (isW4 && typeof code === 'string' && code.startsWith('w4_') && typeof message === 'string') {
           w4Problem = new W4ApiProblem(code, message);
         }
       }
-      const error = errorForStatus(response.status, response.headers.get('Retry-After'), code);
+      const error = errorForStatus(response.status, response.headers.get('Retry-After'), code, errorBody);
       if (error.kind === 'not_found' && linkId && url.pathname !== contextUrl.pathname && !signal?.aborted) {
         // A missing record and a closed link have the same response. Only the
         // separate context check can confirm that the link itself stopped working.

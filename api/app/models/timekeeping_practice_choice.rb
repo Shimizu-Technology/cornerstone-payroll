@@ -14,7 +14,9 @@ class TimekeepingPracticeChoice < ApplicationRecord
 
   scope :active, -> { where(status: "active") }
   scope :of_kind, ->(kind) { where(kind: kind) }
-  scope :ordered, -> { order(Arel.sql("CASE WHEN system_kind = 'internal' THEN 0 ELSE 1 END, lower(name) ASC, id ASC")) }
+  # The internal client first, then Tax's own order for categories and tasks
+  # (clients carry no position), then by name.
+  scope :ordered, -> { order(Arel.sql("CASE WHEN system_kind = 'internal' THEN 0 ELSE 1 END, position ASC NULLS LAST, lower(name) ASC, id ASC")) }
 
   validates :kind, inclusion: { in: KINDS }
   validates :status, inclusion: { in: STATUSES }

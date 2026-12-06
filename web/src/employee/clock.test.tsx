@@ -548,7 +548,7 @@ describe('employee phone clock UI', () => {
     expect(attempts[1]).not.toHaveProperty('work_category_id');
   });
 
-  describe('client and task choices from Cornerstone Tax', () => {
+  describe('client and task choices', () => {
     const practiceChoices = {
       catalog: { revision: 'rev-1', synced_at: '2026-12-05T01:00:00Z', stale: false },
       clients: [
@@ -632,7 +632,9 @@ describe('employee phone clock UI', () => {
       await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
       expect(attempts[0]).toMatchObject({ practice_choice: { client_id: '92', category_id: '93', task_id: '95' } });
-      expect((await screen.findByTestId('practice-choice-line')).textContent).toBe('Alpha Co · Bookkeeping · Bank reconciliation');
+      // On the active shift and again on the same shift in Recent shifts.
+      const lines = await screen.findAllByTestId('practice-choice-line');
+      expect(lines.map((line) => line.textContent)).toEqual(Array(2).fill('Alpha Co · Bookkeeping · Bank reconciliation'));
     });
 
     it('offers Internal – Cornerstone with the internal categories only', async () => {
@@ -700,6 +702,7 @@ describe('employee phone clock UI', () => {
       await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
       expect(await screen.findByText(/merged into another client\. Your time was not started/)).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Cornerstone Tax');
       await waitFor(() => {
         const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
         expect(within(client).queryByRole('option', { name: 'Alpha Co' })).toBeNull();
@@ -725,10 +728,11 @@ describe('employee phone clock UI', () => {
       render(<EmployeeApp />);
       const line = await screen.findByTestId('practice-choice-line');
       expect(line.textContent).toContain('Alpha Co · Bookkeeping');
-      expect(line.textContent).toContain('Since archived or merged in Cornerstone Tax');
+      expect(line.textContent).toContain('Since archived or merged. This shift keeps what you chose.');
+      expect(line.textContent).not.toContain('Cornerstone Tax');
     });
 
-    it('warns when the choices have not refreshed lately and can refresh on request', async () => {
+    it('warns, in neutral words, when the list has not updated lately, and Reload list updates it in place', async () => {
       signedIn();
       window.history.pushState({}, '', '/clock');
       let reads = 0;
@@ -741,10 +745,265 @@ describe('employee phone clock UI', () => {
       }));
 
       render(<EmployeeApp />);
-      expect(await screen.findByText(/haven't refreshed from Cornerstone Tax lately/)).toBeTruthy();
-      await userEvent.click(screen.getByRole('button', { name: 'Refresh clients' }));
-      await waitFor(() => expect(screen.queryByText(/haven't refreshed from Cornerstone Tax lately/)).toBeNull());
+      const hint = await screen.findByText(/This list hasn't updated lately\. A newly added client may appear after the next scheduled update or an office refresh\./);
+      expect(hint.textContent).not.toContain('Cornerstone Tax');
+      expect(screen.queryByRole('button', { name: 'Refresh clients' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Reload list' }));
+      await waitFor(() => expect(screen.queryByText(/This list hasn't updated lately/)).toBeNull());
       expect(reads).toBeGreaterThan(1);
+    });
+
+    describe('Reload list', () => {
+      function reloadRoutes(second: () => Response | Promise<Response>) {
+        let reads = 0;
+        return respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => {
+            reads += 1;
+            return reads === 1 ? Response.json(clockedOut()) : second();
+          },
+        });
+      }
+
+      it('updates the choices in place, without blanking the clock or losing a pick that is still available', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        let release!: (response: Response) => void;
+        const held = new Promise<Response>((resolve) => { release = resolve; });
+        vi.stubGlobal('fetch', reloadRoutes(() => held));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+        const reload = screen.getByRole('button', { name: 'Reload list' });
+        expect(reload.className).toContain('min-h-11');
+        await user.click(reload);
+
+        // While the read is in flight the clock is still there, with the worker's picks.
+        expect((reload as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByRole('button', { name: 'Clock in' })).toBeTruthy();
+        expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement).value).toBe('92');
+        expect((screen.getByRole('combobox', { name: 'Task' }) as HTMLSelectElement).value).toBe('95');
+
+        release(Response.json(clockedOut({
+          ...practiceChoices,
+          clients: [...practiceChoices.clients, { id: '96', name: 'Gamma Co', internal: false }],
+        })));
+        const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
+        await waitFor(() => expect(within(client).getByRole('option', { name: 'Gamma Co' })).toBeTruthy());
+        expect(client.value).toBe('92');
+        expect((screen.getByRole('combobox', { name: 'Client category' }) as HTMLSelectElement).value).toBe('93');
+        expect((screen.getByRole('combobox', { name: 'Task' }) as HTMLSelectElement).value).toBe('95');
+        expect((screen.getByRole('button', { name: 'Reload list' }) as HTMLButtonElement).disabled).toBe(false);
+      });
+
+      it('clears a pick the reloaded list no longer has, and only that one', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', reloadRoutes(() => Response.json(clockedOut({ ...practiceChoices, tasks: [] }))));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+        await user.click(screen.getByRole('button', { name: 'Reload list' }));
+
+        await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Task' })).toBeNull());
+        expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement).value).toBe('92');
+        expect((screen.getByRole('combobox', { name: 'Client category' }) as HTMLSelectElement).value).toBe('93');
+      });
+
+      it('shows a note beside the list, and keeps the clock, when the reload fails or the phone is offline', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', reloadRoutes(() => { throw new TypeError('Failed to fetch'); }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.click(screen.getByRole('button', { name: 'Reload list' }));
+
+        expect((await screen.findByTestId('choices-notice')).textContent).toMatch(/couldn't be reloaded|offline/);
+        expect(screen.getByRole('button', { name: 'Clock in' })).toBeTruthy();
+        expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement).value).toBe('92');
+        expect(screen.queryByText(/could not load your time clock/i)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        // And a later success clears the note.
+        vi.stubGlobal('fetch', respond({ ...baseRoutes, 'GET /employee/clock': () => Response.json(clockedOut()) }));
+        await user.click(screen.getByRole('button', { name: 'Reload list' }));
+        await waitFor(() => expect(screen.queryByTestId('choices-notice')).toBeNull());
+      });
+    });
+
+    it('names the client a merged one now belongs to, and falls back to plain words when none is given', async () => {
+      for (const replacement of [{ id: '91', name: 'Internal – Cornerstone' }, null]) {
+        cleanup();
+        sessionStorage.clear();
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => Response.json(clockedOut()),
+          'POST /employee/clock/in': () => Response.json({ code: 'work_choice_merged', name: 'Alpha Co', kind: 'client', replacement }, { status: 409 }),
+        }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+        if (replacement) {
+          expect(await screen.findByText('That client was merged into Internal – Cornerstone. Your time was not started. Choose Internal – Cornerstone instead.')).toBeTruthy();
+        } else {
+          expect(await screen.findByText(/merged into another client\. Your time was not started\. Choose the current client/)).toBeTruthy();
+        }
+      }
+    });
+
+    it('explains a retired choice and leaves nothing pending', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': () => Response.json({ code: 'work_choice_retired', name: 'Alpha Co', kind: 'client' }, { status: 409 }),
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+      expect(await screen.findByText('That client, category or task is no longer available. Your time was not started. Choose from the updated list below.')).toBeTruthy();
+      expect(sessionStorage.getItem('emp-clock-pending:30')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
+      expect(document.body.textContent).not.toContain('Cornerstone Tax');
+    });
+
+    it('clears the category and task when the client changes, and sends no stale category', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          return Response.json({ code: 'overlapping_shift' }, { status: 409 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Client' }), '91');
+
+      expect((screen.getByRole('combobox', { name: 'Client category' }) as HTMLSelectElement).value).toBe('');
+      expect(screen.queryByRole('combobox', { name: 'Task' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+      expect(attempts[0]?.practice_choice).toEqual({ client_id: '91' });
+    });
+
+    it('gives each refused pick its own plain-words message', async () => {
+      const expected: Record<string, RegExp> = {
+        client_required: /Choose a client for this work, or leave the client blank/,
+        invalid_work_choice: /One of those choices isn't on the list any more\. Reload the list/,
+        category_required_for_task: /Choose a category before choosing a task\./,
+        category_not_for_client: /That category doesn't go with the client you chose/,
+      };
+      for (const [code, message] of Object.entries(expected)) {
+        cleanup();
+        sessionStorage.clear();
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => Response.json(clockedOut()),
+          'POST /employee/clock/in': () => Response.json({ code }, { status: 422 }),
+        }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+        const shown = await screen.findByText(message);
+        // None of them names a client the worker didn't pick.
+        if (code !== 'category_not_for_client') expect(shown.textContent).not.toContain('Internal');
+        expect(document.body.textContent).not.toContain('Cornerstone Tax');
+      }
+    });
+
+    it('replays the same clock-in, with the same key and the same client choice, when Retry is used after a reload', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'active', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'active',
+        task_id: null, task_name: null, task_status: null, work_date: '2026-12-05',
+      };
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          if (attempts.length === 1) throw new TypeError('Failed to fetch');
+          return Response.json({
+            action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam',
+            punch: shiftWithPractice(practice).punches[0], shift: shiftWithPractice(practice),
+          }, { status: 201, headers: { 'X-Idempotent-Replay': 'true' } });
+        },
+      }));
+
+      const first = render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+      expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+
+      first.unmount();
+      render(<EmployeeApp />);
+      await user.click(await screen.findByRole('button', { name: 'Retry clock in' }));
+
+      await waitFor(() => expect(attempts).toHaveLength(2));
+      expect(attempts[1]?.action_key).toBe(attempts[0]?.action_key);
+      expect(attempts[1]?.practice_choice).toEqual({ client_id: '92', category_id: '93' });
+      expect(attempts[1]?.practice_choice).toEqual(attempts[0]?.practice_choice);
+    });
+
+    it('keeps the recorded client, category and task on a completed shift in Recent shifts, noting any since archived or merged', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'merged', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'active',
+        task_id: '95', task_name: 'Bank reconciliation', task_status: 'archived', work_date: '2026-12-04',
+      };
+      const completed = {
+        ...shiftWithPractice(practice),
+        id: '721', status: 'completed', clocked_out_at: '2026-12-04T17:00:00+10:00', clock_out_work_date: '2026-12-04',
+        clock_in_work_date: '2026-12-04', clocked_in_at: '2026-12-04T08:00:00+10:00', worked_seconds: 32400,
+      };
+      const plain = { ...completed, id: '722', practice_choice: null };
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json({ ...clockedOut(), recent_shifts: [completed, plain] }),
+      }));
+
+      render(<EmployeeApp />);
+      const history = await screen.findByRole('list', { name: 'Recent shifts' });
+      const lines = await within(history).findAllByTestId('practice-choice-line');
+      expect(lines).toHaveLength(1);
+      expect(lines[0]?.textContent).toContain('Alpha Co · Bookkeeping · Bank reconciliation');
+      expect(lines[0]?.textContent).toContain('Since archived or merged. This shift keeps what you chose.');
+      expect(history.textContent).not.toContain('Cornerstone Tax');
     });
 
     it('shows no client picker when the company has no choices yet', async () => {

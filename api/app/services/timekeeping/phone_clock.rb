@@ -3489,7 +3489,7 @@ module Timekeeping
     # ids. Nothing picked is fine: clock-in then records no attribution.
     def normalize_optional_practice_choice!(raw)
       return nil if raw.nil? || (raw.respond_to?(:empty?) && raw.empty?)
-      raise ValidationError.new("invalid_practice_choice", "Choose a client, category and task from the list.") unless raw.respond_to?(:to_h) && !raw.is_a?(Array) && !raw.is_a?(String)
+      raise ValidationError.new("invalid_work_choice", "Choose a client, category and task from the list.") unless raw.respond_to?(:to_h) && !raw.is_a?(Array) && !raw.is_a?(String)
 
       raw = raw.to_unsafe_h if raw.respond_to?(:to_unsafe_h)
       raw = raw.to_h.stringify_keys
