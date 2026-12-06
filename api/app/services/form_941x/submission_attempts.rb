@@ -36,6 +36,22 @@ module Form941x
         rejection_event&.mef_rejection_metadata
       end
 
+      def redacted_mef_rejection_metadata
+        raw = mef_rejection_metadata
+        return nil unless raw.is_a?(Hash)
+
+        redacted = raw.deep_dup
+        if redacted["mef_submission_id"].is_a?(String)
+          redacted["mef_submission_id"] = W2c::Fields.redact_ssn_text(redacted["mef_submission_id"])
+        end
+        if redacted["reject_codes"].is_a?(Array)
+          redacted["reject_codes"] = redacted["reject_codes"].map do |code|
+            code.is_a?(String) ? W2c::Fields.redact_ssn_text(code) : code
+          end
+        end
+        redacted
+      end
+
       def payload
         {
           id: record.id,
@@ -49,7 +65,7 @@ module Form941x
           resolved_at: record.resolved_at&.iso8601,
           supersedes_filing_record_id: record.supersedes_filing_record_id,
           mef_processing_rejection_confirmed: mef_processing_rejection_confirmed,
-          mef_rejection: mef_rejection_metadata,
+          mef_rejection: redacted_mef_rejection_metadata,
           proof_document_id: proof_document&.id,
           proof_filename: proof_document && W2c::Fields.redact_ssn_text(proof_document.file_name)
         }

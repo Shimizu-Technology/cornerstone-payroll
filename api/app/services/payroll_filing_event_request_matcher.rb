@@ -437,8 +437,20 @@ class PayrollFilingEventRequestMatcher
       parsed = parse_occurred_at(raw_occurred_at)
       return false if parsed.blank?
       return PayrollBusinessClock.date_for(stored_at) == PayrollBusinessClock.date_for(parsed) if date_only?(raw_occurred_at)
+      return true if microsecond_epoch(stored_at) == microsecond_epoch(parsed)
 
-      microsecond_epoch(stored_at) == microsecond_epoch(parsed)
+      legacy_utc_occurred_at_matches?(stored_at, raw_occurred_at)
+    end
+
+    def legacy_utc_occurred_at_matches?(stored_at, raw_occurred_at)
+      value = raw_occurred_at.to_s
+      parts = Date._parse(value)
+      return false if parts.key?(:offset) || parts.key?(:zone)
+
+      legacy_parsed = ActiveSupport::TimeZone["UTC"].parse(value)
+      legacy_parsed.present? && microsecond_epoch(stored_at) == microsecond_epoch(legacy_parsed)
+    rescue ArgumentError
+      false
     end
 
     def microsecond_epoch(time)

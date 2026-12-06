@@ -2628,7 +2628,11 @@ export function QuarterlyCompliancePacketPanel() {
           ...current,
           workflow: {
             ...current.workflow,
-            tasks: current.workflow.tasks.map((existing) => existing.id === task.id ? res.task : existing),
+            tasks: current.workflow.tasks.map((existing) => (
+              existing.id === task.id
+                ? { ...res.task, filing_status: res.task.filing_status ?? existing.filing_status }
+                : existing
+            )),
           },
         };
       });

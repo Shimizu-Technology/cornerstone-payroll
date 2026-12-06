@@ -1023,4 +1023,43 @@ describe('FilingEvidencePanel', () => {
     expect(within(amendmentSection).getByText('Social Security (BSO) · Amendment #1')).toBeTruthy();
     expect(within(amendmentSection).getByText('Guam DRT (GuamTax) · Amendment #1')).toBeTruthy();
   });
+
+  it('does not notify onFilingStatusChange if a pending save resolves after unmount', async () => {
+    const onFilingStatusChange = vi.fn();
+    let resolveSave!: (value: { filing: PayrollFilingRecord; filings: PayrollFilingRecord[] }) => void;
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing: submitted, filings: [submitted] });
+    apiMocks.recordPayrollFilingEvent.mockImplementation(
+      () => new Promise((resolve) => { resolveSave = resolve; }),
+    );
+
+    const { unmount } = render(
+      <FilingEvidencePanel
+        filingType="w1"
+        taxYear={2026}
+        quarter={2}
+        preparationReady
+        readinessMessage="Ready"
+        onFilingStatusChange={onFilingStatusChange}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record acceptance' }));
+    onFilingStatusChange.mockClear();
+
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'W1-ACC-2' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Payroll Admin' } });
+    const fileInput = screen.getByLabelText('Receipt or agency response') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [new File(['pdf'], 'acc.pdf', { type: 'application/pdf' })] } });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(1));
+    unmount();
+
+    const accepted: PayrollFilingRecord = { ...submitted, status: 'accepted' };
+    resolveSave({ filing: accepted, filings: [accepted] });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onFilingStatusChange).not.toHaveBeenCalled();
+  });
 });

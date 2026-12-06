@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -1380,9 +1381,11 @@ describe('AgencyNotices page', () => {
     expect(screen.queryByText('Overdue (ChST)')).toBeNull();
     expect(within(dialog).queryByText('Overdue (ChST)')).toBeNull();
 
+    const user = userEvent.setup();
     const fileInput = within(dialog).getByLabelText('Upload notice file') as HTMLInputElement;
     const pdf = new File(['%PDF-1.4'], 'response.pdf', { type: 'application/pdf' });
-    fireEvent.change(fileInput, { target: { files: [pdf] } });
+    await user.upload(fileInput, pdf);
+    expect(fileInput.value).toBe('C:\\fakepath\\response.pdf');
     const uploadBtn = within(dialog).getByRole('button', { name: 'Upload & retain' });
     expect(uploadBtn.className).toContain('min-h-11');
     fireEvent.click(uploadBtn);

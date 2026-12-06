@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { formatForm941xMoney } from '@/lib/form-941x-money';
-import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import { guamBusinessDate, guamBusinessDateFromTimestamp } from '@/lib/payrollBusinessDate';
 import type {
   Form941xDetail,
   Form941xDisposition,
@@ -72,7 +72,7 @@ function SubmissionAttemptsList({
                 <span className="font-medium text-neutral-900">Attempt #{attempt.sequence_number}</span>
                 {' · '}
                 {attempt.confirmation_number}
-                {attempt.submitted_at ? ` · ${attempt.submitted_at.slice(0, 10)}` : ''}
+                {attempt.submitted_at ? ` · ${guamBusinessDateFromTimestamp(attempt.submitted_at)}` : ''}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">

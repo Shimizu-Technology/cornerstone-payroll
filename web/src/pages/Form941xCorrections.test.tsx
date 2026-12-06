@@ -1934,8 +1934,9 @@ describe('Form941xCorrections', () => {
             amendment_track: 'adjustment',
             status: 'accepted',
             confirmation_number: 'MEF-941X-701',
-            submitted_at: '2026-12-07T00:05:00+10:00',
-            resolved_at: '2026-12-07T01:00:00+10:00',
+            // 2026-07-31T14:00:00Z is 2026-08-01 00:00 ChST (Guam midnight)
+            submitted_at: '2026-07-31T14:00:00Z',
+            resolved_at: '2026-08-01T01:00:00+10:00',
             supersedes_filing_record_id: null,
             mef_processing_rejection_confirmed: false,
             mef_rejection: null,
@@ -1943,6 +1944,27 @@ describe('Form941xCorrections', () => {
             proof_filename: 'mef-941x-receipt.pdf',
           },
         ],
+        filing_submission: {
+          amendment_filing_record: {
+            id: 701,
+            sequence_number: 1,
+            amendment_track: 'adjustment',
+            status: 'accepted',
+            confirmation_number: 'MEF-941X-701',
+            submitted_at: '2026-07-31T14:00:00Z',
+            resolved_at: '2026-08-01T01:00:00+10:00',
+            proof_document_id: 912,
+            proof_filename: 'mef-941x-receipt.pdf',
+          },
+          chain_head_id: 701,
+          effective_baseline_id: 501,
+          next_sequence_number: 2,
+          in_flight_amendment_id: null,
+          can_submit: false,
+          can_resubmit: false,
+          can_record_outcome: false,
+          can_reopen_after_rejection: false,
+        },
       });
       apiMocks.list.mockResolvedValue({ data: [filedCorrection], meta });
       apiMocks.show.mockResolvedValue({ data: filedCorrection, meta });
@@ -1955,7 +1977,13 @@ describe('Form941xCorrections', () => {
       expect(certsPanel.textContent).toContain('Already-filed Forms W-2 accurately reported wages and taxes');
       expect(certsPanel.textContent).not.toContain('w2 already accurate');
 
+      const submissionPanel = screen.getByTestId('filing-submission-panel');
+      expect(submissionPanel.textContent).toContain('submitted 2026-08-01');
+      expect(submissionPanel.textContent).not.toContain('2026-07-31');
+
       const attemptRow = screen.getByTestId('submission-attempt-701');
+      expect(attemptRow.textContent).toContain('2026-08-01');
+      expect(attemptRow.textContent).not.toContain('2026-07-31');
       const downloadBtn = within(attemptRow).getByRole('button', { name: /Download proof/i });
       expect(downloadBtn.className).toContain('min-h-11');
       fireEvent.click(downloadBtn);

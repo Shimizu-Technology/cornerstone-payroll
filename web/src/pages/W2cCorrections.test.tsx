@@ -754,14 +754,44 @@ describe('W2cCorrections', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
 
-    // Confirm both originals panel is visible immediately on empty editable dual-agency drafts
-    expect(await screen.findByRole('button', { name: 'Confirm both originals' })).toBeTruthy();
+    // Preparatory SSA and Guam DRT originals notice is visible on empty editable dual-agency drafts,
+    // without letting staff prematurely confirm before adding an employee (which clears baseline checks)
+    expect(await screen.findByText('SSA and Guam DRT originals')).toBeTruthy();
+    expect(screen.getByText(/Add at least one employee correction below first/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Confirm both originals' })).toBeNull();
 
     // Opening Add employee excludes contractor options
     fireEvent.click(screen.getByRole('button', { name: 'Add employee' }));
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => expect(within(dialog).getByRole('option', { name: /Ana Reyes/ })).toBeTruthy());
     expect(within(dialog).queryByRole('option', { name: /Casey Contractor/ })).toBeNull();
+    cleanup();
+
+    // Editing an existing correction whose employee is excluded from employee_options (e.g. reclassified contractor) still saves cleanly
+    const contractorBatch = detail({
+      status: 'draft',
+      target_agencies: ['ssa', 'drt'],
+      items: [{
+        ...detail().items[0],
+        id: 88,
+        employee_id: 11,
+        employee_name: 'Casey Contractor',
+      }],
+    });
+    apiMocks.show.mockResolvedValueOnce({ data: contractorBatch, meta: meta() });
+    apiMocks.employeeOptions.mockResolvedValueOnce({
+      data: [{ id: 9, name: 'Ana Reyes', ssn_masked: 'XXX-XX-6789', active: true, employment_type: 'hourly' }],
+    });
+    apiMocks.employeeBaseline.mockResolvedValueOnce({ data: { employee_id: 11, tax_year: 2025, baselines: {} } });
+    apiMocks.upsertItem.mockResolvedValueOnce({ data: contractorBatch, meta: meta() });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const editDialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(apiMocks.employeeBaseline).toHaveBeenCalledWith(7, 41, 11));
+    fireEvent.click(within(editDialog).getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalledWith(7, 41, expect.objectContaining({ employee_id: 11 })));
+    expect(within(editDialog).queryByText('Choose the employee this correction is for.')).toBeNull();
     cleanup();
 
     // When a dual-agency batch already has items and accepted W-2c history satisfies shared_baseline (required=false, attested=false), the panel is hidden

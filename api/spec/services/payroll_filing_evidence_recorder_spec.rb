@@ -1416,5 +1416,35 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       expect(prior_record.resolved_at).to eq(prior_record.submitted_at)
       expect(prior_record.events.map(&:event_type)).to eq(%w[submitted accepted])
     end
+
+    it "preserves idempotent replay matching for pre-deploy timezone-naive UTC timestamps while rejecting mismatched offsets" do
+      legacy_key = SecureRandom.uuid
+      legacy_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+      legacy_digest = "d" * 64
+      legacy_record = PayrollFilingRecord.create!(
+        company: company, filing_type: "swica", tax_year: 2026, quarter: 2,
+        status: "submitted", submitted_at: Time.utc(2026, 8, 1, 12, 0, 0),
+        confirmation_number: "SWICA-NAIVE-LEGACY", source_fingerprint: "c" * 64
+      )
+      legacy_event = PayrollFilingEvent.create!(
+        company: company, payroll_filing_record: legacy_record, recorded_by: actor,
+        evidence_document: legacy_doc, event_type: "submitted", from_status: nil, to_status: "submitted",
+        occurred_at: Time.utc(2026, 8, 1, 12, 0, 0), reference_number: "SWICA-NAIVE-LEGACY",
+        preparer_name: "Payroll Admin", signer_name: "Payroll Signer", source_fingerprint: "c" * 64,
+        request_filing_kind: "original", request_evidence_digest: legacy_digest,
+        request_occurred_at_omitted: false, idempotency_key: legacy_key
+      )
+
+      base_identity = { company_id: company.id, filing_type: "swica", tax_year: 2026, quarter: 2, agency: legacy_record.agency }
+      base_attrs = {
+        event_type: "submitted",
+        reference_number: "SWICA-NAIVE-LEGACY",
+        preparer_name: "Payroll Admin",
+        signer_name: "Payroll Signer",
+        occurred_at: "2026-08-01T12:00"
+      }
+      expect(PayrollFilingEventRequestMatcher.same_request?(event: legacy_event, identity: base_identity, attributes: base_attrs, uploaded_file_digest: legacy_digest)).to be(true)
+      expect(PayrollFilingEventRequestMatcher.same_request?(event: legacy_event, identity: base_identity, attributes: base_attrs.merge(occurred_at: "2026-08-01T12:00+10:00"), uploaded_file_digest: legacy_digest)).to be(false)
+    end
   end
 end

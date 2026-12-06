@@ -221,6 +221,16 @@ function FilingEvidencePanelContent({
   const loadGenerationRef = useRef(0);
   const appliedLoadsRef = useRef(0);
   const idempotencyKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const scopeKey = `${companyId ?? ''}:${filingType}:${agency ?? ''}:${taxYear}:${quarter ?? ''}`;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const onFilingStatusChangeRef = useRef(onFilingStatusChange);
   useEffect(() => {
     onFilingStatusChangeRef.current = onFilingStatusChange;
@@ -297,8 +307,12 @@ function FilingEvidencePanelContent({
     setError(null);
     const saveStartedGeneration = loadGenerationRef.current;
     const saveStartedAppliedLoads = appliedLoadsRef.current;
+    const saveStartedScopeKey = scopeKeyRef.current;
     try {
       const response = await reportsApi.recordPayrollFilingEvent(data, companyId);
+      if (!mountedRef.current || scopeKeyRef.current !== saveStartedScopeKey) {
+        return;
+      }
       if (loadGenerationRef.current !== saveStartedGeneration || appliedLoadsRef.current !== saveStartedAppliedLoads) {
         // A refresh started or landed while this save was in flight, so the
         // panel may already show newer records than this response. Reload
@@ -321,9 +335,13 @@ function FilingEvidencePanelContent({
       closeForm();
       form.reset();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save filing evidence');
+      if (mountedRef.current && scopeKeyRef.current === saveStartedScopeKey) {
+        setError(err instanceof Error ? err.message : 'Unable to save filing evidence');
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current && scopeKeyRef.current === saveStartedScopeKey) {
+        setSaving(false);
+      }
     }
   }
 

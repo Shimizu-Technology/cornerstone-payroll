@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { guamBusinessDateFromTimestamp } from '@/lib/payrollBusinessDate';
 import { form941xApi, type Form941xDetail } from '@/services/form-941x';
 
 interface FilingSubmissionPanelProps {
@@ -239,7 +240,7 @@ export function FilingSubmissionPanel({ detail, busyKey, onDownloadProof, onReco
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-neutral-700">
             Linked filing record: confirmation <span className="font-medium text-neutral-950">{linked.confirmation_number}</span>
-            {linked.submitted_at ? ` · submitted ${linked.submitted_at.slice(0, 10)}` : ''}.
+            {linked.submitted_at ? ` · submitted ${guamBusinessDateFromTimestamp(linked.submitted_at)}` : ''}.
             Agency receipt outcomes do not release the quarter hold; record the verified IRS disposition below once settled.
           </p>
           {linked.proof_document_id && onDownloadProof && (

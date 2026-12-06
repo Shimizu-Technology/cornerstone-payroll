@@ -1367,7 +1367,7 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
         expected_effective_baseline_id: original_q3.id, occurred_at: Time.utc(2026, 12, 10, 1, 15, 0).iso8601,
         reference_number: "REJ-2", preparer_name: "Staff", notes: "MeF duplicate reject",
         mef_processing_rejection: "true", mef_submission_id: "MEF-DUP-002",
-        rejected_at: Time.utc(2026, 12, 10, 1, 15, 0).iso8601, reject_codes: [ "R0000-902" ],
+        rejected_at: Time.utc(2026, 12, 10, 1, 15, 0).iso8601, reject_codes: [ "R0000-902", "EMP-123-45-6789" ],
         idempotency_key: SecureRandom.uuid, file: Rack::Test::UploadedFile.new(fixture_path, "text/plain")
       }
       expect(response).to have_http_status(:created), response.body
@@ -1376,11 +1376,17 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
       expect(response).to have_http_status(:ok)
       detail_data = json.fetch("data")
       expect(detail_data["submission_attempts"].map { |a| a["id"] }).to eq([ attempt_1_id, attempt_2_id ])
+      expect(detail_data["submission_attempts"].last.dig("mef_rejection", "reject_codes")).to eq([ "R0000-902", "EMP-[REDACTED]" ])
+      expect(response.body).not_to include("123-45-6789")
       expect(detail_data["submission_attempts"].first["proof_document_id"]).to be_present
       expect(detail_data["submission_attempts"].first["proof_filename"]).to be_present
+      proof_doc = ClientDocument.find(detail_data["submission_attempts"].first["proof_document_id"])
+      proof_doc.update_column(:file_name, "proof-123-45-6789.pdf")
       allow_any_instance_of(R2StorageService).to receive(:download).and_return("%PDF-1.4\n941x-proof\n%%EOF")
-      get "#{base}/#{adj['id']}/documents/#{detail_data['submission_attempts'].first['proof_document_id']}/download"
+      get "#{base}/#{adj['id']}/documents/#{proof_doc.id}/download"
       expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Content-Disposition"]).not_to include("123-45-6789")
+      expect(response.headers["Content-Disposition"]).to include("REDACTED")
       expect(response.body).to include("941x-proof")
       expect(detail_data.dig("abandoned_unfiled_eligibility", "eligible")).to be(false)
       expect(detail_data.dig("abandoned_unfiled_eligibility", "unconfirmed_attempt_ids")).to eq([ attempt_1_id ])

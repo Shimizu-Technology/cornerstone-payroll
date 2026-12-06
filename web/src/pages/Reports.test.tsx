@@ -15,6 +15,7 @@ function renderReportPanel(panel: ReactNode) {
 const apiMocks = vi.hoisted(() => ({
   ytdSummary: vi.fn(),
   quarterlyCompliancePacket: vi.fn(),
+  updateQuarterlyComplianceTask: vi.fn(),
   payrollFilingResponsibilities: vi.fn(),
   payrollFilingRecord: vi.fn(),
   payrollHistoryList: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('@/services/api', () => ({
     employeePayHistory: apiMocks.employeePayHistory,
     taxSummary: apiMocks.taxSummary,
     quarterlyCompliancePacket: apiMocks.quarterlyCompliancePacket,
+    updateQuarterlyComplianceTask: apiMocks.updateQuarterlyComplianceTask,
     payrollFilingResponsibilities: apiMocks.payrollFilingResponsibilities,
     payrollFilingRecord: apiMocks.payrollFilingRecord,
   },
@@ -747,5 +749,134 @@ describe('QuarterlyCompliancePacketPanel audit polish', () => {
     expect(screen.getByText(/Basis:/)).toBeTruthy();
     expect(screen.getByText('wage paid date')).toBeTruthy();
     expect(screen.queryByText('wage_paid_date')).toBeNull();
+  });
+
+  it('preserves packet-supplied filing_status when saving preparation status after an evidence load error', async () => {
+    apiMocks.quarterlyCompliancePacket.mockResolvedValue({
+      report: {
+        meta: {
+          company_name: 'Pacific Demo Co',
+          quarter_label: 'Q3 2026',
+          quarter_start: '2026-07-01',
+          quarter_end: '2026-09-30',
+        },
+        due_dates: {
+          official_due_date: '2026-11-02',
+          internal_target_date: '2026-10-07',
+        },
+        employee_completeness: {
+          total_employees: 1,
+          blocking_count: 0,
+          warning_count: 0,
+          employees: [],
+        },
+        filing_gate: {
+          tax_year: 2026,
+          quarter: 3,
+          scope: 'quarterly',
+          source_coverage: { has_historical_payroll: false, historical_pay_period_count: 0, native_pay_period_count: 2, mixed_sources: false },
+          filings: {},
+          blockers: [],
+        },
+        workflow: {
+          id: 10,
+          status: 'in_progress',
+          tasks: [
+            {
+              id: 101,
+              task_type: 'w1',
+              title: 'Guam W-1',
+              status: 'ready_to_file',
+              filing_status: 'accepted',
+              due_date: '2026-11-02',
+              internal_target_date: '2026-10-07',
+              assigned_to: null,
+              reviewed_by: null,
+              reviewed_at: null,
+              filed_at: null,
+              paid_at: null,
+              payment_amount: null,
+              filing_confirmation_number: null,
+              payment_confirmation_number: null,
+              proof_attached: false,
+              notes: null,
+              data: {},
+            },
+          ],
+        },
+        w1: {
+          total_guam_withholding: 500,
+          monthly_liabilities: [],
+        },
+        swica: {
+          totals: { total_wages: 5000, employee_count: 1 },
+          employees: [],
+          wage_record_export_ready: true,
+          wage_record_export_note: 'Ready',
+          filing_upload_note: 'Draft only',
+        },
+        federal_941: {
+          deposit_schedule: {
+            note: 'Monthly depositor',
+            confirmed: true,
+            suggested_schedule: 'monthly',
+            line16_box: 2,
+            monthly_liabilities: [],
+            liability_ties_out: true,
+          },
+          report: {
+            lines: {
+              line12_total_after_credits: 765,
+              line5e_total_ss_medicare: 765,
+            },
+          },
+        },
+        review_checks: [],
+        pay_periods: [],
+        form_500: { deposits: [] },
+        component_taxability: [],
+      },
+    });
+    apiMocks.payrollFilingResponsibilities.mockResolvedValue({
+      data: {
+        tax_year: 2026,
+        quarter: 3,
+        scope: 'quarterly',
+        source_coverage: { has_historical_payroll: false, historical_pay_period_count: 0, native_pay_period_count: 1, mixed_sources: false },
+        filings: {},
+        blockers: [],
+      },
+      permissions: { can_record: false },
+    });
+    apiMocks.payrollFilingRecord.mockRejectedValue(new Error('network error'));
+    apiMocks.updateQuarterlyComplianceTask.mockResolvedValue({
+      task: {
+        id: 101,
+        task_type: 'w1',
+        title: 'Guam W-1',
+        status: 'needs_review',
+        due_date: '2026-11-02',
+        internal_target_date: '2026-10-07',
+        assigned_to: null,
+        reviewed_by: null,
+        reviewed_at: null,
+        filed_at: null,
+        paid_at: null,
+        payment_amount: null,
+        filing_confirmation_number: null,
+        payment_confirmation_number: null,
+        proof_attached: false,
+        notes: null,
+        data: {},
+      },
+    });
+
+    renderReportPanel(<QuarterlyCompliancePacketPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'View Packet' }));
+    expect(await screen.findByText('Accepted')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'needs_review' } });
+    await waitFor(() => expect(apiMocks.updateQuarterlyComplianceTask).toHaveBeenCalledWith(101, { status: 'needs_review' }));
+    expect(screen.getByText('Accepted')).toBeTruthy();
   });
 });

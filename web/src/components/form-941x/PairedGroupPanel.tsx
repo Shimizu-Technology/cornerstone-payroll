@@ -126,7 +126,7 @@ export function PairedGroupBanner({ detail, onSelectCorrection }: PairedGroupBan
             type="button"
             variant="outline"
             size="sm"
-            className="min-h-11 sm:min-h-9"
+            className="min-h-11"
             data-testid="open-paired-sibling-button"
             onClick={() => onSelectCorrection(partner.id)}
           >
