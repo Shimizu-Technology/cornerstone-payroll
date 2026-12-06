@@ -34,6 +34,9 @@ module SignedFormUploadActions
       .includes(:uploaded_by, :employee_w4_election, :employee_i9_record)
       .recent_first
       .to_a
+    # Only uploads recorded as scannable have a scan state row to load.
+    scannable = uploads.reject { |item| item.scan_status == "not_scanned" }
+    ActiveRecord::Associations::Preloader.new(records: scannable, associations: :scan_state).call if scannable.any?
 
     replaced_by = {}
     uploads.each do |item|
@@ -260,7 +263,7 @@ module SignedFormUploadActions
       content_type: upload.content_type,
       byte_size: upload.byte_size,
       sha256: upload.sha256,
-      scan_status: upload.scan_status,
+      scan_status: upload.upload_scan_status,
       notes: viewer ? nil : upload.notes,
       uploaded_by_name: uploader_name,
       election_effective_on: upload.employee_w4_election&.effective_on&.iso8601,

@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Organization expense ledger", type: :request do
+  include UploadScanHelpers
   let!(:company) { create(:company) }
   let!(:admin_user) { create(:user, company: company, organization: company.organization, role: "admin") }
   let(:controllers) do
@@ -360,5 +361,38 @@ RSpec.describe "Organization expense ledger", type: :request do
     post "/api/v1/admin/expenses/#{expense.id}/upload_artifact"
     expect(response).to have_http_status(:unprocessable_entity)
     expect(expense.expense_artifacts.count).to eq(0)
+  end
+
+  it "tracks receipt scans and refuses a download until the scan is clean when scanner enforcement is on" do
+    expense = create_expense(vendor: create_vendor)
+    file = Tempfile.new([ "receipt", ".pdf" ])
+    file.binmode
+    file.write("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n")
+    file.rewind
+    upload = -> { Rack::Test::UploadedFile.new(file.path, "application/pdf", original_filename: "receipt.pdf") }
+
+    post "/api/v1/admin/expenses/#{expense.id}/upload_artifact", params: { file: upload.call }
+    unscanned = ExpenseArtifact.find(response.parsed_body.dig("artifact", "id"))
+    expect(unscanned.scan_status).to eq("not_scanned")
+    get "/api/v1/admin/expenses/#{expense.id}/artifacts/#{unscanned.id}"
+    expect(response).to have_http_status(:ok)
+
+    scanner = enforce_upload_scans!
+    post "/api/v1/admin/expenses/#{expense.id}/upload_artifact", params: { file: upload.call }
+    artifact = ExpenseArtifact.find(response.parsed_body.dig("artifact", "id"))
+    expect(artifact.scan_status).to eq("pending")
+    [ artifact, unscanned ].each do |receipt|
+      get "/api/v1/admin/expenses/#{expense.id}/artifacts/#{receipt.id}"
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("safety check")
+    end
+
+    ScanUploadJob.perform_now("ExpenseArtifact", artifact.id)
+    expect(scanner.scanned_keys).to eq([ artifact.storage_key ])
+    get "/api/v1/admin/expenses/#{expense.id}/artifacts/#{artifact.id}"
+    expect(response).to have_http_status(:ok)
+    expect(response.body).to start_with("%PDF-1.4")
+  ensure
+    file&.close!
   end
 end
