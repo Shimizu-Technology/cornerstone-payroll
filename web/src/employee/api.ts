@@ -784,7 +784,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 export type EmployeeApi = ReturnType<typeof createEmployeeApi>;
 
 /** What the signed-in shell shows when it can't open the employee's pay. */
-export type EmployeeProblem = 'unavailable' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
+export type EmployeeProblem = 'unavailable' | 'unlinked' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
 
 /**
  * A failed link check means "isn't available" during setup and "access ended"
@@ -808,13 +808,13 @@ export function problemFor(error: unknown, { opened }: { opened: boolean }): Emp
 /**
  * The links this person can open here. On a client subdomain (`tenantSlug`)
  * only that client's links count, even if the API returns others, and with
- * none the app is "unavailable" there: it never opens another company's pay
- * under this company's branding. Former links stay usable until their access
- * date passes.
+ * none the signed-in login is "unlinked" here: it never opens another
+ * company's pay under this company's branding. Former links stay usable until
+ * their access date passes.
  */
 export function usableLinks(links: EmployeeLink[], today: string, tenantSlug: string | null): EmployeeLink[] | EmployeeProblem {
   const here = tenantSlug ? links.filter((link) => link.subdomainSlug === tenantSlug) : links;
-  if (here.length === 0) return 'unavailable';
+  if (here.length === 0) return 'unlinked';
   const usable = here.filter((link) => link.status !== 'former' || !link.formerAccessUntil || link.formerAccessUntil >= today);
   if (usable.length === 0) return 'ended';
   // Current jobs first, then former ones.
