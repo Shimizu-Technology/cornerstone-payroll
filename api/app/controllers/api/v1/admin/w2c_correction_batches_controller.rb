@@ -74,10 +74,19 @@ module Api
         end
 
         def employee_options
-          employees = Employee.where(company_id: current_company.id).order(:last_name, :first_name, :id).limit(1000)
+          employees = Employee.where(company_id: current_company.id)
+            .where("COALESCE(employment_type, '') <> ?", "contractor")
+            .order(:last_name, :first_name, :id)
+            .limit(1000)
           render json: {
             data: employees.map do |employee|
-              { id: employee.id, name: employee.full_name, ssn_masked: W2c::Ssn.mask(employee.ssn_encrypted), active: employee.try(:active?) }
+              {
+                id: employee.id,
+                name: employee.full_name,
+                ssn_masked: W2c::Ssn.mask(employee.ssn_encrypted),
+                active: employee.try(:active?),
+                employment_type: employee.employment_type
+              }
             end
           }
         end

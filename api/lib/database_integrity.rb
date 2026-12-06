@@ -11,12 +11,18 @@ require_relative "../db/migrate/support/timekeeping_assignment_guards"
 require_relative "../db/migrate/support/timekeeping_kiosk_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
+require_relative "../db/migrate/support/company_organization_move_guard"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
 # replaying data migrations or rebuilding any application table.
 module DatabaseIntegrity
   PATH = File.expand_path("../db/integrity.sql", __dir__)
+  # Function attributes the body comparison can't see. A trigger guard keyed on
+  # current_user must stay SECURITY INVOKER with a pinned search_path.
+  FUNCTION_ATTRIBUTES = {
+    CompanyOrganizationMoveGuard::FUNCTION_NAME => CompanyOrganizationMoveGuard::FUNCTION_ATTRIBUTES
+  }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
     raise "Payroll database integrity requires PostgreSQL" unless connection.adapter_name == "PostgreSQL"
@@ -68,6 +74,15 @@ module DatabaseIntegrity
     SQL
     altered = expected_functions.reject { |name, definition| functions[name] == definition }.keys
     raise "Payroll database integrity functions differ: #{altered.join(', ')}" if altered.any?
+    drifted = FUNCTION_ATTRIBUTES.reject do |name, attributes|
+      config = attributes.fetch(:config).map { |setting| connection.quote(setting) }.join(", ")
+      connection.select_value(<<~SQL) == true
+        SELECT p.prosecdef = #{attributes.fetch(:security_definer)} AND coalesce(p.proconfig, '{}') = ARRAY[#{config}]::text[]
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = current_schema() AND p.proname = #{connection.quote(name)}
+      SQL
+    end.keys
+    raise "Payroll database integrity function attributes differ: #{drifted.join(', ')}" if drifted.any?
     true
   end
 
@@ -82,7 +97,8 @@ module DatabaseIntegrity
       TimekeepingAssignmentGuards.schema_sql +
       TimekeepingKioskGuards.schema_sql +
       TimekeepingShiftReviewGuards.schema_sql +
-      AuditLogAppendOnlyGuards.schema_sql(schema)
+      AuditLogAppendOnlyGuards.schema_sql(schema) +
+      CompanyOrganizationMoveGuard.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

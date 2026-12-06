@@ -169,7 +169,7 @@ export function FilingResponsibilityPanel({ gate, canRecord, onUpdated }: Filing
                       ))}
                     </div>
                     {canRecord && !isEditing && (
-                      <Button variant="outline" size="sm" onClick={() => beginReview(filingType, filing)}>
+                      <Button variant="outline" size="sm" className="min-h-11 sm:min-h-9" onClick={() => beginReview(filingType, filing)}>
                         <PencilLine className="mr-2 h-4 w-4" aria-hidden="true" />
                         {decision ? 'Review again' : 'Record review'}
                       </Button>

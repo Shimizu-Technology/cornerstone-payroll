@@ -6,6 +6,7 @@ module Api
       class TaxStaffAccessGrantsController < BaseController
         include InvitationDeliveryOutcome
         include RecentVerification
+        include StaffSeatLimitHandling
         include TaxStaffInviteWorkflow
 
         rescue_from KeyError, ActionController::ParameterMissing do |error|
@@ -82,11 +83,13 @@ module Api
           result, invitation_delivery = outcome
           user = result.user.reload
           grant = TaxStaffAccessGrant.includes(:user, :granted_by, :revoked_by).find(result.grant.id)
-          render json: {
+          payload = {
             data: grant_json(grant),
             user: invited_user_json(user),
             **invitation_delivery
-          }, status: :created
+          }
+          payload[:warnings] = result.warnings if result.warnings.any?
+          render json: payload, status: :created
         end
 
         # PATCH/PUT /api/v1/admin/tax_staff_access_grants/:id

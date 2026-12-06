@@ -371,7 +371,10 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
     release2 << true if defined?(release2) && release2
   end
 
-  it "serializes PayPeriodLifecycleService#approve!, #unapprove!, and #commit! against concurrent Organization FOR NO KEY UPDATE -> Company FOR SHARE -> PayPeriod FOR SHARE without deadlocking" do
+  # The entitlement writer takes only Organization FOR NO KEY UPDATE, so each
+  # wait_until_blocked can only pass if the lifecycle service holds (or waits
+  # for) Organization FOR SHARE; a Company or PayPeriod conflict can't stand in.
+  it "serializes PayPeriodLifecycleService#approve!, #unapprove!, and #commit! against a concurrent Organization FOR NO KEY UPDATE entitlement writer on the Organization row alone" do
     period = nil
     TenantScope.with_company(@live_company.id) do
       period, = build_calculated_period(
@@ -380,7 +383,7 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
       )
     end
 
-    # 1. approve! holds Organization FOR SHARE; concurrent org-default writer (FOR NO KEY UPDATE) blocks cleanly on Organization.
+    # 1. approve! holds Organization FOR SHARE; the entitlement writer (FOR NO KEY UPDATE) blocks on Organization.
     holding, release, saving = Array.new(3) { Queue.new }
     paused = false
     allow_any_instance_of(PayPeriod).to receive(:lock!).and_wrap_original do |original, *args|
@@ -402,8 +405,6 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
       saving << pg_pid
       ApplicationRecord.transaction do
         OrganizationLock.acquire!(@organization.id, mode: "FOR NO KEY UPDATE")
-        Company.where(id: @live_company.id).order(:id).lock("FOR SHARE").load
-        PayPeriod.where(id: period.id).order(:id).lock("FOR SHARE").load
         :org_default_checked
       end
     end
@@ -414,13 +415,11 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
     expect(outcome(approver).status).to eq("approved")
     expect(outcome(org_default_saver)).to eq(:org_default_checked)
 
-    # 2. unapprove! acquires Organization FOR SHARE and serializes cleanly with concurrent Organization FOR NO KEY UPDATE.
+    # 2. unapprove! waits for Organization FOR SHARE behind the entitlement writer's Organization FOR NO KEY UPDATE.
     holding2, release2, saving2 = Array.new(3) { Queue.new }
     org_holder = system_worker do
       ApplicationRecord.transaction do
         OrganizationLock.acquire!(@organization.id, mode: "FOR NO KEY UPDATE")
-        Company.where(id: @live_company.id).order(:id).lock("FOR SHARE").load
-        PayPeriod.where(id: period.id).order(:id).lock("FOR SHARE").load
         holding2 << pg_pid
         pop(release2)
         :org_default_saved
@@ -440,7 +439,7 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
     expect(outcome(org_holder)).to eq(:org_default_saved)
     expect(outcome(unapprover).status).to eq("calculated")
 
-    # 3. Re-approve and commit! against concurrent Organization FOR NO KEY UPDATE -> Company FOR SHARE -> PayPeriod FOR SHARE.
+    # 3. Re-approve, then commit! waits for Organization FOR SHARE behind the entitlement writer.
     TenantScope.with_company(@live_company.id) do
       PayPeriodLifecycleService.new(pay_period: PayPeriod.find(period.id), actor: @actor).approve!
     end
@@ -449,8 +448,6 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
     org_holder3 = system_worker do
       ApplicationRecord.transaction do
         OrganizationLock.acquire!(@organization.id, mode: "FOR NO KEY UPDATE")
-        Company.where(id: @live_company.id).order(:id).lock("FOR SHARE").load
-        PayPeriod.where(id: period.id).order(:id).lock("FOR SHARE").load
         holding3 << pg_pid
         pop(release3)
         :org_default_before_commit
@@ -468,6 +465,146 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
 
     expect(outcome(org_holder3)).to eq(:org_default_before_commit)
     expect(outcome(committer).status).to eq("committed")
+  ensure
+    release << true if defined?(release) && release
+    release2 << true if defined?(release2) && release2
+    release3 << true if defined?(release3) && release3
+  end
+
+  it "takes Organization FOR SHARE before Company and PayPeriod in PayPeriod#with_financial_lock and AdminOverrideService.rollback_payroll!" do
+    period = nil
+    TenantScope.with_company(@live_company.id) do
+      period, = build_calculated_period(
+        company: @live_company, department: @department,
+        start_date: Date.new(2026, 7, 15), end_date: Date.new(2026, 7, 28), pay_date: Date.new(2026, 8, 2)
+      )
+    end
+
+    lock_sql = lambda do |&block|
+      queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        next if payload[:name] == "SCHEMA" || !sql.match?(/\bFOR\s+(KEY\s+SHARE|SHARE|NO\s+KEY\s+UPDATE|UPDATE)\b/)
+
+        table = sql[/FROM\s+"(organizations|companies|pay_periods)"/, 1]
+        queries << [ table, sql[/\bFOR\s+(KEY\s+SHARE|SHARE|NO\s+KEY\s+UPDATE|UPDATE)\b/] ] if table
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record", &block)
+      queries
+    end
+
+    stop = Class.new(StandardError)
+    pool.with_connection do
+      TenantScope.with_company(@live_company.id) do
+        financial = lock_sql.call do
+          PayPeriod.find(period.id).with_financial_lock(lock: "FOR NO KEY UPDATE") { raise ActiveRecord::Rollback }
+        end
+        expect(financial).to eq([
+          [ "organizations", "FOR SHARE" ], [ "companies", "FOR NO KEY UPDATE" ], [ "pay_periods", "FOR NO KEY UPDATE" ]
+        ])
+
+        allow(AdminOverrideService).to receive(:authorize!).and_raise(stop)
+        rollback = lock_sql.call do
+          expect do
+            AdminOverrideService.rollback_payroll!(pay_period: PayPeriod.find(period.id), actor: User.find(@actor.id),
+              verified: true, impersonated: false, reason: "Verify rollback lock order", confirmation: "unused",
+              unpaid_acknowledgement: true)
+          end.to raise_error(stop)
+        end
+        expect(rollback.first(2)).to eq([ [ "organizations", "FOR SHARE" ], [ "companies", "FOR UPDATE" ] ])
+      end
+    end
+  end
+
+  it "serializes PayPeriod#with_financial_lock and AdminOverrideService.rollback_payroll! against a concurrent Organization FOR NO KEY UPDATE entitlement writer on the Organization row alone" do
+    period = nil
+    TenantScope.with_company(@live_company.id) do
+      period, = build_calculated_period(
+        company: @live_company, department: @department,
+        start_date: Date.new(2026, 7, 15), end_date: Date.new(2026, 7, 28), pay_date: Date.new(2026, 8, 2)
+      )
+    end
+
+    # 1. with_financial_lock holds Organization FOR SHARE; the entitlement writer blocks on Organization.
+    holding, release, writing = Array.new(3) { Queue.new }
+    financial_writer = worker(company_id: @live_company.id) do
+      PayPeriod.find(period.id).with_financial_lock do
+        holding << pg_pid
+        pop(release)
+        :payroll_items_saved
+      end
+    end
+    holder_pid = pop(holding)
+
+    entitlement_writer = system_worker do
+      writing << pg_pid
+      ApplicationRecord.transaction do
+        OrganizationLock.acquire!(@organization.id, mode: "FOR NO KEY UPDATE")
+        :entitlement_saved
+      end
+    end
+
+    wait_until_blocked(pop(writing), holder_pid)
+    release << true
+    expect(outcome(financial_writer)).to eq(:payroll_items_saved)
+    expect(outcome(entitlement_writer)).to eq(:entitlement_saved)
+
+    # 2. Reverse order: the entitlement writer holds Organization FOR NO KEY UPDATE -> Company FOR UPDATE;
+    # with_financial_lock waits on Organization and then completes without deadlocking.
+    holding2, release2, locking2 = Array.new(3) { Queue.new }
+    org_holder = system_worker do
+      ApplicationRecord.transaction do
+        OrganizationLock.acquire!(@organization.id, mode: "FOR NO KEY UPDATE")
+        Company.lock("FOR UPDATE").find(@live_company.id)
+        holding2 << pg_pid
+        pop(release2)
+        :entitlement_saved_first
+      end
+    end
+    org_pid = pop(holding2)
+
+    financial_writer2 = worker(company_id: @live_company.id) do
+      locking2 << pg_pid
+      PayPeriod.find(period.id).with_financial_lock { :payroll_items_saved_second }
+    end
+
+    wait_until_blocked(pop(locking2), org_pid)
+    release2 << true
+    expect(outcome(org_holder)).to eq(:entitlement_saved_first)
+    expect(outcome(financial_writer2)).to eq(:payroll_items_saved_second)
+
+    # 3. rollback_payroll! holds Organization FOR SHARE (paused once it holds its locks, then stopped
+    # so nothing is voided); the entitlement writer blocks on Organization.
+    holding3, release3, writing3 = Array.new(3) { Queue.new }
+    stop = Class.new(StandardError)
+    allow(AdminOverrideService).to receive(:authorize!) do
+      holding3 << pg_pid
+      pop(release3)
+      raise stop
+    end
+
+    rollback = worker(company_id: @live_company.id) do
+      AdminOverrideService.rollback_payroll!(pay_period: PayPeriod.find(period.id), actor: User.find(@actor.id),
+        verified: true, impersonated: false, reason: "Verify rollback serialization", confirmation: "unused",
+        unpaid_acknowledgement: true)
+    rescue stop
+      :rollback_stopped
+    end
+    rollback_pid = pop(holding3)
+
+    entitlement_writer3 = system_worker do
+      writing3 << pg_pid
+      ApplicationRecord.transaction do
+        OrganizationLock.acquire!(@organization.id, mode: "FOR NO KEY UPDATE")
+        :entitlement_saved_third
+      end
+    end
+
+    wait_until_blocked(pop(writing3), rollback_pid)
+    release3 << true
+    expect(outcome(rollback)).to eq(:rollback_stopped)
+    expect(outcome(entitlement_writer3)).to eq(:entitlement_saved_third)
+    TenantScope.with_company(@live_company.id) { expect(PayPeriod.find(period.id)).not_to be_voided }
   ensure
     release << true if defined?(release) && release
     release2 << true if defined?(release2) && release2
@@ -643,7 +780,7 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
     release << true if defined?(release) && release
   end
 
-  it "fails fast with NestedUpgradeError across every pay-period, switch, correction, and demo-seeding entry point when nested under a weaker FOR KEY SHARE lock, and succeeds under a stronger FOR UPDATE lock" do
+  it "fails fast with NestedUpgradeError across every pay-period, financial-lock, rollback, switch, correction, and demo-seeding entry point when nested under a weaker FOR KEY SHARE lock, and succeeds under a stronger FOR UPDATE lock" do
     TenantScope.with_company(@live_company.id) do
       fixture = build_exact_line_correction_fixture(company: @live_company, department: @department, batch_suffix: "nest_#{@token}")
       allow_any_instance_of(TimeTracking::Client).to receive(:payroll_batch) do |_client, batch_id:|
@@ -677,6 +814,11 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
         "PayPeriodLifecycleService#approve!" => -> { PayPeriodLifecycleService.new(pay_period: calc_period, actor: @actor).approve! },
         "PayPeriodLifecycleService#unapprove!" => -> { PayPeriodLifecycleService.new(pay_period: approved_period, actor: @actor).unapprove!(reason: "Nested upgrade guard check") },
         "PayPeriodLifecycleService#commit!" => -> { PayPeriodLifecycleService.new(pay_period: approved_period, actor: @actor).commit! },
+        "PayPeriod#with_financial_lock" => -> { calc_period.with_financial_lock { :never } },
+        "AdminOverrideService.rollback_payroll!" => -> do
+          AdminOverrideService.rollback_payroll!(pay_period: committed_period, actor: @actor, verified: true,
+            impersonated: false, reason: "Nested upgrade guard check", confirmation: "unused", unpaid_acknowledgement: true)
+        end,
         "IssueCorrectivePaycheckService#issue!" => -> do
           IssueCorrectivePaycheckService.issue!(
             original_pay_period: committed_period, employee: emp_for_corr,
@@ -708,6 +850,7 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
       ApplicationRecord.transaction do
         OrganizationLock.acquire!(@organization.id, mode: "FOR UPDATE")
         _, nested_sql = capture_org_lock_sql do
+          calc_period.with_financial_lock { :satisfied }
           PayPeriodLifecycleService.new(pay_period: calc_period, actor: @actor).approve!
           PayPeriodLifecycleService.new(pay_period: calc_period.reload, actor: @actor).unapprove!(reason: "Satisfied under outer FOR UPDATE")
           PayPeriodLifecycleService.new(pay_period: calc_period.reload, actor: @actor).approve!

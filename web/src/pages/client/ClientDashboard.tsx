@@ -4,13 +4,14 @@ import { Link, useNavigate } from 'react-router';
 import { CalendarDays, FileBarChart2, FolderOpen, Users } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { PayrollFilesEntry } from '@/components/payroll-submissions/PayrollFilesEntry';
 import { clientDocumentsApi, clientPayPeriodsApi, clientReportsApi, type ClientPayrollHistoryResponse } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useCompany } from '@/contexts/CompanyContext';
-import { clientPayrollStatus, clientPayRunStatus } from '@/lib/clientPayrollStatus';
+import { clientPayrollStatus, clientPayRunStatus, clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 
 import { supportToken } from '@/support/grant';
@@ -170,15 +171,21 @@ export function ClientDashboard(): ReactElement {
             {payroll && (
               attention.length ? (
                 <ul className="space-y-3">
-                  {attention.map(period => (
+                  {attention.map(period => {
+                    const purposeLabel = clientRunPurposeLabel(period);
+                    return (
                     <li key={period.id}>
-                      <p className="font-medium">Payroll for {formatDateRange(period.start_date, period.end_date)} is ready for your approval.</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium">Payroll for {formatDateRange(period.start_date, period.end_date)} is ready for your approval.</p>
+                        {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+                      </div>
                       <p>Pay date {formatDate(period.pay_date)} · {clientPayRunStatus(period)}</p>
                       <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunHref(period.id)}>
                         Open payroll preview
                       </Link>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               ) : <p>No payroll needs your approval right now.</p>
             )}
@@ -260,7 +267,9 @@ export function ClientDashboard(): ReactElement {
               <CardTitle>Recent payrolls</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              {stats.recent_payrolls.map((payroll) => (
+              {stats.recent_payrolls.map((payroll) => {
+                const purposeLabel = clientRunPurposeLabel(payroll);
+                return (
                 <button
                   key={payroll.key ?? payroll.id}
                   type="button"
@@ -268,14 +277,18 @@ export function ClientDashboard(): ReactElement {
                   className="flex w-full flex-wrap items-start justify-between gap-2 rounded-xl border border-transparent px-3 py-3 text-left transition-all hover:border-primary-200 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                 >
                   <div className="min-w-0">
-                    <p className="font-medium text-neutral-900">{formatDateRange(payroll.start_date, payroll.end_date) || payroll.period_description}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-medium text-neutral-900">{formatDateRange(payroll.start_date, payroll.end_date) || payroll.period_description}</p>
+                      {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+                    </div>
                     <p className="text-sm text-neutral-500">
                       {formatDate(payroll.pay_date)} · {payroll.employee_count} employees · {clientPayrollStatus(payroll.record_type === 'imported' ? 'locked' : 'committed')}
                     </p>
                   </div>
                   <p className="font-semibold text-success-600">{formatCurrency(payroll.total_net)}</p>
                 </button>
-              ))}
+                );
+              })}
             </CardContent>
           </Card>
         ) : null}

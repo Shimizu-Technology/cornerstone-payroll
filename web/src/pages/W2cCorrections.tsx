@@ -382,7 +382,7 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
     if (!batch?.permissions.editable) return;
     const controller = new AbortController();
     w2cCorrectionsApi.employeeOptions(companyId, controller.signal)
-      .then((response) => setEmployees(response.data))
+      .then((response) => setEmployees(response.data.filter((option) => option.employment_type !== 'contractor')))
       .catch(() => undefined);
     return () => controller.abort();
   }, [companyId, batch?.permissions.editable]);
@@ -532,7 +532,7 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
         ))}
       </div>
 
-      {batch.target_agencies.length === 2 && (batch.shared_baseline.required || batch.shared_baseline.attested) && (
+      {batch.target_agencies.length === 2 && (batch.shared_baseline.required || batch.shared_baseline.attested || (editable && batch.items.length === 0)) && (
         <SharedBaselinePanel batch={batch} editable={editable} busy={busy}
           onConfirm={(input) => void run('shared', () => w2cCorrectionsApi.attestSharedBaseline(companyId, batch.id, { lock_version: batch.lock_version, ...input }), 'Could not confirm the SSA and Guam DRT originals.')} />
       )}
@@ -562,6 +562,7 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
           setBusy={setBusy}
           onError={setError}
           onRecorded={() => void reloadDetail()}
+          download={download}
         />
       )}
       {batch.drt_sibling_tracking && (
@@ -814,7 +815,7 @@ function OriginalPanel({ agency, batch, companyId, editable, busy, onUpdated, on
                   <span className="min-w-0 text-neutral-800">
                     {redactSsnText(entry.file_name)} · {entry.active ? 'current' : 'replaced'} · linked {formatDate(entry.linked_at)}{entry.linked_by_name ? ` by ${entry.linked_by_name}` : ''}
                   </span>
-                  <Button variant="ghost" size="sm" disabled={busy !== null}
+                  <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" disabled={busy !== null}
                     onClick={() => void download(`proof:${entry.document_id}`, () => w2cCorrectionsApi.downloadEvidence(companyId, batch.id, entry.document_id), redactSsnText(entry.file_name))}>
                     <Download className="mr-1 h-4 w-4" aria-hidden="true" />
                     Download
@@ -840,17 +841,25 @@ function SharedBaselinePanel({ batch, editable, busy, onConfirm }: {
   const [verifiedOn, setVerifiedOn] = useState('');
   const [note, setNote] = useState('');
   const shared = batch.shared_baseline;
+  const awaitingEmployees = batch.items.length === 0 && !shared.attested;
   return (
     <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
       <h3 className="text-sm font-semibold text-neutral-900">SSA and Guam DRT originals</h3>
       <p className="text-sm text-neutral-700">
-        No accepted W-2c history shows that SSA and Guam DRT hold the same names, SSN, and Boxes 3-14. Check each agency's filed original before one combined batch corrects both.
+        {awaitingEmployees
+          ? "Combined SSA and Guam DRT batches require confirming that both agencies' filed originals match unless accepted W-2c history already aligns them. Add at least one employee correction below first — adding or editing employees resets baseline checks — then confirm both originals."
+          : shared.required
+            ? "No accepted W-2c history shows that SSA and Guam DRT hold the same names, SSN, and Boxes 3-14. Check each agency's filed original before one combined batch corrects both."
+            : shared.attested
+              ? "Both agencies' filed originals were confirmed for this combined batch."
+              : "Combined SSA and Guam DRT batches require checking each agency's filed original before verifying Previously Reported values unless accepted W-2c history already aligns both agencies."}
       </p>
       {shared.attested ? (
-        <Alert tone="success">
+        <Alert tone="success" role="status" data-testid="shared-baseline-confirmed">
           Both originals confirmed {formatDate(shared.verified_on)}{shared.verified_by_name ? ` by ${shared.verified_by_name}` : ''}: {shared.reference_or_note}
+          {!batch.baseline.verified_at ? ' You can now verify Previously Reported values.' : ''}
         </Alert>
-      ) : editable ? (
+      ) : awaitingEmployees ? null : editable ? (
         <div className="space-y-3">
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={ssaChecked} onChange={() => setSsaChecked((value) => !value)} />
@@ -870,14 +879,14 @@ function SharedBaselinePanel({ batch, editable, busy, onConfirm }: {
               <Input id="shared-baseline-note" value={note} onChange={(event) => setNote(event.target.value)} />
             </div>
           </div>
-          <Button size="sm" disabled={!ssaChecked || !drtChecked || !verifiedOn || !note.trim() || busy !== null} loading={busy === 'shared'}
+          <Button size="sm" className="min-h-11 sm:min-h-9" disabled={!ssaChecked || !drtChecked || !verifiedOn || !note.trim() || busy !== null} loading={busy === 'shared'}
             onClick={() => onConfirm({ ssa_baseline_verified: ssaChecked, drt_baseline_verified: drtChecked, verified_on: verifiedOn, reference_or_note: note })}>
             Confirm both originals
           </Button>
         </div>
-      ) : (
+      ) : shared.required ? (
         <p className="text-sm text-neutral-600">Not confirmed.</p>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -1184,6 +1193,7 @@ function FilingBindingPanel({
   setBusy,
   onError,
   onRecorded,
+  download,
 }: {
   batch: W2cBatchDetail;
   companyId: number;
@@ -1192,6 +1202,7 @@ function FilingBindingPanel({
   setBusy: (key: string | null) => void;
   onError: (message: string | null) => void;
   onRecorded: () => void;
+  download: (key: string, action: () => Promise<{ blob: Blob; filename?: string }>, fallbackName: string) => Promise<void>;
 }) {
   return (
     <div className="space-y-4 rounded-xl border border-neutral-200 p-4" data-testid="w2c-filing-binding-panel">
@@ -1213,6 +1224,7 @@ function FilingBindingPanel({
             setBusy={setBusy}
             onError={onError}
             onRecorded={onRecorded}
+            download={download}
           />
         ))}
       </div>
@@ -1229,6 +1241,7 @@ function AgencyFilingForm({
   setBusy,
   onError,
   onRecorded,
+  download,
 }: {
   agency: W2cAgency;
   batch: W2cBatchDetail;
@@ -1238,16 +1251,19 @@ function AgencyFilingForm({
   setBusy: (key: string | null) => void;
   onError: (message: string | null) => void;
   onRecorded: () => void;
+  download: (key: string, action: () => Promise<{ blob: Blob; filename?: string }>, fallbackName: string) => Promise<void>;
 }) {
   const linked = batch.filing_records?.[agency] ?? null;
   const chain = batch.amendment_chains?.[agency];
   const original = batch.originals[agency];
   const label = agency === 'ssa' ? 'SSA W-2c' : 'Guam DRT W-2cGU';
+  const receiptLabel = agency === 'ssa' ? 'SSA receipt' : 'Guam DRT receipt';
   const [referenceNumber, setReferenceNumber] = useState('');
   const [preparerName, setPreparerName] = useState(batch.prepared_by_name ?? '');
   const [occurredAt, setOccurredAt] = useState('');
   const [notes, setNotes] = useState(batch.reason_summary ?? '');
   const [file, setFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canSubmit = writable && (chain ? chain.can_record_submission : !linked || linked.status === 'rejected');
   const eventType = chain?.event_type ?? (linked?.status === 'rejected' ? 'resubmitted' : 'submitted');
 
@@ -1280,6 +1296,7 @@ function AgencyFilingForm({
       });
       setReferenceNumber('');
       setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       onRecorded();
     } catch (failure) {
       onError(errorMessage(failure, `Could not record ${label} filing evidence.`));
@@ -1301,9 +1318,29 @@ function AgencyFilingForm({
         )}
       </div>
       {linked && (
-        <p className="text-xs text-neutral-700">
-          Record #{linked.id} · confirmation {redactSsnText(linked.confirmation_number)} · submitted {formatDate(linked.submitted_at)}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-neutral-700">
+            {receiptLabel} · confirmation {redactSsnText(linked.confirmation_number)} · submitted {formatDate(linked.submitted_at)}
+          </p>
+          {linked.proof_document_id && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 sm:min-h-9"
+              disabled={busy !== null}
+              loading={busy === `filing-proof:${linked.proof_document_id}`}
+              onClick={() => void download(
+                `filing-proof:${linked.proof_document_id}`,
+                () => w2cCorrectionsApi.downloadEvidence(companyId, batch.id, linked.proof_document_id!),
+                redactSsnText(linked.proof_filename) || `w2c_${agency}_proof.pdf`,
+              )}
+            >
+              <Download className="mr-1 h-4 w-4" aria-hidden="true" />
+              Download proof
+            </Button>
+          )}
+        </div>
       )}
       {canSubmit && (
         <form onSubmit={(event) => void submit(event)} className="space-y-2">
@@ -1336,6 +1373,7 @@ function AgencyFilingForm({
             <div>
               <Label htmlFor={`filing-file-${agency}`}>Receipt / filing PDF</Label>
               <input
+                ref={fileInputRef}
                 id={`filing-file-${agency}`}
                 type="file"
                 className="block w-full text-xs text-neutral-700"
@@ -1383,22 +1421,53 @@ function DrtSiblingPanel({ batch, writable, busy, onSave }: {
   const [reloaded, setReloaded] = useState(false);
   // The draft is paired with the tracking it was loaded from and that load's
   // lock_version. Another action that changes the recorded W-2cGU status
-  // reloads the draft instead of letting a stale form overwrite it.
-  const [draftBase, setDraftBase] = useState({ snapshot, lockVersion: batch.lock_version });
+  // reloads the draft instead of letting a stale form overwrite it, and only
+  // announces a conflict when the user had unsaved edits in this form.
+  const [draftBase, setDraftBase] = useState({
+    snapshot,
+    lockVersion: batch.lock_version,
+    status: tracking.status,
+    channel: tracking.channel ?? '',
+    reference: tracking.reference ?? '',
+    submittedOn: tracking.submitted_on ?? '',
+    notes: tracking.notes ?? '',
+  });
 
   useEffect(() => {
     if (snapshot === draftBase.snapshot) {
-      if (batch.lock_version !== draftBase.lockVersion) setDraftBase({ snapshot, lockVersion: batch.lock_version });
+      if (batch.lock_version !== draftBase.lockVersion) {
+        setDraftBase((current) => ({ ...current, lockVersion: batch.lock_version }));
+      }
       return;
     }
+    const hasLocalEdits =
+      status !== draftBase.status ||
+      channel !== draftBase.channel ||
+      reference !== draftBase.reference ||
+      submittedOn !== draftBase.submittedOn ||
+      notes !== draftBase.notes;
+    const incomingDiffersFromLocal =
+      status !== tracking.status ||
+      channel !== (tracking.channel ?? '') ||
+      reference !== (tracking.reference ?? '') ||
+      submittedOn !== (tracking.submitted_on ?? '') ||
+      notes !== (tracking.notes ?? '');
     setStatus(tracking.status);
     setChannel(tracking.channel ?? '');
     setReference(tracking.reference ?? '');
     setSubmittedOn(tracking.submitted_on ?? '');
     setNotes(tracking.notes ?? '');
-    setDraftBase({ snapshot, lockVersion: batch.lock_version });
-    setReloaded(true);
-  }, [snapshot, batch.lock_version, draftBase, tracking]);
+    setDraftBase({
+      snapshot,
+      lockVersion: batch.lock_version,
+      status: tracking.status,
+      channel: tracking.channel ?? '',
+      reference: tracking.reference ?? '',
+      submittedOn: tracking.submitted_on ?? '',
+      notes: tracking.notes ?? '',
+    });
+    setReloaded(hasLocalEdits && incomingDiffersFromLocal);
+  }, [snapshot, batch.lock_version, draftBase, tracking, status, channel, reference, submittedOn, notes]);
 
   return (
     <div className="space-y-3 rounded-xl border border-neutral-200 p-4">

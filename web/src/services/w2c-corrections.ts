@@ -59,6 +59,8 @@ export interface W2cFilingRecordSummary {
   confirmation_number: string;
   submitted_at: string | null;
   sequence_number: number;
+  proof_document_id?: number | null;
+  proof_filename?: string | null;
 }
 
 export interface W2cExternalReference {
@@ -290,6 +292,7 @@ export interface W2cEmployeeOption {
   name: string;
   ssn_masked: string | null;
   active: boolean | null;
+  employment_type?: string | null;
 }
 
 export interface W2cSuggestion {

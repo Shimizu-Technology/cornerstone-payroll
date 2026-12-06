@@ -121,7 +121,7 @@ class TestWorkspaceSafetyPolicy
       return !ORGANIZATION_READ_ACTIONS.include?(action_name)
     end
 
-    if controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense", "api/v1/admin/finance_")
+    if controller_path.start_with?(*PlatformEntitlements::FirmOperations::FINANCE_CONTROLLER_PREFIXES)
       return !FINANCE_READ_ACTIONS.fetch(controller_path, []).include?(action_name)
     end
 

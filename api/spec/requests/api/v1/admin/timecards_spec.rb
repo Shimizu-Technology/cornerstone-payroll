@@ -325,6 +325,24 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       expect(timecard.applied_to_payroll_at).to be_nil
     end
 
+    it "returns 409 Conflict with organization_changed when the company's organization changes while acquiring locks" do
+      allow_any_instance_of(PayPeriod).to receive(:with_financial_lock).and_raise(
+        PayPeriod::OrganizationChanged,
+        "Company ##{company.id} organization changed while acquiring locks"
+      )
+
+      post "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll",
+        params: { pay_period_id: pay_period.id, employee_id: employee.id, wage_rate_id: flight_rate.id }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq(
+        "error" => "This company's organization changed while your request was being processed. Refresh and retry.",
+        "code" => "organization_changed"
+      )
+      expect(timecard.reload.applied_payroll_item_id).to be_nil
+      expect(timecard.applied_to_payroll_at).to be_nil
+    end
+
     it "resets non-regular hour fields when applying OCR hours to a single-rate employee" do
       single_rate_employee = create(:employee, company: company, first_name: "Single", last_name: "Rate", employment_type: "hourly", pay_rate: 22)
       single_rate_timecard = Timecard.create!(
