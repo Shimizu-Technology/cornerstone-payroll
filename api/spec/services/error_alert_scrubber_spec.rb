@@ -23,6 +23,7 @@ RSpec.describe ErrorAlertScrubber do
       [ "6+ digit run", "Reference 123456 and 987654321012 failed", "[REDACTED_NUMBER]", [ "123456", "987654321012" ] ],
       [ "JSON-style quoted secrets", %(Payload {"password":"hunter2 pass","token":"tok-abc"} rejected), "[REDACTED_SECRET]", [ "hunter2", "pass", "tok-abc" ] ],
       [ "single-quoted secret value", "Config password='two words' failed", "[REDACTED_SECRET]", [ "two words" ] ],
+      [ "quoted secret with escaped quotes", %(Payload {"password":"alpha\\"bravo\\"charlie"} rejected), "[REDACTED_SECRET]", [ "alpha", "bravo", "charlie" ] ],
       [ "Authorization header with Bearer", "Header Authorization: Bearer abcdefghijklmnop sent", "[REDACTED_TOKEN]", [ "abcdefghijklmnop" ] ]
     ].each do |label, input, expected_marker, forbidden_values|
       it "scrubs #{label}" do
