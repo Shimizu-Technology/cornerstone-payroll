@@ -12,8 +12,10 @@ GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, b
 -- Narrowly scoped organization-transfer rehome (atomically moves companies.organization_id,
 -- rehomes only organization_id on that company's audit_logs, and appends audit_logs#rehomed).
 GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO payroll_app;
--- No grant change for #950: companies_organization_move_guard refuses payroll_app's direct
--- companies.organization_id changes, so this function is the only way it can move a company.
+-- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
+-- changes, so this function is its only way to move a company (#950). No DELETE either, so a
+-- company can't be deleted and re-inserted under another organization; no runtime path deletes one.
+REVOKE DELETE ON TABLE public.companies FROM payroll_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO payroll_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public

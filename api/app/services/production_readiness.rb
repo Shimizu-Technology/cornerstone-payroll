@@ -293,6 +293,9 @@ class ProductionReadiness
       end,
       check("Audit logs are append-only with a restricted SECURITY DEFINER rehome function") do
         primary_record.connection_pool.with_connection { |connection| RlsDatabase.audit_logs_append_only_ready?(connection) }
+      end,
+      check("Company organization moves are limited to the rehome function") do
+        primary_record.connection_pool.with_connection { |connection| RlsDatabase.company_move_guard_ready?(connection) }
       end
     ] + rls_enforced_checks
   end

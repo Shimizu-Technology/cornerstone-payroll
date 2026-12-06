@@ -60,6 +60,33 @@ module RlsDatabase
            (SELECT has_function_privilege(r.oid, fn.oid, 'EXECUTE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_execute
     FROM fn JOIN pg_roles o ON o.oid = fn.proowner
   SQL
+  # Read-only facts about the companies.organization_id move guard (#950). The
+  # guard must be SECURITY INVOKER with a pinned search_path, the rehome
+  # function's owner must hold the companies owner role (or the guard refuses
+  # every transfer), and payroll_app must not DELETE companies.
+  COMPANY_MOVE_GUARD = "protect_companies_organization_move()"
+  COMPANY_MOVE_GUARD_STATUS = <<~SQL.squish.freeze
+    WITH fn AS (
+      SELECT p.*, coalesce(p.proacl, acldefault('f', p.proowner)) AS acl
+      FROM pg_proc p WHERE p.oid = to_regprocedure('#{COMPANY_MOVE_GUARD}')
+    )
+    SELECT
+      EXISTS (
+        SELECT 1 FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema() AND c.relname = 'companies'
+          AND t.tgname = 'companies_organization_move_guard' AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
+          AND t.tgfoid = to_regprocedure('#{COMPANY_MOVE_GUARD}')
+      ) AS trigger_enabled,
+      (SELECT fn.oid IS NOT NULL FROM fn) IS TRUE AS function_installed,
+      (SELECT fn.prosecdef FROM fn) AS security_definer,
+      (SELECT coalesce('search_path=pg_catalog, pg_temp' = ANY (fn.proconfig), false) FROM fn) AS search_path_pinned,
+      (SELECT EXISTS (SELECT FROM aclexplode(fn.acl) a WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') FROM fn) AS public_can_execute,
+      (SELECT pg_has_role(p.proowner, c.relowner, 'USAGE') FROM pg_proc p, pg_class c
+       WHERE p.oid = to_regprocedure('#{REHOME_AUDIT_LOGS}') AND c.oid = to_regclass('companies')) AS rehome_owner_owns_companies,
+      (SELECT has_table_privilege(r.oid, to_regclass('companies'), 'DELETE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_delete
+  SQL
   # Read-only facts about the cross-company login link decision function.
   # The owner must bypass RLS to see every company; only the owner and the
   # runtime role may execute it, and nobody else may hold a grant option.
@@ -263,6 +290,16 @@ module RlsDatabase
     rehome.values_at("installed", "security_definer", "search_path_pinned", "row_security_off", "owner_bypasses_rls").all?(true) &&
       rehome["execute_grantees"].sort == expected && rehome["public_can_execute"] == false &&
       rehome["grant_option_granted"] == false && rehome["runtime_can_execute"] != false
+  end
+
+  def self.company_move_guard_status(connection)
+    connection.select_one(COMPANY_MOVE_GUARD_STATUS)
+  end
+
+  def self.company_move_guard_ready?(connection)
+    status = company_move_guard_status(connection)
+    status.values_at("trigger_enabled", "function_installed", "search_path_pinned", "rehome_owner_owns_companies").all?(true) &&
+      status["security_definer"] == false && status["public_can_execute"] == false && status["runtime_can_delete"] != true
   end
 
   # The guard and tenant scope treat only a known bypass as a bypass, so an

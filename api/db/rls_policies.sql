@@ -47,6 +47,10 @@ BEGIN
       REVOKE ALL ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) FROM PUBLIC;
       GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO payroll_app;
     END IF;
+    -- No delete-and-reinsert company moves (#950).
+    IF to_regclass('companies') IS NOT NULL THEN
+      REVOKE DELETE ON TABLE companies FROM payroll_app;
+    END IF;
   END IF;
 END;
 $$;

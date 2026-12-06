@@ -32,6 +32,7 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
     else
       connection.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO #{quoted_role}")
       connection.execute("REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM #{quoted_role}")
+      connection.execute("REVOKE DELETE ON TABLE public.companies FROM #{quoted_role}")
     end
     connection.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO #{quoted_role}")
     connection.execute("GRANT SELECT ON #{RlsDatabase::SWITCH} TO #{quoted_role}")
