@@ -79,16 +79,71 @@ function parsePositiveIntParam(raw: string | null): number | null {
 }
 
 export function W2cCorrections() {
-  const { activeCompanyId, activeCompany, companies, switchCompany } = useCompany();
-  const [searchParams] = useSearchParams();
+  const { activeCompanyId, activeCompany, companies, loading: companiesLoading, switchCompany } = useCompany();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const hasCompanyParam = searchParams.has('company_id');
+  const hasBatchParam = searchParams.has('batch_id');
   const requestedCompanyId = parsePositiveIntParam(searchParams.get('company_id'));
   const requestedBatchId = parsePositiveIntParam(searchParams.get('batch_id'));
+  const [pendingDeepLink, setPendingDeepLink] = useState<{ companyId: number; batchId: number } | null>(null);
+  const handledDeepLinkRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!requestedCompanyId || requestedCompanyId === activeCompanyId) return;
-    if (!companies?.some((company) => company.id === requestedCompanyId)) return;
-    switchCompany?.(requestedCompanyId);
-  }, [activeCompanyId, companies, requestedCompanyId, switchCompany]);
+    if (!hasCompanyParam && !hasBatchParam) {
+      handledDeepLinkRef.current = null;
+      return;
+    }
+
+    const deepLinkKey = `${searchParams.get('company_id') ?? ''}:${searchParams.get('batch_id') ?? ''}`;
+    if (handledDeepLinkRef.current === deepLinkKey) return;
+
+    const clearDeepLinkParams = () => {
+      const next = new URLSearchParams(searchParams);
+      next.delete('company_id');
+      next.delete('batch_id');
+      setSearchParams(next, { replace: true });
+    };
+
+    if (requestedCompanyId) {
+      if (requestedCompanyId === activeCompanyId) {
+        handledDeepLinkRef.current = deepLinkKey;
+        clearDeepLinkParams();
+        return;
+      }
+      if (companiesLoading) return;
+      handledDeepLinkRef.current = deepLinkKey;
+      if (companies?.some((company) => company.id === requestedCompanyId)) {
+        const switched = switchCompany?.(requestedCompanyId);
+        if (switched !== false && requestedBatchId !== null) {
+          setPendingDeepLink({ companyId: requestedCompanyId, batchId: requestedBatchId });
+        }
+      }
+      clearDeepLinkParams();
+      return;
+    }
+
+    if (hasCompanyParam || activeCompanyId !== null) {
+      handledDeepLinkRef.current = deepLinkKey;
+      clearDeepLinkParams();
+    }
+  }, [
+    activeCompanyId,
+    companies,
+    companiesLoading,
+    hasBatchParam,
+    hasCompanyParam,
+    requestedBatchId,
+    requestedCompanyId,
+    searchParams,
+    setSearchParams,
+    switchCompany,
+  ]);
+
+  useEffect(() => {
+    if (pendingDeepLink && pendingDeepLink.companyId === activeCompanyId) {
+      setPendingDeepLink(null);
+    }
+  }, [activeCompanyId, pendingDeepLink]);
 
   if (!activeCompanyId) {
     return (
@@ -100,7 +155,9 @@ export function W2cCorrections() {
       </>
     );
   }
-  const initialBatchId = !requestedCompanyId || requestedCompanyId === activeCompanyId ? requestedBatchId : null;
+  const initialBatchId =
+    (!requestedCompanyId || requestedCompanyId === activeCompanyId ? requestedBatchId : null) ??
+    (pendingDeepLink && pendingDeepLink.companyId === activeCompanyId ? pendingDeepLink.batchId : null);
   return (
     <W2cWorkspace
       key={activeCompanyId}

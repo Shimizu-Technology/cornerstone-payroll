@@ -796,4 +796,39 @@ describe('Form941xCorrections', () => {
     renderPage(['/app/form-941x?correction_id=41&company_id=20']);
     await waitFor(() => expect(companyState.switchCompany).toHaveBeenCalledWith(20));
   });
+
+  it('clears ?company_id and ?correction_id after applying deep link so switching to another company does not bounce back', async () => {
+    const view = render(
+      <MemoryRouter initialEntries={['/app/form-941x?correction_id=41&company_id=20']}>
+        <Form941xCorrections />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(companyState.switchCompany).toHaveBeenCalledTimes(1));
+    expect(companyState.switchCompany).toHaveBeenCalledWith(20);
+
+    // Complete the switch to company 20 (the deep-linked company)
+    companyState.activeCompanyId = 20;
+    view.rerender(
+      <MemoryRouter initialEntries={['/app/form-941x?correction_id=41&company_id=20']}>
+        <Form941xCorrections />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(apiMocks.show).toHaveBeenCalledWith(41, expect.anything()));
+    expect(companyState.switchCompany).toHaveBeenCalledTimes(1);
+
+    // User manually switches to company 7 via the company switcher — must stay on 7 and not bounce back to 20
+    const listCallsBeforeSwitch = apiMocks.list.mock.calls.length;
+    companyState.activeCompanyId = 7;
+    view.rerender(
+      <MemoryRouter initialEntries={['/app/form-941x?correction_id=41&company_id=20']}>
+        <Form941xCorrections />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(apiMocks.list.mock.calls.length).toBeGreaterThan(listCallsBeforeSwitch));
+    expect(companyState.switchCompany).toHaveBeenCalledTimes(1);
+    expect(companyState.activeCompanyId).toBe(7);
+  });
 });

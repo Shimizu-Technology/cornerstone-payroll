@@ -1357,6 +1357,63 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       }, as: :json
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["error"]).to eq("Invalid W-2c batch ID")
+
+      # PATCH forged cross-company and nonexistent IDs on an existing company-A notice
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Existing notice for PATCH forged-ID check",
+        notice_date: "2026-12-01",
+        received_on: "2026-12-05",
+        linked_w2c_batch_id: w2c_a.id,
+        linked_form_941x_id: f941x_a.id
+      }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      notice = AgencyNotice.find(response.parsed_body.dig("data", "id"))
+      original_lock_version = notice.lock_version
+
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        linked_w2c_batch_id: w2c_b.id,
+        lock_version: original_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      patch_cross_w2c_error = response.parsed_body["error"]
+      expect(patch_cross_w2c_error).to eq(cross_w2c_error)
+      notice.reload
+      expect(notice.lock_version).to eq(original_lock_version)
+      expect(notice.linked_w2c_batch_id).to eq(w2c_a.id)
+
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        linked_w2c_batch_id: 999_999_999,
+        lock_version: original_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(patch_cross_w2c_error)
+      notice.reload
+      expect(notice.lock_version).to eq(original_lock_version)
+      expect(notice.linked_w2c_batch_id).to eq(w2c_a.id)
+
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        linked_form_941x_id: f941x_b.id,
+        lock_version: original_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      patch_cross_941x_error = response.parsed_body["error"]
+      expect(patch_cross_941x_error).to eq(cross_941x_error)
+      notice.reload
+      expect(notice.lock_version).to eq(original_lock_version)
+      expect(notice.linked_form_941x_id).to eq(f941x_a.id)
+
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        linked_form_941x_id: 999_999_999,
+        lock_version: original_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(patch_cross_941x_error)
+      notice.reload
+      expect(notice.lock_version).to eq(original_lock_version)
+      expect(notice.linked_form_941x_id).to eq(f941x_a.id)
     end
   end
 end

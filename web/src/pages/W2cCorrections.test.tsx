@@ -557,4 +557,40 @@ describe('W2cCorrections', () => {
     renderPage(['/app/w2c-corrections?batch_id=41&company_id=20']);
     await waitFor(() => expect(companyMock.switchCompany).toHaveBeenCalledWith(20));
   });
+
+  it('clears ?company_id and ?batch_id after applying deep link so switching to another company does not bounce back', async () => {
+    const view = render(
+      <MemoryRouter initialEntries={['/app/w2c-corrections?batch_id=41&company_id=20']}>
+        <W2cCorrections />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(companyMock.switchCompany).toHaveBeenCalledTimes(1));
+    expect(companyMock.switchCompany).toHaveBeenCalledWith(20);
+
+    // Complete the switch to company 20 (the deep-linked company)
+    companyMock.activeCompanyId = 20;
+    companyMock.activeCompany = { id: 20, name: 'Pacific Crest Builders' };
+    view.rerender(
+      <MemoryRouter initialEntries={['/app/w2c-corrections?batch_id=41&company_id=20']}>
+        <W2cCorrections />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(apiMocks.show).toHaveBeenCalledWith(20, 41, expect.anything()));
+    expect(companyMock.switchCompany).toHaveBeenCalledTimes(1);
+
+    // User manually switches to company 7 via the company switcher — must stay on 7 and not bounce back to 20
+    companyMock.activeCompanyId = 7;
+    companyMock.activeCompany = { id: 7, name: 'Harbor Supply Co' };
+    view.rerender(
+      <MemoryRouter initialEntries={['/app/w2c-corrections?batch_id=41&company_id=20']}>
+        <W2cCorrections />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(apiMocks.list).toHaveBeenLastCalledWith(7, expect.anything()));
+    expect(companyMock.switchCompany).toHaveBeenCalledTimes(1);
+    expect(companyMock.activeCompanyId).toBe(7);
+  });
 });
