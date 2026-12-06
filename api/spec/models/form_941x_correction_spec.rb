@@ -275,7 +275,7 @@ RSpec.describe Form941xCorrection, type: :model do
       [
         { schedule_b_mode: "omitted_timely_increase" },
         { amended_schedule_b: { "depositor_schedule" => "semiweekly" } },
-        { part2_certifications: { "line_4c_employer_only_or_not_withheld" => true } },
+        { part2_certifications: { "line_4b_employer_share_only" => true } },
         { cawr_w2_certification: { "line_3_certified" => true, "w2c_required" => true, "explanation" => "External." } },
         { linked_w2c_batch_id: 99 },
         { part4_explanation: "Changed explanation." }
@@ -303,6 +303,60 @@ RSpec.describe Form941xCorrection, type: :model do
       correction.status = "filed"
       expect(correction.locally_voidable?).to be(false)
       expect(correction.disposition_recordable?).to be(true)
+    end
+
+    it "invalidates compute_inputs_fingerprint when a linked W-2c batch item is edited and allows DB reopen-after-rejection without allowing void or identity mutation" do
+      employee = create(:employee, company: company)
+      batch = W2cCorrectionBatch.create!(
+        company: company, tax_year: 2026, sequence_number: 1,
+        target_agencies: %w[ssa drt], reason_summary: "Q3 FICA fix"
+      )
+      item = W2cCorrectionItem.create!(
+        company: company, w2c_correction_batch: batch, employee: employee, before_ssn: "123456789",
+        before_values: W2c::Fields.empty_values.merge("first_name" => "Ana", "last_name" => "Reyes", "social_security_wages" => "10000.00", "social_security_tax_withheld" => "620.00"),
+        after_values: W2c::Fields.empty_values.merge("first_name" => "Ana", "last_name" => "Reyes", "social_security_wages" => "11000.00", "social_security_tax_withheld" => "682.00")
+      )
+      correction = build_correction(
+        status: "ready_to_file",
+        baseline_verified_at: Time.current,
+        linked_w2c_batch_id: batch.id
+      )
+      correction.inputs_fingerprint = correction.compute_inputs_fingerprint
+      correction.save!
+      args = { filing_type: "federal_941", tax_year: 2026, quarter: 3, agency: "", amendment_track: "adjustment" }
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(true)
+
+      # Editing linked W-2c batch invalidates fingerprint immediately
+      item.update!(after_values: item.after_values.merge("social_security_wages" => "12000.00", "social_security_tax_withheld" => "744.00"))
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(false)
+
+      # DB trigger guard_form_941x_filed_corrections allows status 'filed' -> 'draft' while keeping amendment_filing_record_id
+      rejected_filing = PayrollFilingRecord.create!(
+        company: company, filing_type: "federal_941", filing_kind: "amendment", amendment_track: "adjustment",
+        tax_year: 2026, quarter: 3, sequence_number: 1, status: "rejected",
+        submitted_at: Time.current, resolved_at: Time.current, confirmation_number: "MEF-REJ-1",
+        source_fingerprint: "e" * 64, external_original_reference: { "provider_label" => "Prior", "confirmation_number" => "EXT", "original_filed_on" => "2026-10-30" },
+        lineage_preserved: true
+      )
+      correction.update_columns(status: "filed", amendment_filing_record_id: rejected_filing.id)
+      expect(correction.reload.reopenable_after_rejection?).to be(true)
+      expect(correction.locally_voidable?).to be(false)
+
+      correction.update!(status: "draft")
+      expect(correction.reload).to have_attributes(status: "draft", amendment_filing_record_id: rejected_filing.id, irs_disposition: "pending")
+      expect(correction.editable?).to be(true)
+      expect(correction.locally_voidable?).to be(false)
+
+      # Trigger STILL forbids voided, identity/process_type mutation, and DELETE once amendment_filing_record_id is bound
+      expect {
+        ActiveRecord::Base.transaction(requires_new: true) { correction.update_columns(status: "voided") }
+      }.to raise_error(ActiveRecord::StatementInvalid, /cannot be voided locally/)
+      expect {
+        ActiveRecord::Base.transaction(requires_new: true) { correction.update_columns(process_type: "overreported_adjustment") }
+      }.to raise_error(ActiveRecord::StatementInvalid, /identity cannot be changed/)
+      expect {
+        ActiveRecord::Base.transaction(requires_new: true) { correction.delete }
+      }.to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
     end
   end
 end

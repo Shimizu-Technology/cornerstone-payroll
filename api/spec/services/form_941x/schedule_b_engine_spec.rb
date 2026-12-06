@@ -245,5 +245,37 @@ RSpec.describe Form941x::ScheduleBEngine do
       expect(result.mode).to be_nil
       expect(result.readiness_blockers.join).to include("error discovery date")
     end
+
+    it "emits target-mismatch blocker only in reconciled_amended_schedule_b and rejects Schedule B error flag without assessed FTD penalty" do
+      monthly_with_stale_target = evaluate(
+        amended_schedule_b: {
+          "depositor_schedule" => "monthly",
+          "original_line_12_total_tax" => "10000.00",
+          "target_total_liability" => "9999.00"
+        }
+      )
+      expect(monthly_with_stale_target.mode).to eq("not_applicable_monthly")
+      expect(monthly_with_stale_target.readiness_blockers).to be_empty
+
+      reconciled_mismatch = evaluate(
+        timely_by_discovery_due_date: false,
+        amended_schedule_b: {
+          "depositor_schedule" => "semiweekly",
+          "original_line_12_total_tax" => "10000.00",
+          "target_total_liability" => "9999.00"
+        }
+      )
+      expect(reconciled_mismatch.mode).to eq("reconciled_amended_schedule_b")
+      expect(reconciled_mismatch.readiness_blockers.join).to include("must equal original Form 941 Line 12")
+
+      contradictory_ftd = evaluate(
+        amended_schedule_b: {
+          "depositor_schedule" => "semiweekly",
+          "has_assessed_ftd_penalty" => false,
+          "ftd_penalty_caused_by_schedule_b_error" => true
+        }
+      )
+      expect(contradictory_ftd.errors.join).to include("cannot be selected unless an assessed FTD penalty is also selected")
+    end
   end
 end

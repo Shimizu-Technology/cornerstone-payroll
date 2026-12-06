@@ -45,7 +45,7 @@ export type Form941xCawrW2Status =
   | 'w2c_linked'
   | 'w2_not_yet_filed'
   | 'w2_already_accurate'
-  | 'w2c_filed_externally'
+  | 'w2c_filed_outside_app'
   | 'w2c_pending_preparation';
 
 export interface Form941xAmendedScheduleBInput {
@@ -106,15 +106,23 @@ export interface Form941xScheduleBEvaluation {
 
 export interface Form941xPart2Certifications {
   line_4a_repaid_or_reimbursed?: boolean;
-  line_4b_employee_consent_obtained?: boolean;
-  line_4c_employer_only_or_not_withheld?: boolean;
+  line_4b_employer_share_only?: boolean;
+  line_4c_not_withheld?: boolean;
   line_5a_repaid_or_reimbursed?: boolean;
   line_5b_employee_consent_obtained?: boolean;
-  line_5c_protective_claim_pending_consent?: boolean;
-  line_5d_employer_only_or_not_withheld?: boolean;
-  protective_claim_attested?: boolean;
+  line_5c_employer_share_only?: boolean;
+  line_5d_not_withheld?: boolean;
+  near_expiration_protective_claim?: boolean;
   line_43_protective_claim_explanation?: string;
 }
+
+export interface Form941xDiscrepancySnapshotEntry {
+  form_941x_delta: string;
+  w2c_delta: string;
+  difference: string;
+}
+
+export type Form941xDiscrepancySnapshot = Record<string, Form941xDiscrepancySnapshotEntry>;
 
 export interface Form941xCawrCertification {
   line_3_certified?: boolean;
@@ -122,6 +130,7 @@ export interface Form941xCawrCertification {
   w2c_required?: boolean | null;
   explanation?: string;
   discrepancy_explanation?: string;
+  reviewed_discrepancy_snapshot?: Form941xDiscrepancySnapshot;
 }
 
 export interface Form941xCawrDiscrepancy {
@@ -145,6 +154,7 @@ export interface Form941xCawrComparison {
   w2c_fica_deltas: Record<string, string>;
   aligned: boolean;
   discrepancies: Form941xCawrDiscrepancy[];
+  discrepancy_snapshot?: Form941xDiscrepancySnapshot;
 }
 
 export interface Form941xW2cBatchOption {
@@ -176,6 +186,7 @@ export interface Form941xFilingSubmissionState {
   in_flight_amendment_id: number | null;
   can_submit: boolean;
   can_resubmit: boolean;
+  can_reopen_after_rejection?: boolean;
   can_record_outcome: boolean;
 }
 
@@ -404,6 +415,7 @@ export interface Form941xDetail extends Form941xSummary {
     can_verify_baseline: boolean;
     can_review: boolean;
     can_mark_ready: boolean;
+    can_reopen_after_rejection?: boolean;
     can_void: boolean;
     can_record_disposition: boolean;
     can_attach_evidence: boolean;
@@ -541,6 +553,10 @@ export const form941xApi = {
 
   transition(id: number, action: 'review' | 'mark_ready', lockVersion: number) {
     return api.post<{ data: Form941xDetail }>(`${base}/${id}/${action}`, { lock_version: lockVersion });
+  },
+
+  reopenAfterRejection(id: number, lockVersion: number) {
+    return api.post<{ data: Form941xDetail }>(`${base}/${id}/reopen_after_rejection`, { lock_version: lockVersion });
   },
 
   /** The server answers 409 if the quarter baseline changed since this fingerprint was loaded. */

@@ -500,10 +500,24 @@ class PayrollFilingEvidenceRecorder
     provided_ref = normalized_request_external_original_reference
     provided_doc_id = requested_external_original_document_id
 
+    if @locked_form_941x_correction.present?
+      derived_ref, derived_doc_id = derived_form_941x_external_origin(@locked_form_941x_correction)
+      if derived_ref.present?
+        if provided_ref.present? && provided_ref != derived_ref
+          raise Error, "External original reference does not match the Form 941-X correction's verified external original"
+        end
+        if provided_doc_id.present? && provided_doc_id != derived_doc_id
+          raise Error, "External original document does not match the Form 941-X correction's verified external original document"
+        end
+      elsif provided_ref.present? || provided_doc_id.present?
+        raise Error, "External original reference and document cannot be supplied for a Form 941-X linked to an in-app original return"
+      end
+    end
+
     if head.nil?
-      if provided_ref.blank? && @locked_form_941x_correction.present?
+      if @locked_form_941x_correction.present?
         derived_ref, derived_doc_id = derived_form_941x_external_origin(@locked_form_941x_correction)
-        return [ derived_ref, provided_doc_id || derived_doc_id ] if derived_ref.present?
+        return [ derived_ref, derived_doc_id ] if derived_ref.present?
       end
       raise Error, "External original reference is required when no in-app original exists" if provided_ref.blank?
 
@@ -958,6 +972,12 @@ class PayrollFilingEvidenceRecorder
     if correction.baseline_verified_at.blank?
       raise Error, "Verify Column 2 against the filed return before recording Form 941-X filing."
     end
+    if correction.linked_w2c_batch_id.present?
+      batch = W2cCorrectionBatch.find_by(id: correction.linked_w2c_batch_id, company_id: locked_company.id)
+      if batch.nil? || batch.status == "voided" || batch.tax_year != correction.tax_year || !batch.targets?("ssa")
+        raise Conflict, "The linked W-2c correction batch was voided or is no longer eligible. Update the Form 941-X and mark it ready again."
+      end
+    end
     if correction.inputs_fingerprint.blank? || correction.compute_inputs_fingerprint != correction.inputs_fingerprint
       raise Conflict, "Form 941-X inputs changed after readiness was verified. Review and mark it ready again before recording filing."
     end
@@ -981,13 +1001,6 @@ class PayrollFilingEvidenceRecorder
     end
     unless Form941x::CorrectionService.source_original_current?(correction)
       raise Conflict, Form941x::CorrectionService::LINKED_ORIGINAL_MESSAGE
-    end
-
-    if correction.linked_w2c_batch_id.present?
-      batch = W2cCorrectionBatch.find_by(id: correction.linked_w2c_batch_id, company_id: locked_company.id)
-      if batch.nil? || batch.status == "voided" || batch.tax_year != correction.tax_year || !batch.targets?("ssa")
-        raise Conflict, "The linked W-2c correction batch was voided or is no longer eligible. Update the Form 941-X and mark it ready again."
-      end
     end
 
     submission_date = PayrollBusinessClock.date_for(occurred_at)

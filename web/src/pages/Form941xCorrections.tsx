@@ -308,18 +308,18 @@ function cleanPart2Certifications(raw: Form941xPart2Certifications | undefined):
   (
     [
       'line_4a_repaid_or_reimbursed',
-      'line_4b_employee_consent_obtained',
-      'line_4c_employer_only_or_not_withheld',
+      'line_4b_employer_share_only',
+      'line_4c_not_withheld',
       'line_5a_repaid_or_reimbursed',
       'line_5b_employee_consent_obtained',
-      'line_5c_protective_claim_pending_consent',
-      'line_5d_employer_only_or_not_withheld',
-      'protective_claim_attested',
+      'line_5c_employer_share_only',
+      'line_5d_not_withheld',
+      'near_expiration_protective_claim',
     ] as const
   ).forEach(key => {
     if (raw[key]) cleaned[key] = true;
   });
-  if (raw.line_43_protective_claim_explanation?.trim()) {
+  if (cleaned.near_expiration_protective_claim && raw.line_43_protective_claim_explanation?.trim()) {
     cleaned.line_43_protective_claim_explanation = raw.line_43_protective_claim_explanation.trim();
   }
   return cleaned;
@@ -332,7 +332,12 @@ function cleanCawrCertification(raw: Form941xCawrCertification | undefined): For
   if (raw.w2_status) cleaned.w2_status = raw.w2_status;
   if (raw.w2c_required === true || raw.w2c_required === false) cleaned.w2c_required = raw.w2c_required;
   if (raw.explanation?.trim()) cleaned.explanation = raw.explanation.trim();
-  if (raw.discrepancy_explanation?.trim()) cleaned.discrepancy_explanation = raw.discrepancy_explanation.trim();
+  if (raw.discrepancy_explanation?.trim()) {
+    cleaned.discrepancy_explanation = raw.discrepancy_explanation.trim();
+    if (raw.reviewed_discrepancy_snapshot && Object.keys(raw.reviewed_discrepancy_snapshot).length > 0) {
+      cleaned.reviewed_discrepancy_snapshot = raw.reviewed_discrepancy_snapshot;
+    }
+  }
   return cleaned;
 }
 
@@ -822,6 +827,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
         <Select
           label="Process"
           value={input.process_type}
+          disabled={Boolean(existing?.amendment_filing_record_id)}
           onChange={event => setField('process_type', event.target.value as Form941xProcessType)}
         >
           {(Object.keys(PROCESS_LABELS) as Form941xProcessType[]).map(value => (
@@ -1260,7 +1266,11 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
         linkedW2cBatchId={input.linked_w2c_batch_id ?? null}
         w2cBatches={meta.w2c_batches ?? []}
         value={input.cawr_w2_certification ?? {}}
-        comparison={preview?.cawr_comparison ?? existing?.cawr_comparison}
+        comparison={
+          [preview?.cawr_comparison, existing?.cawr_comparison].find(
+            candidate => candidate && candidate.linked_batch.id === input.linked_w2c_batch_id,
+          ) ?? null
+        }
         onLinkedBatchChange={batchId => setField('linked_w2c_batch_id', batchId)}
         onChange={next => setField('cawr_w2_certification', next)}
       />

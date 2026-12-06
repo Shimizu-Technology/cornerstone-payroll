@@ -80,9 +80,14 @@ RSpec.describe Form941xWorksheetPdfGenerator do
   end
 
   it "renders the full reconciled Amended Schedule B daily liability table when mode is reconciled_amended_schedule_b" do
+    original = PayrollFilingRecord.create!(
+      company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3,
+      status: "accepted", submitted_at: Time.utc(2026, 10, 30, 2, 0, 0),
+      confirmation_number: "MEF-PDF-Q3", source_fingerprint: "a" * 64
+    )
     correction = create_sample_correction(
+      original_filing_record_id: original.id,
       discovery_date: "2026-09-15", # Q3 discovery -> due date 2026-11-02 -> late on 2026-12-10
-      status: "ready_to_file",
       amended_schedule_b: {
         "depositor_schedule" => "semiweekly",
         "original_line_12_total_tax" => "10000.00",
@@ -93,7 +98,15 @@ RSpec.describe Form941xWorksheetPdfGenerator do
         }
       }
     )
-    generator = described_class.new(correction: correction)
+    verified = service.verify_baseline!(
+      correction: correction,
+      lock_version: correction.lock_version,
+      expected_baseline_fingerprint: Form941x::CorrectionService.baseline_fingerprint(correction)
+    )
+    reviewed = service.review!(correction: verified, lock_version: verified.lock_version)
+    ready = service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
+
+    generator = described_class.new(correction: ready)
     text = pdf_text(generator.generate)
 
     expect(text).to include(
@@ -110,7 +123,67 @@ RSpec.describe Form941xWorksheetPdfGenerator do
     expect(generator).not_to be_draft
   end
 
-  it "renders linked W-2c summary, Part 2 Line 5c protective Claim details, and DEMO watermark/footer for demo companies" do
+  it "keeps DRAFT watermark on stale ready_to_file corrections with live blockers and preserves filing-date Schedule B disposition on filed corrections" do
+    original = PayrollFilingRecord.create!(
+      company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3,
+      status: "accepted", submitted_at: Time.utc(2026, 10, 30, 2, 0, 0),
+      confirmation_number: "MEF-PDF-TIMELY", source_fingerprint: "b" * 64
+    )
+    # Timely semiweekly increase (discovery 2026-11-20 -> due 2027-02-01)
+    correction = create_sample_correction(
+      original_filing_record_id: original.id,
+      discovery_date: "2026-11-20",
+      amended_schedule_b: { "depositor_schedule" => "semiweekly" }
+    )
+    verified = service.verify_baseline!(
+      correction: correction,
+      lock_version: correction.lock_version,
+      expected_baseline_fingerprint: Form941x::CorrectionService.baseline_fingerprint(correction)
+    )
+    reviewed = service.review!(correction: verified, lock_version: verified.lock_version)
+    ready = service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
+
+    # Advance past discovery due date (2027-02-01): unfiled ready_to_file now has live Schedule B blocker -> keeps DRAFT!
+    travel_back
+    travel_to(Time.utc(2027, 2, 10, 2, 0, 0))
+    stale_generator = described_class.new(correction: ready.reload)
+    expect(stale_generator).to be_draft
+    expect(pdf_text(stale_generator.generate)).to include("DRAFT")
+
+    # Once bound to a timely 2026-12-10 filing record and marked filed, PDF evaluates as of filing date!
+    amendment = PayrollFilingRecord.create!(
+      company: company, filing_type: "federal_941", filing_kind: "amendment", amendment_track: "adjustment",
+      tax_year: 2026, quarter: 3, sequence_number: 1, status: "submitted",
+      submitted_at: Time.utc(2026, 12, 10, 2, 0, 0), confirmation_number: "MEF-941X-FILED",
+      source_fingerprint: "c" * 64, supersedes_filing_record: original, effective_baseline_filing_record: original, lineage_preserved: true
+    )
+    ready.update_columns(status: "filed", amendment_filing_record_id: amendment.id)
+
+    filed_generator = described_class.new(correction: ready.reload)
+    filed_text = pdf_text(filed_generator.generate)
+    expect(filed_generator).not_to be_draft
+    expect(filed_text).not_to include("DRAFT")
+    expect(filed_text).to include("Omitted — timely underreported increase", "2026-12-10")
+  end
+
+  it "renders a 4,500-character multi-paragraph Part 4 explanation cleanly across pages without CannotFit" do
+    long_paragraphs = (1..18).map do |idx|
+      "Paragraph #{idx}: " + ("Detailed Form 941-X correction explanation covering quarterly payroll adjustments. " * 3)
+    end.join("\n\n")
+    expect(long_paragraphs.length).to be >= 4_500
+    expect(long_paragraphs.length).to be <= 5_000
+
+    correction = create_sample_correction(part4_explanation: long_paragraphs)
+    generator = described_class.new(correction: correction)
+    bytes = generator.generate
+    reader = PDF::Reader.new(StringIO.new(bytes))
+    text = pdf_text(bytes)
+
+    expect(reader.page_count).to be >= 2
+    expect(text).to include("Paragraph 1:", "Paragraph 18:")
+  end
+
+  it "renders linked W-2c summary, Part 4 / Line 43 protective Claim details only when active, and DEMO watermark/footer for demo companies" do
     demo = create(:company, organization: organization, name: "Demo Harbor Co", ein: "66-7654321",
       payroll_environment: "live", demo: true,
       test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "f941x-pdf-demo" })
@@ -125,8 +198,7 @@ RSpec.describe Form941xWorksheetPdfGenerator do
       lookback_eligible_payment_total: "200.00",
       linked_w2c_batch_id: batch.id,
       part2_certifications: {
-        "line_5c_protective_claim_pending_consent" => true,
-        "protective_claim_attested" => true,
+        "near_expiration_protective_claim" => true,
         "line_43_protective_claim_explanation" => "Protective Claim filed pending employee written consents."
       },
       cawr_w2_certification: {
@@ -144,10 +216,20 @@ RSpec.describe Form941xWorksheetPdfGenerator do
       "DEMO",
       "[DEMO]",
       DemoPdfFooter::TEXT,
-      "Line 5c — Near-expiration protective Claim",
+      "Near-expiration protective Claim",
+      "Part 4 / Line 43 — Near-Expiration Protective Claim Explanation",
       "Protective Claim filed pending employee written consents.",
       "W-2c batch 2026-1"
     )
     expect(text).not_to include("DRAFT")
+
+    # When near_expiration_protective_claim is inactive, Line 43 explanation is NOT printed even if stale text existed
+    correction.update_columns(part2_certifications: {
+      "line_5b_employee_consent_obtained" => true,
+      "line_43_protective_claim_explanation" => "Should never print when protective claim is off."
+    })
+    inactive_text = pdf_text(described_class.new(correction: correction.reload).generate)
+    expect(inactive_text).not_to include("Should never print when protective claim is off.")
+    expect(inactive_text).not_to include("Part 4 / Line 43 — Near-Expiration Protective Claim Explanation")
   end
 end

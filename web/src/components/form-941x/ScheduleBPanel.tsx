@@ -118,7 +118,11 @@ export function ScheduleBEditorPanel({
 
   const addDayLiability = (monthKey: 'month_1' | 'month_2' | 'month_3') => {
     const day = draftDay[monthKey] || '1';
-    const amount = draftAmount[monthKey]?.trim() || '0.00';
+    const amount = draftAmount[monthKey]?.trim() ?? '';
+    if (!amount) {
+      removeDayLiability(monthKey, day);
+      return;
+    }
     setDayLiability(monthKey, day, amount);
     setDraftAmount(current => ({ ...current, [monthKey]: '' }));
   };
@@ -179,7 +183,14 @@ export function ScheduleBEditorPanel({
             type="checkbox"
             className="mt-0.5"
             checked={value.has_assessed_ftd_penalty === true}
-            onChange={event => setField('has_assessed_ftd_penalty', event.target.checked)}
+            onChange={event => {
+              const checked = event.target.checked;
+              onChange({
+                ...value,
+                has_assessed_ftd_penalty: checked,
+                ...(checked ? {} : { ftd_penalty_caused_by_schedule_b_error: false }),
+              });
+            }}
           />
           <span>
             <span className="font-medium text-neutral-900">Assessed FTD penalty for this quarter</span>
@@ -193,7 +204,14 @@ export function ScheduleBEditorPanel({
             type="checkbox"
             className="mt-0.5"
             checked={value.ftd_penalty_caused_by_schedule_b_error === true}
-            onChange={event => setField('ftd_penalty_caused_by_schedule_b_error', event.target.checked)}
+            onChange={event => {
+              const checked = event.target.checked;
+              onChange({
+                ...value,
+                ftd_penalty_caused_by_schedule_b_error: checked,
+                ...(checked ? { has_assessed_ftd_penalty: true } : {}),
+              });
+            }}
           />
           <span>
             <span className="font-medium text-neutral-900">FTD penalty caused by an incorrect, incomplete, or missing Schedule B</span>
@@ -245,10 +263,10 @@ export function ScheduleBEditorPanel({
               onChange={event => setField('original_line_12_total_tax', event.target.value)}
             />
             <Input
-              label="Verified corrected Line 12 target (optional override)"
+              label="Verified corrected Line 12 target (alternative if Line 12 not entered)"
               inputMode="decimal"
               value={value.target_total_liability ?? ''}
-              helperText="Use when entering the verified corrected Line 12 liability target directly."
+              helperText="Use as an alternative to Original Line 12 when entering the verified corrected Line 12 liability target directly; if both are entered, they must match."
               onChange={event => setField('target_total_liability', event.target.value)}
             />
           </div>

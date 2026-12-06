@@ -1124,6 +1124,44 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
       expect(filed["amendment_filing_record_id"]).to be_present
       expect(filed["irs_disposition"]).to eq("pending")
       expect(filed.dig("filing_submission", "can_record_outcome")).to be(true)
+      expect(filed.dig("filing_submission", "can_reopen_after_rejection")).to be(false)
+
+      # Record rejection outcome -> can_reopen_after_rejection becomes true
+      post "/api/v1/admin/payroll_filing_records/events", params: {
+        filing_type: "federal_941",
+        tax_year: 2026,
+        quarter: 3,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        event_type: "rejected",
+        filing_record_id: filed["amendment_filing_record_id"],
+        expected_head_id: filed["amendment_filing_record_id"],
+        expected_effective_baseline_id: original.id,
+        occurred_at: (Time.current + 1.minute).iso8601,
+        reference_number: "MEF-REJ-001",
+        preparer_name: "Staff Preparer",
+        notes: "Rejected by MeF",
+        idempotency_key: SecureRandom.uuid,
+        file: Rack::Test::UploadedFile.new(fixture_path, "text/plain")
+      }
+      expect(response).to have_http_status(:created), response.body
+
+      get "#{base}/#{ready['id']}"
+      expect(response).to have_http_status(:ok)
+      rejected = json.fetch("data")
+      expect(rejected.dig("permissions", "can_reopen_after_rejection")).to be(true)
+      expect(rejected.dig("filing_submission", "can_reopen_after_rejection")).to be(true)
+
+      # Reopen requires switch-on and valid lock_version
+      post "#{base}/#{rejected['id']}/reopen_after_rejection", params: { lock_version: rejected["lock_version"] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      reopened = json.fetch("data")
+      expect(reopened["status"]).to eq("draft")
+      expect(reopened["amendment_filing_record_id"]).to eq(filed["amendment_filing_record_id"])
+      expect(reopened["irs_disposition"]).to eq("pending")
+      expect(reopened.dig("permissions", "can_edit")).to be(true)
+      expect(reopened.dig("permissions", "can_void")).to be(false)
+      expect(reopened.dig("filing_submission", "can_resubmit")).to be(false)
     end
   end
 end

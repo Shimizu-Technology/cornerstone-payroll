@@ -278,6 +278,7 @@ class StaffRolePolicy
     "api/v1/admin/form_941x_corrections#update" => :manage_filing_review,
     "api/v1/admin/form_941x_corrections#verify_baseline" => :manage_filing_review,
     "api/v1/admin/form_941x_corrections#review" => :manage_filing_review,
+    "api/v1/admin/form_941x_corrections#reopen_after_rejection" => :manage_filing_review,
     "api/v1/admin/form_941x_corrections#void" => :manage_filing_review,
     "api/v1/admin/form_941x_corrections#record_disposition" => :manage_filing_review,
     "api/v1/admin/form_941x_corrections#external_original_evidence" => :manage_filing_review,

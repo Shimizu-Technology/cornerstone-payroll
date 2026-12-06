@@ -168,8 +168,8 @@ module Form941x
 
       parsed = parse_inputs!
       daily, month_totals, quarter_total = parse_daily_liabilities!(parsed[:daily_liabilities])
-      resolved_target = resolve_target!(parsed[:original_line_12_total_tax], parsed[:target_total_liability])
       mode = determine_mode!(parsed)
+      resolved_target = resolve_target!(parsed[:original_line_12_total_tax], parsed[:target_total_liability], mode: mode)
       diff, reconciled = evaluate_reconciliation!(mode, quarter_total, resolved_target)
 
       Result.new(
@@ -230,6 +230,10 @@ module Form941x
 
       flags = BOOLEAN_INPUT_KEYS.to_h do |key|
         [ key.to_sym, ActiveModel::Type::Boolean.new.cast(stringified[key]) == true ]
+      end
+
+      if flags[:ftd_penalty_caused_by_schedule_b_error] && !flags[:has_assessed_ftd_penalty]
+        @errors << "FTD penalty caused by a Schedule B error cannot be selected unless an assessed FTD penalty is also selected."
       end
 
       original_line_12 = parse_non_negative_money(stringified["original_line_12_total_tax"], "Original Form 941 Line 12 total tax")
@@ -315,10 +319,10 @@ module Form941x
       [ daily, month_totals, quarter_total ]
     end
 
-    def resolve_target!(original_line_12, explicit_target)
+    def resolve_target!(original_line_12, explicit_target, mode:)
       if original_line_12
         computed = (original_line_12 + @total_tax_correction).round(2, BigDecimal::ROUND_HALF_UP)
-        if explicit_target && explicit_target != computed
+        if mode == "reconciled_amended_schedule_b" && explicit_target && explicit_target != computed
           @readiness_blockers << "Amended Schedule B target total liability (#{currency(explicit_target)}) must equal " \
             "original Form 941 Line 12 (#{currency(original_line_12)}) plus Line 27 tax correction " \
             "(#{signed_currency(@total_tax_correction)}) = #{currency(computed)}."
@@ -365,7 +369,7 @@ module Form941x
         unless @discovery_date_present
           @readiness_blockers << "Enter the error discovery date to determine whether this semiweekly underreported " \
             "Form 941-X is timely or requires a reconciled Amended Schedule B."
-          if parsed[:ftd_penalty_caused_by_schedule_b_error]
+          if parsed[:has_assessed_ftd_penalty] && parsed[:ftd_penalty_caused_by_schedule_b_error]
             @cpa_reasons << "Schedule B requires manual CPA preparation: an assessed FTD penalty caused by an " \
               "incorrect, incomplete, or missing Schedule B requires manual CPA handling."
             return "manual_cpa_schedule_b"
@@ -374,7 +378,7 @@ module Form941x
         end
 
         if @timely_by_discovery_due_date == true
-          if parsed[:ftd_penalty_caused_by_schedule_b_error]
+          if parsed[:has_assessed_ftd_penalty] && parsed[:ftd_penalty_caused_by_schedule_b_error]
             @cpa_reasons << "Schedule B requires manual CPA preparation: an assessed FTD penalty caused by an " \
               "incorrect, incomplete, or missing Schedule B requires a corrected Schedule B that excludes the " \
               "timely underreported tax increase."
@@ -388,7 +392,7 @@ module Form941x
       end
 
       # Overreported decrease (Adjustment or Claim)
-      if parsed[:has_assessed_ftd_penalty] || parsed[:ftd_penalty_caused_by_schedule_b_error]
+      if parsed[:has_assessed_ftd_penalty]
         return "reconciled_amended_schedule_b"
       end
 

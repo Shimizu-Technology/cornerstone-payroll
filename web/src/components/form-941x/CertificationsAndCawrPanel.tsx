@@ -1,5 +1,6 @@
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
@@ -9,6 +10,7 @@ import type {
   Form941xCawrComparison,
   Form941xCawrW2Status,
   Form941xDetail,
+  Form941xDiscrepancySnapshot,
   Form941xPart2Certifications,
   Form941xProcessType,
   Form941xW2cBatchOption,
@@ -17,19 +19,36 @@ import type {
 const CAWR_STATUS_OPTIONS: Array<{ value: Exclude<Form941xCawrW2Status, 'w2c_linked'>; label: string }> = [
   { value: 'w2_not_yet_filed', label: 'Forms W-2 not yet filed for this tax year' },
   { value: 'w2_already_accurate', label: 'Already-filed Forms W-2 accurately reported wages and taxes' },
-  { value: 'w2c_filed_externally', label: 'Forms W-2c filed or prepared outside this app' },
+  { value: 'w2c_filed_outside_app', label: 'Forms W-2c filed or prepared outside this app' },
   { value: 'w2c_pending_preparation', label: 'Forms W-2c required and pending preparation' },
 ];
 
 const PART2_LABELS: Record<string, string> = {
   line_4a_repaid_or_reimbursed: 'Line 4a — Repaid or reimbursed each affected employee (with prior-year written statements)',
-  line_4b_employee_consent_obtained: 'Line 4b — Obtained written consent from each affected employee (with prior-year written statements)',
-  line_4c_employer_only_or_not_withheld: 'Line 4c — Adjustment is for employer share only or tax was not withheld from employees',
+  line_4b_employer_share_only: 'Line 4b — Overreported amounts are for the employer share only',
+  line_4c_not_withheld: 'Line 4c — Overreported tax was not withheld from employee wages (administrative reporting error only)',
   line_5a_repaid_or_reimbursed: 'Line 5a — Repaid or reimbursed each affected employee (with prior-year written statements)',
-  line_5b_employee_consent_obtained: 'Line 5b — Obtained written consent from each affected employee (with prior-year written statements)',
-  line_5c_protective_claim_pending_consent: 'Line 5c — Near-expiration protective Claim filed pending employee consent or repayment (Line 43)',
-  line_5d_employer_only_or_not_withheld: 'Line 5d — Claim is for employer share only or tax was not withheld from employees',
+  line_5b_employee_consent_obtained: 'Line 5b — Obtained written consent from each affected employee to claim refund of employee share (with prior-year written statements)',
+  line_5c_employer_share_only: 'Line 5c — Overreported amounts are for the employer share only',
+  line_5d_not_withheld: 'Line 5d — Overreported tax was not withheld from employee wages (administrative reporting error only)',
+  near_expiration_protective_claim: 'Near-expiration protective Claim — Filed pending employee consent or repayment (Part 4 / Line 43)',
 };
+
+function snapshotsEqual(
+  left: Form941xDiscrepancySnapshot | undefined,
+  right: Form941xDiscrepancySnapshot | undefined,
+): boolean {
+  if (!left || !right) return false;
+  const leftKeys = Object.keys(left).sort();
+  const rightKeys = Object.keys(right).sort();
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key, index) => {
+    if (key !== rightKeys[index]) return false;
+    const a = left[key];
+    const b = right[key];
+    return a.form_941x_delta === b.form_941x_delta && a.w2c_delta === b.w2c_delta && a.difference === b.difference;
+  });
+}
 
 interface Part2EditorProps {
   processType: Form941xProcessType;
@@ -47,8 +66,17 @@ export function Part2CertificationsEditor({
   onChange,
 }: Part2EditorProps) {
   const toggle = (key: keyof Form941xPart2Certifications, checked: boolean) => {
+    if (key === 'near_expiration_protective_claim' && !checked) {
+      const next: Form941xPart2Certifications = { ...value, near_expiration_protective_claim: false };
+      delete next.line_43_protective_claim_explanation;
+      onChange(next);
+      return;
+    }
     onChange({ ...value, [key]: checked });
   };
+
+  const protectiveChecked = value.near_expiration_protective_claim === true;
+  const protectiveDisabled = !withinProtectiveClaimWindow && !protectiveChecked;
 
   return (
     <fieldset className="space-y-3 rounded-lg border border-neutral-200 p-3" data-testid="part2-certifications-editor">
@@ -64,10 +92,10 @@ export function Part2CertificationsEditor({
         <div className="space-y-2.5">
           {includesEmployeeShare && (
             <p className="text-xs text-neutral-700">
-              This Adjustment includes the employee tax share; certify Line 4a or Line 4b (or switch lines to employer share only).
+              This Adjustment includes the employee tax share; certify Line 4a (repaid or reimbursed employees — employee written consent applies only to a Claim), or restrict affected lines to employer share only.
             </p>
           )}
-          {(['line_4a_repaid_or_reimbursed', 'line_4b_employee_consent_obtained', 'line_4c_employer_only_or_not_withheld'] as const).map(key => (
+          {(['line_4a_repaid_or_reimbursed', 'line_4b_employer_share_only', 'line_4c_not_withheld'] as const).map(key => (
             <label key={key} className="flex items-start gap-2 text-sm">
               <input
                 type="checkbox"
@@ -85,15 +113,15 @@ export function Part2CertificationsEditor({
         <div className="space-y-2.5">
           {includesEmployeeShare && (
             <p className="text-xs text-neutral-700">
-              This Claim includes the employee tax share; certify Line 5a, Line 5b, or Line 5c (near-expiration protective Claim).
+              This Claim includes the employee tax share; certify Line 5a (repaid/reimbursed), Line 5b (written employee consent), or a near-expiration protective Claim inside the 90-day window.
             </p>
           )}
           {(
             [
               'line_5a_repaid_or_reimbursed',
               'line_5b_employee_consent_obtained',
-              'line_5c_protective_claim_pending_consent',
-              'line_5d_employer_only_or_not_withheld',
+              'line_5c_employer_share_only',
+              'line_5d_not_withheld',
             ] as const
           ).map(key => (
             <label key={key} className="flex items-start gap-2 text-sm">
@@ -107,27 +135,33 @@ export function Part2CertificationsEditor({
             </label>
           ))}
 
-          {value.line_5c_protective_claim_pending_consent && (
-            <div className="space-y-3 rounded-md border border-neutral-200 bg-neutral-50/70 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-neutral-900">Line 5c / Line 43 Protective Claim Details</span>
-                <Badge variant={withinProtectiveClaimWindow ? 'info' : 'warning'}>
-                  {withinProtectiveClaimWindow ? 'Inside 90-day near-expiration window' : 'Outside 90-day window'}
-                </Badge>
-              </div>
-              {!withinProtectiveClaimWindow && (
-                <label className="flex items-start gap-2 text-xs text-neutral-800">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={value.protective_claim_attested === true}
-                    onChange={event => toggle('protective_claim_attested', event.target.checked)}
-                  />
-                  <span>Explicitly attest this filing is a protective Claim while employee consent or repayment is pending.</span>
-                </label>
-              )}
-              <div className="space-y-1.5">
-                <Label htmlFor="line-43-protective-claim-explanation">Line 43 explanation (required for Line 5c)</Label>
+          <div className="space-y-2 rounded-md border border-neutral-200 bg-neutral-50/70 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-neutral-900">Near-Expiration Protective Claim (Part 4 / Line 43)</span>
+              <Badge variant={withinProtectiveClaimWindow ? 'info' : 'outline'}>
+                {withinProtectiveClaimWindow ? 'Inside 90-day near-expiration window' : 'Outside 90-day window'}
+              </Badge>
+            </div>
+            <label className={`flex items-start gap-2 text-sm ${protectiveDisabled ? 'text-neutral-500' : ''}`}>
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={protectiveChecked}
+                disabled={protectiveDisabled}
+                onChange={event => toggle('near_expiration_protective_claim', event.target.checked)}
+              />
+              <span>{PART2_LABELS.near_expiration_protective_claim}</span>
+            </label>
+            {!withinProtectiveClaimWindow && (
+              <p className="text-xs text-neutral-600">
+                Available only within 90 days of the controlling refund statute expiration while the refund statute is still open.
+              </p>
+            )}
+            {protectiveChecked && (
+              <div className="space-y-1.5 pt-1">
+                <Label htmlFor="line-43-protective-claim-explanation">
+                  Part 4 / Line 43 protective Claim explanation (required)
+                </Label>
                 <Textarea
                   id="line-43-protective-claim-explanation"
                   rows={2}
@@ -136,8 +170,8 @@ export function Part2CertificationsEditor({
                   placeholder="Explain why employee consent or repayment is pending before refund statute expiration."
                 />
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
     </fieldset>
@@ -164,15 +198,48 @@ export function CawrAndW2cEditor({
   onChange,
 }: CawrEditorProps) {
   const yearBatches = w2cBatches.filter(batch => batch.tax_year === taxYear);
+  const liveSnapshot = comparison && !comparison.aligned ? comparison.discrepancy_snapshot : undefined;
+  const discrepancyDrifted = Boolean(
+    linkedW2cBatchId
+    && comparison
+    && !comparison.aligned
+    && value.discrepancy_explanation?.trim()
+    && !snapshotsEqual(value.reviewed_discrepancy_snapshot, liveSnapshot),
+  );
 
   const handleBatchSelect = (raw: string) => {
     const id = raw ? Number(raw) : null;
     onLinkedBatchChange(id);
     if (id) {
-      onChange({ ...value, w2_status: 'w2c_linked', w2c_required: true });
-    } else if (value.w2_status === 'w2c_linked') {
-      onChange({ ...value, w2_status: '' });
+      const next: Form941xCawrCertification = { ...value, w2_status: 'w2c_linked', w2c_required: true };
+      delete next.reviewed_discrepancy_snapshot;
+      onChange(next);
+    } else {
+      const next: Form941xCawrCertification = { ...value };
+      if (next.w2_status === 'w2c_linked') next.w2_status = '';
+      delete next.reviewed_discrepancy_snapshot;
+      onChange(next);
     }
+  };
+
+  const handleStatusChange = (status: Form941xCawrW2Status | '') => {
+    let w2cRequired = value.w2c_required;
+    if (status === 'w2_not_yet_filed' || status === 'w2_already_accurate') {
+      w2cRequired = false;
+    } else if (status === 'w2c_pending_preparation' || status === 'w2c_filed_outside_app') {
+      w2cRequired = true;
+    }
+    onChange({ ...value, w2_status: status, w2c_required: w2cRequired });
+  };
+
+  const handleDiscrepancyExplanationChange = (text: string) => {
+    const next: Form941xCawrCertification = { ...value, discrepancy_explanation: text };
+    if (text.trim() && liveSnapshot && Object.keys(liveSnapshot).length > 0) {
+      next.reviewed_discrepancy_snapshot = liveSnapshot;
+    } else if (!text.trim()) {
+      delete next.reviewed_discrepancy_snapshot;
+    }
+    onChange(next);
   };
 
   return (
@@ -215,9 +282,11 @@ export function CawrAndW2cEditor({
                 <span className="font-semibold text-neutral-900">
                   CAWR FICA comparison: {comparison.linked_batch.display_name}
                 </span>
-                <Badge variant={comparison.aligned ? 'success' : 'warning'} data-testid="cawr-alignment-badge">
-                  {comparison.aligned ? 'Aligned with W-2c batch' : `${comparison.discrepancies.length} discrepancy(ies)`}
-                </Badge>
+                <span data-testid="cawr-alignment-badge">
+                  <Badge variant={comparison.aligned ? 'success' : 'warning'}>
+                    {comparison.aligned ? 'Aligned with W-2c batch' : `${comparison.discrepancies.length} discrepancy(ies)`}
+                  </Badge>
+                </span>
               </div>
               {!comparison.aligned && (
                 <ul className="list-disc space-y-0.5 pl-5 text-xs text-warning-800">
@@ -227,6 +296,21 @@ export function CawrAndW2cEditor({
                     </li>
                   ))}
                 </ul>
+              )}
+              {discrepancyDrifted && liveSnapshot && (
+                <Alert tone="warning" className="text-xs" data-testid="cawr-discrepancy-drifted">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>Linked W-2c FICA discrepancies changed since your explanation was confirmed.</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onChange({ ...value, reviewed_discrepancy_snapshot: liveSnapshot })}
+                    >
+                      Confirm updated discrepancies
+                    </Button>
+                  </div>
+                </Alert>
               )}
             </>
           ) : (
@@ -240,7 +324,7 @@ export function CawrAndW2cEditor({
               id="cawr-discrepancy-explanation"
               rows={2}
               value={value.discrepancy_explanation ?? ''}
-              onChange={event => onChange({ ...value, discrepancy_explanation: event.target.value })}
+              onChange={event => handleDiscrepancyExplanationChange(event.target.value)}
               placeholder="For example: linked W-2c batch aggregates Q2 and Q3 corrections."
             />
           </div>
@@ -265,7 +349,7 @@ export function CawrAndW2cEditor({
               label="W-2 / W-2c status"
               value={value.w2_status ?? ''}
               placeholder="Choose status"
-              onChange={event => onChange({ ...value, w2_status: event.target.value as Form941xCawrW2Status | '' })}
+              onChange={event => handleStatusChange(event.target.value as Form941xCawrW2Status | '')}
               options={CAWR_STATUS_OPTIONS}
             />
           </div>
@@ -315,8 +399,8 @@ export function CertificationsSummaryPanel({ detail }: { detail: Form941xDetail 
           ) : (
             <p className="mt-0.5 text-warning-700">No Line 4 / Line 5 certification selected yet.</p>
           )}
-          {part2.line_43_protective_claim_explanation && (
-            <p className="mt-1">Line 43 protective Claim explanation: {part2.line_43_protective_claim_explanation}</p>
+          {part2.near_expiration_protective_claim && part2.line_43_protective_claim_explanation && (
+            <p className="mt-1">Part 4 / Line 43 protective Claim explanation: {part2.line_43_protective_claim_explanation}</p>
           )}
         </div>
       )}

@@ -67,7 +67,7 @@ module Api
         before_action :require_eligible_company!
         before_action :reject_imprecise_json_amounts!, only: %i[preview create update record_disposition]
         before_action :set_correction, only: %i[
-          show update verify_baseline review mark_ready void record_disposition
+          show update verify_baseline review mark_ready reopen_after_rejection void record_disposition
           external_original_evidence statute_extension_evidence download_document worksheet_pdf
         ]
 
@@ -164,6 +164,10 @@ module Api
 
         def mark_ready
           transition(:mark_ready!)
+        end
+
+        def reopen_after_rejection
+          transition(:reopen_after_rejection!)
         end
 
         def void

@@ -182,8 +182,8 @@ module Form941x
       ScheduleBEngine.for(correction, result: result, statute: statute).call
     end
 
-    def self.certifications_for(correction, result: nil, statute: nil)
-      CertificationsValidator.for(correction, result: result, statute: statute).call
+    def self.certifications_for(correction, result: nil, statute: nil, today: PayrollBusinessClock.today)
+      CertificationsValidator.for(correction, result: result, statute: statute, today: today).call
     end
 
     def self.cpa_review_reasons(result, statute, schedule_b = nil)
@@ -219,11 +219,19 @@ module Form941x
       end
     end
 
+    def self.bound_filing_date(correction)
+      return nil unless correction.status == "filed"
+
+      submitted = correction.amendment_filing_record&.submitted_at
+      submitted && PayrollBusinessClock.date_for(submitted)
+    end
+
     def self.readiness(correction, today: PayrollBusinessClock.today, actual_filing_date: nil)
+      actual_filing_date ||= bound_filing_date(correction)
       result = calculator_for(correction, today: today).call
       statute = statute_for(correction, result, today: today, actual_filing_date: actual_filing_date)
       schedule_b = schedule_b_for(correction, result: result, statute: statute)
-      certifications = certifications_for(correction, result: result, statute: statute)
+      certifications = certifications_for(correction, result: result, statute: statute, today: today)
       blockers = result.errors + result.readiness_blockers + adjustment_bar_errors(correction, result, statute: statute) +
         distinct_overpayment_blockers(correction) + statute.blocking_reasons +
         schedule_b.errors + schedule_b.readiness_blockers +
@@ -338,7 +346,7 @@ module Form941x
       result = self.class.calculator_for(correction, line_inputs: lines, today: current_today).call
       statute = self.class.statute_for(correction, result, today: current_today)
       schedule_b = self.class.schedule_b_for(correction, result: result, statute: statute)
-      certifications = self.class.certifications_for(correction, result: result, statute: statute)
+      certifications = self.class.certifications_for(correction, result: result, statute: statute, today: current_today)
       include_statute = !self.class.statute_adjustment_bar_deferred_for_draft?(correction, statute)
       {
         result: result,
@@ -377,7 +385,12 @@ module Form941x
           assign_identity!(correction, attrs)
           correction.sequence_number = next_sequence_number(correction)
           assign_attributes!(correction, attrs)
-          apply_calculation!(correction, attrs[:line_values])
+          apply_calculation!(
+            correction,
+            attrs[:line_values],
+            cawr_explicitly_submitted: attrs.key?(:cawr_w2_certification),
+            snapshot_explicitly_submitted: cawr_snapshot_explicitly_submitted?(attrs)
+          )
           correction.save!
           audit!(correction, "form_941x_corrections#create", process_type: correction.process_type,
             total_tax_correction: Calculator.format_money(correction.total_tax_correction))
@@ -390,13 +403,21 @@ module Form941x
       attrs = attributes.to_h.symbolize_keys
       translate_hold_errors do
         with_locked_correction(correction, attrs[:lock_version], revalidate) do |fresh|
-          raise ValidationError, "Only unfiled Form 941-X corrections can be edited." unless fresh.editable?
+          raise ValidationError, "Only unfiled Form 941-X corrections (or rejected filings reopened for repair) can be edited." unless fresh.editable?
+          if fresh.amendment_filing_record_id.present? && attrs.key?(:process_type) && attrs[:process_type].to_s != fresh.process_type
+            raise ValidationError, "Process type cannot be changed after a Form 941-X submission attempt."
+          end
 
           assign_attributes!(fresh, attrs)
           unlinked_document_id = switch_to_in_app_original!(fresh)
           invalidate_baseline_if_source_changed!(fresh)
           line_inputs = attrs.key?(:line_values) ? attrs[:line_values] : fresh.line_values
-          apply_calculation!(fresh, line_inputs)
+          apply_calculation!(
+            fresh,
+            line_inputs,
+            cawr_explicitly_submitted: attrs.key?(:cawr_w2_certification),
+            snapshot_explicitly_submitted: cawr_snapshot_explicitly_submitted?(attrs)
+          )
           reset_review!(fresh)
           fresh.save!
           audit_evidence_link!(fresh, "external_original", unlinked_document_id, nil) if unlinked_document_id
@@ -472,6 +493,30 @@ module Form941x
       raise ValidationError, refusal if refusal
 
       ready
+    end
+
+    def reopen_after_rejection!(correction:, lock_version:, &revalidate)
+      with_locked_correction(correction, lock_version, revalidate) do |fresh|
+        unless fresh.reopenable_after_rejection?
+          raise ValidationError, "Only a filed Form 941-X with a rejected amendment filing and pending IRS " \
+            "disposition can be reopened for repair."
+        end
+
+        rejected_filing_id = fresh.amendment_filing_record_id
+        fresh.status = "draft"
+        fresh.reviewed_by = nil
+        fresh.reviewed_at = nil
+        fresh.inputs_fingerprint = nil
+        result = self.class.calculator_for(fresh, today: current_today).call
+        statute = self.class.statute_for(fresh, result, today: current_today)
+        schedule_b = self.class.schedule_b_for(fresh, result: result, statute: statute)
+        fresh.schedule_b_mode = schedule_b.mode
+        apply_statute_and_cpa_review!(fresh, result, statute, schedule_b)
+        fresh.save!
+        audit!(fresh, "form_941x_corrections#reopen_after_rejection",
+          rejected_amendment_filing_record_id: rejected_filing_id)
+        fresh
+      end
     end
 
     def void!(correction:, lock_version:, reason:, &revalidate)
@@ -671,6 +716,7 @@ module Form941x
 
     def assign_attributes!(correction, attrs)
       previous_process_type = correction.process_type
+      previous_linked_w2c_batch_id = correction.linked_w2c_batch_id
       EDITABLE_ATTRIBUTES.each do |name|
         next unless attrs.key?(name)
 
@@ -700,6 +746,12 @@ module Form941x
       end
       if previous_process_type.present? && previous_process_type != correction.process_type && !attrs.key?(:part2_certifications)
         correction.part2_certifications = {}
+      end
+      if previous_linked_w2c_batch_id.present? && correction.linked_w2c_batch_id.nil? && !attrs.key?(:cawr_w2_certification)
+        cleaned_cawr = correction.cawr_w2_certification.to_h.dup
+        cleaned_cawr.delete("w2_status") if cleaned_cawr["w2_status"] == "w2c_linked"
+        cleaned_cawr.delete("reviewed_discrepancy_snapshot")
+        correction.cawr_w2_certification = cleaned_cawr
       end
       correction.amendment_track = Form941xCorrection.track_for(correction.process_type)
       correction.overreporting_recovery_kind = nil if correction.process_type == "underreported"
@@ -817,7 +869,8 @@ module Form941x
       [ apply_baseline(inputs, baseline), baseline ]
     end
 
-    def apply_calculation!(correction, raw_line_inputs, baseline: nil)
+    def apply_calculation!(correction, raw_line_inputs, baseline: nil, cawr_explicitly_submitted: false,
+      snapshot_explicitly_submitted: false)
       lines, baseline = resolve_lines(correction, raw_line_inputs, baseline: baseline)
       result = self.class.calculator_for(correction, line_inputs: lines, today: current_today).call
       raise ValidationError, result.errors.join(" ") unless result.valid?
@@ -833,8 +886,17 @@ module Form941x
       schedule_b = self.class.schedule_b_for(correction, result: result, statute: statute)
       raise ValidationError, schedule_b.errors.join(" ") unless schedule_b.valid?
 
-      certifications = self.class.certifications_for(correction, result: result, statute: statute)
+      certifications = self.class.certifications_for(correction, result: result, statute: statute, today: current_today)
       raise ValidationError, certifications.errors.join(" ") unless certifications.valid?
+
+      cawr_payload = certifications.cawr_w2_certification
+      if cawr_explicitly_submitted && !snapshot_explicitly_submitted &&
+          certifications.cawr_comparison && !certifications.cawr_comparison[:aligned] &&
+          cawr_payload["discrepancy_explanation"].present?
+        cawr_payload = cawr_payload.merge(
+          "reviewed_discrepancy_snapshot" => certifications.cawr_comparison[:discrepancy_snapshot]
+        )
+      end
 
       line_values = result.line_values
       if correction.baseline_verified_at.present?
@@ -845,10 +907,20 @@ module Form941x
       correction.schedule_b_mode = schedule_b.mode
       correction.amended_schedule_b = schedule_b.persisted_payload
       correction.part2_certifications = certifications.part2_certifications
-      correction.cawr_w2_certification = certifications.cawr_w2_certification
+      correction.cawr_w2_certification = cawr_payload
       apply_statute_and_cpa_review!(correction, result, statute, schedule_b)
       correction.inputs_fingerprint = correction.compute_inputs_fingerprint
       result
+    end
+
+    def cawr_snapshot_explicitly_submitted?(attrs)
+      return false unless attrs.key?(:cawr_w2_certification)
+
+      raw = attrs[:cawr_w2_certification]
+      hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
+      return false unless hash.is_a?(Hash)
+
+      hash.key?("reviewed_discrepancy_snapshot") || hash.key?(:reviewed_discrepancy_snapshot)
     end
 
     # Column 2 comes from the shared quarter baseline for every line it

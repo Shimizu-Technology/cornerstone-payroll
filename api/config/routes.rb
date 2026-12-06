@@ -337,6 +337,7 @@ Rails.application.routes.draw do
             post :verify_baseline
             post :review
             post :mark_ready
+            post :reopen_after_rejection
             post :void
             post :record_disposition
             post :external_original_evidence

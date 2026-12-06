@@ -1,34 +1,46 @@
 # frozen_string_literal: true
 
 module Form941x
-  # Validates Form 941-X Part 2 certifications (Adjustment Line 4, Claim Line 5
-  # including near-expiration Line 5c / Line 43 protective Claim), Part 2 Line 3
-  # CAWR W-2 / W-2c certification, and W-2c batch FICA alignment.
+  # Validates Form 941-X Part 2 certifications (Adjustment Line 4, Claim Line 5,
+  # and dedicated near-expiration protective Claim / Part 4 Line 43), Part 2
+  # Line 3 CAWR W-2 / W-2c certification, and W-2c batch FICA alignment.
   class CertificationsValidator
     ADJUSTMENT_KEYS = %w[
       line_4a_repaid_or_reimbursed
-      line_4b_employee_consent_obtained
-      line_4c_employer_only_or_not_withheld
+      line_4b_employer_share_only
+      line_4c_not_withheld
     ].freeze
     CLAIM_BOOL_KEYS = %w[
       line_5a_repaid_or_reimbursed
       line_5b_employee_consent_obtained
-      line_5c_protective_claim_pending_consent
-      line_5d_employer_only_or_not_withheld
-      protective_claim_attested
+      line_5c_employer_share_only
+      line_5d_not_withheld
+      near_expiration_protective_claim
     ].freeze
     CLAIM_TEXT_KEYS = %w[line_43_protective_claim_explanation].freeze
     ALL_PART2_KEYS = (ADJUSTMENT_KEYS + CLAIM_BOOL_KEYS + CLAIM_TEXT_KEYS).freeze
 
-    CAWR_W2_STATUSES = %w[
-      w2c_linked
+    UNLINKED_CAWR_W2_STATUSES = %w[
       w2_not_yet_filed
       w2_already_accurate
-      w2c_filed_externally
       w2c_pending_preparation
+      w2c_filed_outside_app
     ].freeze
-    CAWR_KEYS = %w[line_3_certified w2_status w2c_required explanation discrepancy_explanation].freeze
+    CAWR_W2_STATUSES = (%w[w2c_linked] + UNLINKED_CAWR_W2_STATUSES).freeze
+    CAWR_NO_W2C_STATUSES = %w[w2_not_yet_filed w2_already_accurate].freeze
+    CAWR_REQUIRES_W2C_STATUSES = %w[w2c_pending_preparation w2c_filed_outside_app].freeze
+    CAWR_KEYS = %w[
+      line_3_certified
+      w2_status
+      w2c_required
+      explanation
+      discrepancy_explanation
+      reviewed_discrepancy_snapshot
+    ].freeze
+    DISCREPANCY_SNAPSHOT_ENTRY_KEYS = %w[form_941x_delta w2c_delta difference].freeze
     EXPLANATION_MAX_LENGTH = 2_000
+    STRICT_TRUE_VALUES = [ true, "true", "1" ].freeze
+    STRICT_FALSE_VALUES = [ false, "false", "0" ].freeze
 
     FICA_COMPARISON_LABELS = {
       "social_security_wages" => "Social security wages (Line 8 vs W-2c Box 3)",
@@ -49,7 +61,20 @@ module Form941x
       end
     end
 
-    def self.for(correction, result:, statute:, linked_w2c_batch: :lookup, w2_already_filed_in_app: :lookup)
+    def self.discrepancy_snapshot_for(comparison)
+      return {} unless comparison && comparison[:discrepancies].present?
+
+      comparison[:discrepancies].sort_by { |entry| entry[:field].to_s }.each_with_object({}) do |entry, acc|
+        acc[entry[:field].to_s] = {
+          "form_941x_delta" => Calculator.format_money(Calculator.money(entry[:form_941x_delta])),
+          "w2c_delta" => Calculator.format_money(Calculator.money(entry[:w2c_delta])),
+          "difference" => Calculator.format_money(Calculator.money(entry[:difference]))
+        }
+      end
+    end
+
+    def self.for(correction, result:, statute:, linked_w2c_batch: :lookup, w2_already_filed_in_app: :lookup,
+      today: PayrollBusinessClock.today)
       batch = if linked_w2c_batch == :lookup
         if correction.linked_w2c_batch_id.present?
           W2cCorrectionBatch.includes(:items).find_by(id: correction.linked_w2c_batch_id, company_id: correction.company_id)
@@ -77,13 +102,14 @@ module Form941x
         cawr_w2_certification: correction.cawr_w2_certification,
         linked_w2c_batch_id: correction.linked_w2c_batch_id,
         linked_w2c_batch: batch,
-        w2_already_filed_in_app: w2_filed
+        w2_already_filed_in_app: w2_filed,
+        today: today
       )
     end
 
     def initialize(tax_year:, process_type:, line_values:, claim_bar_errors:, statute:,
       part2_certifications:, cawr_w2_certification:, linked_w2c_batch_id: nil,
-      linked_w2c_batch: nil, w2_already_filed_in_app: false)
+      linked_w2c_batch: nil, w2_already_filed_in_app: false, today: PayrollBusinessClock.today)
       @tax_year = tax_year.to_i
       @process_type = process_type.to_s
       @line_values = (line_values || {}).to_h.stringify_keys.slice(*Calculator::LINE_KEYS)
@@ -94,6 +120,7 @@ module Form941x
       @linked_w2c_batch_id = linked_w2c_batch_id
       @linked_w2c_batch = linked_w2c_batch
       @w2_already_filed_in_app = w2_already_filed_in_app == true
+      @today = today || PayrollBusinessClock.today
     end
 
     def call
@@ -104,9 +131,15 @@ module Form941x
       part2 = parse_part2!
       cawr = parse_cawr!
       employee_share = includes_employee_share?
+      actually_withheld = includes_actually_withheld_overreporting?
       protective_window = within_protective_claim_window?
 
-      validate_part2!(part2, employee_share: employee_share, protective_window: protective_window)
+      validate_part2!(
+        part2,
+        employee_share: employee_share,
+        actually_withheld: actually_withheld,
+        protective_window: protective_window
+      )
       comparison = validate_cawr!(cawr)
 
       Result.new(
@@ -122,6 +155,22 @@ module Form941x
     end
 
     private
+
+    def parse_strict_boolean(raw, label, allow_blank: true)
+      if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+        return nil if allow_blank
+
+        @errors << "#{label} must be true or false."
+        return nil
+      end
+
+      candidate = raw.is_a?(String) ? raw.strip.downcase : raw
+      return true if STRICT_TRUE_VALUES.include?(candidate)
+      return false if STRICT_FALSE_VALUES.include?(candidate)
+
+      @errors << "#{label} must be true or false."
+      nil
+    end
 
     def parse_part2!
       return {} if @raw_part2.nil? || (@raw_part2.respond_to?(:empty?) && @raw_part2.empty?)
@@ -140,7 +189,8 @@ module Form941x
       (ADJUSTMENT_KEYS + CLAIM_BOOL_KEYS).each do |key|
         next unless stringified.key?(key)
 
-        normalized[key] = true if ActiveModel::Type::Boolean.new.cast(stringified[key]) == true
+        parsed = parse_strict_boolean(stringified[key], "Part 2 #{key}")
+        normalized[key] = true if parsed == true
       end
       CLAIM_TEXT_KEYS.each do |key|
         next unless stringified.key?(key)
@@ -150,6 +200,9 @@ module Form941x
           @errors << "Line 43 protective Claim explanation is too long (maximum #{EXPLANATION_MAX_LENGTH} characters)."
         end
         normalized[key] = text if text
+      end
+      if @process_type == "overreported_claim" && normalized["near_expiration_protective_claim"] != true
+        normalized.delete("line_43_protective_claim_explanation")
       end
       normalized
     end
@@ -169,7 +222,8 @@ module Form941x
 
       normalized = {}
       if stringified.key?("line_3_certified")
-        normalized["line_3_certified"] = ActiveModel::Type::Boolean.new.cast(stringified["line_3_certified"]) == true
+        parsed = parse_strict_boolean(stringified["line_3_certified"], "Part 2 Line 3 line_3_certified")
+        normalized["line_3_certified"] = (parsed == true) unless parsed.nil?
       end
       if stringified.key?("w2_status")
         status = stringified["w2_status"].to_s.strip.presence
@@ -180,10 +234,8 @@ module Form941x
         end
       end
       if stringified.key?("w2c_required")
-        raw_req = stringified["w2c_required"]
-        unless raw_req.nil? || (raw_req.is_a?(String) && raw_req.strip.empty?)
-          normalized["w2c_required"] = ActiveModel::Type::Boolean.new.cast(raw_req) == true
-        end
+        parsed_req = parse_strict_boolean(stringified["w2c_required"], "Part 2 Line 3 w2c_required")
+        normalized["w2c_required"] = parsed_req unless parsed_req.nil?
       end
       %w[explanation discrepancy_explanation].each do |key|
         next unless stringified.key?(key)
@@ -194,10 +246,56 @@ module Form941x
         end
         normalized[key] = text if text
       end
+      if stringified.key?("reviewed_discrepancy_snapshot")
+        snapshot = parse_discrepancy_snapshot!(stringified["reviewed_discrepancy_snapshot"])
+        normalized["reviewed_discrepancy_snapshot"] = snapshot if snapshot.present?
+      end
+      if @linked_w2c_batch_id.blank? || normalized["discrepancy_explanation"].blank?
+        normalized.delete("reviewed_discrepancy_snapshot")
+      end
       normalized
     end
 
-    def validate_part2!(part2, employee_share:, protective_window:)
+    def parse_discrepancy_snapshot!(raw)
+      return nil if raw.nil? || (raw.respond_to?(:empty?) && raw.empty?)
+
+      hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
+      unless hash.is_a?(Hash)
+        @errors << "Part 2 Line 3 reviewed discrepancy snapshot must be an object."
+        return nil
+      end
+
+      stringified = hash.stringify_keys
+      unknown_fields = stringified.keys - FICA_COMPARISON_LABELS.keys
+      if unknown_fields.any?
+        @errors << "Part 2 Line 3 reviewed discrepancy snapshot contains unsupported fields: #{unknown_fields.sort.join(', ')}."
+        return nil
+      end
+
+      stringified.keys.sort.each_with_object({}) do |field, acc|
+        entry = stringified[field]
+        entry_hash = entry.respond_to?(:to_unsafe_h) ? entry.to_unsafe_h : entry
+        unless entry_hash.is_a?(Hash)
+          @errors << "Part 2 Line 3 reviewed discrepancy snapshot entry for #{field} must be an object."
+          next
+        end
+        entry_str = entry_hash.stringify_keys
+        unknown_keys = entry_str.keys - DISCREPANCY_SNAPSHOT_ENTRY_KEYS
+        if unknown_keys.any? || (DISCREPANCY_SNAPSHOT_ENTRY_KEYS - entry_str.keys).any?
+          @errors << "Part 2 Line 3 reviewed discrepancy snapshot entry for #{field} must include form_941x_delta, w2c_delta, and difference."
+          next
+        end
+
+        acc[field] = DISCREPANCY_SNAPSHOT_ENTRY_KEYS.each_with_object({}) do |key, entry_acc|
+          amount = Calculator.money(entry_str[key], strict: true)
+          entry_acc[key] = Calculator.format_money(amount)
+        rescue ArgumentError, TypeError
+          @errors << "Part 2 Line 3 reviewed discrepancy snapshot #{field}.#{key} #{Calculator::MONEY_FORMAT_MESSAGE}."
+        end
+      end
+    end
+
+    def validate_part2!(part2, employee_share:, actually_withheld:, protective_window:)
       has_line4 = ADJUSTMENT_KEYS.any? { |key| part2[key] == true }
       has_line5 = CLAIM_BOOL_KEYS.any? { |key| part2[key] == true } || part2["line_43_protective_claim_explanation"].present?
 
@@ -210,15 +308,32 @@ module Form941x
         if has_line5
           @errors << "Part 2 Line 5 Claim certifications do not apply to an overreported Adjustment; use Line 4 certifications."
         end
-        unless has_line4
-          @readiness_blockers << "Complete Part 2 Line 4 certification (Line 4a repaid/reimbursed, Line 4b employee " \
-            "consent, or Line 4c employer share only / not withheld) before review."
+
+        line_4a = part2["line_4a_repaid_or_reimbursed"] == true
+        line_4b = part2["line_4b_employer_share_only"] == true
+        line_4c = part2["line_4c_not_withheld"] == true
+
+        unless line_4a || line_4b || line_4c
+          @readiness_blockers << "Complete Part 2 Line 4 certification (Line 4a repaid or reimbursed employees, Line 4b " \
+            "employer share only, or Line 4c tax not withheld from employees) before review."
           return
         end
 
-        if employee_share && !part2["line_4a_repaid_or_reimbursed"] && !part2["line_4b_employee_consent_obtained"]
+        if line_4b && employee_share
+          @readiness_blockers << "Part 2 Line 4b (employer share only) cannot be selected when this overreported " \
+            "Adjustment includes the employee tax share. Certify Line 4a (repaid or reimbursed employees) or restrict " \
+            "affected lines to employer share only."
+        end
+
+        if line_4c && actually_withheld
+          @readiness_blockers << "Part 2 Line 4c (overreported tax not withheld from employees) cannot be selected " \
+            "when any overreported line was marked actually withheld from employees. Certify Line 4a (repaid or " \
+            "reimbursed employees) or correct the withholding error kind."
+        end
+
+        if employee_share && !line_4a && !(line_4c && !actually_withheld)
           @readiness_blockers << "This overreported Adjustment includes the employee tax share; certify Part 2 " \
-            "Line 4a (repaid or reimbursed employees) or Line 4b (obtained written employee consent), or restrict " \
+            "Line 4a (repaid or reimbursed employees) — employee written consent applies only to a Claim — or restrict " \
             "affected lines to employer share only."
         end
       when "overreported_claim"
@@ -228,33 +343,45 @@ module Form941x
 
         line_5a = part2["line_5a_repaid_or_reimbursed"] == true
         line_5b = part2["line_5b_employee_consent_obtained"] == true
-        line_5c = part2["line_5c_protective_claim_pending_consent"] == true
-        line_5d = part2["line_5d_employer_only_or_not_withheld"] == true
+        line_5c = part2["line_5c_employer_share_only"] == true
+        line_5d = part2["line_5d_not_withheld"] == true
+        protective = part2["near_expiration_protective_claim"] == true
 
-        if line_5c && @claim_bar_errors.any?
-          @errors << "Part 2 Line 5c protective Claim cannot be used for taxes barred from the Claim process (Part 1 Line 2)."
+        if protective && @claim_bar_errors.any?
+          @errors << "Near-expiration protective Claim cannot be used for taxes barred from the Claim process (Part 1 Line 2)."
         end
 
-        unless line_5a || line_5b || line_5c || line_5d
-          @readiness_blockers << "Complete Part 2 Line 5 certification (Line 5a repaid/reimbursed, Line 5b employee " \
-            "consent, Line 5c near-expiration protective Claim pending consent, or Line 5d employer share only / not " \
-            "withheld) before review."
+        unless line_5a || line_5b || line_5c || line_5d || protective
+          @readiness_blockers << "Complete Part 2 Line 5 certification (Line 5a repaid/reimbursed, Line 5b written " \
+            "employee consent, Line 5c employer share only, Line 5d tax not withheld, or near-expiration protective " \
+            "Claim) before review."
           return
         end
 
-        if employee_share && !line_5a && !line_5b && !line_5c
-          @readiness_blockers << "This overreported Claim includes the employee tax share; certify Part 2 Line 5a " \
-            "(repaid/reimbursed), Line 5b (written employee consent), or Line 5c (near-expiration protective Claim " \
-            "pending consent), or restrict affected lines to employer share only."
+        if line_5c && employee_share
+          @readiness_blockers << "Part 2 Line 5c (employer share only) cannot be selected when this overreported Claim " \
+            "includes the employee tax share. Certify Line 5a (repaid/reimbursed), Line 5b (written employee consent), " \
+            "or a near-expiration protective Claim, or restrict affected lines to employer share only."
         end
 
-        if line_5c
-          unless protective_window || part2["protective_claim_attested"] == true
-            @readiness_blockers << "Part 2 Line 5c protective Claim (pending employee consent or repayment) is only " \
-              "permitted within 90 days of refund statute expiration unless explicitly attested as a protective Claim."
+        if line_5d && actually_withheld
+          @readiness_blockers << "Part 2 Line 5d (overreported tax not withheld from employees) cannot be selected " \
+            "when any overreported line was marked actually withheld from employees."
+        end
+
+        if employee_share && !line_5a && !line_5b && !protective && !(line_5d && !actually_withheld)
+          @readiness_blockers << "This overreported Claim includes the employee tax share; certify Part 2 Line 5a " \
+            "(repaid/reimbursed), Line 5b (written employee consent), or a near-expiration protective Claim, or restrict " \
+            "affected lines to employer share only."
+        end
+
+        if protective
+          unless protective_window
+            @readiness_blockers << "Near-expiration protective Claim (pending employee consent or repayment) is only " \
+              "permitted within 90 days of controlling refund statute expiration while the refund statute is still open."
           end
           if part2["line_43_protective_claim_explanation"].blank?
-            @readiness_blockers << "Part 2 Line 5c protective Claim requires an explicit Line 43 explanation detailing " \
+            @readiness_blockers << "Near-expiration protective Claim requires a Part 4 / Line 43 explanation detailing " \
               "why employee consent or repayment is still pending."
           end
         end
@@ -267,9 +394,13 @@ module Form941x
       if @linked_w2c_batch_id.present?
         if cawr["w2c_required"] == false
           @errors << "A linked W-2c batch cannot be combined with w2c_required set to false."
-        else
+        end
+        if cawr["w2_status"].present? && cawr["w2_status"] != "w2c_linked"
+          @errors << "A linked W-2c batch requires Part 2 Line 3 W-2 status to be w2c_linked (cannot use #{cawr['w2_status']})."
+        end
+        if cawr["w2c_required"] != false && (cawr["w2_status"].blank? || cawr["w2_status"] == "w2c_linked")
           cawr["w2c_required"] = true
-          cawr["w2_status"] ||= "w2c_linked"
+          cawr["w2_status"] = "w2c_linked"
         end
 
         if @linked_w2c_batch.nil?
@@ -290,22 +421,40 @@ module Form941x
               "#{entry[:label]}: 941-X #{entry[:form_941x_delta]} vs W-2c #{entry[:w2c_delta]}"
             end.join("; ")
             @warnings << "Linked W-2c batch (#{@linked_w2c_batch.display_name}) FICA changes differ from this Form 941-X: #{summary}."
+            live_snapshot = comparison[:discrepancy_snapshot]
             if cawr["discrepancy_explanation"].blank?
               @readiness_blockers << "Linked W-2c batch (#{@linked_w2c_batch.display_name}) FICA changes differ from " \
                 "this Form 941-X (#{summary}). Reconcile the amounts or enter a reviewed discrepancy explanation " \
                 "(for example, multi-quarter W-2c aggregation) before review."
+            elsif cawr["reviewed_discrepancy_snapshot"] != live_snapshot
+              @readiness_blockers << "Linked W-2c batch (#{@linked_w2c_batch.display_name}) FICA discrepancies " \
+                "(#{summary}) changed after the discrepancy explanation was recorded. Review the updated FICA " \
+                "differences and re-confirm the discrepancy explanation before review."
             end
           end
         end
       else
-        if cawr["w2_status"] == "w2c_linked"
-          @readiness_blockers << "Link an eligible W-2c correction batch or choose an unlinked Part 2 Line 3 W-2 status."
+        status = cawr["w2_status"]
+        required = cawr["w2c_required"]
+
+        if status.blank?
+          @readiness_blockers << "Choose a Part 2 Line 3 W-2 / W-2c status when no W-2c batch is linked."
+        elsif status == "w2c_linked"
+          @errors << "Part 2 Line 3 status w2c_linked requires a linked W-2c correction batch."
+        elsif CAWR_REQUIRES_W2C_STATUSES.include?(status) && required == false
+          @errors << "Part 2 Line 3 status #{status} requires w2c_required to be true."
+        elsif CAWR_NO_W2C_STATUSES.include?(status) && required == true
+          @errors << "Part 2 Line 3 status #{status} cannot be combined with w2c_required set to true."
         end
-        if cawr["w2c_required"].nil?
+
+        if required.nil?
           @readiness_blockers << "Specify whether Forms W-2c are required (Part 2 Line 3 CAWR certification) when no " \
             "W-2c batch is linked."
         end
-        if cawr["w2_status"] == "w2_not_yet_filed" && @w2_already_filed_in_app
+        if status == "w2_not_yet_filed" && @tax_year < @today.year
+          @readiness_blockers << "Forms W-2 for prior tax year #{@tax_year} were already required to be filed; update " \
+            "Part 2 Line 3 CAWR certification instead of selecting Forms W-2 not yet filed."
+        elsif status == "w2_not_yet_filed" && @w2_already_filed_in_app
           @readiness_blockers << "Forms W-2 for #{@tax_year} were already filed in this app; update Part 2 Line 3 CAWR " \
             "certification to indicate whether Forms W-2c are required or already-filed W-2s accurately reported wages and taxes."
         end
@@ -342,7 +491,7 @@ module Form941x
         }
       end
 
-      {
+      result = {
         linked_batch: {
           id: batch.id,
           display_name: batch.display_name,
@@ -356,6 +505,8 @@ module Form941x
         aligned: discrepancies.empty?,
         discrepancies: discrepancies
       }
+      result[:discrepancy_snapshot] = self.class.discrepancy_snapshot_for(result)
+      result
     end
 
     def form_941x_fica_deltas
@@ -367,10 +518,12 @@ module Form941x
       ss_wages_diff = money(ss_wages_line["difference"])
       ss_tips_diff = money(ss_tips_line["difference"])
       med_wages_diff = money(med_line["difference"])
+      ss_rate = employee_ss_rate
+      med_rate = employee_medicare_rate
 
       emp_ss_tax = (
-        employee_share_wage_delta(ss_wages_line) * BigDecimal("0.062") +
-        employee_share_wage_delta(ss_tips_line) * BigDecimal("0.062")
+        employee_share_wage_delta(ss_wages_line) * ss_rate +
+        employee_share_wage_delta(ss_tips_line) * ss_rate
       ).round(2, BigDecimal::ROUND_HALF_UP)
 
       add_med_tax = if add_med_line["additional_medicare_wage_only"] == true
@@ -380,7 +533,7 @@ module Form941x
       end
 
       emp_med_tax = (
-        (employee_share_wage_delta(med_line) * BigDecimal("0.0145")).round(2, BigDecimal::ROUND_HALF_UP) +
+        (employee_share_wage_delta(med_line) * med_rate).round(2, BigDecimal::ROUND_HALF_UP) +
         add_med_tax
       ).round(2, BigDecimal::ROUND_HALF_UP)
 
@@ -391,6 +544,20 @@ module Form941x
         "social_security_tax_withheld" => emp_ss_tax,
         "medicare_tax_withheld" => emp_med_tax
       }
+    end
+
+    def employee_ss_rate
+      annual = AnnualTaxConfig.for_year(@tax_year)
+      return BigDecimal(annual.ss_rate.to_s) if annual&.ss_rate.present?
+
+      BigDecimal(Calculator::LINE_DEFINITIONS.fetch("line_8_ss_wages")[:share_rate])
+    end
+
+    def employee_medicare_rate
+      annual = AnnualTaxConfig.for_year(@tax_year)
+      return BigDecimal(annual.medicare_rate.to_s) if annual&.medicare_rate.present?
+
+      BigDecimal(Calculator::LINE_DEFINITIONS.fetch("line_12_medicare_wages_tips")[:share_rate])
     end
 
     def employee_share_wage_delta(line)
@@ -422,8 +589,17 @@ module Form941x
       end
     end
 
+    def includes_actually_withheld_overreporting?
+      Calculator::WITHHOLDING_LINE_KEYS.any? do |key|
+        line = @line_values[key].to_h
+        tax = money(line["tax_correction"])
+        tax.negative? && line["withholding_error_kind"] != "administrative_error"
+      end
+    end
+
     def within_protective_claim_window?
       return false unless @statute&.remaining_refund_days
+      return false if @statute.respond_to?(:refund_statute_expired) && @statute.refund_statute_expired
 
       @statute.remaining_refund_days >= 0 && @statute.remaining_refund_days <= StatuteEngine::ADJUSTMENT_WINDOW_DAYS
     end

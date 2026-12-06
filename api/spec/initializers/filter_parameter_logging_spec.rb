@@ -129,7 +129,7 @@ RSpec.describe "W-2c request log filtering" do
   it "masks Form 941-X Schedule B, Part 2 certifications, CAWR certification, and Part 4 explanation parameters" do
     filtered = filter.filter(
       "amended_schedule_b" => { "depositor_schedule" => "semiweekly", "target_total_liability" => "10124.00" },
-      "part2_certifications" => { "line_5c_protective_claim_pending_consent" => true, "line_43_protective_claim_explanation" => "Pending consent" },
+      "part2_certifications" => { "near_expiration_protective_claim" => true, "line_43_protective_claim_explanation" => "Pending consent" },
       "cawr_w2_certification" => { "line_3_certified" => true, "explanation" => "Current year W-2s not filed" },
       "part4_explanation" => "Omitted bonus wages",
       "schedule_b_mode" => "reconciled_amended_schedule_b"

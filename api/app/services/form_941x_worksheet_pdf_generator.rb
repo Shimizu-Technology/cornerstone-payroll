@@ -33,19 +33,20 @@ class Form941xWorksheetPdfGenerator
 
   PART2_LABELS = {
     "line_4a_repaid_or_reimbursed" => "Line 4a — Repaid or reimbursed each affected employee (with prior-year written statements)",
-    "line_4b_employee_consent_obtained" => "Line 4b — Obtained written consent from each affected employee (with prior-year written statements)",
-    "line_4c_employer_only_or_not_withheld" => "Line 4c — Adjustment is for employer share only or tax was not withheld from employees",
+    "line_4b_employer_share_only" => "Line 4b — Overreported amounts are for the employer share only",
+    "line_4c_not_withheld" => "Line 4c — Overreported tax was not withheld from employee wages (administrative reporting error only)",
     "line_5a_repaid_or_reimbursed" => "Line 5a — Repaid or reimbursed each affected employee (with prior-year written statements)",
-    "line_5b_employee_consent_obtained" => "Line 5b — Obtained written consent from each affected employee (with prior-year written statements)",
-    "line_5c_protective_claim_pending_consent" => "Line 5c — Near-expiration protective Claim filed pending employee consent or repayment (see Line 43)",
-    "line_5d_employer_only_or_not_withheld" => "Line 5d — Claim is for employer share only or tax was not withheld from employees"
+    "line_5b_employee_consent_obtained" => "Line 5b — Obtained written consent from each affected employee to claim refund of employee share (with prior-year written statements)",
+    "line_5c_employer_share_only" => "Line 5c — Overreported amounts are for the employer share only",
+    "line_5d_not_withheld" => "Line 5d — Overreported tax was not withheld from employee wages (administrative reporting error only)",
+    "near_expiration_protective_claim" => "Near-expiration protective Claim — Filed pending employee consent or repayment (see Part 4 / Line 43)"
   }.freeze
 
   CAWR_STATUS_LABELS = {
     "w2c_linked" => "Linked to W-2c correction batch",
     "w2_not_yet_filed" => "Forms W-2 not yet filed for this tax year",
     "w2_already_accurate" => "Already-filed Forms W-2 accurately reported employee wages and taxes",
-    "w2c_filed_externally" => "Forms W-2c filed or prepared outside this application",
+    "w2c_filed_outside_app" => "Forms W-2c filed or prepared outside this application",
     "w2c_pending_preparation" => "Forms W-2c required and pending preparation"
   }.freeze
 
@@ -82,7 +83,14 @@ class Form941xWorksheetPdfGenerator
   end
 
   def draft?
-    !FINAL_STATUSES.include?(correction.status)
+    return true unless FINAL_STATUSES.include?(correction.status)
+    return readiness.fetch(:blockers).any? || live_cpa_review_required? if correction.status == "ready_to_file"
+
+    false
+  end
+
+  def live_cpa_review_required?
+    Form941x::CorrectionService.cpa_review_reasons(result, statute, schedule_b).any?
   end
 
   def demo?
@@ -142,7 +150,9 @@ class Form941xWorksheetPdfGenerator
     baseline_text = if correction.baseline_verified_at.present?
       date = PayrollBusinessClock.date_for(correction.baseline_verified_at).iso8601
       by = correction.baseline_verified_by&.name
-      "Verified #{date}#{by ? " by #{by}" : ''}"
+      stale = Form941x::BaselineResolver.new(correction).stale? ||
+        Form941x::CorrectionService.baseline_source_changed?(correction)
+      "Verified #{date}#{by ? " by #{by}" : ''}#{stale ? ' (STALE — re-verification required)' : ''}"
     else
       "Not verified"
     end
@@ -294,15 +304,9 @@ class Form941xWorksheetPdfGenerator
     cawr_lines << "Discrepancy explanation: #{redact(cawr['discrepancy_explanation'])}" if cawr["discrepancy_explanation"].present?
 
     rows = [
-      [ { content: "Process Certifications (Lines 4–5)", font_style: :bold, background_color: ROW_ALT }, part2_text ]
+      [ { content: "Process Certifications (Lines 4–5)", font_style: :bold, background_color: ROW_ALT }, part2_text ],
+      [ { content: "Line 3 CAWR & W-2c Linkage", font_style: :bold, background_color: ROW_ALT }, cawr_lines.join("\n") ]
     ]
-    if part2["line_43_protective_claim_explanation"].present?
-      rows << [
-        { content: "Line 43 Protective Claim Explanation", font_style: :bold, background_color: ROW_ALT },
-        redact(part2["line_43_protective_claim_explanation"])
-      ]
-    end
-    rows << [ { content: "Line 3 CAWR & W-2c Linkage", font_style: :bold, background_color: ROW_ALT }, cawr_lines.join("\n") ]
 
     pdf.table(rows, width: pdf.bounds.width, column_widths: [ 155, pdf.bounds.width - 155 ],
       cell_style: { size: 8, padding: [ 4, 6 ], border_color: BORDER_COLOR, text_color: TEXT_DARK })
@@ -313,8 +317,22 @@ class Form941xWorksheetPdfGenerator
     pdf.start_new_page if pdf.cursor < 90
     section_title(pdf, "Part 4 — Explanation of Corrections")
     explanation = redact(correction.part4_explanation.to_s.strip.presence || "Not entered.")
-    pdf.table([ [ explanation ] ], width: pdf.bounds.width,
-      cell_style: { size: 8.5, padding: [ 6, 8 ], border_color: BORDER_COLOR, text_color: TEXT_DARK })
+    pdf.indent(6, 6) do
+      pdf.font_size(8.5) { pdf.text explanation, color: TEXT_DARK, leading: 2 }
+    end
+
+    part2 = correction.part2_certifications.to_h
+    if correction.process_type == "overreported_claim" &&
+        part2["near_expiration_protective_claim"] == true &&
+        part2["line_43_protective_claim_explanation"].present?
+      pdf.move_down 8
+      pdf.start_new_page if pdf.cursor < 70
+      pdf.font_size(9) { pdf.text "Part 4 / Line 43 — Near-Expiration Protective Claim Explanation", style: :bold, color: HEADER_COLOR }
+      pdf.move_down 3
+      pdf.indent(6, 6) do
+        pdf.font_size(8.5) { pdf.text redact(part2["line_43_protective_claim_explanation"]), color: TEXT_DARK, leading: 2 }
+      end
+    end
     pdf.move_down 12
   end
 
@@ -404,18 +422,20 @@ class Form941xWorksheetPdfGenerator
     end
   end
 
-  def original_return_label
-    if correction.original_filing_record
-      rec = correction.original_filing_record
+  def original_return_label(source = correction)
+    if source.original_filing_record
+      rec = source.original_filing_record
       "In-app Form 941, confirmation #{redact(rec.confirmation_number)} (#{rec.status.humanize.downcase})"
-    elsif correction.external_original_reference.present?
-      ref = correction.external_original_reference.to_h
+    elsif source.external_original_reference.present?
+      ref = source.external_original_reference.to_h
       parts = [
         redact(ref["provider_label"]),
         ref["confirmation_number"].present? ? "confirmation #{redact(ref['confirmation_number'])}" : nil,
         ref["original_filed_on"].present? ? "filed #{ref['original_filed_on']}" : nil
       ].compact
       parts.join(", ").presence || "External prior provider"
+    elsif source == correction && (inherited = Form941x::BaselineResolver.new(correction).inherited_source)
+      "Inherited from #{inherited.label} (#{original_return_label(inherited)})"
     else
       "Not linked"
     end

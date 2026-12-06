@@ -114,6 +114,7 @@ module Form941x
           can_review: writable && correction.status == "draft" && correction.editable?,
           can_mark_ready: writable && can_mark_ready && correction.status == "reviewed" && correction.editable? &&
             !correction.manual_cpa_review_required?,
+          can_reopen_after_rejection: writable && correction.reopenable_after_rejection?,
           can_void: writable && correction.locally_voidable?,
           can_record_disposition: can_write && correction.disposition_recordable?,
           can_attach_evidence: writable && correction.editable?,
@@ -184,7 +185,8 @@ module Form941x
       chain = PayrollFilingRecord.amendment_chain_state(records: records, amendment_track: correction.amendment_track)
       linked = records.find { |row| row.id == correction.amendment_filing_record_id } || correction.amendment_filing_record
       ready_shape = correction.pending_irs_disposition? && !correction.manual_cpa_review_required? &&
-        correction.baseline_verified_at.present? && correction.inputs_fingerprint.present?
+        correction.baseline_verified_at.present? && correction.inputs_fingerprint.present? &&
+        correction.compute_inputs_fingerprint == correction.inputs_fingerprint
 
       {
         amendment_filing_record: linked && amendment_filing_record_payload(linked),
@@ -197,6 +199,7 @@ module Form941x
           !(chain[:chain_head]&.amendment? && chain[:chain_head]&.status == "rejected"),
         can_resubmit: writable && ready_shape && correction.status.in?(%w[ready_to_file filed]) &&
           linked&.status == "rejected" && chain[:chain_head]&.id == linked.id && chain[:in_flight_amendment].nil?,
+        can_reopen_after_rejection: writable && correction.reopenable_after_rejection?,
         can_record_outcome: can_write && linked&.status == "submitted" && chain[:chain_head]&.id == linked.id
       }
     end

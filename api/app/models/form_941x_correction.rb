@@ -165,9 +165,30 @@ class Form941xCorrection < ApplicationRecord
       part2_certifications: part2_certifications || {},
       cawr_w2_certification: cawr_w2_certification || {},
       linked_w2c_batch_id: linked_w2c_batch_id,
+      linked_w2c_batch_fica_summary: linked_w2c_batch_fica_summary,
       part4_explanation: part4_explanation
     }
     Digest::SHA256.hexdigest(canonical_json(payload))
+  end
+
+  def linked_w2c_batch_fica_summary
+    return nil if linked_w2c_batch_id.blank?
+
+    batch = W2cCorrectionBatch.includes(:items).find_by(id: linked_w2c_batch_id, company_id: company_id)
+    return { missing: true } unless batch
+
+    w3c = W2c::W3cTotals.call(batch.items.to_a)
+    boxes = w3c.fetch(:boxes)
+    {
+      id: batch.id,
+      status: batch.status,
+      tax_year: batch.tax_year,
+      target_agencies: Array(batch.target_agencies).map(&:to_s).sort,
+      employee_count: w3c[:employee_count],
+      fica_deltas: Form941x::CertificationsValidator::FICA_COMPARISON_LABELS.keys.index_with do |field|
+        boxes.dig(field, :difference) || "0.00"
+      end
+    }
   end
 
   # Corrections whose verified Column 2 may seed later corrections in the
@@ -206,7 +227,12 @@ class Form941xCorrection < ApplicationRecord
   end
 
   def editable?
-    EDITABLE_STATUSES.include?(status) && pending_irs_disposition? && amendment_filing_record_id.nil?
+    EDITABLE_STATUSES.include?(status) && pending_irs_disposition? &&
+      (amendment_filing_record_id.nil? || amendment_filing_record&.status == "rejected")
+  end
+
+  def reopenable_after_rejection?
+    status == "filed" && pending_irs_disposition? && amendment_filing_record&.status == "rejected"
   end
 
   # Never-submitted drafts void locally; anything that may have reached the

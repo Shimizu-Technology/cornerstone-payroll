@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { Send } from 'lucide-react';
+import { useState, type FormEvent, type ReactElement } from 'react';
+import { RotateCcw, Send } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -7,7 +7,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { form941xApi, type Form941xDetail } from '@/services/form-941x';
 
 interface FilingSubmissionPanelProps {
@@ -15,37 +14,73 @@ interface FilingSubmissionPanelProps {
   onRecorded: () => void;
 }
 
-function defaultOccurredAt() {
-  return `${guamBusinessDate()}T12:00`;
+function guamDateTimeLocalValue(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Pacific/Guam',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const value = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${value.year}-${value.month}-${value.day}T${value.hour}:${value.minute}`;
 }
 
-function generateIdempotencyKey() {
+function guamDateTimeWithOffset(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (/(?:[zZ]|[+-]\d{2}:\d{2})$/.test(trimmed)) return trimmed;
+  return trimmed.length === 16 ? `${trimmed}:00+10:00` : `${trimmed}+10:00`;
+}
+
+function generateIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
   return `f941x-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPanelProps) {
+export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPanelProps): ReactElement | null {
   const submission = detail.filing_submission;
-  const [occurredAt, setOccurredAt] = useState(defaultOccurredAt);
-  const [referenceNumber, setReferenceNumber] = useState('');
-  const [preparerName, setPreparerName] = useState(detail.prepared_by_name ?? '');
-  const [notes, setNotes] = useState('');
-  const [file, setFile] = useState<File | null>(null);
+  const [submissionOccurredAt, setSubmissionOccurredAt] = useState<string>(() => guamDateTimeLocalValue());
+  const [submissionReference, setSubmissionReference] = useState<string>('');
+  const [submissionPreparer, setSubmissionPreparer] = useState<string>(detail.prepared_by_name ?? '');
+  const [submissionNotes, setSubmissionNotes] = useState<string>('');
+  const [submissionFile, setSubmissionFile] = useState<File | null>(null);
+  const [submissionIdempotencyKey, setSubmissionIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
+
+  const [outcomeOccurredAt, setOutcomeOccurredAt] = useState<string>(() => guamDateTimeLocalValue());
   const [outcomeType, setOutcomeType] = useState<'accepted' | 'accepted_with_errors' | 'rejected'>('accepted');
-  const [submitting, setSubmitting] = useState(false);
+  const [outcomeReference, setOutcomeReference] = useState<string>('');
+  const [outcomePreparer, setOutcomePreparer] = useState<string>(detail.prepared_by_name ?? '');
+  const [outcomeNotes, setOutcomeNotes] = useState<string>('');
+  const [outcomeFile, setOutcomeFile] = useState<File | null>(null);
+  const [outcomeIdempotencyKey, setOutcomeIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
+
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [reopening, setReopening] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!submission) return null;
 
   const linked = submission.amendment_filing_record;
   const canSubmitOrResubmit = submission.can_submit || submission.can_resubmit;
+  const canReopen = Boolean(submission.can_reopen_after_rejection);
   const isResubmit = submission.can_resubmit;
 
-  const submitFiling = async (event: FormEvent) => {
+  const rotateSubmissionKey = (): void => {
+    setSubmissionIdempotencyKey(generateIdempotencyKey());
+  };
+
+  const rotateOutcomeKey = (): void => {
+    setOutcomeIdempotencyKey(generateIdempotencyKey());
+  };
+
+  const submitFiling = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!referenceNumber.trim() || !preparerName.trim() || !notes.trim() || !file) return;
+    if (!submissionReference.trim() || !submissionPreparer.trim() || !submissionNotes.trim() || !submissionFile) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -67,19 +102,23 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
       if (submission.effective_baseline_id !== null) {
         formData.append('expected_effective_baseline_id', String(submission.effective_baseline_id));
       }
-      if (occurredAt) {
-        formData.append('occurred_at', new Date(occurredAt).toISOString());
+      const chstTimestamp = guamDateTimeWithOffset(submissionOccurredAt);
+      if (chstTimestamp) {
+        formData.append('occurred_at', chstTimestamp);
       }
-      formData.append('reference_number', referenceNumber.trim());
-      formData.append('preparer_name', preparerName.trim());
-      formData.append('notes', notes.trim());
-      formData.append('idempotency_key', generateIdempotencyKey());
-      formData.append('file', file);
+      formData.append('reference_number', submissionReference.trim());
+      formData.append('preparer_name', submissionPreparer.trim());
+      formData.append('notes', submissionNotes.trim());
+      formData.append('idempotency_key', submissionIdempotencyKey);
+      formData.append('file', submissionFile);
 
       await form941xApi.recordFilingEvent(formData);
-      setReferenceNumber('');
-      setNotes('');
-      setFile(null);
+      setSubmissionReference('');
+      setSubmissionNotes('');
+      setSubmissionFile(null);
+      setSubmissionOccurredAt(guamDateTimeLocalValue());
+      setOutcomeOccurredAt(guamDateTimeLocalValue());
+      setSubmissionIdempotencyKey(generateIdempotencyKey());
       onRecorded();
     } catch (failure) {
       setError(failure instanceof Error && failure.message ? failure.message : 'Could not record Form 941-X filing submission.');
@@ -88,10 +127,10 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
     }
   };
 
-  const submitOutcome = async (event: FormEvent) => {
+  const submitOutcome = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!linked || !referenceNumber.trim() || !preparerName.trim() || !file) return;
-    if ((outcomeType === 'accepted_with_errors' || outcomeType === 'rejected') && !notes.trim()) return;
+    if (!linked || !outcomeReference.trim() || !outcomePreparer.trim() || !outcomeFile) return;
+    if ((outcomeType === 'accepted_with_errors' || outcomeType === 'rejected') && !outcomeNotes.trim()) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -109,19 +148,22 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
         formData.append('expected_effective_baseline_id', String(submission.effective_baseline_id));
       }
       formData.append('event_type', outcomeType);
-      if (occurredAt) {
-        formData.append('occurred_at', new Date(occurredAt).toISOString());
+      const chstTimestamp = guamDateTimeWithOffset(outcomeOccurredAt);
+      if (chstTimestamp) {
+        formData.append('occurred_at', chstTimestamp);
       }
-      formData.append('reference_number', referenceNumber.trim());
-      formData.append('preparer_name', preparerName.trim());
-      if (notes.trim()) formData.append('notes', notes.trim());
-      formData.append('idempotency_key', generateIdempotencyKey());
-      formData.append('file', file);
+      formData.append('reference_number', outcomeReference.trim());
+      formData.append('preparer_name', outcomePreparer.trim());
+      if (outcomeNotes.trim()) formData.append('notes', outcomeNotes.trim());
+      formData.append('idempotency_key', outcomeIdempotencyKey);
+      formData.append('file', outcomeFile);
 
       await form941xApi.recordFilingEvent(formData);
-      setReferenceNumber('');
-      setNotes('');
-      setFile(null);
+      setOutcomeReference('');
+      setOutcomeNotes('');
+      setOutcomeFile(null);
+      setOutcomeOccurredAt(guamDateTimeLocalValue());
+      setOutcomeIdempotencyKey(generateIdempotencyKey());
       onRecorded();
     } catch (failure) {
       setError(failure instanceof Error && failure.message ? failure.message : 'Could not record agency filing outcome.');
@@ -130,7 +172,20 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
     }
   };
 
-  if (!linked && !canSubmitOrResubmit && !submission.can_record_outcome) return null;
+  const reopenAfterRejection = async (): Promise<void> => {
+    setReopening(true);
+    setError(null);
+    try {
+      await form941xApi.reopenAfterRejection(detail.id, detail.lock_version);
+      onRecorded();
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message ? failure.message : 'Could not reopen this Form 941-X after rejection.');
+    } finally {
+      setReopening(false);
+    }
+  };
+
+  if (!linked && !canSubmitOrResubmit && !submission.can_record_outcome && !canReopen) return null;
 
   return (
     <section
@@ -155,6 +210,25 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
         </p>
       )}
 
+      {canReopen && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning-200 bg-warning-50/60 p-3 text-xs">
+          <p className="text-warning-900">
+            This submission was rejected. Reopen the Form 941-X to edit lines, Schedule B, or certifications, then re-review and mark ready before resubmitting.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="reopen-after-rejection-button"
+            loading={reopening}
+            onClick={() => void reopenAfterRejection()}
+          >
+            <RotateCcw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            Reopen to fix &amp; resubmit
+          </Button>
+        </div>
+      )}
+
       {error && <Alert tone="error" className="text-xs">{error}</Alert>}
 
       {canSubmitOrResubmit && (
@@ -166,21 +240,30 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
           </p>
           <div className="grid gap-3 sm:grid-cols-3">
             <Input
-              label="Filing date & time"
+              label="Filing date & time (Guam / ChST)"
               type="datetime-local"
-              value={occurredAt}
-              onChange={event => setOccurredAt(event.target.value)}
+              value={submissionOccurredAt}
+              onChange={event => {
+                setSubmissionOccurredAt(event.target.value);
+                rotateSubmissionKey();
+              }}
             />
             <Input
               label="Confirmation / receipt number"
-              value={referenceNumber}
-              onChange={event => setReferenceNumber(event.target.value)}
+              value={submissionReference}
+              onChange={event => {
+                setSubmissionReference(event.target.value);
+                rotateSubmissionKey();
+              }}
               placeholder="MEF-941X-001"
             />
             <Input
               label="Preparer name"
-              value={preparerName}
-              onChange={event => setPreparerName(event.target.value)}
+              value={submissionPreparer}
+              onChange={event => {
+                setSubmissionPreparer(event.target.value);
+                rotateSubmissionKey();
+              }}
             />
           </div>
           <div className="space-y-1.5">
@@ -188,8 +271,11 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
             <Textarea
               id="filing-submission-notes"
               rows={2}
-              value={notes}
-              onChange={event => setNotes(event.target.value)}
+              value={submissionNotes}
+              onChange={event => {
+                setSubmissionNotes(event.target.value);
+                rotateSubmissionKey();
+              }}
               placeholder="Summarize transmission channel and filing confirmation details."
             />
           </div>
@@ -199,14 +285,17 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
               id="filing-submission-file"
               type="file"
               className="block w-full text-sm text-neutral-700"
-              onChange={event => setFile(event.target.files?.[0] ?? null)}
+              onChange={event => {
+                setSubmissionFile(event.target.files?.[0] ?? null);
+                rotateSubmissionKey();
+              }}
             />
           </div>
           <div className="flex justify-end">
             <Button
               type="submit"
               loading={submitting}
-              disabled={!referenceNumber.trim() || !preparerName.trim() || !notes.trim() || !file}
+              disabled={!submissionReference.trim() || !submissionPreparer.trim() || !submissionNotes.trim() || !submissionFile}
             >
               <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />
               {isResubmit ? 'Record resubmission' : 'Record filing submission'}
@@ -217,11 +306,14 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
 
       {submission.can_record_outcome && !canSubmitOrResubmit && (
         <form aria-label="Record agency receipt outcome" onSubmit={event => void submitOutcome(event)} className="space-y-3 border-t border-neutral-200 pt-3">
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Select
               label="Agency receipt outcome"
               value={outcomeType}
-              onChange={event => setOutcomeType(event.target.value as 'accepted' | 'accepted_with_errors' | 'rejected')}
+              onChange={event => {
+                setOutcomeType(event.target.value as 'accepted' | 'accepted_with_errors' | 'rejected');
+                rotateOutcomeKey();
+              }}
               options={[
                 { value: 'accepted', label: 'Accepted' },
                 { value: 'accepted_with_errors', label: 'Accepted with errors' },
@@ -229,14 +321,29 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
               ]}
             />
             <Input
+              label="Agency response date & time (Guam / ChST)"
+              type="datetime-local"
+              value={outcomeOccurredAt}
+              onChange={event => {
+                setOutcomeOccurredAt(event.target.value);
+                rotateOutcomeKey();
+              }}
+            />
+            <Input
               label="Response reference number"
-              value={referenceNumber}
-              onChange={event => setReferenceNumber(event.target.value)}
+              value={outcomeReference}
+              onChange={event => {
+                setOutcomeReference(event.target.value);
+                rotateOutcomeKey();
+              }}
             />
             <Input
               label="Recorded by (preparer)"
-              value={preparerName}
-              onChange={event => setPreparerName(event.target.value)}
+              value={outcomePreparer}
+              onChange={event => {
+                setOutcomePreparer(event.target.value);
+                rotateOutcomeKey();
+              }}
             />
           </div>
           <div className="space-y-1.5">
@@ -246,8 +353,11 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
             <Textarea
               id="filing-outcome-notes"
               rows={2}
-              value={notes}
-              onChange={event => setNotes(event.target.value)}
+              value={outcomeNotes}
+              onChange={event => {
+                setOutcomeNotes(event.target.value);
+                rotateOutcomeKey();
+              }}
             />
           </div>
           <div className="space-y-1.5">
@@ -256,7 +366,10 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
               id="filing-outcome-file"
               type="file"
               className="block w-full text-sm text-neutral-700"
-              onChange={event => setFile(event.target.files?.[0] ?? null)}
+              onChange={event => {
+                setOutcomeFile(event.target.files?.[0] ?? null);
+                rotateOutcomeKey();
+              }}
             />
           </div>
           <div className="flex justify-end">
@@ -264,7 +377,7 @@ export function FilingSubmissionPanel({ detail, onRecorded }: FilingSubmissionPa
               type="submit"
               variant="outline"
               loading={submitting}
-              disabled={!referenceNumber.trim() || !preparerName.trim() || !file || ((outcomeType !== 'accepted') && !notes.trim())}
+              disabled={!outcomeReference.trim() || !outcomePreparer.trim() || !outcomeFile || ((outcomeType !== 'accepted') && !outcomeNotes.trim())}
             >
               Record agency receipt outcome
             </Button>
