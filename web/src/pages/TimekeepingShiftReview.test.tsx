@@ -232,6 +232,55 @@ describe('TimekeepingShiftReview', () => {
     expect(within(screen.getByRole('region', { name: 'Original recovery events' })).getByText('Confirmed with on-site crew lead')).toBeTruthy();
   });
 
+  it('flags unscheduled work for review in the queue and detail, and marks a Flexible hours worker exempt', async () => {
+    const unscheduled = {
+      status: 'unscheduled' as const, capture_channel: 'phone' as const, scheduled_shift_id: null, scheduled_starts_at: null,
+      scheduled_ends_at: null, early_clock_in_minutes: null, minutes_from_scheduled_start: null,
+    };
+    const ana = buildShift({ attendance: { ...unscheduled, flexible_hours: false, unscheduled_review_required: true } });
+    const jo = buildShift({
+      id: '70',
+      employee: { id: 26, full_name: 'Jo Reyes', status: 'active' },
+      attendance: { ...unscheduled, flexible_hours: true, unscheduled_review_required: false },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([ana, jo]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: jo });
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+    const anaRow = screen.getByRole('button', { name: /Ana Cruz/ });
+    const joRow = screen.getByRole('button', { name: /Jo Reyes/ });
+    expect(within(anaRow).getByText('Unscheduled – needs review')).toBeTruthy();
+    expect(within(joRow).getByText('Unscheduled – flexible hours')).toBeTruthy();
+    expect(within(joRow).queryByText('Unscheduled – needs review')).toBeNull();
+
+    const detail = screen.getByTestId('shift-attendance');
+    expect(within(detail).getByText('Unscheduled – needs review')).toBeTruthy();
+    expect(within(detail).getByText(/Confirm this time was approved before approving the shift/)).toBeTruthy();
+
+    fireEvent.click(joRow);
+    expect(await screen.findByText(/Jo Reyes — Shift #70/)).toBeTruthy();
+    const joDetail = screen.getByTestId('shift-attendance');
+    expect(within(joDetail).getByText('Unscheduled – flexible hours')).toBeTruthy();
+    expect(within(joDetail).getByText(/Flexible hours, so no schedule review is needed/)).toBeTruthy();
+    expect(within(joDetail).queryByText('Unscheduled – needs review')).toBeNull();
+  });
+
+  it('shows scheduled attendance as text in the detail', async () => {
+    const late = buildShift({
+      attendance: {
+        status: 'late', capture_channel: 'phone', flexible_hours: false, unscheduled_review_required: false, scheduled_shift_id: '9',
+        scheduled_starts_at: '2026-12-05T08:00:00+10:00', scheduled_ends_at: '2026-12-05T16:00:00+10:00', early_clock_in_minutes: 5,
+        minutes_from_scheduled_start: 12,
+      },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([late]));
+    render(<TimekeepingShiftReview />);
+    const detail = await screen.findByTestId('shift-attendance');
+    expect(within(detail).getByText('Late')).toBeTruthy();
+    expect(within(detail).getByText('12 min after the scheduled start')).toBeTruthy();
+  });
+
   it('keeps the newest selection when an older detail request fails late', async () => {
     const first = buildShift();
     const second = buildShift({ id: '102', employee: { id: 12, full_name: 'Ben Santos', status: 'active' } });

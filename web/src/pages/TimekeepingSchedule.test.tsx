@@ -109,15 +109,16 @@ describe('TimekeepingSchedule weekly board', () => {
 
     await user.type(within(dialog).getByLabelText('Reason'), 'Test week');
     await user.click(confirm);
-    expect(await screen.findByText('The week changed since you reviewed it. Review the shifts again before clearing.')).toBeTruthy();
+    // The error stays inside the open dialog, and the typed reason is kept.
+    expect(await within(dialog).findByText('The week changed since you reviewed it. Review the shifts again before clearing.')).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect((within(dialog).getByLabelText('Reason') as HTMLInputElement).value).toBe('Test week');
     expect(clearWeek).toHaveBeenCalledWith({ week_start: '2026-12-06', reason: 'Test week', expected_count: 1 });
     expect(getBoard.mock.calls.length).toBeGreaterThanOrEqual(2);
 
-    await user.click(await screen.findByRole('button', { name: 'Clear week' }));
-    const again = await screen.findByRole('dialog');
-    await user.type(within(again).getByLabelText('Reason'), 'Test week');
-    await user.click(within(again).getByRole('button', { name: 'Clear 1 shift' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Clear 1 shift' }));
     expect(await screen.findByText('Cleared 1 shift. Kept 1 with recorded work.')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('clears one unworked shift with a reason', async () => {
@@ -131,6 +132,86 @@ describe('TimekeepingSchedule weekly board', () => {
     await user.type(within(dialog).getByLabelText('Reason'), 'Swapped days');
     await user.click(within(dialog).getByRole('button', { name: 'Clear shift' }));
     await waitFor(() => expect(clearShift).toHaveBeenCalledWith(902, 'Swapped days'));
+    // The opener is gone with the shift, so focus lands on the status banner.
+    const status = await screen.findByText("Cleared Ana Cruz's shift.");
+    await waitFor(() => expect(status.parentElement?.contains(document.activeElement) || document.activeElement === status.parentElement).toBe(true));
+  });
+
+  it('keeps a failed Clear shift error inside its dialog', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture());
+    vi.spyOn(timekeepingScheduleApi, 'clearShift').mockRejectedValue(
+      new ApiError('This shift has recorded work and cannot be cleared. Correct the worked time in review instead.', 409, undefined, { code: 'scheduled_shift_has_work' }),
+    );
+
+    render(<TimekeepingSchedule />);
+    await user.click(await screen.findByRole('button', { name: 'Clear shift' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Swapped days');
+    await user.click(within(dialog).getByRole('button', { name: 'Clear shift' }));
+    expect(await within(dialog).findByText(/has recorded work and cannot be cleared/)).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('lists each overlapping worker and day next to the Schedule button when a bulk schedule conflicts', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture());
+    vi.spyOn(timekeepingScheduleApi, 'createShifts').mockRejectedValue(new ApiError(
+      'Some workers already have a shift at that time. Clear or change those shifts first.', 409, undefined,
+      { code: 'scheduled_shift_overlap', conflicts: [{ employee_id: 55, full_name: 'Ana Cruz', work_date: '2026-12-08', existing_scheduled_shift_id: 902 }] },
+    ));
+
+    render(<TimekeepingSchedule />);
+    await screen.findByText('Shift presets');
+    const submit = screen.getByRole('button', { name: /Schedule\s+shifts/ });
+    expect(screen.getByText('Choose a preset.')).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText('Preset'), '3');
+    await user.click(screen.getByRole('checkbox', { name: 'Tue, Dec 8' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Ana Cruz' }));
+    await user.click(screen.getByRole('button', { name: 'Schedule 1 shift' }));
+
+    const alert = await screen.findByText(/Some workers already have a shift at that time/);
+    expect(within(alert).getByText('Ana Cruz, Tue, Dec 8')).toBeTruthy();
+    // Shown in the scheduling form, right after its submit button.
+    expect(submit.parentElement?.contains(alert)).toBe(true);
+  });
+
+  it('edits a preset inline and archives one only after confirming', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture());
+    const updatePreset = vi.spyOn(timekeepingScheduleApi, 'updatePreset').mockResolvedValue({ preset: boardFixture().presets[0] });
+    const archivePreset = vi.spyOn(timekeepingScheduleApi, 'archivePreset').mockResolvedValue({ preset: { ...boardFixture().presets[0], status: 'archived', archived_at: '2026-12-07T00:00:00Z' } });
+
+    render(<TimekeepingSchedule />);
+    await user.click(await screen.findByRole('button', { name: 'Edit Day shift' }));
+    expect(screen.getByText('Editing Day shift')).toBeTruthy();
+    expect((screen.getByLabelText('Starts') as HTMLInputElement).value).toBe('09:00');
+    await user.clear(screen.getByLabelText('Preset name'));
+    await user.type(screen.getByLabelText('Preset name'), 'Early day');
+    await user.clear(screen.getByLabelText('Starts'));
+    await user.type(screen.getByLabelText('Starts'), '08:00');
+    await user.click(screen.getByRole('button', { name: 'Save preset' }));
+    await waitFor(() => expect(updatePreset).toHaveBeenCalledWith(3, {
+      name: 'Early day', start_time_minutes: 480, end_time_minutes: 1020, crosses_midnight: false, early_clock_in_minutes: 5,
+    }));
+    expect(await screen.findByText('Saved Early day. Shifts already scheduled keep their times.')).toBeTruthy();
+
+    // An overnight preset must end earlier on the clock than it starts.
+    await user.click(screen.getByRole('checkbox', { name: 'Ends after midnight' }));
+    await user.type(screen.getByLabelText('Preset name'), 'Broken');
+    expect((screen.getByRole('button', { name: 'Add preset' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('A shift that ends after midnight must end earlier on the clock than it starts.')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Archive Day shift' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(archivePreset).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Keep preset' }));
+    expect(archivePreset).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Archive Day shift' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Archive preset' }));
+    await waitFor(() => expect(archivePreset).toHaveBeenCalledWith(3));
+    expect(await screen.findByText('Archived Day shift.')).toBeTruthy();
   });
 
   it('explains a switched-off Phone clock', async () => {

@@ -15,7 +15,12 @@ import {
   timekeepingScheduleApi,
   type BoardShift,
   type ScheduleBoard,
+  type ScheduleConflict,
+  type SchedulePreset,
 } from '@/services/timekeeping-schedule';
+
+const SMALL_BUTTON = 'min-h-11 sm:min-h-9';
+const SELECT_CLASS = 'min-h-11 w-full rounded border px-3 py-2 text-base sm:text-sm';
 
 function errorCode(err: unknown): string | null {
   if (!(err instanceof ApiError) || !err.data || typeof err.data !== 'object') return null;
@@ -23,10 +28,26 @@ function errorCode(err: unknown): string | null {
   return typeof code === 'string' ? code : null;
 }
 
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
+
+function scheduleConflicts(err: unknown): ScheduleConflict[] {
+  if (errorCode(err) !== 'scheduled_shift_overlap' || !(err instanceof ApiError)) return [];
+  const raw = (err.data as Record<string, unknown>).conflicts;
+  return Array.isArray(raw) ? raw.filter((row): row is ScheduleConflict => !!row && typeof row === 'object' && 'full_name' in row && 'work_date' in row) : [];
+}
+
+function minutesToTime(minutes: number): string {
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
 interface ClearShiftTarget {
   shift: BoardShift;
   workerName: string;
 }
+
+type ActionResult = { ok: true } | { ok: false; error: unknown };
 
 export default function TimekeepingSchedule() {
   const [board, setBoard] = useState<ScheduleBoard | null>(null);
@@ -42,17 +63,29 @@ export default function TimekeepingSchedule() {
   const [presetEnd, setPresetEnd] = useState('17:00');
   const [presetCrossesMidnight, setPresetCrossesMidnight] = useState(false);
   const [presetEarly, setPresetEarly] = useState('5');
+  const [editingPreset, setEditingPreset] = useState<SchedulePreset | null>(null);
+  const [presetError, setPresetError] = useState('');
+  const [archiveTarget, setArchiveTarget] = useState<SchedulePreset | null>(null);
+  const [archiveError, setArchiveError] = useState('');
 
   const [bulkPresetId, setBulkPresetId] = useState('');
   const [bulkWorkers, setBulkWorkers] = useState<number[]>([]);
   const [bulkDays, setBulkDays] = useState<string[]>([]);
+  const [bulkError, setBulkError] = useState('');
+  const [bulkConflicts, setBulkConflicts] = useState<ScheduleConflict[]>([]);
 
   const [clearShiftTarget, setClearShiftTarget] = useState<ClearShiftTarget | null>(null);
   const [clearShiftReason, setClearShiftReason] = useState('');
+  const [clearShiftError, setClearShiftError] = useState('');
   const [clearWeekOpen, setClearWeekOpen] = useState(false);
   const [clearWeekReason, setClearWeekReason] = useState('');
+  const [clearWeekError, setClearWeekError] = useState('');
   const clearWeekButtonRef = useRef<HTMLButtonElement>(null);
   const requestSeqRef = useRef(0);
+  // Where focus goes when a dialog closes: the opener, or the status banner
+  // after a save removes or disables the opener.
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
 
   const loadBoard = useCallback(async (target?: string) => {
     const seq = ++requestSeqRef.current;
@@ -80,7 +113,9 @@ export default function TimekeepingSchedule() {
     void loadBoard(weekStart);
   }, [loadBoard, weekStart]);
 
-  async function runAction(action: () => Promise<string>) {
+  // Runs a board write. Errors go back to the caller so each form or dialog
+  // shows them next to the control that failed.
+  async function runAction(action: () => Promise<string>): Promise<ActionResult> {
     setSaving(true);
     setError('');
     setFeedback('');
@@ -88,16 +123,39 @@ export default function TimekeepingSchedule() {
       const message = await action();
       setFeedback(message);
       await loadBoard(weekStart);
-      return true;
+      return { ok: true };
     } catch (err) {
       if (errorCode(err) === 'clear_week_changed') {
         await loadBoard(weekStart);
       }
-      setError(err instanceof Error ? err.message : 'Action failed.');
-      return false;
+      return { ok: false, error: err };
     } finally {
       setSaving(false);
     }
+  }
+
+  function rememberOpener() {
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
+
+  function resetPresetForm() {
+    setEditingPreset(null);
+    setPresetName('');
+    setPresetStart('09:00');
+    setPresetEnd('17:00');
+    setPresetCrossesMidnight(false);
+    setPresetEarly('5');
+    setPresetError('');
+  }
+
+  function startEditPreset(preset: SchedulePreset) {
+    setEditingPreset(preset);
+    setPresetName(preset.name);
+    setPresetStart(minutesToTime(preset.start_time_minutes));
+    setPresetEnd(minutesToTime(preset.end_time_minutes));
+    setPresetCrossesMidnight(preset.crosses_midnight);
+    setPresetEarly(String(preset.early_clock_in_minutes));
+    setPresetError('');
   }
 
   if (loading && !board) {
@@ -129,8 +187,19 @@ export default function TimekeepingSchedule() {
     && presetEndMinutes !== null
     && presetEarlyMinutes !== null
     && presetEarlyMinutes <= 120
-    && (presetCrossesMidnight ? presetEndMinutes !== presetStartMinutes : presetEndMinutes > presetStartMinutes);
+    // An overnight shift ends the next day, earlier on the clock than it starts.
+    && (presetCrossesMidnight ? presetEndMinutes < presetStartMinutes : presetEndMinutes > presetStartMinutes);
+  const presetHint = presetName.trim() === ''
+    ? 'Name the preset to save it.'
+    : presetStartMinutes !== null && presetEndMinutes !== null && !presetValid
+      ? (presetCrossesMidnight
+        ? 'A shift that ends after midnight must end earlier on the clock than it starts.'
+        : 'The end time must be after the start time, or check Ends after midnight.')
+      : !presetValid ? 'Enter a start, an end and an early window of 0–120 minutes.' : '';
   const bulkValid = bulkPresetId !== '' && bulkWorkers.length > 0 && bulkDays.length > 0;
+  const bulkHint = activePresets.length === 0
+    ? 'Add a preset first.'
+    : bulkPresetId === '' ? 'Choose a preset.' : bulkDays.length === 0 ? 'Choose at least one day.' : bulkWorkers.length === 0 ? 'Choose at least one worker.' : '';
   const allShifts = board.workers.flatMap((worker) => worker.shifts);
   const clearableCount = allShifts.filter((shift) => !shift.worked).length;
   const keptCount = allShifts.length - clearableCount;
@@ -149,7 +218,9 @@ export default function TimekeepingSchedule() {
       </div>
 
       {error && <Alert tone="error">{error}</Alert>}
-      {feedback && <Alert tone="success">{feedback}</Alert>}
+      <div ref={statusRef} tabIndex={-1} className="outline-none">
+        {feedback && <Alert tone="success">{feedback}</Alert>}
+      </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -160,19 +231,31 @@ export default function TimekeepingSchedule() {
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
                 if (!presetValid || presetStartMinutes === null || presetEndMinutes === null || presetEarlyMinutes === null) return;
+                const input = {
+                  name: presetName.trim(),
+                  start_time_minutes: presetStartMinutes,
+                  end_time_minutes: presetEndMinutes,
+                  crosses_midnight: presetCrossesMidnight,
+                  early_clock_in_minutes: presetEarlyMinutes,
+                };
+                const editing = editingPreset;
+                setPresetError('');
                 void runAction(async () => {
-                  await timekeepingScheduleApi.createPreset({
-                    name: presetName.trim(),
-                    start_time_minutes: presetStartMinutes,
-                    end_time_minutes: presetEndMinutes,
-                    crosses_midnight: presetCrossesMidnight,
-                    early_clock_in_minutes: presetEarlyMinutes,
-                  });
-                  setPresetName('');
+                  if (editing) {
+                    await timekeepingScheduleApi.updatePreset(editing.id, input);
+                    return `Saved ${input.name}. Shifts already scheduled keep their times.`;
+                  }
+                  await timekeepingScheduleApi.createPreset(input);
                   return 'Preset added.';
+                }).then((result) => {
+                  if (result.ok) resetPresetForm();
+                  else setPresetError(errorMessage(result.error, 'Could not save the preset.'));
                 });
               }}
             >
+              {editingPreset && (
+                <p className="text-sm font-medium sm:col-span-2" role="status">Editing {editingPreset.name}</p>
+              )}
               <label className="block text-sm sm:col-span-2">
                 <span className="mb-1 block font-medium">Preset name</span>
                 <Input value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Day shift" />
@@ -193,32 +276,53 @@ export default function TimekeepingSchedule() {
                 <input type="checkbox" className="h-4 w-4" checked={presetCrossesMidnight} onChange={(e) => setPresetCrossesMidnight(e.target.checked)} />
                 Ends after midnight
               </label>
-              <div className="sm:col-span-2">
-                <Button type="submit" disabled={!presetValid || saving}>Add preset</Button>
+              <div className="space-y-2 sm:col-span-2">
+                {presetError && <Alert tone="error">{presetError}</Alert>}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="submit" disabled={!presetValid || saving}>{editingPreset ? 'Save preset' : 'Add preset'}</Button>
+                  {editingPreset && <Button type="button" variant="outline" disabled={saving} onClick={resetPresetForm}>Cancel edit</Button>}
+                </div>
+                {presetHint && <p className="text-xs text-neutral-600">{presetHint}</p>}
               </div>
             </form>
             <ul className="divide-y text-sm">
-              {board.presets.length === 0 && <li className="py-2 text-neutral-600">No presets yet.</li>}
+              {board.presets.length === 0 && <li className="py-2 text-neutral-600">No presets yet. Add one above to start scheduling.</li>}
               {board.presets.map((preset) => (
                 <li key={preset.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span>
                     <span className="font-medium">{preset.name}</span>{' '}
                     <span className="text-neutral-600">
-                      {formatMinutesOfDay(preset.start_time_minutes)} – {formatMinutesOfDay(preset.end_time_minutes)} · clock in from {preset.early_clock_in_minutes} min before
+                      {formatMinutesOfDay(preset.start_time_minutes)} – {formatMinutesOfDay(preset.end_time_minutes)}
+                      {preset.crosses_midnight ? ' (next day)' : ''} · clock in from {preset.early_clock_in_minutes} min before
                     </span>
                   </span>
                   {preset.status === 'active' ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={saving}
-                      onClick={() => void runAction(async () => {
-                        await timekeepingScheduleApi.archivePreset(preset.id);
-                        return `Archived ${preset.name}.`;
-                      })}
-                    >
-                      Archive
-                    </Button>
+                    <span className="flex gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className={SMALL_BUTTON}
+                        disabled={saving}
+                        aria-label={`Edit ${preset.name}`}
+                        onClick={() => startEditPreset(preset)}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className={SMALL_BUTTON}
+                        disabled={saving}
+                        aria-label={`Archive ${preset.name}`}
+                        onClick={() => {
+                          rememberOpener();
+                          setArchiveError('');
+                          setArchiveTarget(preset);
+                        }}
+                      >
+                        Archive
+                      </Button>
+                    </span>
                   ) : (
                     <Badge variant="outline">Archived</Badge>
                   )}
@@ -237,6 +341,8 @@ export default function TimekeepingSchedule() {
                 e.preventDefault();
                 if (!bulkValid) return;
                 const count = bulkWorkers.length * bulkDays.length;
+                setBulkError('');
+                setBulkConflicts([]);
                 void runAction(async () => {
                   await timekeepingScheduleApi.createShifts({
                     preset_id: Number(bulkPresetId),
@@ -246,12 +352,16 @@ export default function TimekeepingSchedule() {
                   setBulkWorkers([]);
                   setBulkDays([]);
                   return `Scheduled ${count} ${count === 1 ? 'shift' : 'shifts'}.`;
+                }).then((result) => {
+                  if (result.ok) return;
+                  setBulkError(errorMessage(result.error, 'Could not schedule those shifts.'));
+                  setBulkConflicts(scheduleConflicts(result.error));
                 });
               }}
             >
               <label className="block text-sm">
                 <span className="mb-1 block font-medium">Preset</span>
-                <select className="min-h-11 w-full rounded border px-3 py-2 text-sm" value={bulkPresetId} onChange={(e) => setBulkPresetId(e.target.value)}>
+                <select className={SELECT_CLASS} value={bulkPresetId} onChange={(e) => setBulkPresetId(e.target.value)}>
                   <option value="">Choose a preset</option>
                   {activePresets.map((preset) => (
                     <option key={preset.id} value={preset.id}>
@@ -274,6 +384,7 @@ export default function TimekeepingSchedule() {
               <fieldset>
                 <legend className="mb-1 text-sm font-medium">Workers</legend>
                 <div className="max-h-48 space-y-1 overflow-y-auto rounded border p-2">
+                  {board.workers.length === 0 && <p className="py-2 text-sm text-neutral-600">No active workers in this company yet.</p>}
                   {board.workers.map((worker) => (
                     <label key={worker.employee_id} className="flex min-h-11 items-center gap-2 text-sm">
                       <input
@@ -287,9 +398,26 @@ export default function TimekeepingSchedule() {
                   ))}
                 </div>
               </fieldset>
-              <Button type="submit" disabled={!bulkValid || saving}>
-                Schedule {bulkWorkers.length * bulkDays.length || ''} {bulkWorkers.length * bulkDays.length === 1 ? 'shift' : 'shifts'}
-              </Button>
+              <div className="space-y-2" aria-live="polite">
+                <Button type="submit" disabled={!bulkValid || saving}>
+                  Schedule {bulkWorkers.length * bulkDays.length || ''} {bulkWorkers.length * bulkDays.length === 1 ? 'shift' : 'shifts'}
+                </Button>
+                {bulkHint && <p className="text-xs text-neutral-600">{bulkHint}</p>}
+                {bulkError && (
+                  <Alert tone="error">
+                    {bulkError}
+                    {bulkConflicts.length > 0 && (
+                      <ul className="mt-1 list-disc pl-5">
+                        {bulkConflicts.map((conflict) => (
+                          <li key={`${conflict.employee_id}-${conflict.work_date}`}>
+                            {conflict.full_name}, {formatBoardDay(conflict.work_date)}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Alert>
+                )}
+              </div>
             </form>
           </CardContent>
         </Card>
@@ -302,16 +430,19 @@ export default function TimekeepingSchedule() {
               Week of {formatBoardDay(board.week_start)} – {formatBoardDay(board.week_end)}
             </CardTitle>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => setWeekStart(board.previous_week_start)}>Previous week</Button>
-              <Button variant="outline" size="sm" onClick={() => setWeekStart(undefined)}>This week</Button>
-              <Button variant="outline" size="sm" onClick={() => setWeekStart(board.next_week_start)}>Next week</Button>
+              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(board.previous_week_start)}>Previous week</Button>
+              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(undefined)}>This week</Button>
+              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(board.next_week_start)}>Next week</Button>
               <Button
                 ref={clearWeekButtonRef}
                 variant="outline"
                 size="sm"
+                className={SMALL_BUTTON}
                 disabled={allShifts.length === 0 || saving}
                 onClick={() => {
+                  rememberOpener();
                   setClearWeekReason('');
+                  setClearWeekError('');
                   setClearWeekOpen(true);
                 }}
               >
@@ -329,7 +460,7 @@ export default function TimekeepingSchedule() {
               <caption className="sr-only">Scheduled shifts by worker and day</caption>
               <thead>
                 <tr className="border-b text-left text-neutral-600">
-                  <th scope="col" className="py-2 pr-3">Worker</th>
+                  <th scope="col" className="sticky left-0 z-10 bg-white py-2 pr-3 dark:bg-neutral-950">Worker</th>
                   {board.days.map((day) => (
                     <th key={day} scope="col" className={`py-2 pr-3 ${day === board.today ? 'text-neutral-900' : ''}`}>
                       {formatBoardDay(day)}{day === board.today ? ' (today)' : ''}
@@ -340,7 +471,7 @@ export default function TimekeepingSchedule() {
               <tbody>
                 {board.workers.map((worker) => (
                   <tr key={worker.employee_id} className="border-b align-top">
-                    <th scope="row" className="py-2 pr-3 text-left font-medium">
+                    <th scope="row" className="sticky left-0 z-10 bg-white py-2 pr-3 text-left font-medium dark:bg-neutral-950">
                       {worker.full_name}
                       {worker.flexible_hours && <span className="block text-xs font-normal text-neutral-600">Flexible hours</span>}
                     </th>
@@ -361,7 +492,9 @@ export default function TimekeepingSchedule() {
                                     type="button"
                                     className="mt-1 min-h-11 text-xs font-medium text-red-700 underline underline-offset-2"
                                     onClick={() => {
+                                      rememberOpener();
                                       setClearShiftReason('');
+                                      setClearShiftError('');
                                       setClearShiftTarget({ shift, workerName: worker.full_name });
                                     }}
                                   >
@@ -382,7 +515,7 @@ export default function TimekeepingSchedule() {
         </CardContent>
       </Card>
 
-      <Dialog open={clearShiftTarget !== null} onOpenChange={(open) => { if (!open && !saving) setClearShiftTarget(null); }}>
+      <Dialog open={clearShiftTarget !== null} onOpenChange={(open) => { if (!open && !saving) setClearShiftTarget(null); }} returnFocusRef={returnFocusRef}>
         <DialogContent className="w-full max-w-lg">
           <DialogHeader>
             <DialogTitle>Clear this shift?</DialogTitle>
@@ -394,6 +527,7 @@ export default function TimekeepingSchedule() {
             <span className="mb-1 block font-medium">Reason</span>
             <Input value={clearShiftReason} onChange={(e) => setClearShiftReason(e.target.value)} maxLength={500} />
           </label>
+          {clearShiftError && <Alert tone="error">{clearShiftError}</Alert>}
           <DialogFooter>
             <Button variant="outline" disabled={saving} onClick={() => setClearShiftTarget(null)}>Keep shift</Button>
             <Button
@@ -401,10 +535,19 @@ export default function TimekeepingSchedule() {
               onClick={() => {
                 const target = clearShiftTarget;
                 if (!target) return;
+                setClearShiftError('');
                 void runAction(async () => {
                   await timekeepingScheduleApi.clearShift(target.shift.id, clearShiftReason.trim());
                   return `Cleared ${target.workerName}'s shift.`;
-                }).then((ok) => { if (ok) setClearShiftTarget(null); });
+                }).then((result) => {
+                  if (result.ok) {
+                    // The Clear shift button is gone now; land on the status banner.
+                    returnFocusRef.current = statusRef.current;
+                    setClearShiftTarget(null);
+                  } else {
+                    setClearShiftError(errorMessage(result.error, 'Could not clear the shift.'));
+                  }
+                });
               }}
             >
               Clear shift
@@ -413,7 +556,7 @@ export default function TimekeepingSchedule() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={clearWeekOpen} onOpenChange={(open) => { if (!saving) setClearWeekOpen(open); }} returnFocusRef={clearWeekButtonRef}>
+      <Dialog open={clearWeekOpen} onOpenChange={(open) => { if (!saving) setClearWeekOpen(open); }} returnFocusRef={returnFocusRef}>
         <DialogContent className="w-full max-w-lg">
           <DialogHeader>
             <DialogTitle>Clear the week of {formatBoardDay(board.week_start)}?</DialogTitle>
@@ -427,11 +570,13 @@ export default function TimekeepingSchedule() {
             <span className="mb-1 block font-medium">Reason</span>
             <Input value={clearWeekReason} onChange={(e) => setClearWeekReason(e.target.value)} placeholder="Test week" maxLength={500} />
           </label>
+          {clearWeekError && <Alert tone="error">{clearWeekError}</Alert>}
           <DialogFooter>
             <Button variant="outline" disabled={saving} onClick={() => setClearWeekOpen(false)}>Keep the week</Button>
             <Button
               disabled={saving || clearWeekReason.trim() === '' || clearableCount === 0}
               onClick={() => {
+                setClearWeekError('');
                 void runAction(async () => {
                   const result = await timekeepingScheduleApi.clearWeek({
                     week_start: board.week_start,
@@ -440,10 +585,55 @@ export default function TimekeepingSchedule() {
                   });
                   const kept = result.kept_worked_count > 0 ? ` Kept ${result.kept_worked_count} with recorded work.` : '';
                   return `Cleared ${result.cleared_count} ${result.cleared_count === 1 ? 'shift' : 'shifts'}.${kept}`;
-                }).then(() => setClearWeekOpen(false));
+                }).then((result) => {
+                  // Close only on success; on an error the dialog and the typed reason stay.
+                  if (result.ok) {
+                    returnFocusRef.current = statusRef.current;
+                    setClearWeekOpen(false);
+                  } else {
+                    setClearWeekError(errorMessage(result.error, 'Could not clear the week.'));
+                  }
+                });
               }}
             >
               Clear {clearableCount} {clearableCount === 1 ? 'shift' : 'shifts'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={archiveTarget !== null} onOpenChange={(open) => { if (!open && !saving) setArchiveTarget(null); }} returnFocusRef={returnFocusRef}>
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Archive {archiveTarget?.name}?</DialogTitle>
+            <DialogDescription>
+              It can no longer be used for new shifts. Shifts already scheduled from it stay as they are.
+            </DialogDescription>
+          </DialogHeader>
+          {archiveError && <Alert tone="error">{archiveError}</Alert>}
+          <DialogFooter>
+            <Button variant="outline" disabled={saving} onClick={() => setArchiveTarget(null)}>Keep preset</Button>
+            <Button
+              disabled={saving || archiveTarget === null}
+              onClick={() => {
+                const target = archiveTarget;
+                if (!target) return;
+                setArchiveError('');
+                void runAction(async () => {
+                  await timekeepingScheduleApi.archivePreset(target.id);
+                  return `Archived ${target.name}.`;
+                }).then((result) => {
+                  if (result.ok) {
+                    returnFocusRef.current = statusRef.current;
+                    if (editingPreset?.id === target.id) resetPresetForm();
+                    setArchiveTarget(null);
+                  } else {
+                    setArchiveError(errorMessage(result.error, 'Could not archive the preset.'));
+                  }
+                });
+              }}
+            >
+              Archive preset
             </Button>
           </DialogFooter>
         </DialogContent>

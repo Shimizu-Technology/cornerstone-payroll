@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { timekeepingScheduleApi, type TeamActivity, type WhosWorking } from '@/services/timekeeping-schedule';
@@ -8,6 +9,7 @@ import TimekeepingTeam from './TimekeepingTeam';
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -42,7 +44,7 @@ const whosWorking: WhosWorking = {
     },
   ],
   scheduled_not_clocked_in: [{ employee_id: 88, full_name: 'Dev Ramos', state: 'late', scheduled_shift: { ...shiftSummary, id: '904' } }],
-  summary: { working_count: 1, on_break_count: 1, late_count: 1, missed_count: 0, upcoming_count: 0 },
+  summary: { working_count: 1, on_break_count: 1, starting_count: 0, late_count: 1, missed_count: 0, upcoming_count: 0 },
 };
 
 const activity: TeamActivity = {
@@ -62,7 +64,7 @@ const activity: TeamActivity = {
     { clock_action_id: '4001', employee_id: 55, full_name: 'Ana Cruz', attempted_at: '2026-12-07T17:30:00+10:00', code: 'scheduled_shift_ended',
       message: 'Your shift ended at 5:00 PM. Ask your manager to record any time you worked after it.', scheduled_shift: shiftSummary, work_recorded: false },
   ],
-  summary: { worker_count: 2, scheduled_seconds: 28_800, worked_seconds: 5_940, late_count: 0, review_flag_count: 1, refused_clock_in_count: 1 },
+  summary: { worker_count: 2, scheduled_seconds: 28_800, worked_seconds: 5_940, late_count: 0, review_flag_count: 1, refused_clock_in_count: 1, refused_clock_ins_truncated: false },
 };
 
 describe("TimekeepingTeam Who's Working and Team Activity", () => {
@@ -72,14 +74,20 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
 
     render(<TimekeepingTeam />);
 
-    expect(await screen.findByText('As of 10:05 AM · 1 working · 1 on break · 1 not clocked in')).toBeTruthy();
+    const asOf = await screen.findByText('As of 10:05 AM · 1 working · 1 on break · 1 late · 0 missed · 0 still to start');
+    // The 30-second timestamp is not a live region, so screen readers are not interrupted.
+    expect(asOf.closest('[aria-live]')).toBeNull();
     expect(screen.getByText('Early')).toBeTruthy();
     expect(screen.getByText('Unscheduled – needs review')).toBeTruthy();
     expect(screen.getAllByText('On break')).toHaveLength(2);
     expect(screen.getByText(/on break since 10:00 AM/)).toBeTruthy();
-    expect(screen.getByText('Not clocked in')).toBeTruthy();
+    expect(screen.getByText('Late, not clocked in')).toBeTruthy();
     const table = screen.getByRole('table', { name: 'Hours and attendance by worker for the week' });
     expect(within(table).getByRole('row', { name: /Cora Lim/ }).textContent).toContain('(1 for review)');
+    expect(within(table).getByText('1 early, 0 on time, 0 late')).toBeTruthy();
+    // Refusals read for the reviewer, not the worker.
+    expect(screen.getByText('Tried to clock in after the 9:00 AM – 5:00 PM shift ended.')).toBeTruthy();
+    expect(screen.queryByText(/Ask your manager/)).toBeNull();
   });
 
   it('records refused work through the audited staff entry with Guam times and the refusal reference', async () => {
@@ -130,5 +138,83 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     render(<TimekeepingTeam />);
     expect(await screen.findByText('You are not assigned to a timekeeping review group for this company, so team activity is hidden.')).toBeTruthy();
     expect(screen.queryByText('Ana Cruz')).toBeNull();
+  });
+  it('refreshes every 30 seconds, catches up when the tab is shown again, and stops on unmount', async () => {
+    vi.useFakeTimers();
+    const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+
+    const { unmount } = render(<TimekeepingTeam />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getWhosWorking).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(getWhosWorking).toHaveBeenCalledTimes(2);
+
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(0); });
+    expect(getWhosWorking).toHaveBeenCalledTimes(3);
+
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(getWhosWorking).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the data and an open Record work dialog when a background refresh fails', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking')
+      .mockResolvedValueOnce(whosWorking)
+      .mockRejectedValue(new ApiError('Network error', 503));
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+
+    render(<TimekeepingTeam />);
+    const refusals = await screen.findByText('Refused clock-ins this week');
+    await user.click(within(refusals.closest('div')!.parentElement!).getByRole('button', { name: 'Record work' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Draft reason');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(await screen.findByText('Network error')).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect((within(screen.getByRole('dialog')).getByLabelText('Reason') as HTMLInputElement).value).toBe('Draft reason');
+    expect(screen.getAllByText('Ana Cruz').length).toBeGreaterThan(0);
+  });
+
+  it('keeps a refused Record work error in the dialog and uses a fresh action key for the next attempt', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry')
+      .mockRejectedValueOnce(new ApiError('This action key was already used for a different entry.', 409, undefined, { code: 'action_key_conflict' }))
+      .mockRejectedValueOnce(new ApiError('Network error', 503))
+      .mockResolvedValueOnce({
+        saved: true,
+        employee_id: 55,
+        shift: { id: '601', clocked_in_at: '2026-12-07T17:30:00+10:00', clocked_out_at: '2026-12-07T19:00:00+10:00', worked_seconds: 5_400 },
+        attendance: null,
+      });
+
+    render(<TimekeepingTeam />);
+    const refusals = await screen.findByText('Refused clock-ins this week');
+    await user.click(within(refusals.closest('div')!.parentElement!).getByRole('button', { name: 'Record work' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T19:00');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Closed the register');
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+
+    expect(await within(dialog).findByText('This entry was already submitted with different details. Check the times and reason, then record it again.')).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    expect(await within(dialog).findByText('Network error')).toBeTruthy();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(3));
+    const [first, second, third] = createEntry.mock.calls.map((call) => call[0].action_key);
+    // A 409 saved nothing, so the key rotates; a 503 might have saved, so the retry reuses it.
+    expect(second).not.toBe(first);
+    expect(third).toBe(second);
+    expect(await screen.findByText(/Recorded 1.5 h for Ana Cruz/)).toBeTruthy();
   });
 });
