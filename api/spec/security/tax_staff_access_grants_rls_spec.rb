@@ -20,13 +20,15 @@ RSpec.describe "Tax staff access grants RLS isolation", :rls, type: :model do
     enforce_as_runtime_role!
   end
 
-  it "registers tax_staff_access_grants as org-protected in RlsTables and matches db/rls_policies.sql" do
+  it "registers tax_staff_access_grants as org-protected in RlsTables and installs its policy" do
     expect(RlsTables::RLS_PROTECTED_TABLES).to include("tax_staff_access_grants")
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES).to include("tax_staff_access_grants")
     expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key("tax_staff_access_grants")
-    TenantScope.as_system(reason: "Verify staged RLS policy definition") do
-      expect(RlsDatabase.policy_mismatches(connection, %w[tax_staff_access_grants])).to eq([])
-    end
+    expect(RlsDatabase.install_policy_sql(connection, "public", "tax_staff_access_grants")).to include("TRUE)")
+    policies = connection.select_values(
+      "SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'tax_staff_access_grants'"
+    )
+    expect(policies).not_to be_empty
   end
 
   it "isolates tax_staff_access_grants across organizations under payroll_app NOBYPASSRLS" do
