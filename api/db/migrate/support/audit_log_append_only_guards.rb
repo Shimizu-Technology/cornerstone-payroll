@@ -2,7 +2,8 @@
 
 require "pg"
 
-# Database-level append-only enforcement for `audit_logs` (WISP addendum G-8).
+# Database-level append-only enforcement for `audit_logs` (WISP addendum G-8,
+# hardened in #943).
 #
 # Defense in depth:
 # 1. Privilege layer: revokes UPDATE, DELETE, TRUNCATE on `audit_logs` from
@@ -19,12 +20,32 @@ require "pg"
 #    - Narrowly scoped organization-transfer rehome: `rehome_company_audit_logs`
 #      is a SECURITY DEFINER function owned by the migration owner with
 #      `search_path = pg_catalog, pg_temp` and `row_security = off`. Granted
-#      only to `payroll_app` (and the owner). Requires `app.rls_mode = 'system'`,
-#      verifies both organizations exist and that the company was moved to the
-#      destination organization in the current transaction (top-level XID or an
-#      in-progress subtransaction of it, `FOR KEY SHARE`), and updates ONLY
-#      `organization_id` while the trigger verifies every other column on
-#      `audit_logs` is unchanged via `to_jsonb(OLD) - 'organization_id'`.
+#      only to `payroll_app` (and the owner). Requires `app.rls_mode = 'system'`
+#      and distinct existing source and destination organizations.
+#
+# Why this design is sound (#943):
+# - In #939, the function trusted an external `UPDATE companies` and only
+#   verified `companies.organization_id = dest` plus `companies.xmin` in the
+#   current transaction, so a no-op write on `companies` by `payroll_app` in
+#   system mode could satisfy the check without moving the company.
+# - Now the SECURITY DEFINER function performs the company move itself:
+#   `UPDATE companies SET organization_id = dest WHERE id = p_company AND
+#   organization_id = p_source`. Because `p_source <> p_dest` is checked first,
+#   a row matches if and only if the company currently belongs to `p_source`
+#   and is genuinely moving to `p_dest` right now; a no-op write cannot pass.
+# - The company move, the `audit_logs.organization_id` rehome, and the appended
+#   `audit_logs#rehomed` trace execute atomically: any error rolls back all
+#   three together (including the transaction-local maintenance GUC).
+# - The `audit_logs_append_only` trigger independently verifies that only
+#   `organization_id` changes via `(to_jsonb(OLD) - 'organization_id') =
+#   (to_jsonb(NEW) - 'organization_id')` and that the company now belongs to
+#   `NEW.organization_id`, keeping every audit payload column immutable.
+# - Every successful call unconditionally appends an immutable
+#   `audit_logs#rehomed` row with server-generated `system_job` actor fields,
+#   `session_user`, source/destination organization ids, and the rehomed row
+#   count, so no rehome can happen silently. The guarantee is one-way: a real
+#   rehome always leaves this row, but payroll_app can INSERT audit rows, so a
+#   row with this action alone doesn't prove a rehome happened.
 module AuditLogAppendOnlyGuards
   REHOME_NAME = "rehome_company_audit_logs"
   REHOME_ARGS = "(bigint, bigint, bigint)"
@@ -40,6 +61,10 @@ module AuditLogAppendOnlyGuards
   end
 
   def self.schema_sql(schema)
+    "#{trigger_and_table_grants_sql(schema)}\n#{rehome_function_sql(schema)}"
+  end
+
+  def self.trigger_and_table_grants_sql(schema)
     target = PG::Connection.quote_ident(schema)
     <<~SQL
       CREATE OR REPLACE FUNCTION protect_audit_logs_append_only()
@@ -95,6 +120,137 @@ module AuditLogAppendOnlyGuards
         BEFORE TRUNCATE ON audit_logs
         FOR EACH STATEMENT EXECUTE FUNCTION protect_audit_logs_append_only();
 
+      REVOKE ALL ON TABLE #{target}.audit_logs FROM PUBLIC;
+
+      DO $audit_table_grants$
+      BEGIN
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'payroll_app') THEN
+          REVOKE UPDATE, DELETE, TRUNCATE ON TABLE #{target}.audit_logs FROM payroll_app;
+        END IF;
+      END;
+      $audit_table_grants$;
+    SQL
+  end
+
+  def self.rehome_function_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    <<~SQL
+      CREATE OR REPLACE FUNCTION #{REHOME_NAME}(
+        p_company_id bigint,
+        p_source_organization_id bigint,
+        p_destination_organization_id bigint
+      )
+      RETURNS bigint
+      LANGUAGE plpgsql
+      SECURITY DEFINER
+      SET search_path = pg_catalog, pg_temp
+      SET row_security = off
+      AS $$
+      DECLARE
+        v_company_name text;
+        v_updated bigint := 0;
+      BEGIN
+        IF p_company_id IS NULL OR p_source_organization_id IS NULL OR p_destination_organization_id IS NULL THEN
+          RAISE EXCEPTION 'rehome_company_audit_logs requires company, source organization, and destination organization ids'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF p_source_organization_id = p_destination_organization_id THEN
+          RAISE EXCEPTION 'rehome_company_audit_logs requires distinct source and destination organizations'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF current_setting('app.rls_mode', true) IS DISTINCT FROM 'system' THEN
+          RAISE EXCEPTION 'rehome_company_audit_logs requires system RLS mode'
+            USING ERRCODE = 'insufficient_privilege';
+        END IF;
+
+        IF NOT EXISTS (SELECT 1 FROM #{target}.organizations WHERE id = p_source_organization_id)
+          OR NOT EXISTS (SELECT 1 FROM #{target}.organizations WHERE id = p_destination_organization_id) THEN
+          RAISE EXCEPTION 'rehome_company_audit_logs requires existing source and destination organizations'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        -- Perform the company organization move inside the definer function so
+        -- audit_logs can only be rehomed as part of a real source -> destination
+        -- move. Because source and destination are distinct, a no-op write on
+        -- companies cannot satisfy WHERE organization_id = p_source_organization_id.
+        UPDATE #{target}.companies
+        SET organization_id = p_destination_organization_id,
+            updated_at = pg_catalog.timezone('UTC', CURRENT_TIMESTAMP)
+        WHERE id = p_company_id
+          AND organization_id = p_source_organization_id
+        RETURNING name INTO v_company_name;
+
+        IF NOT FOUND THEN
+          RAISE EXCEPTION 'company % does not belong to source organization %', p_company_id, p_source_organization_id
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        PERFORM pg_catalog.set_config('#{MAINTENANCE_OP_GUC}', '#{REHOME_OP_VALUE}', true);
+        UPDATE #{target}.audit_logs
+        SET organization_id = p_destination_organization_id
+        WHERE company_id = p_company_id
+          AND organization_id = p_source_organization_id;
+
+        GET DIAGNOSTICS v_updated = ROW_COUNT;
+
+        PERFORM pg_catalog.set_config('#{MAINTENANCE_OP_GUC}', '', true);
+
+        INSERT INTO #{target}.audit_logs (
+          action,
+          actor_type,
+          actor_name,
+          actor_role,
+          company_id,
+          organization_id,
+          record_type,
+          record_id,
+          subject_name,
+          event_category,
+          metadata,
+          created_at
+        ) VALUES (
+          'audit_logs#rehomed',
+          'system_job',
+          '#{REHOME_NAME}',
+          'system_job',
+          p_company_id,
+          p_destination_organization_id,
+          'companies',
+          p_company_id,
+          v_company_name,
+          'activity',
+          pg_catalog.jsonb_build_object(
+            'company_id', p_company_id,
+            'source_organization_id', p_source_organization_id,
+            'destination_organization_id', p_destination_organization_id,
+            'rehomed_count', v_updated,
+            'session_user', session_user::text
+          ),
+          pg_catalog.timezone('UTC', CURRENT_TIMESTAMP)
+        );
+
+        RETURN v_updated;
+      END;
+      $$;
+
+      REVOKE ALL ON FUNCTION #{qualified_rehome_signature(schema)} FROM PUBLIC;
+
+      DO $audit_rehome_grants$
+      BEGIN
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'payroll_app') THEN
+          GRANT EXECUTE ON FUNCTION #{qualified_rehome_signature(schema)} TO payroll_app;
+        END IF;
+      END;
+      $audit_rehome_grants$;
+    SQL
+  end
+
+  # Restores PR #939's version of rehome_company_audit_logs for migration rollback.
+  def self.legacy_v1_rehome_function_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    <<~SQL
       CREATE OR REPLACE FUNCTION #{REHOME_NAME}(
         p_company_id bigint,
         p_source_organization_id bigint,
@@ -168,16 +324,14 @@ module AuditLogAppendOnlyGuards
       $$;
 
       REVOKE ALL ON FUNCTION #{qualified_rehome_signature(schema)} FROM PUBLIC;
-      REVOKE ALL ON TABLE #{target}.audit_logs FROM PUBLIC;
 
-      DO $audit_grants$
+      DO $audit_rehome_grants$
       BEGIN
         IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'payroll_app') THEN
-          REVOKE UPDATE, DELETE, TRUNCATE ON TABLE #{target}.audit_logs FROM payroll_app;
           GRANT EXECUTE ON FUNCTION #{qualified_rehome_signature(schema)} TO payroll_app;
         END IF;
       END;
-      $audit_grants$;
+      $audit_rehome_grants$;
     SQL
   end
 
