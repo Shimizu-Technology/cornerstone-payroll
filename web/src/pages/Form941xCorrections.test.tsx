@@ -1,0 +1,753 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Form941xDetail, Form941xMeta, Form941xSummary } from '@/services/form-941x';
+import { Form941xCorrections } from './Form941xCorrections';
+
+const apiMocks = vi.hoisted(() => ({
+  list: vi.fn(),
+  show: vi.fn(),
+  preview: vi.fn(),
+  suggestCorrected: vi.fn(),
+  create: vi.fn(),
+  update: vi.fn(),
+  transition: vi.fn(),
+  verifyBaseline: vi.fn(),
+  void: vi.fn(),
+  recordDisposition: vi.fn(),
+  attachEvidence: vi.fn(),
+  downloadDocument: vi.fn(),
+}));
+
+const companyState = vi.hoisted(() => ({ activeCompanyId: 7 as number | null }));
+
+vi.mock('@/services/form-941x', () => ({ form941xApi: apiMocks }));
+
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({ activeCompanyId: companyState.activeCompanyId, activeCompany: { id: 7, name: 'Harbor Supply Co' } }),
+}));
+
+vi.mock('@/components/layout/Header', () => ({
+  Header: ({ title, actions }: { title: string; actions?: React.ReactNode }) => (
+    <header>
+      <h1>{title}</h1>
+      {actions}
+    </header>
+  ),
+}));
+
+const guidance = 'Guam employers skip Form 941-X Lines 6-7 unless employees are subject to U.S. federal income tax withholding.';
+
+const meta: Form941xMeta = {
+  switch_on: true,
+  can_write: true,
+  can_record_disposition: true,
+  can_mark_ready: true,
+  as_of_chst: '2026-12-06',
+  guam_w1_guidance: guidance,
+  line_definitions: [
+    { key: 'line_6_fit_wages', number: 6, label: 'Wages, tips, and other compensation (U.S. income tax)', kind: 'fit_wages' },
+    { key: 'line_7_fit_withheld', number: 7, label: 'U.S. federal income tax withheld', kind: 'fit_withheld' },
+    { key: 'line_8_ss_wages', number: 8, label: 'Taxable social security wages', kind: 'fica' },
+    { key: 'line_9_qualified_sick_leave', number: 9, label: 'Qualified sick leave wages', kind: 'leave' },
+    { key: 'line_12_medicare_wages_tips', number: 12, label: 'Taxable Medicare wages and tips', kind: 'fica' },
+    { key: 'line_13_additional_medicare_wages', number: 13, label: 'Wages and tips subject to Additional Medicare Tax', kind: 'additional_medicare' },
+  ],
+  original_filing_records: [
+    { id: 501, tax_year: 2026, quarter: 3, status: 'accepted', confirmation_number: 'MEF-Q3', submitted_at: '2026-10-30T00:00:00Z' },
+    { id: 502, tax_year: 2026, quarter: 2, status: 'accepted', confirmation_number: 'MEF-Q2', submitted_at: '2026-07-30T00:00:00Z' },
+  ],
+};
+
+const summary: Form941xSummary = {
+  id: 41,
+  label: 'Form 941-X Q3 2026 #1',
+  tax_year: 2026,
+  quarter: 3,
+  sequence_number: 1,
+  process_type: 'underreported',
+  amendment_track: 'adjustment',
+  status: 'filed',
+  irs_disposition: 'pending',
+  total_tax_correction: '124.00',
+  manual_cpa_review_required: true,
+  holds_quarter: true,
+  lock_version: 3,
+  updated_at: '2026-12-01T00:00:00Z',
+};
+
+function detail(overrides: Partial<Form941xDetail> = {}): Form941xDetail {
+  return {
+    ...summary,
+    includes_us_fit_withholding: false,
+    irc_3509_applicable: false,
+    line_values: {
+      line_8_ss_wages: {
+        line_number: 8,
+        label: 'Taxable social security wages',
+        corrected: '11000.00',
+        previously_reported: '10000.00',
+        difference: '1000.00',
+        tax_correction: '124.00',
+        share_split: 'both_shares',
+      },
+      totals: { line_23_total_tax_correction: '124.00', line_27_total_tax_correction: '124.00' },
+    },
+    baseline: { verified: true, verified_at: null, verified_by_name: 'Staff Reviewer', stale: false, previously_reported: {}, applied_correction_ids: [],
+      pending_verification_lines: {}, stored_column2_differs_from_live_baseline: false, fingerprint: 'f'.repeat(64) },
+    overreporting_recovery_kind: null,
+    unpaid_assessment_reference: null,
+    prior_claim_for_same_overpayment: false,
+    prior_claim_reference: null,
+    overpayment_category_key: null,
+    distinct_overpayment_note: null,
+    irs_adjustment_impermissible_notice: false,
+    irs_impermissible_notice_reference: null,
+    discovery_date: null,
+    part4_explanation: 'Bonus wages omitted.',
+    original_filing_record_id: null,
+    amendment_filing_record_id: null,
+    external_original_reference: { original_filed_on: '2026-10-30', original_form_variant: '941' },
+    effective_original_form_variant: '941',
+    statute_extension_authority: null,
+    manual_cpa_review_reasons: ['IRC section 3509 reduced rates apply; route this correction to manual CPA review'],
+    verified_applied_deltas: null,
+    irs_disposition_metadata: {},
+    irs_disposition_recorded_at: null,
+    irs_disposition_recorded_by_name: null,
+    prepared_by_name: 'Staff Preparer',
+    reviewed_by_name: null,
+    reviewed_at: null,
+    readiness_blockers: [],
+    warnings: [guidance],
+    evidence: {
+      external_original: { id: 900, title: 'Original Form 941 (replacement)', file_name: 'q3-941-v2.pdf', archived: false, created_at: null },
+      statute_extension: null,
+      history: [
+        { field: 'external_original', previous_document_id: null, new_document_id: 899, linked_at: '2026-11-01T00:00:00Z', actor_name: 'Staff',
+          previous_document: null, new_document: { id: 899, title: 'Original Form 941', file_name: 'q3-941.pdf', archived: false, created_at: null } },
+        { field: 'external_original', previous_document_id: 899, new_document_id: 900, linked_at: '2026-11-02T00:00:00Z', actor_name: 'Staff',
+          previous_document: { id: 899, title: 'Original Form 941', file_name: 'q3-941.pdf', archived: false, created_at: null },
+          new_document: { id: 900, title: 'Original Form 941 (replacement)', file_name: 'q3-941-v2.pdf', archived: false, created_at: null } },
+      ],
+    },
+    permissions: {
+      can_edit: false,
+      can_verify_baseline: false,
+      can_review: false,
+      can_mark_ready: false,
+      can_void: false,
+      can_record_disposition: true,
+      can_attach_evidence: false,
+    },
+    ...overrides,
+  };
+}
+
+describe('Form941xCorrections', () => {
+  beforeEach(() => {
+    companyState.activeCompanyId = 7;
+    apiMocks.list.mockResolvedValue({ data: [summary], meta });
+    apiMocks.show.mockResolvedValue({ data: detail(), meta });
+    apiMocks.preview.mockResolvedValue({
+      data: {
+        line_values: {
+          line_8_ss_wages: { line_number: 8, label: 'Taxable social security wages', corrected: '1100.00', previously_reported: '1000.00', difference: '100.00', tax_correction: '12.40' },
+        },
+        total_tax_correction: '12.40',
+        errors: [],
+        readiness_blockers: ['Verify Column 2 against the filed return before review.'],
+        warnings: [guidance],
+        cpa_review_reasons: [],
+        process_bars: { overreported_adjustment: [], overreported_claim: [] },
+        baseline_previously_reported: {},
+        baseline_fingerprint: 'b'.repeat(64),
+        baseline_verified: false,
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it('asks for a client before loading anything', () => {
+    companyState.activeCompanyId = null;
+    render(<Form941xCorrections />);
+    expect(screen.getByText(/Choose a client/)).toBeTruthy();
+    expect(apiMocks.list).not.toHaveBeenCalled();
+  });
+
+  it('lists corrections with quarter hold and CPA review flags, and shows the Guam W-1 guidance', async () => {
+    render(<Form941xCorrections />);
+
+    expect(await screen.findByText('Q3 2026 · #1')).toBeTruthy();
+    expect(screen.getByText('Holds quarter')).toBeTruthy();
+    expect(screen.getByText('CPA review')).toBeTruthy();
+    expect(screen.getByTestId('guam-w1-guidance').textContent).toContain('Lines 6-7');
+    expect(screen.queryByTestId('read-only-banner')).toBeNull();
+  });
+
+  it('shows a read-only banner and hides creation when the switch is off', async () => {
+    apiMocks.list.mockResolvedValue({ data: [summary], meta: { ...meta, switch_on: false, can_write: false } });
+    render(<Form941xCorrections />);
+
+    expect(await screen.findByTestId('read-only-banner')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /New Form 941-X/ })).toBeNull();
+  });
+
+  it('opens a filed correction with the CPA banner, no local void, IRS disposition controls, and replaced proof', async () => {
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+    expect(await screen.findByTestId('cpa-review-banner')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Void draft/ })).toBeNull();
+    expect(screen.getByText(/cannot be voided here/)).toBeTruthy();
+    expect(screen.getByRole('form', { name: 'Record IRS disposition' })).toBeTruthy();
+
+    const proof = screen.getByRole('region', { name: 'Proof documents' });
+    expect(within(proof).getByText('Original Form 941 (replacement)')).toBeTruthy();
+    expect(within(proof).getByText('Replaced proof (kept)')).toBeTruthy();
+    expect(within(proof).getByText('Original Form 941')).toBeTruthy();
+  });
+
+  it('records a verified IRS disposition', async () => {
+    apiMocks.recordDisposition.mockResolvedValue({ data: detail({ irs_disposition: 'denied', holds_quarter: false }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+    const form = await screen.findByRole('form', { name: 'Record IRS disposition' });
+
+    fireEvent.change(within(form).getByLabelText('Outcome'), { target: { value: 'denied' } });
+    fireEvent.change(within(form).getByLabelText('IRS notice, transcript, or proof reference'), { target: { value: 'Letter 105C' } });
+    fireEvent.change(within(form).getByLabelText('IRS notice or transcript date'), { target: { value: '2026-11-20' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Record outcome' }));
+
+    await waitFor(() => expect(apiMocks.recordDisposition).toHaveBeenCalledWith(41, expect.objectContaining({
+      irs_disposition: 'denied', lock_version: 3,
+      irs_disposition_metadata: { reference: 'Letter 105C', note: undefined, notice_date: '2026-11-20' },
+    })));
+    expect(apiMocks.recordDisposition.mock.calls[0][1]).not.toHaveProperty('reference');
+  });
+
+  it('keeps Record outcome disabled until the reference and a date or verification note are entered', async () => {
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+    const form = await screen.findByRole('form', { name: 'Record IRS disposition' });
+    const submit = within(form).getByRole('button', { name: 'Record outcome' }) as HTMLButtonElement;
+
+    expect(submit.disabled).toBe(true);
+    expect(within(form).getByTestId('disposition-proof-needed').textContent).toContain('IRS notice, transcript, or letter reference');
+    fireEvent.change(within(form).getByLabelText('IRS notice, transcript, or proof reference'), { target: { value: 'CP 2026-11' } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(within(form).getByLabelText('How you verified it'), { target: { value: 'Checked the IRS account transcript.' } });
+    expect(submit.disabled).toBe(false);
+
+    fireEvent.change(within(form).getByLabelText('Outcome'), { target: { value: 'abandoned_unfiled' } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(within(form).getByLabelText(/never filed, or MeF rejected/));
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    expect(apiMocks.recordDisposition).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates a correction with live Column 3/4 totals, hiding Lines 6-7 until opted in', async () => {
+    apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    expect(screen.queryByText(/Line 7:/)).toBeNull();
+    expect(screen.queryByText(/Line 9:/)).toBeNull();
+    fireEvent.click(screen.getByLabelText(/Include Lines 6–7/));
+    expect(screen.getByText(/Line 7:/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/Include Lines 6–7/));
+
+    const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+    fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
+    fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '1000' } });
+    expect(within(line8).getByLabelText('Share split')).toBeTruthy();
+
+    await waitFor(() => expect(screen.getByTestId('live-total').textContent).toBe('$12.40'));
+    expect(screen.getByText('Verify Column 2 against the filed return before review.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Form 941-X' }));
+    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      process_type: 'underreported',
+      includes_us_fit_withholding: false,
+      line_values: { line_8_ss_wages: { corrected: '1100', previously_reported: '1000' } },
+    })));
+  });
+
+  it('blocks saving a line with Column 1 but a blank Column 2 until 0.00 is entered explicitly', async () => {
+    apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+    fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
+    const createButton = screen.getByRole('button', { name: 'Create Form 941-X' }) as HTMLButtonElement;
+    expect(createButton.disabled).toBe(true);
+    expect(within(line8).getByText(/or 0.00 if the filed return left this line blank/)).toBeTruthy();
+
+    fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '0.00' } });
+    expect(createButton.disabled).toBe(false);
+    fireEvent.click(createButton);
+    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      line_values: { line_8_ss_wages: { corrected: '1100', previously_reported: '0.00' } },
+    })));
+  });
+
+  it('ignores a slow payroll suggestion that resolves after the quarter changed', async () => {
+    let resolveSuggestion: (value: unknown) => void = () => {};
+    apiMocks.suggestCorrected.mockReturnValue(new Promise(resolve => { resolveSuggestion = resolve; }));
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: /Suggest Column 1/ }));
+    expect(apiMocks.suggestCorrected).toHaveBeenCalledWith(2026, 2);
+    fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '3' } });
+
+    resolveSuggestion({ data: { column: 'corrected', corrected: { line_8_ss_wages: '9999.00' }, note: 'Q2 suggestion.' } });
+    await waitFor(() => expect(apiMocks.suggestCorrected).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+    expect((within(line8).getByLabelText('Column 1 · Corrected') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByText('Q2 suggestion.')).toBeNull();
+  });
+
+  it('links an accepted in-app Form 941 original for the chosen quarter', async () => {
+    apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    fireEvent.click(screen.getByLabelText('Filed in this app'));
+    const select = screen.getByLabelText('Accepted Form 941 original') as HTMLSelectElement;
+    expect(Array.from(select.options).map(option => option.textContent)).toEqual([
+      'Choose the accepted original', 'Form 941 Q3 2026 · MEF-Q3 (accepted)',
+    ]);
+    fireEvent.change(select, { target: { value: '501' } });
+    const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+    fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
+    fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '1000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Form 941-X' }));
+
+    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({ original_filing_record_id: 501 })));
+  });
+
+  it('switches a draft from the external original to the in-app original', async () => {
+    const draft = detail({ status: 'draft', permissions: { ...detail().permissions, can_edit: true, can_attach_evidence: true } });
+    apiMocks.show.mockResolvedValue({ data: draft, meta });
+    apiMocks.update.mockResolvedValue({ data: detail({ status: 'draft', original_filing_record_id: 501 }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+
+    expect((screen.getByLabelText('External prior provider') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByLabelText('Filed in this app'));
+    fireEvent.change(screen.getByLabelText('Accepted Form 941 original'), { target: { value: '501' } });
+    expect(screen.getByTestId('switch-original-notice').textContent).toContain('stays retained');
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiMocks.update).toHaveBeenCalledWith(41, expect.objectContaining({
+      original_filing_record_id: 501, lock_version: 3,
+    })));
+  });
+
+  it('sends the loaded lock_version with proof uploads and reloads on a 409 conflict', async () => {
+    const draft = detail({ status: 'draft', permissions: { ...detail().permissions, can_attach_evidence: true } });
+    apiMocks.show.mockResolvedValue({ data: draft, meta });
+    apiMocks.attachEvidence.mockRejectedValue(Object.assign(new Error('Conflict'), { status: 409 }));
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+    const proof = await screen.findByRole('region', { name: 'Proof documents' });
+    const file = new File(['proof'], 'extension.pdf', { type: 'application/pdf' });
+    fireEvent.change(within(proof).getByLabelText('Upload file'), { target: { files: [file] } });
+    fireEvent.click(within(proof).getByRole('button', { name: 'Attach proof' }));
+
+    await waitFor(() => expect(apiMocks.attachEvidence).toHaveBeenCalledWith(41, 'statute_extension', file, 3, expect.anything()));
+    expect(await screen.findByText(/Someone else changed this Form 941-X/)).toBeTruthy();
+    await waitFor(() => expect(apiMocks.show).toHaveBeenCalledTimes(2));
+  });
+
+  it('offers unpaid abatement only on the Claim process', async () => {
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_adjustment' } });
+    const recoveryOptions = () => Array.from((screen.getByLabelText('Recovery') as HTMLSelectElement).options).map(option => option.value);
+    expect(recoveryOptions()).not.toContain('unpaid_abatement');
+    fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_claim' } });
+    expect(recoveryOptions()).toContain('unpaid_abatement');
+    expect(screen.getByTestId('claim-guidance').textContent).toContain('Line 27 must be negative');
+  });
+
+  it('fills only Column 1 from the payroll suggestion', async () => {
+    apiMocks.suggestCorrected.mockResolvedValue({
+      data: { column: 'corrected', corrected: { line_8_ss_wages: '2500.00' }, note: 'Suggested for Column 1 (Corrected) only.' },
+    });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Suggest Column 1/ }));
+
+    const line8 = (await screen.findByText(/Line 8:/)).closest('fieldset')!;
+    await waitFor(() => expect((within(line8).getByLabelText('Column 1 · Corrected') as HTMLInputElement).value).toBe('2500.00'));
+    expect((within(line8).getByLabelText('Column 2 · Previously reported') as HTMLInputElement).value).toBe('');
+    expect(screen.getByText(/Column 1 \(Corrected\) only/)).toBeTruthy();
+  });
+
+  describe('review fixes', () => {
+    const draftPermissions = { ...detail().permissions, can_edit: true, can_verify_baseline: true, can_attach_evidence: true };
+
+    function previewWith(overrides: Record<string, unknown>) {
+      apiMocks.preview.mockResolvedValue({
+        data: {
+          line_values: {
+            line_8_ss_wages: { line_number: 8, label: 'Taxable social security wages', corrected: '1100.00', previously_reported: '1000.00', difference: '100.00', tax_correction: '12.40' },
+          },
+          total_tax_correction: '12.40',
+          errors: [],
+          readiness_blockers: [],
+          warnings: [guidance],
+          cpa_review_reasons: [],
+          process_bars: { overreported_adjustment: [], overreported_claim: [] },
+          baseline_previously_reported: {},
+          baseline_fingerprint: 'b'.repeat(64),
+          baseline_verified: false,
+          ...overrides,
+        },
+      });
+    }
+
+    async function openEditor() {
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+    }
+
+    it('disables a barred Adjustment and blocks Save with the bar message', async () => {
+      const bar = 'A Claim was already filed for this same overpayment, so the Adjustment process is not available.';
+      previewWith({ process_bars: { overreported_adjustment: [bar], overreported_claim: [] }, errors: [bar] });
+      await openEditor();
+
+      const process = screen.getByLabelText('Process') as HTMLSelectElement;
+      await waitFor(() => expect((process.querySelector('option[value="overreported_adjustment"]') as HTMLOptionElement).disabled).toBe(true));
+      expect((process.querySelector('option[value="overreported_claim"]') as HTMLOptionElement).disabled).toBe(false);
+
+      fireEvent.change(process, { target: { value: 'overreported_adjustment' } });
+      expect((await screen.findByTestId('process-bar')).textContent).toContain('Claim was already filed');
+      expect((screen.getByRole('button', { name: 'Create Form 941-X' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('disables a Claim for actually-withheld tax and blocks Save with the Part 1 Line 2 message', async () => {
+      const bar = 'Line 13: a Claim (Part 1 Line 2) cannot recover Additional Medicare Tax actually withheld from employees.';
+      previewWith({ process_bars: { overreported_adjustment: [], overreported_claim: [bar] } });
+      await openEditor();
+
+      const process = screen.getByLabelText('Process') as HTMLSelectElement;
+      await waitFor(() => expect((process.querySelector('option[value="overreported_claim"]') as HTMLOptionElement).disabled).toBe(true));
+      fireEvent.change(process, { target: { value: 'overreported_claim' } });
+      expect((await screen.findByTestId('process-bar')).textContent).toContain('Part 1 Line 2');
+      expect((screen.getByRole('button', { name: 'Create Form 941-X' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('clears unedited suggested Column 1 amounts when the period changes and keeps staff edits', async () => {
+      apiMocks.suggestCorrected.mockResolvedValue({
+        data: { column: 'corrected', corrected: { line_8_ss_wages: '2500.00', line_12_medicare_wages_tips: '2600.00' }, note: 'Suggested.' },
+      });
+      await openEditor();
+      fireEvent.click(screen.getByRole('button', { name: /Suggest Column 1/ }));
+
+      const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+      const line12 = screen.getByText(/Line 12:/).closest('fieldset')!;
+      const corrected = (fieldset: HTMLElement) => within(fieldset).getByLabelText('Column 1 · Corrected') as HTMLInputElement;
+      await waitFor(() => expect(corrected(line8).value).toBe('2500.00'));
+      fireEvent.change(corrected(line12), { target: { value: '3000.00' } });
+
+      fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '2' } });
+      expect(corrected(line8).value).toBe('');
+      expect(corrected(line12).value).toBe('3000.00');
+    });
+
+    it('keeps an action rejection visible after the detail reloads', async () => {
+      apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', permissions: draftPermissions }), meta });
+      apiMocks.verifyBaseline.mockRejectedValue(new Error('Line 8: the IRS-allowed delta must move in the same direction as Column 3.'));
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Verify Column 2' }));
+
+      await waitFor(() => expect(apiMocks.show).toHaveBeenCalledTimes(2));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(screen.getByTestId('action-error').textContent).toContain('same direction as Column 3');
+    });
+
+    it('verifies Column 2 against the loaded baseline fingerprint', async () => {
+      apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', permissions: draftPermissions }), meta });
+      apiMocks.verifyBaseline.mockResolvedValue({ data: detail({ status: 'draft' }) });
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Verify Column 2' }));
+
+      await waitFor(() => expect(apiMocks.verifyBaseline).toHaveBeenCalledWith(41, 3, 'f'.repeat(64)));
+    });
+
+    it('refreshes proof fields from the latest version after a 409 reload', async () => {
+      const first = detail({ status: 'draft', permissions: draftPermissions,
+        external_original_reference: { original_filed_on: '2026-10-30', original_form_variant: '941', confirmation_number: 'IRS-1' } });
+      const latest = detail({ status: 'draft', lock_version: 4, permissions: draftPermissions,
+        external_original_reference: { original_filed_on: '2026-10-31', original_form_variant: '941', confirmation_number: 'IRS-2' } });
+      apiMocks.show.mockResolvedValueOnce({ data: first, meta }).mockResolvedValue({ data: latest, meta });
+      apiMocks.attachEvidence.mockRejectedValue(Object.assign(new Error('Conflict'), { status: 409 }));
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+      const proof = await screen.findByRole('region', { name: 'Proof documents' });
+      expect((within(proof).getByLabelText('Confirmation number') as HTMLInputElement).value).toBe('IRS-1');
+      const file = new File(['proof'], 'original.pdf', { type: 'application/pdf' });
+      fireEvent.change(within(proof).getByLabelText('Replace file'), { target: { files: [file] } });
+      fireEvent.click(within(proof).getByRole('button', { name: 'Replace proof' }));
+
+      await waitFor(() => expect((within(screen.getByRole('region', { name: 'Proof documents' })).getByLabelText('Confirmation number') as HTMLInputElement).value).toBe('IRS-2'));
+      expect(screen.getByText(/Someone else changed this Form 941-X/)).toBeTruthy();
+    });
+
+    it('caps the IRS notice date at today in Guam, not UTC', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-06T15:30:00Z')); // 2026-12-07 01:30 ChST
+      try {
+        render(<Form941xCorrections />);
+        fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+        const form = await screen.findByRole('form', { name: 'Record IRS disposition' });
+        expect((within(form).getByLabelText('IRS notice or transcript date') as HTMLInputElement).max).toBe('2026-12-07');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('offers only Both shares for an underreported increase', async () => {
+      await openEditor();
+      const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+      fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
+      fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '1000' } });
+
+      expect(await within(line8).findByTestId('share-split-increase')).toBeTruthy();
+      const split = within(line8).getByLabelText('Share split') as HTMLSelectElement;
+      expect((split.querySelector('option[value="employer_only"]') as HTMLOptionElement).disabled).toBe(true);
+      expect((split.querySelector('option[value="mixed"]') as HTMLOptionElement).disabled).toBe(true);
+    });
+
+    it('keeps Employer only and Mixed for an overreported decrease', async () => {
+      previewWith({
+        line_values: {
+          line_8_ss_wages: { line_number: 8, label: 'Taxable social security wages', corrected: '900.00', previously_reported: '1000.00', difference: '-100.00', tax_correction: '-12.40' },
+        },
+        total_tax_correction: '-12.40',
+      });
+      await openEditor();
+      const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+      fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '900' } });
+      await waitFor(() => expect(apiMocks.preview).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(within(line8).queryByTestId('share-split-increase')).toBeNull();
+      const split = within(line8).getByLabelText('Share split') as HTMLSelectElement;
+      expect((split.querySelector('option[value="employer_only"]') as HTMLOptionElement).disabled).toBe(false);
+    });
+
+    it('turns off the Lines 6-7 opt-in for a Q4 2023 Form 941-SS original, own or inherited', async () => {
+      for (const ownReference of [{ original_filed_on: '2024-01-30', original_form_variant: '941_ss' }, null]) {
+        apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', tax_year: 2023, quarter: 4, permissions: draftPermissions,
+          external_original_reference: ownReference, effective_original_form_variant: '941_ss' }), meta });
+        render(<Form941xCorrections />);
+        fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+
+        expect((screen.getByLabelText(/Include Lines 6–7/) as HTMLInputElement).disabled).toBe(true);
+        expect(screen.getByText('Lines 6–7 do not apply to a Form 941-SS original.')).toBeTruthy();
+        cleanup();
+      }
+    });
+
+    it('enables the Lines 6-7 opt-in once staff pick an in-app Form 941 over an inherited Form 941-SS source', async () => {
+      const q4Original = { id: 503, tax_year: 2023, quarter: 4, status: 'accepted', confirmation_number: 'MEF-Q4', submitted_at: '2024-01-30T00:00:00Z' };
+      apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', tax_year: 2023, quarter: 4, permissions: draftPermissions,
+        external_original_reference: null, effective_original_form_variant: '941_ss' }),
+        meta: { ...meta, original_filing_records: [...meta.original_filing_records, q4Original] } });
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+
+      const optIn = screen.getByLabelText(/Include Lines 6–7/) as HTMLInputElement;
+      expect(optIn.disabled).toBe(true);
+      fireEvent.click(screen.getByLabelText('Filed in this app'));
+      fireEvent.change(screen.getByLabelText('Accepted Form 941 original'), { target: { value: '503' } });
+
+      expect(optIn.disabled).toBe(false);
+      expect(screen.queryByText('Lines 6–7 do not apply to a Form 941-SS original.')).toBeNull();
+    });
+
+    it('offers Form 941-SS as the original form only for 2023 and earlier quarters', async () => {
+      for (const [taxYear, offered] of [[2026, false], [2023, true]] as const) {
+        apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', tax_year: taxYear, permissions: draftPermissions }), meta });
+        render(<Form941xCorrections />);
+        fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+        const originalForm = await screen.findByLabelText('Original form') as HTMLSelectElement;
+        expect(!!originalForm.querySelector('option[value="941_ss"]')).toBe(offered);
+        cleanup();
+      }
+    });
+
+    it('shows no recovery choice for a $0.00 Adjustment and saves it without one', async () => {
+      apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
+      previewWith({
+        line_values: {
+          line_13_additional_medicare_wages: { line_number: 13, label: 'Wages and tips subject to Additional Medicare Tax', corrected: '20000.00', previously_reported: '21000.00', difference: '-1000.00', tax_correction: '0.00' },
+        },
+        total_tax_correction: '0.00',
+      });
+      await openEditor();
+      fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_adjustment' } });
+      const line13 = screen.getByText(/Line 13:/).closest('fieldset')!;
+      fireEvent.change(within(line13).getByLabelText('Column 1 · Corrected'), { target: { value: '20000' } });
+      fireEvent.change(within(line13).getByLabelText('Column 2 · Previously reported'), { target: { value: '21000' } });
+
+      const recovery = await screen.findByTestId('recovery-not-applicable') as HTMLSelectElement;
+      expect(recovery.disabled).toBe(true);
+      expect(recovery.textContent).toContain('Not applicable ($0.00 tax correction)');
+      fireEvent.click(screen.getByRole('button', { name: 'Create Form 941-X' }));
+      await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({ overreporting_recovery_kind: '' })));
+    });
+
+    it('previews edits with the correction id and locks Column 2 only where the baseline governs', async () => {
+      apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', permissions: draftPermissions,
+        line_values: {
+          line_8_ss_wages: { line_number: 8, label: 'Taxable social security wages', corrected: '11000.00', previously_reported: '10000.00', difference: '1000.00', tax_correction: '124.00' },
+          line_12_medicare_wages_tips: { line_number: 12, label: 'Taxable Medicare wages and tips', corrected: '11000.00', previously_reported: '12000.00', difference: '-1000.00', tax_correction: '-29.00' },
+        } }), meta });
+      previewWith({ baseline_previously_reported: { line_8_ss_wages: '10000.00' }, baseline_verified: true });
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+
+      await waitFor(() => expect(apiMocks.preview).toHaveBeenCalledWith(expect.anything(), expect.anything(), 41));
+      const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+      const line12 = screen.getByText(/Line 12:/).closest('fieldset')!;
+      await waitFor(() => expect((within(line8).getByLabelText('Column 2 · Previously reported') as HTMLInputElement).disabled).toBe(true));
+      expect((within(line12).getByLabelText('Column 2 · Previously reported') as HTMLInputElement).disabled).toBe(false);
+    });
+
+    const settledSiblingBaseline = {
+      ...detail().baseline,
+      verified: false,
+      pending_verification_lines: { line_8_ss_wages: '11000.00' },
+      stored_column2_differs_from_live_baseline: true,
+      fingerprint: 'c'.repeat(64),
+    };
+
+    it('shows the live Column 2 that Verify Column 2 will freeze when a sibling settled before the detail loaded', async () => {
+      apiMocks.show.mockResolvedValue({ data: detail({ status: 'draft', permissions: draftPermissions, baseline: settledSiblingBaseline }), meta });
+      apiMocks.verifyBaseline.mockResolvedValue({ data: detail({ status: 'draft' }) });
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+      const callout = await screen.findByTestId('column2-changed');
+      expect(callout.textContent).toContain('Line 8: $11,000.00 (was $10,000.00)');
+      const cell = screen.getByTestId('column2-line_8_ss_wages');
+      expect(cell.textContent).toContain('$11,000.00');
+      expect(cell.textContent).toContain('saved $10,000.00');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Verify Column 2' }));
+      await waitFor(() => expect(apiMocks.verifyBaseline).toHaveBeenCalledWith(41, 3, 'c'.repeat(64)));
+    });
+
+    it('shows the updated live Column 2 after a 409 reload on Verify Column 2', async () => {
+      const loaded = detail({ status: 'draft', permissions: draftPermissions,
+        baseline: { ...detail().baseline, verified: false, pending_verification_lines: { line_8_ss_wages: '10000.00' } } });
+      const reloaded = detail({ status: 'draft', lock_version: 4, permissions: draftPermissions, baseline: settledSiblingBaseline });
+      apiMocks.show.mockResolvedValueOnce({ data: loaded, meta }).mockResolvedValue({ data: reloaded, meta });
+      apiMocks.verifyBaseline.mockRejectedValue(Object.assign(new Error(
+        "The quarter's Column 2 baseline changed after you loaded this Form 941-X. Reload it, check Column 2, then verify again.",
+      ), { status: 409 }));
+      render(<Form941xCorrections />);
+      fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+      expect(await screen.findByTestId('column2-line_8_ss_wages')).toBeTruthy();
+      expect(screen.queryByTestId('column2-changed')).toBeNull();
+      expect(screen.getByTestId('column2-line_8_ss_wages').textContent).toBe('$10,000.00');
+      fireEvent.click(screen.getByRole('button', { name: 'Verify Column 2' }));
+
+      expect(await screen.findByTestId('column2-changed')).toBeTruthy();
+      expect(apiMocks.verifyBaseline).toHaveBeenCalledWith(41, 3, 'f'.repeat(64));
+      expect(screen.getByTestId('column2-line_8_ss_wages').textContent).toContain('$11,000.00');
+      expect(screen.getByTestId('action-error').textContent).toContain('baseline changed');
+    });
+
+    it('requires the employer share to cover the whole decrease on a mixed split', async () => {
+      previewWith({
+        line_values: {
+          line_8_ss_wages: { line_number: 8, label: 'Taxable social security wages', corrected: '900.00', previously_reported: '1000.00', difference: '-100.00', tax_correction: '0.00' },
+        },
+        total_tax_correction: '0.00',
+      });
+      await openEditor();
+      const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+      fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '900' } });
+      fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '1000' } });
+      await waitFor(() => expect(apiMocks.preview).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 0));
+      fireEvent.change(within(line8).getByLabelText('Share split'), { target: { value: 'mixed' } });
+      fireEvent.change(within(line8).getByLabelText('Employee-share wage change'), { target: { value: '-100' } });
+      fireEvent.change(within(line8).getByLabelText('Employer-share wage change'), { target: { value: '0' } });
+
+      const createButton = screen.getByRole('button', { name: 'Create Form 941-X' }) as HTMLButtonElement;
+      await waitFor(() => expect(within(line8).getByText(/Must equal Column 3 \(-\$100.00\)/)).toBeTruthy());
+      expect(createButton.disabled).toBe(true);
+
+      fireEvent.change(within(line8).getByLabelText('Employee-share wage change'), { target: { value: '-150' } });
+      fireEvent.change(within(line8).getByLabelText('Employer-share wage change'), { target: { value: '-100' } });
+      expect(within(line8).getByText('Must be between -$100.00 and $0.00.')).toBeTruthy();
+      expect(createButton.disabled).toBe(true);
+
+      fireEvent.change(within(line8).getByLabelText('Employee-share wage change'), { target: { value: '-40' } });
+      expect(within(line8).queryByText(/Must equal Column 3/)).toBeNull();
+      expect(within(line8).queryByText(/Must be between/)).toBeNull();
+      expect(createButton.disabled).toBe(false);
+    });
+
+    it('blocks saving a line with Column 2 but a blank Column 1, including after a period switch clears a suggestion', async () => {
+      apiMocks.suggestCorrected.mockResolvedValue({
+        data: { column: 'corrected', corrected: { line_8_ss_wages: '876.00' }, note: 'Suggested.' },
+      });
+      await openEditor();
+      fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '2' } });
+      fireEvent.click(screen.getByRole('button', { name: /Suggest Column 1/ }));
+
+      const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+      const corrected = within(line8).getByLabelText('Column 1 · Corrected') as HTMLInputElement;
+      await waitFor(() => expect(corrected.value).toBe('876.00'));
+      fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '1000' } });
+      const createButton = screen.getByRole('button', { name: 'Create Form 941-X' }) as HTMLButtonElement;
+      expect(createButton.disabled).toBe(false);
+
+      fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '3' } });
+      expect(corrected.value).toBe('');
+      expect(createButton.disabled).toBe(true);
+      expect(within(line8).getByText('Enter the corrected amount, or 0.00 if it is zero.')).toBeTruthy();
+
+      fireEvent.change(corrected, { target: { value: '0.00' } });
+      expect(createButton.disabled).toBe(false);
+    });
+
+    it('shows Lines 9-10 only from Q2 2020 through 2023', async () => {
+      await openEditor();
+      fireEvent.change(screen.getByLabelText('Tax year'), { target: { value: '2020' } });
+      fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '1' } });
+      expect(screen.queryByText(/Line 9:/)).toBeNull();
+      fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '2' } });
+      expect(screen.getByText(/Line 9:/)).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('Tax year'), { target: { value: '2019' } });
+      expect(screen.queryByText(/Line 9:/)).toBeNull();
+    });
+  });
+});

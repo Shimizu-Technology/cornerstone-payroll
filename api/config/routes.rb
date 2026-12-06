@@ -327,6 +327,22 @@ Rails.application.routes.draw do
             get "documents/:document_id/download", action: :download_document, as: :download_document
           end
         end
+        resources :form_941x_corrections, only: %i[index show create update] do
+          collection do
+            post :preview
+            get :suggest_corrected
+          end
+          member do
+            post :verify_baseline
+            post :review
+            post :mark_ready
+            post :void
+            post :record_disposition
+            post :external_original_evidence
+            post :statute_extension_evidence
+            get "documents/:document_id/download", action: :download_document, as: :download_document
+          end
+        end
         patch "employees/:id/intake_exception", to: "employees#review_intake_exception"
         resource :employee_intake_settings, only: [ :show, :update ]
         patch "payroll_standing_changes/rule", to: "payroll_standing_changes#rule"

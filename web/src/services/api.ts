@@ -4678,6 +4678,7 @@ export interface CompanyListItem {
   w4_signed_form_uploads_enabled?: boolean;
   w9_signed_form_uploads_enabled?: boolean;
   hr_checklists_enabled?: boolean;
+  form_941x_workspace_available?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;
