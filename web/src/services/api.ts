@@ -956,7 +956,15 @@ export const usersApi = {
     api.get<{ data: User[] }>('/admin/users', params),
   get: (id: number) =>
     api.get<{ data: User }>(`/admin/users/${id}`),
-  create: (data: { email: string; name: string; role: User['role']; client_access_level?: ClientAccessLevel; company_ids?: number[] }) =>
+  create: (data: {
+    email: string;
+    name: string;
+    role: User['role'];
+    client_access_level?: ClientAccessLevel;
+    tax_role?: 'admin' | 'employee';
+    tax_user_id?: number | null;
+    company_ids?: number[];
+  }) =>
     api.post<UserCreateResponse>('/admin/users', { user: data }),
   update: (id: number, data: Partial<Pick<User, 'name' | 'role' | 'active'>> & {
     client_access_level?: ClientAccessLevel; expected_client_access_level?: ClientAccessLevel; company_ids?: number[];
@@ -4919,6 +4927,7 @@ interface AuthApiUser {
   company_id: number | null;
   company_name: string | null;
   employee_app_url?: string | null;
+  tax_staff_entrance_url?: string | null;
   home_company_id: number | null;
   assigned_company_ids: number[];
   capabilities: string[];

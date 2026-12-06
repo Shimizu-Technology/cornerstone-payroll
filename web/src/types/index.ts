@@ -33,9 +33,18 @@ export interface Department {
 // User & Auth
 // ----------------
 
-export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'accountant' | 'client';
+export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'accountant' | 'client' | 'tax_only';
 /** A client portal login's access: Client manager (full) or Client viewer (read-only). */
 export type ClientAccessLevel = 'manager' | 'viewer';
+export type TaxStaffRole = 'admin' | 'employee';
+
+export interface ActiveTaxStaffAccessGrant {
+  id: number;
+  tax_role: TaxStaffRole;
+  tax_user_id: number | null;
+  status: 'active' | 'revoked';
+  granted_at: string | null;
+}
 
 export interface AssignedCompanySummary {
   id: number;
@@ -78,6 +87,8 @@ export interface User {
   practice_company_source_id?: number | null;
   /** Why the login's practice copy is closed (for example "archived"); null while it is open. */
   practice_copy_closed_reason?: string | null;
+  /** Active Cornerstone Tax staff access grant, if any. */
+  active_tax_staff_access_grant?: ActiveTaxStaffAccessGrant | null;
   created_at: string;
   updated_at: string;
 }

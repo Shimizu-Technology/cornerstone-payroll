@@ -166,4 +166,40 @@ RSpec.describe UserInviteEmailService do
       expect(html).not_to include("Org_admin")
     end
   end
+
+  it "sends dedicated Cornerstone Tax staff setup + MFA copy for tax_only users while keeping Payroll emails untouched" do
+    saved_env = ENV.to_h.slice("TAX_STAFF_ENTRANCE_URL", "TAX_STAFF_ALLOWED_ORIGINS")
+    ENV["TAX_STAFF_ENTRANCE_URL"] = "https://tax.example.test/staff/login"
+    sent = []
+    allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_tax_only" } }
+
+    tax_only_user = create(:user, role: "tax_only", email: "tax-invite@staff.example")
+    TenantScope.as_system(reason: "Create active grant for tax_only invite email test") do
+      TaxStaffAccessGrant.create!(
+        organization: tax_only_user.organization,
+        user: tax_only_user,
+        tax_role: "admin",
+        status: "active",
+        granted_at: Time.current
+      )
+    end
+
+    expect(described_class.send_invite(user: tax_only_user, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    payload = sent.sole
+    expect(payload[:subject]).to eq("You're invited to Cornerstone Tax Staff Access")
+    expect(payload[:html]).to include(%(href="#{CGI.escapeHTML(invitation_url)}"))
+    expect(payload[:html]).to include("Cornerstone Tax Staff (Admin)")
+    expect(payload[:html]).to include("two-step sign-in (MFA)")
+    expect(payload[:html]).to include("Cornerstone Tax staff entrance")
+    expect(payload[:html]).to include("https://tax.example.test/staff/login")
+    expect(payload[:html]).to include("does not open the Payroll console")
+
+    # Payroll staff & client invites keep the original Cornerstone Payroll subject & copy.
+    sent.clear
+    expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    expect(sent.sole[:subject]).to eq("You're invited to Cornerstone Payroll")
+    expect(sent.sole[:html]).not_to include("Cornerstone Tax staff entrance")
+  ensure
+    %w[TAX_STAFF_ENTRANCE_URL TAX_STAFF_ALLOWED_ORIGINS].each { |key| ENV[key] = saved_env[key] }
+  end
 end

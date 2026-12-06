@@ -21,7 +21,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { usersApi, companiesApi, ApiError } from '@/services/api';
-import type { ClientAccessLevel, User, UserRole } from '@/types';
+import type { ClientAccessLevel, TaxStaffRole, User, UserRole } from '@/types';
 import type { CompanyListItem, InvitationDeliveryResponse } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
@@ -49,6 +49,7 @@ const allRoleOptions: RoleOption[] = [
   { value: 'manager', label: 'Manager', scope: 'Only assigned payroll clients', can: 'Run payroll, manage employees, verify client employee changes, configure client settings, and manage the shared printer-profile library.', cannot: 'Cannot manage users, organization tax configuration, employee readiness overrides, or organization-wide audit history.', assignment: 'At least one payroll client should be assigned.' },
   { value: 'accountant', label: 'Accountant', scope: 'Only assigned payroll clients', can: 'Run payroll, manage employees and payroll fields, view employee verification queues and assigned-client history, and create, select, or copy printer profiles.', cannot: 'Client management (including verifying client employee changes) is off by default. An administrator can grant it separately for each assigned client. This never grants Users, employee readiness overrides, source credentials, firm-wide settings, or another person’s printer-profile access.', assignment: 'At least one payroll client should be assigned.' },
   { value: 'client', label: 'Client Portal User', scope: 'Only assigned client portal workspaces', can: 'As a Client manager: add, edit, terminate, and rehire employees (directly in client-managed mode, where incomplete setup blocks pay unless an Organization Admin overrides it and Cornerstone verifies afterwards), upload documents, review payroll and reports, and submit approvals or change requests. A Client viewer can only view.', cannot: 'Cannot enter the internal payroll workspace, print checks, override incomplete setup, or see firm-wide settings and audit history.', assignment: 'Assign only the client companies this person represents.' },
+  { value: 'tax_only', label: 'Tax-Only Staff', scope: 'Cornerstone Tax staff entrance only', can: 'Sign in at the Cornerstone Tax staff entrance with two-step sign-in (MFA) using an explicit Tax staff access grant.', cannot: 'Cannot open the Payroll console, access any payroll client company, view employee records, or see pay data.', assignment: 'No payroll client assignment allowed.' },
   { value: 'employee', label: 'Employee', scope: 'No payroll workspace access today', can: 'Reserved for a future employee self-service experience.', cannot: 'Cannot currently sign in to staff or client payroll workspaces.', assignment: 'Do not use for active access until the employee portal is released.' },
 ];
 
@@ -99,6 +100,22 @@ function ClientAccessField({ value, onChange, disabled }: { value: ClientAccessL
         {clientAccessOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </Select>
       <p className="text-xs text-neutral-600">{clientAccessOptions.find((option) => option.value === value)?.hint}</p>
+    </div>
+  );
+}
+
+const taxRoleOptions: { value: TaxStaffRole; label: string; hint: string }[] = [
+  { value: 'employee', label: 'Tax Staff (Employee)', hint: 'Standard Cornerstone Tax staff access. Requires two-step sign-in (MFA) and grants no Payroll console or pay access.' },
+  { value: 'admin', label: 'Tax Admin', hint: 'Cornerstone Tax administrator access. Requires two-step sign-in (MFA) and grants no Payroll console or pay access.' },
+];
+
+function TaxRoleField({ value, onChange, disabled }: { value: TaxStaffRole; onChange: (role: TaxStaffRole) => void; disabled?: boolean }) {
+  return (
+    <div className="space-y-1">
+      <Select label="Tax staff role" value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as TaxStaffRole)}>
+        {taxRoleOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </Select>
+      <p className="text-xs text-neutral-600">{taxRoleOptions.find((option) => option.value === value)?.hint}</p>
     </div>
   );
 }
@@ -162,6 +179,7 @@ export function Users() {
   const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('accountant');
   const [newClientAccess, setNewClientAccess] = useState<ClientAccessLevel>('manager');
+  const [newTaxRole, setNewTaxRole] = useState<TaxStaffRole>('employee');
   const [newError, setNewError, newErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // Errors that belong to one field are shown under that field, not as a notice.
   const [newFieldErrors, setNewFieldErrors] = useState<InviteFieldErrors>({});
@@ -281,6 +299,7 @@ export function Users() {
     setNewEmail('');
     setNewRole('accountant');
     setNewClientAccess('manager');
+    setNewTaxRole('employee');
     setNewError(null);
     setNewFieldErrors({});
     setNewClientIds([]);
@@ -302,6 +321,7 @@ export function Users() {
         name: newName.trim() || newEmail.trim().split('@')[0],
         role: newRole,
         ...(newRole === 'client' ? { client_access_level: newClientAccess } : {}),
+        ...(newRole === 'tax_only' ? { tax_role: newTaxRole } : {}),
         company_ids: companyIds,
       };
       const response = await usersApi.create(payload);
@@ -512,22 +532,33 @@ export function Users() {
       );
     }
     const assignedCompanies = assignedCompaniesForUser(user);
-    if (assignedCompanies.length === 0) {
+    const activeTaxGrant = user.active_tax_staff_access_grant;
+    if (assignedCompanies.length === 0 && !activeTaxGrant) {
       return needsClientAssignment(user.role) ? (
         <p className="mt-1 text-xs text-neutral-600">No assigned payroll clients</p>
       ) : null;
     }
 
     return (
-      <div className="mt-1 flex flex-wrap gap-1.5">
-        {assignedCompanies.map((company) => (
-          <span
-            key={company.id}
-            className="inline-flex items-center rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600 [overflow-wrap:anywhere]"
-          >
-            {company.name}{company.test_workspace ? user.role === 'client' ? ' · Practice copy only' : ` · ${company.workspace_access_level?.replace('_', ' ') || 'operator'}` : ''}
-          </span>
-        ))}
+      <div className="mt-1 space-y-1">
+        <div className="flex flex-wrap gap-1.5">
+          {activeTaxGrant && (
+            <span className="inline-flex items-center rounded-full bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700">
+              Tax staff: {activeTaxGrant.tax_role === 'admin' ? 'Admin' : 'Employee'}
+            </span>
+          )}
+          {assignedCompanies.map((company) => (
+            <span
+              key={company.id}
+              className="inline-flex items-center rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600 [overflow-wrap:anywhere]"
+            >
+              {company.name}{company.test_workspace ? user.role === 'client' ? ' · Practice copy only' : ` · ${company.workspace_access_level?.replace('_', ' ') || 'operator'}` : ''}
+            </span>
+          ))}
+        </div>
+        {assignedCompanies.length === 0 && needsClientAssignment(user.role) && (
+          <p className="text-xs text-neutral-600">No assigned payroll clients</p>
+        )}
       </div>
     );
   };
@@ -753,6 +784,7 @@ export function Users() {
             </div>
             <RoleHint role={roleOptions.find((role) => role.value === newRole)} />
             {newRole === 'client' && <div className="mt-3 max-w-md"><ClientAccessField value={newClientAccess} onChange={setNewClientAccess} disabled={isSavingNew} /></div>}
+            {newRole === 'tax_only' && <div className="mt-3 max-w-md"><TaxRoleField value={newTaxRole} onChange={setNewTaxRole} disabled={isSavingNew} /></div>}
 
             {needsClientAssignment(newRole) && (
               <div className="mt-4 pt-4 border-t border-neutral-200">

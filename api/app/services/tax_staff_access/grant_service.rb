@@ -3,6 +3,7 @@
 module TaxStaffAccess
   class GrantService
     INELIGIBLE_USER_ROLES = %w[client employee].freeze
+    InviteResult = Data.define(:user, :grant)
 
     class Error < StandardError
       attr_reader :code, :status
@@ -16,6 +17,117 @@ module TaxStaffAccess
 
     def initialize(actor:)
       @actor = actor
+    end
+
+    # Atomically provisions a new tax_only Payroll identity and its initial
+    # active TaxStaffAccessGrant under the canonical Organization lock.
+    # Always requires an explicit valid tax_role ("admin" or "employee") and
+    # enforces tax_user_id uniqueness before committing.
+    def invite_tax_only!(organization_id:, email:, tax_role:, name: nil, tax_user_id: nil, metadata: {})
+      normalized_tax_role = tax_role.to_s.strip
+      if normalized_tax_role.blank?
+        raise Error.new(
+          "Choose a Tax staff role (admin or employee) when inviting a Tax-only user.",
+          code: "tax_role_required",
+          status: :unprocessable_content
+        )
+      end
+
+      unless TaxStaffAccessGrant::TAX_ROLES.include?(normalized_tax_role)
+        raise Error.new(
+          "Tax staff role must be admin or employee.",
+          code: "invalid_tax_role",
+          status: :unprocessable_content
+        )
+      end
+
+      normalized_email = email.to_s.strip
+      normalized_name = name.to_s.strip.presence || normalized_email.split("@").first.to_s.titleize
+
+      ActiveRecord::Base.transaction do
+        organization = Organization.lock("FOR NO KEY UPDATE").find(organization_id)
+        unless @actor.super_admin? || @actor.organization_id == organization.id
+          raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
+        end
+
+        home_company = resolve_home_company(organization)
+        unless home_company
+          raise Error.new(
+            "Organization has no live payroll company available for account home scope",
+            code: "organization_company_required",
+            status: :unprocessable_content
+          )
+        end
+
+        ensure_tax_user_id_available!(tax_user_id)
+
+        now = ApplicationRecord.database_now
+        user = User.create!(
+          organization: organization,
+          company: home_company,
+          email: normalized_email,
+          name: normalized_name,
+          role: "tax_only",
+          active: true,
+          clerk_id: "pending_#{SecureRandom.uuid}",
+          invitation_status: "pending",
+          invited_by: @actor,
+          invited_at: now
+        )
+
+        grant = TaxStaffAccessGrant.create!(
+          organization: organization,
+          user: user,
+          tax_role: normalized_tax_role,
+          tax_user_id: tax_user_id.presence,
+          status: "active",
+          granted_by: @actor,
+          granted_at: now,
+          metadata: normalized_metadata(metadata)
+        )
+
+        AuditLog.record!(
+          user: @actor,
+          organization_id: organization.id,
+          company_id: nil,
+          action: "users#created",
+          record_type: "users",
+          record_id: user.id,
+          subject_name: user.name.presence || user.email,
+          metadata: {
+            "before_values" => {},
+            "after_values" => {
+              "id" => user.id,
+              "name" => user.name,
+              "email" => user.email,
+              "role" => user.role,
+              "client_access_level" => nil,
+              "active" => user.active,
+              "platform_owner" => false,
+              "invitation_status" => user.invitation_status,
+              "invited_at" => user.invited_at&.iso8601,
+              "assigned_company_ids" => []
+            },
+            "changed_fields" => %w[id name email role active invitation_status invited_at],
+            "tax_staff_access_grant_id" => grant.id,
+            "tax_role" => grant.tax_role,
+            "tax_user_id" => grant.tax_user_id
+          }.compact,
+          event_category: "security"
+        )
+
+        record_audit!(
+          action: "tax_staff_access_grants#granted",
+          grant: grant,
+          target_user: user,
+          before_values: {},
+          after_values: audit_snapshot(grant)
+        )
+
+        InviteResult.new(user: user, grant: grant)
+      end
+    rescue ActiveRecord::RecordNotUnique => e
+      raise_uniqueness_conflict!(e)
     end
 
     def grant!(organization_id:, user_id:, tax_role:, tax_user_id: nil, metadata: {})
@@ -230,9 +342,25 @@ module TaxStaffAccess
           code: "active_grant_exists",
           status: :conflict
         )
+      elsif error.message.include?("index_users_on_email")
+        raise Error.new(
+          "Email has already been taken",
+          code: "email_taken",
+          status: :unprocessable_content
+        )
       end
 
       raise error
+    end
+
+    def resolve_home_company(organization)
+      if @actor.company.present? && @actor.company.organization_id == organization.id && !@actor.company.contained?
+        return @actor.company
+      end
+
+      candidates = organization.companies.order(:id).to_a
+      candidates.find { |company| company.active? && !company.contained? } ||
+        candidates.find { |company| !company.contained? }
     end
 
     def normalized_metadata(value)
