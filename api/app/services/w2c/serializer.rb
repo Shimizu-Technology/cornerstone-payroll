@@ -39,7 +39,12 @@ module W2c
       eligibility = W2c::ChannelEligibility.evaluate(batch)
       users = users_by_id(batch)
       evidence = evidence_history(batch, users)
-      efw2c_problems = batch.status == "voided" ? [] : W2c::Readiness.efw2c_problems(batch, eligibility: eligibility)
+      # Keep EFW2C preflight alerts visible while an export is still actionable
+      # (pre-filing statuses, or filed with no SSA record / a rejected SSA record);
+      # hide stale profile alerts once SSA submission is recorded or accepted.
+      efw2c_actionable = batch.status.in?(%w[draft reviewed ready_to_file]) ||
+        (batch.status == "filed" && (batch.ssa_filing_record.nil? || batch.ssa_filing_record.status == "rejected"))
+      efw2c_problems = efw2c_actionable ? W2c::Readiness.efw2c_problems(batch, eligibility: eligibility) : []
       latest_download = batch.latest_efw2c_download_audit
 
       summary(batch).merge(

@@ -762,6 +762,105 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(QuarterlyComplianceTask.find(task.fetch("id")).status).to eq("filed")
     end
 
+    it "blocks status downgrades and worksheet overwrites on accepted quarterly filings until correction_needed is recorded" do
+      create(:federal_deposit_schedule_determination, :reviewed, company: company, filed_total: "60000")
+      packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 3)
+      w1_task = packet.quarterly_compliance_tasks.find_by!(task_type: "w1")
+      form_500_task = packet.quarterly_compliance_tasks.find_by!(task_type: "form_500")
+      federal_task = packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941")
+      schedule_b_task = packet.quarterly_compliance_tasks.find_by!(task_type: "schedule_b")
+      w1_task.update!(status: "ready_to_file")
+      form_500_task.update!(status: "ready_to_file")
+      federal_task.update!(status: "ready_to_file", data: { "final_line12" => "1500.00", "worksheet_reference" => "Signed Q3" })
+      schedule_b_task.update!(status: "ready_to_file")
+
+      PayrollFilingRecord.create!(
+        company: company, filing_type: "w1", tax_year: 2026, quarter: 3, agency: "",
+        status: "accepted", submitted_at: Time.utc(2026, 10, 20, 2, 0, 0), resolved_at: Time.utc(2026, 10, 21, 2, 0, 0),
+        confirmation_number: "W1-ACC-1", source_fingerprint: "a" * 64
+      )
+      PayrollFilingRecord.create!(
+        company: company, filing_type: "form_500_payment", tax_year: 2026, quarter: 3, agency: "",
+        status: "accepted", submitted_at: Time.utc(2026, 10, 20, 2, 0, 0), resolved_at: Time.utc(2026, 10, 21, 2, 0, 0),
+        confirmation_number: "F500-ACC-1", source_fingerprint: "d" * 64
+      )
+      federal_filing = PayrollFilingRecord.create!(
+        company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3, agency: "",
+        status: "accepted", submitted_at: Time.utc(2026, 10, 20, 2, 0, 0), resolved_at: Time.utc(2026, 10, 21, 2, 0, 0),
+        confirmation_number: "941-ACC-1", source_fingerprint: "b" * 64
+      )
+
+      # W-1 and Form 500 (form_500_payment) status downgrades blocked with 409
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{w1_task.id}", params: { task: { status: "needs_review" } }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "accepted_filing_locked")
+      expect(response.parsed_body.fetch("error")).to include("record a correction-needed filing event")
+      expect(w1_task.reload.status).to eq("ready_to_file")
+
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{form_500_task.id}", params: { task: { status: "needs_review" } }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "accepted_filing_locked")
+      expect(form_500_task.reload.status).to eq("ready_to_file")
+
+      # Federal 941 status downgrade and worksheet data-only overwrite blocked with 409
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{federal_task.id}",
+        params: { task: { status: "in_progress", data: { final_line12: "9999.00", worksheet_reference: "Tampered" } } },
+        as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "accepted_filing_locked")
+      expect(federal_task.reload.status).to eq("ready_to_file")
+      expect(federal_task.data["final_line12"]).to eq("1500.00")
+
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{federal_task.id}",
+        params: { task: { data: { final_line12: "8888.00" } } },
+        as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "accepted_filing_locked")
+      expect(federal_task.reload.data["final_line12"]).to eq("1500.00")
+
+      # Schedule B locked while governing Form 941 original is accepted
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{schedule_b_task.id}", params: { task: { status: "needs_review" } }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "accepted_filing_locked")
+      expect(schedule_b_task.reload.status).to eq("ready_to_file")
+
+      # Accepted-with-errors stays editable for resubmission preparation
+      federal_filing.update!(status: "accepted_with_errors")
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{federal_task.id}",
+        params: { task: { status: "needs_review" } },
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      # Transitioning an accepted original to needs_correction unlocks both Federal 941 and Schedule B
+      federal_filing.update!(status: "needs_correction")
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{federal_task.id}",
+        params: { task: { status: "needs_review", data: { final_line12: "1600.00" } } },
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(federal_task.reload.status).to eq("needs_review")
+      expect(federal_task.data["final_line12"]).to eq("1600.00")
+
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{schedule_b_task.id}", params: { task: { status: "needs_review" } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(schedule_b_task.reload.status).to eq("needs_review")
+
+      # Once re-accepted with an amendment on record, the 409 message points to the amendment path
+      federal_filing.update!(status: "accepted")
+      PayrollFilingRecord.create!(
+        company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3, agency: "",
+        filing_kind: "amendment", amendment_track: "adjustment", sequence_number: 1,
+        supersedes_filing_record: federal_filing, effective_baseline_filing_record: federal_filing,
+        lineage_preserved: true, status: "submitted", submitted_at: Time.utc(2026, 11, 2, 2, 0, 0),
+        confirmation_number: "941X-SUB-1", source_fingerprint: "c" * 64
+      )
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{federal_task.id}",
+        params: { task: { status: "in_progress" } },
+        as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "accepted_filing_locked")
+      expect(response.parsed_body.fetch("error")).to include("make further changes through an amendment")
+    end
+
     it "blocks Q4 sign-off without confirmed evidence and records the signed worksheet and adjusted deadline" do
       packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 4)
       task = packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941")

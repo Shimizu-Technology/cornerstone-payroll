@@ -2503,6 +2503,18 @@ function EmployerLiabilityPanel() {
 
 // ─── Quarterly Compliance Packet Panel ───────────────────────────────────────
 
+type QuarterlyEvidenceFilingType = 'form_500_payment' | 'w1' | 'swica' | 'federal_941';
+
+function quarterlyTaskFilingType(taskType: string): QuarterlyEvidenceFilingType | null {
+  if (taskType === 'form_500') return 'form_500_payment';
+  if (taskType === 'w1' || taskType === 'swica' || taskType === 'federal_941') return taskType;
+  return null;
+}
+
+function quarterlyTaskGoverningFilingType(taskType: string): QuarterlyEvidenceFilingType | null {
+  return quarterlyTaskFilingType(taskType) ?? (taskType === 'schedule_b' ? 'federal_941' : null);
+}
+
 export function QuarterlyCompliancePacketPanel() {
   const { activeCompany, activeCompanyId } = useCompany();
   const { user } = useAuth();
@@ -2528,6 +2540,7 @@ export function QuarterlyCompliancePacketPanel() {
   const [bridgeRecoveryPath, setBridgeRecoveryPath] = useState<string | null>(null);
   const [report, setReport] = useState<QuarterlyCompliancePacketReport | null>(null);
   const [liveFilingStatuses, setLiveFilingStatuses] = useState<Record<string, 'submitted' | 'accepted' | 'accepted_with_errors' | 'rejected' | 'needs_correction' | null>>({});
+  const [evidenceRefreshCounts, setEvidenceRefreshCounts] = useState<Record<string, number>>({});
   const [canRecordFilingResponsibility, setCanRecordFilingResponsibility] = useState(false);
 
   function handlePacketError(err: unknown) {
@@ -2551,6 +2564,7 @@ export function QuarterlyCompliancePacketPanel() {
     setBridgeRecoveryPath(null);
     setReport(null);
     setLiveFilingStatuses({});
+    setEvidenceRefreshCounts({});
     try {
       const res = await reportsApi.quarterlyCompliancePacket(year, quarter);
       setReport(res.report);
@@ -2637,6 +2651,21 @@ export function QuarterlyCompliancePacketPanel() {
         };
       });
     } catch (err) {
+      if (
+        err instanceof ApiError &&
+        typeof err.data === 'object' &&
+        err.data !== null &&
+        (err.data as { code?: unknown }).code === 'accepted_filing_locked'
+      ) {
+        const governingFilingType = quarterlyTaskGoverningFilingType(task.task_type);
+        if (governingFilingType) {
+          setLiveFilingStatuses((prev) => ({ ...prev, [governingFilingType]: 'accepted' }));
+          setEvidenceRefreshCounts((prev) => ({
+            ...prev,
+            [governingFilingType]: (prev[governingFilingType] ?? 0) + 1,
+          }));
+        }
+      }
       handlePacketError(err);
     } finally {
       setSavingTaskId(null);
@@ -2805,18 +2834,22 @@ export function QuarterlyCompliancePacketPanel() {
               <CardContent>
                 <div className="grid gap-3 lg:grid-cols-2">
                   {report.workflow.tasks.filter((task) => task.task_type !== 'schedule_b' || requiresScheduleB || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)).map((task) => {
-                    const filingType = task.task_type === 'form_500'
-                      ? 'form_500_payment'
-                      : task.task_type === 'w1' || task.task_type === 'swica' || task.task_type === 'federal_941'
-                        ? task.task_type
-                        : null;
+                    const filingType = quarterlyTaskFilingType(task.task_type);
                     const scheduleB = report.workflow?.tasks.find((candidate) => candidate.task_type === 'schedule_b');
+                    const federalTask = report.workflow?.tasks.find((candidate) => candidate.task_type === 'federal_941');
                     const preparationReady = task.status === 'ready_to_file' && (
                       task.task_type !== 'federal_941' || (deposit?.confirmed === true && Boolean(deposit.line16_box) && (!requiresScheduleB || scheduleB?.status === 'ready_to_file'))
                     );
                     const liveFilingStatus = filingType
                       ? (liveFilingStatuses[filingType] !== undefined ? liveFilingStatuses[filingType] : (task.filing_status ?? null))
                       : null;
+                    const governingFilingType = quarterlyTaskGoverningFilingType(task.task_type);
+                    const governingFilingStatus = governingFilingType
+                      ? (liveFilingStatuses[governingFilingType] !== undefined
+                        ? liveFilingStatuses[governingFilingType]
+                        : ((task.task_type === 'schedule_b' ? federalTask?.filing_status : task.filing_status) ?? null))
+                      : null;
+                    const acceptedLocked = governingFilingStatus === 'accepted';
                     const filingBadge = liveFilingStatus ? QUARTERLY_FILING_STATUS_BADGE[liveFilingStatus] : null;
                     return (
                     <div key={task.id} className="rounded-2xl border border-neutral-200 bg-white p-4">
@@ -2848,7 +2881,7 @@ export function QuarterlyCompliancePacketPanel() {
                           <select
                             id={`quarterly-task-status-${task.id}`}
                             value={task.status}
-                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || liveFilingStatus === 'accepted'}
+                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || acceptedLocked}
                             onChange={(e) => updateTask(task, { status: e.target.value })}
                             className={controlClassName('mt-1')}
                           >
@@ -2861,20 +2894,23 @@ export function QuarterlyCompliancePacketPanel() {
                               </option>
                             ))}
                           </select>
-                          {liveFilingStatus === 'accepted' && (
+                          {acceptedLocked && (
                             <p className="mt-1 text-xs text-neutral-600">
-                              Agency acceptance recorded — preparation is complete.
+                              {task.task_type === 'schedule_b'
+                                ? 'Agency acceptance recorded for Federal Form 941 — preparation is complete.'
+                                : 'Agency acceptance recorded — preparation is complete.'}
                             </p>
                           )}
                         </div>
                         {task.task_type === 'federal_941' && (
                           <Federal941WorksheetFields key={task.id} task={task} q4={quarter === 4}
-                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || liveFilingStatus === 'accepted'}
+                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || acceptedLocked}
                             onSave={(updates) => updateTask(task, updates)} />
                         )}
                       </div>
                       {filingType && (
                         <FilingEvidencePanel
+                          key={`${filingType}-${evidenceRefreshCounts[filingType] ?? 0}`}
                           filingType={filingType}
                           taxYear={year}
                           quarter={quarter}

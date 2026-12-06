@@ -1487,24 +1487,29 @@ describe('AgencyNotices page', () => {
     expect(screen.getByTestId('location-search').textContent).toBe('');
   });
 
-  it('displays status_label for partially filed combined W-2c batches in amendment dropdowns', async () => {
+  it('displays status_label for partially filed combined W-2c batches in amendment dropdowns and link chips', async () => {
+    const partialW2c = {
+      id: 77,
+      tax_year: 2025,
+      sequence_number: 1,
+      target_agencies: ['ssa', 'drt'],
+      status: 'filed',
+      status_label: 'SSA pending · Guam DRT filed',
+      label: 'W-2c batch 2025-1',
+    };
+    apiMocks.list.mockResolvedValue({
+      ...sampleQueue,
+      data: [{ ...sampleQueue.data[0], id: 101, linked_w2c_batch_id: 77, linked_w2c_batch: partialW2c }],
+    });
     apiMocks.linkableAmendments.mockResolvedValue({
       data: {
-        w2c_batches: [
-          {
-            id: 77,
-            tax_year: 2025,
-            sequence_number: 1,
-            target_agencies: ['ssa', 'drt'],
-            status: 'filed',
-            status_label: 'SSA pending · Guam DRT filed',
-            label: 'W-2c batch 2025-1',
-          },
-        ],
+        w2c_batches: [partialW2c],
         form_941x_corrections: [],
       },
     });
-    apiMocks.show.mockResolvedValue({ data: { ...switchOffDetail, id: 101, module_enabled: true } });
+    apiMocks.show.mockResolvedValue({
+      data: { ...switchOffDetail, id: 101, module_enabled: true, linked_w2c_batch_id: 77, linked_w2c_batch: partialW2c },
+    });
 
     render(
       <MemoryRouter initialEntries={['/app/agency-notices?notice=101']}>
@@ -1515,5 +1520,7 @@ describe('AgencyNotices page', () => {
     const dialog = await screen.findByRole('dialog');
     const select = await within(dialog).findByLabelText('Linked W-2c batch');
     await waitFor(() => expect(select.textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)'));
+    expect(within(dialog).getByTestId('detail-linked-w2c-link').textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)');
+    expect(screen.getByTestId('notice-linked-w2c-link-101').textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)');
   });
 });
