@@ -53,4 +53,19 @@ RSpec.describe "Practice filing profile", type: :request do
     expect(response).to have_http_status(:forbidden)
     expect(profile.reload.name).to eq("Practice")
   end
+
+  it "flags contained_company and blocks updates when an admin views a demo company" do
+    demo_company = create(:company, organization: company.organization, demo: true)
+    allow_any_instance_of(Api::V1::Admin::FilingSubmittersController).to receive(:current_company_id).and_return(demo_company.id)
+    get "/api/v1/admin/filing_submitter"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include(
+      "can_edit" => false,
+      "contained_company" => true,
+      "can_manage_organization" => true
+    )
+    patch "/api/v1/admin/filing_submitter", params: { profile: { name: "Blocked Demo Update" } }
+    expect(response).to have_http_status(:forbidden)
+    expect(FilingSubmitter.where(organization: company.organization)).to be_empty
+  end
 end

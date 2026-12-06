@@ -215,6 +215,13 @@ RSpec.describe StaffRolePolicy do
       end
     end
 
+    it "restricts organization and company entitlement writes to manage_platform while keeping read capabilities scoped" do
+      expect(described_class.capability_for(controller_path: "api/v1/admin/organizations/entitlements", action_name: "show")).to eq(:manage_organization)
+      expect(described_class.capability_for(controller_path: "api/v1/admin/organizations/entitlements", action_name: "update")).to eq(:manage_platform)
+      expect(described_class.capability_for(controller_path: "api/v1/admin/companies/entitlements", action_name: "show")).to eq(:manage_client_administration)
+      expect(described_class.capability_for(controller_path: "api/v1/admin/companies/entitlements", action_name: "update")).to eq(:manage_platform)
+    end
+
     it "gates organization module switches and delegated Tax shared login settings on manage_organization_modules" do
       %w[index update].each do |action|
         expect(described_class.capability_for(controller_path: "api/v1/admin/organizations/module_switches", action_name: action))
@@ -224,6 +231,21 @@ RSpec.describe StaffRolePolicy do
         .to eq(:manage_organization_modules)
       expect(described_class.capability_for(controller_path: "api/v1/admin/tax_staff_access_grants", action_name: "index"))
         .to eq(:manage_organization)
+    end
+
+    it "gates close-out checklist defaults, company checklist items and run checklist items" do
+      expectations = {
+        "api/v1/admin/organizations/checklist_defaults" => [ %w[show update], :manage_organization_modules ],
+        "api/v1/admin/companies/checklist_items" => [ %w[show update], :manage_client_configuration ],
+        "api/v1/admin/pay_periods/custom_checklist_items" => [ %w[index update], :payroll_operations ]
+      }
+      expectations.each do |controller_path, (actions, capability)|
+        actions.each do |action|
+          expect(described_class.capability_for(controller_path: controller_path, action_name: action)).to eq(capability)
+        end
+      end
+      expect(described_class::CAPABILITY_ROLES.fetch(:manage_organization_modules)).to eq(%w[super_admin org_admin])
+      expect(described_class::DELEGATABLE_CAPABILITIES).to include(:manage_client_configuration)
     end
   end
 end

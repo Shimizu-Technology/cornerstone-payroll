@@ -1486,4 +1486,34 @@ describe('AgencyNotices page', () => {
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'active' } });
     expect(screen.getByTestId('location-search').textContent).toBe('');
   });
+
+  it('displays status_label for partially filed combined W-2c batches in amendment dropdowns', async () => {
+    apiMocks.linkableAmendments.mockResolvedValue({
+      data: {
+        w2c_batches: [
+          {
+            id: 77,
+            tax_year: 2025,
+            sequence_number: 1,
+            target_agencies: ['ssa', 'drt'],
+            status: 'filed',
+            status_label: 'SSA pending · Guam DRT filed',
+            label: 'W-2c batch 2025-1',
+          },
+        ],
+        form_941x_corrections: [],
+      },
+    });
+    apiMocks.show.mockResolvedValue({ data: { ...switchOffDetail, id: 101, module_enabled: true } });
+
+    render(
+      <MemoryRouter initialEntries={['/app/agency-notices?notice=101']}>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    const select = await within(dialog).findByLabelText('Linked W-2c batch');
+    await waitFor(() => expect(select.textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)'));
+  });
 });

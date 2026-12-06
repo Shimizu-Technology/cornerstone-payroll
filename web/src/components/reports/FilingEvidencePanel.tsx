@@ -462,7 +462,7 @@ function FilingEvidencePanelContent({
               </select>
             </label>
             {downloads.length === 0 && <p className="mt-2 text-xs">Download the final {filingType === 'w2_gu_w3_ss' ? 'W-2' : '1099'} e-file in Print and file first.</p>}
-            <Button type="button" size="sm" variant="outline" disabled={saving || loading} onClick={() => setLoadAttempt((value) => value + 1)}>Refresh files</Button>
+            <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={saving || loading} onClick={() => setLoadAttempt((value) => value + 1)}>Refresh files</Button>
           </div>}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-xs font-semibold text-neutral-600">
@@ -499,11 +499,12 @@ function FilingEvidencePanelContent({
             </label>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" disabled={saving || formStale}>{saving ? 'Saving evidence…' : 'Save evidence'}</Button>
+            <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={saving || formStale}>{saving ? 'Saving evidence…' : 'Save evidence'}</Button>
             <Button
               type="button"
               size="sm"
               variant="outline"
+              className="min-h-11 sm:min-h-9"
               disabled={saving}
               onClick={closeForm}
             >
@@ -617,7 +618,7 @@ function FilingEvidencePanelContent({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        className="min-h-9"
+                        className="min-h-11 sm:min-h-9"
                         onClick={() => void downloadEvidence(amendment.external_original_document!.id, amendment.external_original_document!.file_name)}
                       >
                         Download external original proof

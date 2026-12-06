@@ -39,6 +39,7 @@ module W2c
       eligibility = W2c::ChannelEligibility.evaluate(batch)
       users = users_by_id(batch)
       evidence = evidence_history(batch, users)
+      efw2c_problems = batch.status == "voided" ? [] : W2c::Readiness.efw2c_problems(batch, eligibility: eligibility)
       latest_download = batch.latest_efw2c_download_audit
 
       summary(batch).merge(
@@ -93,8 +94,9 @@ module W2c
         items: items.map { |item| item(item, batch: batch, resolver: resolver) },
         w3c_totals: W2c::W3cTotals.call(items),
         readiness: {
-          review_blockers: batch.status == "draft" ? W2c::Readiness.review_blockers(batch) : [],
-          ready_blockers: batch.status == "reviewed" ? W2c::Readiness.ready_blockers(batch) : []
+          review_blockers: batch.status == "draft" ? W2c::Readiness.review_blockers(batch, eligibility: eligibility) : [],
+          ready_blockers: batch.status == "reviewed" ? W2c::Readiness.ready_blockers(batch, eligibility: eligibility, efw2c_all: efw2c_problems) : [],
+          efw2c_problems: efw2c_problems
         },
         permissions: {
           writable: writable,

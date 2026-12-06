@@ -173,6 +173,10 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/{admin,client}/employee_credentials_controller.rb` | Selected company from the authorized company header. |
 | `SeedHrTasksJob`, `RepairHrTasksJob`, `SendCredentialExpiryRemindersJob`, `DeactivateEmployeeCredentialsForTerminationJob` | Company ID from the queued source. Nightly repair and credential reminders discover active switches in system scope, then visit each in company scope. |
 | `api/v1/admin/company_module_switches_controller.rb` | `company` from the authorized route company. |
+| `api/v1/admin/companies/checklist_items_controller.rb` | `company` from the authorized route company; reads the organization's checklist defaults through the organization-scoped policy. |
+| `api/v1/admin/organizations/checklist_defaults_controller.rb` | `system` for organization close-out checklist defaults; checks the route organization against the actor and any `X-Organization-Id`. |
+| `api/v1/admin/organizations/config_defaults_controller.rb` | `system` for one organization's firm configuration defaults (`organization_config_defaults`), after an explicit own-organization or platform-admin check; saves also read inheriting companies' operating profiles and pay periods. |
+| `api/v1/admin/pay_periods/custom_checklist_items_controller.rb` | `company` via base scope. Commit, corrective paycheck and rollback write run checklist items inside their existing company scope. |
 | `api/v1/admin/departments_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_bulk_imports_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_change_requests_controller.rb` | `company` via base scope. |
@@ -216,7 +220,6 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/invoices_controller.rb` | `system` via admin finance scope. |
 | `api/v1/admin/non_employee_checks_controller.rb` | `company` via base scope. |
 | `api/v1/admin/organizations_controller.rb` | `system` for organization administration and audit. |
-| `api/v1/admin/organizations/config_defaults_controller.rb` | `system` for one organization's firm configuration defaults (`organization_config_defaults`), after an explicit own-organization or platform-admin check; saves also read inheriting companies' operating profiles and pay periods. |
 | `api/v1/admin/pay_component_tax_rules_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_period_excluded_employees_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_periods_controller.rb` | `company` via base scope. |

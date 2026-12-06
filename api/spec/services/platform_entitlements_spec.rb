@@ -217,4 +217,51 @@ RSpec.describe PlatformEntitlements do
       end
     end
   end
+
+  describe PlatformEntitlements::ConflictChecker do
+    it "respects also_entitled_by for payroll.register_import across company and organization scopes" do
+      open_switch = CompanyModuleSwitch.new(id: 99, company: company, key: "payroll.register_import", turned_on_at: Time.current)
+      allow(CompanyModuleSwitch).to receive(:open).and_return(
+        instance_double(ActiveRecord::Relation, where: instance_double(ActiveRecord::Relation, order: [ open_switch ]))
+      )
+
+      org_with_firm_ops = PlatformEntitlements::OrganizationView.new(
+        organization,
+        OrganizationEntitlement.new(organization: organization, enforcement_mode: "enforced", enabled_module_keys: %w[org.firm_ops])
+      )
+      org_without_firm_ops = PlatformEntitlements::OrganizationView.new(
+        organization,
+        OrganizationEntitlement.new(organization: organization, enforcement_mode: "enforced", enabled_module_keys: [])
+      )
+      company_base_enforced = CompanyEntitlement.new(company: company, organization: organization, plan_key: "base",
+        addon_module_keys: [], enforcement_mode: "enforced")
+      company_with_addon = CompanyEntitlement.new(company: company, organization: organization, plan_key: "base",
+        addon_module_keys: %w[company.register_import], enforcement_mode: "enforced")
+
+      # Entitled via org.firm_ops -> no conflict
+      via_org = described_class.for_company(
+        company: company,
+        proposed_view: PlatformEntitlements::CompanyView.new(company, company_base_enforced, org_with_firm_ops)
+      )
+      expect(via_org[:company_switches]).to be_empty
+
+      # Entitled via company.register_import -> no conflict
+      via_company = described_class.for_company(
+        company: company,
+        proposed_view: PlatformEntitlements::CompanyView.new(company, company_with_addon, org_without_firm_ops)
+      )
+      expect(via_company[:company_switches]).to be_empty
+
+      # Neither entitled under enforced mode -> blocking conflict
+      unentitled = described_class.for_company(
+        company: company,
+        proposed_view: PlatformEntitlements::CompanyView.new(company, company_base_enforced, org_without_firm_ops)
+      )
+      expect(unentitled[:has_blocking_conflicts]).to be(true)
+      expect(unentitled[:company_switches]).to contain_exactly(
+        include(key: "payroll.register_import", owning_module: "company.register_import",
+          also_entitled_by: %w[org.firm_ops], blocking: true)
+      )
+    end
+  end
 end

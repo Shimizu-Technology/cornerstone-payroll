@@ -208,7 +208,7 @@ module Api
             params[:id]
           elsif controller_path.in?(%w[
             api/v1/admin/client_operating_profiles api/v1/admin/company_module_switches api/v1/admin/hr_offboarding_options
-            api/v1/admin/companies/entitlements
+            api/v1/admin/companies/entitlements api/v1/admin/companies/checklist_items
           ])
             params[:company_id]
           elsif controller_path == "api/v1/admin/employee_contact_hygiene" && params[:company_id].present?
