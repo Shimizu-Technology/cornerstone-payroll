@@ -10,6 +10,7 @@ module Api
         before_action :set_employee_portal_no_store
         before_action :authenticate_employee_user!, :enforce_mfa!
         include ViewAsEnforcement
+        before_action :require_live_runtime_protections!
         before_action :require_employee_link!
         before_action :require_guarded_demo_process!
         include CompanyRlsScoped
@@ -56,6 +57,52 @@ module Api
           set_current_employee_user(user)
         end
 
+        # Live (non-demo) employee portal paths fail closed with 403 if runtime
+        # RLS enforcement or global MFA drifts off (WISP G-20). Runs before
+        # require_employee_link!; only when drift is active does it resolve the
+        # target company from the requested link (scoped strictly to @current_user)
+        # or tenant subdomain, returning the exact same 403 payload whether a live
+        # link ID exists or not so link existence is never enumerated.
+        def require_live_runtime_protections!
+          reasons = EmployeeAppSwitch::Enforcement.live_runtime_reasons
+          return if reasons.empty?
+
+          company = live_protection_target_company
+          return if company&.demo?
+
+          EmployeeAppSwitch::Enforcement.record_live_denial!(
+            company: company,
+            user: Current.real_user || @current_user,
+            surface: Current.view_as_grant ? "view_as" : "employee_portal",
+            reasons: reasons,
+            request: request
+          )
+          render json: EmployeeAppSwitch::Enforcement.unavailability_payload, status: :forbidden
+        end
+
+        def live_protection_target_company
+          return Current.view_as_grant.company if Current.view_as_grant
+
+          link_id = request.headers["X-Employee-Link-Id"]
+          if @current_user && link_id&.match?(/\A[1-9]\d{0,18}\z/) && link_id.to_i <= 2**63 - 1
+            link_company = TenantScope.as_system(reason: "Resolve employee link company for live runtime protection check") do
+              @current_user.employee_account_links.portal_eligible.includes(:company).find_by(id: link_id)&.company
+            end
+            return link_company if link_company
+          end
+
+          origin_company_id = TenantSubdomainRegistry.enabled_origin_company_id(request_origin) ||
+            TenantSubdomainRegistry.enabled_origin_company_id(@clerk_token_payload&.fetch("azp", nil))
+          if origin_company_id
+            origin_company = Company.find_by(id: origin_company_id)
+            return origin_company if origin_company
+          end
+
+          @current_user&.company
+        rescue StandardError
+          @current_user&.company
+        end
+
         # A demo company running under the early-access waiver (database RLS
         # not yet enforced) is served only while THIS process runs the RLS
         # guard in raise mode as the restricted role; otherwise it looks like
@@ -64,6 +111,7 @@ module Api
         # (EmployeeLinks.openable?, checked again here for the resolved link).
         def require_guarded_demo_process!
           company = employee_access_context&.company
+          return unless company
           return head :not_found unless EmployeeAppSwitch::Enforcement.demo_request_allowed?(company)
           return unless @employee_link
 

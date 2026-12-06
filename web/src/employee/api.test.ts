@@ -4,6 +4,7 @@ import {
   chooseLink, createEmployeeApi, EmployeeApiError, employeeUrl, errorForStatus, parseApiBase, parseLinks, problemFor, StepUpRequiredError, usableLinks,
   type EmployeeApi, type EmployeeLink,
 } from './api';
+import { isSessionError } from './useEmployeeData';
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
@@ -300,6 +301,23 @@ describe('employee API calls (M4-2, M4-4, M4-5, M4-7 contracts)', () => {
     await expect(client(async () => jsonResponse({ error: 'Set up two-step sign-in', code: 'mfa_enrollment_required' }, 403)).claimLink(check, null)).rejects.toMatchObject({ kind: 'mfa_enrollment_required' });
     expect(problemFor(new EmployeeApiError('mfa_enrollment_required', 403), { opened: true })).toBe('mfa_setup');
     expect(problemFor(new EmployeeApiError('mfa_required', 403), { opened: false })).toBe('mfa_required');
+  });
+
+  it('reads employee_app_unavailable 403 as a retryable non-session error, never "not found"', async () => {
+    const unavailableBody = { error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' };
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(unavailableBody, 403));
+
+    await expect(client(fetchImpl).statements('42')).rejects.toMatchObject({ kind: 'employee_app_unavailable', status: 403 });
+    // Does not trigger a secondary /employee/context check.
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    await expect(anonymous(async () => jsonResponse(unavailableBody, 403)).activate(check, account, 'https://mosas.example.test'))
+      .rejects.toMatchObject({ kind: 'employee_app_unavailable', status: 403 });
+
+    const error = new EmployeeApiError('employee_app_unavailable', 403);
+    expect(isSessionError(error)).toBe(false);
+    expect(problemFor(error, { opened: false })).toBe('employee_app_unavailable');
+    expect(problemFor(error, { opened: true })).toBe('employee_app_unavailable');
   });
 
   // first_factor while REQUIRE_MFA is off, second_factor once it's on: the level is the API's, passed through.

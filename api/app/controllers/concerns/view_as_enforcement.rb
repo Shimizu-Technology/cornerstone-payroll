@@ -34,8 +34,22 @@ module ViewAsEnforcement
       return
     end
 
-    return view_as_unavailable unless grant.open? && ViewAsGrant.allowed_staff?(Current.real_user) &&
-      ViewAsGrant.allowed_company?(Current.real_user, grant.company)
+    return view_as_unavailable unless grant.open? && ViewAsGrant.feature_ready? &&
+      ViewAsGrant.permitted_staff?(Current.real_user) && ViewAsGrant.allowed_company?(Current.real_user, grant.company)
+    unless grant.company.demo?
+      reasons = EmployeeAppSwitch::Enforcement.live_runtime_reasons(grant.company)
+      if reasons.any?
+        EmployeeAppSwitch::Enforcement.record_live_denial!(
+          company: grant.company,
+          user: Current.real_user,
+          surface: "view_as",
+          reasons: reasons,
+          request: request
+        )
+        return render json: EmployeeAppSwitch::Enforcement.unavailability_payload, status: :forbidden
+      end
+    end
+    return view_as_unavailable unless ViewAsGrant.ready?
     unless view_as_surface_allowed?(grant)
       return deny_view_as_activity if controller_path == "api/v1/admin/activity"
 

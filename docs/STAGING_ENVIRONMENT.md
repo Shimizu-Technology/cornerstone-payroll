@@ -8,6 +8,8 @@ Names only; supply values privately through the hosting secret manager. Never pu
 
 Before deploying this version, set `DEPLOYMENT_ENV=production` on each existing production Rails service/worker. Existing running processes are unaffected; the next production boot refuses an absent or misspelled flag. Production frontend builds require matching `DEPLOYMENT_ENV=production` and `VITE_DEPLOYMENT_ENV=production`. Staging uses matching staging flags. Nonempty unknown/case/whitespace values and mismatches fail closed. Development/test may omit both flags.
 
+The G-20 live-client employee-app runtime drift gate (`EmployeeAppSwitch::Enforcement`) activates only when `RAILS_ENV=production` and `DEPLOYMENT_ENV=production` (and stays fail-closed if `DEPLOYMENT_ENV` is missing or unrecognized under `RAILS_ENV=production`). In `DEPLOYMENT_ENV=staging` (and `DEPLOYMENT_ENV=local`), the gate is inactive so staging rehearsals are not blocked when `REQUIRE_MFA=false` or RLS is in shadow mode; staging containment and clone quarantine still hold employee access off until explicitly configured. Production live-client employee-app and View-As paths require `DEPLOYMENT_ENV=production`, `REQUIRE_MFA=true`, `RLS_CONTEXT_GUARD_MODE=raise`, `RLS_DATABASE_URL` (`payroll_app`), and all protected tables enforced with the kill switch off; supply those same settings in staging only when explicitly rehearsing the full production runtime posture.
+
 Required containment settings:
 
 - `DEPLOYMENT_ENV`, `RAILS_ENV`, `DATABASE_URL`, `STAGING_DATABASE_HOSTS`, `PRODUCTION_DATABASE_HOSTS`

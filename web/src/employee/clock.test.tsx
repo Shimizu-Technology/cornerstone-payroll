@@ -347,6 +347,84 @@ describe('employee phone clock UI', () => {
     expect(sessionStorage.getItem('emp-clock-pending:17')).toBeNull();
   });
 
+  it('says a punch refused with employee_app_unavailable was not saved and keeps Retry duplicate-safe', async () => {
+    signedIn();
+    const seenKeys: string[] = [];
+    let attempt = 0;
+    const savedShift = {
+      id: '704',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T09:00:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      punches: [
+        {
+          id: '905',
+          punch_type: 'clock_in',
+          capture_channel: 'phone',
+          occurred_at: '2026-12-05T09:00:00+10:00',
+          work_date: '2026-12-05',
+          workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+        },
+      ],
+    };
+    let savedOnServer = false;
+
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 12, company_name: 'Harbor Test Co', status: 'active' }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: savedOnServer ? 'working' : 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-05T09:00:00+10:00',
+        local_date: '2026-12-05',
+        active_shift: savedOnServer ? savedShift : null,
+        recent_shifts: savedOnServer ? [savedShift] : [],
+      }),
+      'POST /employee/clock/in': ({ body }) => {
+        seenKeys.push(String(body?.action_key ?? ''));
+        attempt += 1;
+        if (attempt === 1) {
+          return Response.json(
+            { error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' },
+            { status: 403 },
+          );
+        }
+        savedOnServer = true;
+        return Response.json(
+          {
+            action: 'clock_in',
+            action_key: body?.action_key,
+            saved: true,
+            status: 'working',
+            timezone: 'Pacific/Guam',
+            punch: savedShift.punches[0],
+            shift: savedShift,
+          },
+          { status: 201 },
+        );
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
+
+    expect(await screen.findByText(/Your punch was not saved\./)).toBeTruthy();
+    expect(screen.queryByText(/We couldn't confirm whether your punch saved/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry clock in' }));
+
+    await waitFor(() => expect(seenKeys).toHaveLength(2));
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+  });
+
   it('hides clock buttons for read-only former employees while showing saved history', async () => {
     signedIn();
     window.history.pushState({}, '', '/clock');

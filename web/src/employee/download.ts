@@ -23,7 +23,7 @@ function saveAttachment(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export type DownloadState = 'idle' | 'working' | 'failed' | 'offline' | 'network';
+export type DownloadState = 'idle' | 'working' | 'failed' | 'offline' | 'network' | 'employee_app_unavailable';
 
 /**
  * One download button's state: "Downloading…", then done, or a short message
@@ -45,7 +45,12 @@ export function useDownload(fetchPdf: () => Promise<Blob>, filename: string, att
         reportError(error);
       } else {
         const kind = (error as { kind?: string } | null)?.kind;
-        setState(kind === 'offline' ? 'offline' : kind === 'network' ? 'network' : 'failed');
+        setState(
+          kind === 'offline' ? 'offline'
+            : kind === 'network' ? 'network'
+              : kind === 'employee_app_unavailable' ? 'employee_app_unavailable'
+                : 'failed',
+        );
       }
     });
   }, [fetchPdf, filename, reportError, attachment]);

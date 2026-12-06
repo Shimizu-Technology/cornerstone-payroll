@@ -6,7 +6,7 @@
 // Former employees and view-only "Sign in as" see everything read-only.
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { BadgeCheck, LogOut, Pencil, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react';
-import { EmployeeApiError, StepUpCancelledError } from './api';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
 import { askManager } from './brand';
 import type { Address, AddressRequest, EmergencyContact, EmployeeProfile } from './contracts';
 import { useBrand, useEmployeeAuth, useReadySession } from './contexts';
@@ -49,6 +49,7 @@ function changeMessage(error: unknown, what: string): string {
       case 'offline': return "You're offline. Connect to Wi-Fi or data, then try again.";
       case 'network': return "We couldn't reach the server. Check your Wi-Fi or signal, then try again.";
       case 'rate_limited': return 'Too many tries. Wait a minute, then try again.';
+      case 'employee_app_unavailable': return EMPLOYEE_APP_UNAVAILABLE_MESSAGE;
       default: break;
     }
   }

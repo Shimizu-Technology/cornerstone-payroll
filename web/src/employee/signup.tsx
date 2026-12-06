@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
-import { createEmployeeApi, EmployeeApiError, StepUpCancelledError } from './api';
+import { createEmployeeApi, EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
 import { askManager } from './brand';
 import { API_BASE_URL } from './config';
 import { useEmployeeTerms, type EmployeeTerms } from './terms';
@@ -153,7 +153,7 @@ function NoMatchMessage(): ReactElement {
 }
 
 type Failure = 'no_match' | 'rate_limited' | 'offline' | 'network' | 'server' | 'cancelled' | 'mfa_setup' | 'mfa_required' | 'signed_out' | 'terms_updated'
-  | 'email_mismatch' | 'code_retired';
+  | 'email_mismatch' | 'code_retired' | 'employee_app_unavailable';
 
 function failureOf(error: unknown): Failure {
   if (error instanceof StepUpCancelledError) return 'cancelled';
@@ -162,6 +162,7 @@ function failureOf(error: unknown): Failure {
     case 'terms_updated': return 'terms_updated';
     case 'email_mismatch': return 'email_mismatch';
     case 'code_retired': return 'code_retired';
+    case 'employee_app_unavailable': return 'employee_app_unavailable';
     case 'invalid':
     case 'not_found':
     case 'conflict': return 'no_match';
@@ -202,9 +203,24 @@ function retryAfterOf(error: unknown): number | null {
   return error instanceof EmployeeApiError ? error.retryAfterSeconds : null;
 }
 
-function FailureMessage({ failure, cancelledText, retryAfterSeconds }: { failure: Failure | null; cancelledText?: string; retryAfterSeconds?: number | null }): ReactElement | null {
+function FailureMessage({ failure, cancelledText, retryAfterSeconds, onRetry }: {
+  failure: Failure | null;
+  cancelledText?: string;
+  retryAfterSeconds?: number | null;
+  onRetry?: () => void;
+}): ReactElement | null {
   if (!failure) return null;
   if (failure === 'no_match') return <NoMatchMessage />;
+  if (failure === 'employee_app_unavailable') {
+    return (
+      <FormMessage tone="bad">
+        <p>{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>
+        {onRetry && (
+          <EmpButton variant="secondary" className="emp-btn-small mt-2" onClick={onRetry}>Try again</EmpButton>
+        )}
+      </FormMessage>
+    );
+  }
   if (failure === 'email_mismatch') {
     return <FormMessage tone="bad">This invite is for a different email address. Sign in with the email your employer has on file, or ask them to update it.</FormMessage>;
   }
@@ -300,9 +316,8 @@ export function ActivateScreen(): ReactElement {
     setStep('email');
   };
 
-  const submit = async (event: FormEvent): Promise<void> => {
-    event.preventDefault();
-    if (!check || !terms) return;
+  const submitActivation = async (): Promise<void> => {
+    if (!check || !terms || working) return;
     const found: { email?: string; terms?: string } = {};
     if (!EMAIL.test(email.trim())) found.email = 'Enter an email address like name@example.com.';
     if (!agreed) found.terms = 'To create your account, agree to the Terms and Privacy Notice.';
@@ -332,6 +347,11 @@ export function ActivateScreen(): ReactElement {
       if (result === 'no_match') setStep('details');
       setWorking(false);
     }
+  };
+
+  const submit = (event: FormEvent): void => {
+    event.preventDefault();
+    void submitActivation();
   };
 
   if (step === 'sign_in') {
@@ -379,7 +399,7 @@ export function ActivateScreen(): ReactElement {
             </p>
           </div>
           <TermsCheckbox terms={terms} loadFailed={loadFailed} reload={reload} checked={agreed} onChange={setAgreed} error={emailProblems.terms} />
-          <FailureMessage failure={failure} retryAfterSeconds={retryAfterSeconds} />
+          <FailureMessage failure={failure} retryAfterSeconds={retryAfterSeconds} onRetry={() => { void submitActivation(); }} />
           <EmpButton type="submit" block disabled={working || !terms} aria-busy={working}>{working ? 'Opening…' : 'Create account'}</EmpButton>
           <p className="emp-hint text-center">Next you'll choose a password, or use Google or an emailed code.</p>
           <Link to="/" className="emp-btn emp-btn-quiet emp-btn-block" onClick={forgetInviteToken}>Cancel setup</Link>
@@ -446,7 +466,16 @@ export function FinishSignUpScreen(): ReactElement {
     }, (error: unknown) => {
       if (!current) return;
       const failure = failureOf(error);
-      setFailed(failure === 'offline' || failure === 'network' || failure === 'rate_limited' || failure === 'mfa_setup' || failure === 'mfa_required' ? failure : 'server');
+      setFailed(
+        failure === 'offline'
+        || failure === 'network'
+        || failure === 'rate_limited'
+        || failure === 'mfa_setup'
+        || failure === 'mfa_required'
+        || failure === 'employee_app_unavailable'
+          ? failure
+          : 'server',
+      );
     });
     return () => { current = false; };
   }, [api, attempt, navigate]);
@@ -513,9 +542,8 @@ export function LinkCheckScreen({ mode }: { mode: 'claim' | 'reactivate' }): Rea
   const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null);
   useDocumentTitle(copy.title);
 
-  const submit = async (event: FormEvent): Promise<void> => {
-    event.preventDefault();
-    if (switchingAccount) return;
+  const submitLinkCheck = async (): Promise<void> => {
+    if (switchingAccount || working) return;
     const result = checkDraft(draft, token);
     const found: IdentityProblems & { terms?: string } = { ...result.problems };
     if (!agreed) found.terms = 'To continue, agree to the Terms and Privacy Notice.';
@@ -544,6 +572,11 @@ export function LinkCheckScreen({ mode }: { mode: 'claim' | 'reactivate' }): Rea
     }
   };
 
+  const submit = (event: FormEvent): void => {
+    event.preventDefault();
+    void submitLinkCheck();
+  };
+
   return (
     <AuthFrame back="/">
       <form className="emp-form emp-auth-form" onSubmit={(event) => { void submit(event); }} noValidate>
@@ -565,7 +598,7 @@ export function LinkCheckScreen({ mode }: { mode: 'claim' | 'reactivate' }): Rea
         )}
         <IdentityFields draft={draft} setDraft={setDraft} problems={problems} token={token} />
         <TermsCheckbox terms={terms} loadFailed={loadFailed} reload={reload} checked={agreed} onChange={setAgreed} error={problems.terms} />
-        <FailureMessage failure={failure} cancelledText={copy.cancelled} retryAfterSeconds={retryAfterSeconds} />
+        <FailureMessage failure={failure} cancelledText={copy.cancelled} retryAfterSeconds={retryAfterSeconds} onRetry={() => { void submitLinkCheck(); }} />
         <p className="emp-hint">To keep your pay private, we'll ask you to confirm it's you with your password or a code.</p>
         <EmpButton type="submit" block disabled={working || switchingAccount || !terms} aria-busy={working}>{working ? copy.working : copy.button}</EmpButton>
         {!token && <p className="emp-hint text-center">Got an invite email? Open its link on this device instead of typing a code.</p>}

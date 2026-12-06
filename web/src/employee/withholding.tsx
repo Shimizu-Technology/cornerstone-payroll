@@ -2,6 +2,7 @@ import { useCallback, useState, type ReactElement } from 'react';
 import { Navigate } from 'react-router';
 import { Download } from 'lucide-react';
 import { useHideAmounts, useReadySession } from './contexts';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useDownload } from './download';
 import { focusHeadingOnNextScreen } from './focus';
 import { formatMoney, longDate, pdfDownloadLabel } from './format';
@@ -77,6 +78,7 @@ export function W4Download({ id, receivedOn, year, paper }: { id: string; receiv
     {download === 'failed' && <FormMessage tone="bad">Couldn’t download your W-4 copy. Try again.</FormMessage>}
     {download === 'offline' && <FormMessage tone="bad">You’re offline. Connect to download your W-4 copy.</FormMessage>}
     {download === 'network' && <FormMessage tone="bad">We couldn’t reach the server. Check your connection and try again.</FormMessage>}
+    {download === 'employee_app_unavailable' && <FormMessage tone="bad">{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</FormMessage>}
   </div>;
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { CircleAlert, LoaderCircle, Lock, Power, RefreshCw, ShieldCheck, Timer, WifiOff, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { askManager } from './brand';
 import { useBrand } from './contexts';
 import { useDocumentTitle } from './hooks';
@@ -115,6 +116,14 @@ export function RateLimitedState(actions: StateActions): ReactElement {
   return (
     <InlineState icon={Timer} title="Too many tries, wait a minute" {...actions}>
       <p>We paused for a moment to keep your account safe. Wait a minute, then try again.</p>
+    </InlineState>
+  );
+}
+
+export function TemporarilyUnavailableState(actions: StateActions): ReactElement {
+  return (
+    <InlineState icon={CircleAlert} title="Temporarily unavailable" {...actions}>
+      <p>{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>
     </InlineState>
   );
 }

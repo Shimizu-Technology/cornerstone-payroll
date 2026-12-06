@@ -304,6 +304,58 @@ describe('employee app shell', () => {
     expect(screen.queryByRole('link', { name: 'Set up two-step sign-in' })).toBeNull();
   });
 
+  it('shows a calm retryable temporarily-unavailable message on 403 employee_app_unavailable without clearing the session', async () => {
+    signedIn();
+    let linkCalls = 0;
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => {
+        linkCalls += 1;
+        if (linkCalls === 1) {
+          return Response.json({ error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' }, { status: 403 });
+        }
+        return Response.json([{ id: 3, company_name: 'Harbor Finch Kitchen' }]);
+      },
+      '/employee/context': () => Response.json({ first_name: 'Maya', features: { stubs: true } }),
+      '/employee/statements': () => Response.json({ statements: [], years: [2026], next_page: null }),
+    }));
+    render(<EmployeeApp />);
+
+    expect(await screen.findByText('Employee access is temporarily unavailable. Please try again in a moment.')).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Your access has ended' })).toBeNull();
+    expect(screen.queryByRole('heading', { level: 1, name: "The employee app isn't available right now" })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('navigation', { name: 'Main' })).toBeTruthy();
+    expect(linkCalls).toBe(2);
+  });
+
+  it('keeps the open session and link intact when a screen hits 403 employee_app_unavailable and recovers on retry', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/my-info');
+    let profileCalls = 0;
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json([{ id: 3, company_name: 'Harbor Finch Kitchen' }]),
+      '/employee/context': () => Response.json({ first_name: 'Maya', features: { profile_requests: true } }),
+      '/employee/profile': () => {
+        profileCalls += 1;
+        if (profileCalls === 1) {
+          return Response.json({ error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' }, { status: 403 });
+        }
+        return Response.json({ legal_name: 'Maya Santos', address: null });
+      },
+    }));
+    render(<EmployeeApp />);
+
+    expect(await screen.findByText('Employee access is temporarily unavailable. Please try again in a moment.')).toBeTruthy();
+    // Session and navigation remain active — never downgraded to the full-screen dead-link state.
+    expect(screen.getByRole('navigation', { name: 'Main' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Your access has ended' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Maya Santos')).toBeTruthy();
+    expect(profileCalls).toBe(2);
+  });
+
   it('links My info to Sign-in & security', async () => {
     signedIn();
     window.history.pushState({}, '', '/my-info');
@@ -790,6 +842,75 @@ describe('employee app shell', () => {
 
     expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.queryByText("We couldn't match those details")).toBeNull();
+  });
+
+  it('shows a calm retryable message on sign-up activation 403 employee_app_unavailable without clearing the invite token', async () => {
+    window.history.pushState({}, '', '/activate#token=invite-token-g20-1234567890');
+    let activationCalls = 0;
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+      if (path === '/public/employee_terms') {
+        return Response.json({ version: '2026-11-25-draft-1', title: 'Employee App Terms', terms_url: '/terms', privacy_url: '/privacy' });
+      }
+      if (path === '/employee/activation') {
+        activationCalls += 1;
+        if (activationCalls === 1) {
+          return Response.json({ error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' }, { status: 403 });
+        }
+        return Response.json({ next: 'sign_in', sign_up_url: null, message: 'Sign in instead.' });
+      }
+      return new Response(null, { status: 404 });
+    }));
+    render(<EmployeeApp />);
+
+    await screen.findByText('Your invite link is ready. Enter two details to continue.');
+    await userEvent.selectOptions(screen.getByLabelText('Month'), '4');
+    await userEvent.type(screen.getByLabelText('Day'), '7');
+    await userEvent.type(screen.getByLabelText('Year'), '1990');
+    await userEvent.type(screen.getByLabelText('Last 4 of your Social Security number'), '1234');
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await userEvent.type(await screen.findByLabelText('Your email'), 'maren@harborfinch.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /Employee App Terms/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+
+    expect(await screen.findByText('Employee access is temporarily unavailable. Please try again in a moment.')).toBeTruthy();
+    expect(screen.queryByText("We couldn't match those details")).toBeNull();
+    // Stays on Step 2 and keeps the invite token intact for retry.
+    expect(screen.getByRole('heading', { level: 1, name: 'Your email' })).toBeTruthy();
+    expect(sessionStorage.getItem('employee-invite-token')).toBe('invite-token-g20-1234567890');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('heading', { level: 1, name: "We couldn't start a new account with that email" })).toBeTruthy();
+    expect(activationCalls).toBe(2);
+  });
+
+  it('shows a calm retryable message on /claim 403 employee_app_unavailable without clearing the invite token', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/claim#token=claim-token-g20-1234567890');
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+      if (path === '/public/employee_terms') {
+        return Response.json({ version: '2026-11-25-draft-1', title: 'Employee App Terms', terms_url: '/terms', privacy_url: '/privacy' });
+      }
+      if (path === '/employee/links/claim') {
+        return Response.json({ error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' }, { status: 403 });
+      }
+      return new Response(null, { status: 404 });
+    }));
+    render(<EmployeeApp />);
+
+    await screen.findByRole('heading', { level: 1, name: 'Add your employee access' });
+    await userEvent.selectOptions(screen.getByLabelText('Month'), '4');
+    await userEvent.type(screen.getByLabelText('Day'), '7');
+    await userEvent.type(screen.getByLabelText('Year'), '1990');
+    await userEvent.type(screen.getByLabelText('Last 4 of your Social Security number'), '1234');
+    await userEvent.click(screen.getByRole('checkbox', { name: /Employee App Terms/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add access' }));
+
+    expect(await screen.findByText('Employee access is temporarily unavailable. Please try again in a moment.')).toBeTruthy();
+    expect(screen.queryByText("We couldn't match those details")).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(sessionStorage.getItem('employee-invite-token')).toBe('claim-token-g20-1234567890');
   });
 
   it('keeps the invite token when going Back from Step 2 to Step 1 and clears it on Cancel setup (A-02)', async () => {

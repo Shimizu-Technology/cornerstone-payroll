@@ -7,7 +7,7 @@ import { ArrowLeft, ArrowRight, Banknote, CalendarDays, ChevronLeft, ChevronRigh
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { formatDateRange } from '@/lib/display-date';
 import { formatGuamDateTime } from '@/lib/utils';
-import { EmployeeApiError } from './api';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError } from './api';
 import { askManager } from './brand';
 import type { AmountLine, EarlierVersion, EmployeeContextInfo, EarningLine, StatementDetail, StatementPage, StatementSummary, TaxLine } from './contracts';
 import { useBrand, useHideAmounts, useReadySession } from './contexts';
@@ -36,7 +36,7 @@ function Money({ value, fallback = '—' }: { value: string | null | undefined; 
 
 // ---------- Data ----------
 
-type MoreState = 'idle' | 'working' | 'failed' | 'offline' | 'network';
+type MoreState = 'idle' | 'working' | 'failed' | 'offline' | 'network' | 'employee_app_unavailable';
 
 interface Statements {
   state: DataState<StatementPage>;
@@ -76,9 +76,10 @@ function useStatements(year: number | null): Statements {
     }, (error: unknown) => {
       if (isSessionError(error)) reportError(error);
       else {
-        const nextMore = error instanceof EmployeeApiError && error.kind === 'offline' ? 'offline'
+        const nextMore: MoreState = error instanceof EmployeeApiError && error.kind === 'offline' ? 'offline'
           : error instanceof EmployeeApiError && error.kind === 'network' ? 'network'
-            : 'failed';
+            : error instanceof EmployeeApiError && error.kind === 'employee_app_unavailable' ? 'employee_app_unavailable'
+              : 'failed';
         setMore({ year, state: nextMore });
       }
     });
@@ -453,6 +454,7 @@ function PayHistory({ selectedId, linkTo, year, onYear }: { selectedId?: string 
             {more === 'failed' && <p className="emp-field-error" role="alert">Couldn't load more pay stubs. Try again.</p>}
             {more === 'offline' && <p className="emp-field-error" role="alert">You're offline. Connect to load more pay stubs.</p>}
             {more === 'network' && <p className="emp-field-error" role="alert">We couldn't reach the server. Check your Wi-Fi or signal.</p>}
+            {more === 'employee_app_unavailable' && <p className="emp-field-error" role="alert">{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>}
           </>
         ))}
     </div>
@@ -616,6 +618,7 @@ function StubPdfButton({ id, filename, label }: { id: string; filename: string; 
       {state === 'failed' && <p className="emp-field-error" role="alert">Couldn't download the PDF. Try again.</p>}
       {state === 'offline' && <p className="emp-field-error" role="alert">You're offline. Connect to download the PDF.</p>}
       {state === 'network' && <p className="emp-field-error" role="alert">We couldn't reach the server. Check your Wi-Fi or signal.</p>}
+      {state === 'employee_app_unavailable' && <p className="emp-field-error" role="alert">{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>}
     </div>
   );
 }
