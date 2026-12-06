@@ -312,7 +312,7 @@ function BatchDetail({ companyId, batchId, onListChanged }: { companyId: number;
     setError(null);
     try {
       const { blob, filename } = await action();
-      saveBlob(blob, filename || fallbackName);
+      saveBlob(blob, redactSsnText(filename) || fallbackName);
     } catch (failure) {
       setError(errorMessage(failure, 'Could not download the file.'));
     } finally {

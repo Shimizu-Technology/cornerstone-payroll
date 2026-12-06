@@ -204,7 +204,7 @@ module Api
           )
           skip_default_audit_log!
           response.set_header("X-Content-Type-Options", "nosniff")
-          send_data data, filename: document.download_filename, type: document.content_type, disposition: "attachment"
+          send_data data, filename: W2c::Fields.redact_ssn_text(document.download_filename), type: document.content_type, disposition: "attachment"
         end
 
         def summary_pdf

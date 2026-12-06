@@ -21,8 +21,13 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
   # canonical amounts may look like nine digits.
   MONEY_KEY_REGEX = "^(wages_tips_other_comp|guam_income_tax_withheld|social_security_wages|social_security_tax_withheld|" \
     "medicare_wages_tips|medicare_tax_withheld|social_security_tips|nonqualified_plans)$"
-  SSN_STRING_FILTER = %((@.type() == "string" && @ like_regex "#{SSN_TEXT_REGEX}"))
+  # An SSN-shaped string, or a JSON number whose whole part has nine digits.
+  SSN_VALUE_FILTER = "(@.type() == \"string\" && @ like_regex \"#{SSN_TEXT_REGEX}\" || " \
+    "@.type() == \"number\" && @.abs() >= 100000000 && @.abs() < 1000000000)"
   MONEY_STRING_FILTER = %((@.type() == "string" && @ like_regex "#{CANONICAL_MONEY_REGEX}"))
+  # W2c::Fields::BOX12_CODE_PATTERN: only a canonical amount under a valid
+  # Box 12 code is a box amount.
+  BOX12_MONEY_PAIR_FILTER = %((@.key like_regex "^[A-Z]{1,2}$" && @.value.type() == "string" && @.value like_regex "#{CANONICAL_MONEY_REGEX}"))
   # SHA-256 hex digest binding SSA Complete to an external original.
   DIGEST_PAIR_FILTER = %((@.key == "external_reference_fingerprint" && @.value.type() == "string" && @.value like_regex "^[0-9a-f]{64}$"))
 
@@ -59,7 +64,7 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
 
   # Free text: no SSN-shaped string at any depth, with no money exemption.
   def no_nested_ssn_text_sql(column)
-    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? #{SSN_STRING_FILTER}'))
+    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? #{SSN_VALUE_FILTER}'))
   end
 
   def no_ssn_text_paths_sql(column, paths)
@@ -68,17 +73,17 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
 
   # Strict-mode paths (no array unwrapping) finding SSN-shaped text in W-2c
   # box values reached by +object_path+. A canonical amount is allowed only
-  # directly under a money field or a Box 12 code; everything else (names,
+  # directly under a money field or a valid Box 12 code; everything else (names,
   # Box 13, Box 14b, changed_fields, nested values) is free text.
   def box_values_ssn_paths(object_path)
     pairs = "#{object_path} ? (@.type() == \"object\").keyvalue()"
     money_key = %(@.key like_regex "#{MONEY_KEY_REGEX}")
     [
-      "#{object_path} ? (@.type() != \"object\").** ? #{SSN_STRING_FILTER}",
-      %(#{pairs} ? (!(#{money_key} || @.key == "box12")).value.** ? #{SSN_STRING_FILTER}),
-      "#{pairs} ? (#{money_key}).value ? (!#{MONEY_STRING_FILTER}).** ? #{SSN_STRING_FILTER}",
-      %(#{pairs} ? (@.key == "box12").value ? (@.type() != "object").** ? #{SSN_STRING_FILTER}),
-      %(#{pairs} ? (@.key == "box12").value ? (@.type() == "object").* ? (!#{MONEY_STRING_FILTER}).** ? #{SSN_STRING_FILTER})
+      "#{object_path} ? (@.type() != \"object\").** ? #{SSN_VALUE_FILTER}",
+      %(#{pairs} ? (!(#{money_key} || @.key == "box12")).value.** ? #{SSN_VALUE_FILTER}),
+      "#{pairs} ? (#{money_key}).value ? (!#{MONEY_STRING_FILTER}).** ? #{SSN_VALUE_FILTER}",
+      %(#{pairs} ? (@.key == "box12").value ? (@.type() != "object").** ? #{SSN_VALUE_FILTER}),
+      %(#{pairs} ? (@.key == "box12").value ? (@.type() == "object").keyvalue() ? (!#{BOX12_MONEY_PAIR_FILTER}).value.** ? #{SSN_VALUE_FILTER})
     ]
   end
 
@@ -92,9 +97,9 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
     entries = %($ ? (@.type() == "array")[*])
     pairs = %(#{entries} ? (@.type() == "object").keyvalue())
     no_ssn_text_paths_sql(column, [
-      %($ ? (@.type() != "array").** ? #{SSN_STRING_FILTER}),
-      %(#{entries} ? (@.type() != "object").** ? #{SSN_STRING_FILTER}),
-      %(#{pairs} ? (@.key != "values").value.** ? #{SSN_STRING_FILTER}),
+      %($ ? (@.type() != "array").** ? #{SSN_VALUE_FILTER}),
+      %(#{entries} ? (@.type() != "object").** ? #{SSN_VALUE_FILTER}),
+      %(#{pairs} ? (@.key != "values").value.** ? #{SSN_VALUE_FILTER}),
       *box_values_ssn_paths(%(#{pairs} ? (@.key == "values").value))
     ])
   end
@@ -103,8 +108,8 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
   # Complete was confirmed against (hex can hold nine digits in a row).
   def ssa_complete_metadata_no_ssn_text_sql(column)
     no_ssn_text_paths_sql(column, [
-      %($ ? (@.type() != "object").** ? #{SSN_STRING_FILTER}),
-      %($ ? (@.type() == "object").keyvalue() ? (!#{DIGEST_PAIR_FILTER}).value.** ? #{SSN_STRING_FILTER})
+      %($ ? (@.type() != "object").** ? #{SSN_VALUE_FILTER}),
+      %($ ? (@.type() == "object").keyvalue() ? (!#{DIGEST_PAIR_FILTER}).value.** ? #{SSN_VALUE_FILTER})
     ])
   end
 

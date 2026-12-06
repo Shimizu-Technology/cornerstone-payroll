@@ -145,20 +145,21 @@ module W2c
       value.gsub(/(?<!\d)(?:\d{3}[-\s]\d{2}[-\s]\d{4}|\d{9})(?!\d)/, SSN_REDACTION)
     end
 
-    # True when any string or key at any depth looks like an SSN. Keys are
-    # checked as text too, so an SSN cannot hide in a key name. Free text has
-    # no money exemption.
+    # True when any string or key at any depth looks like an SSN, or any
+    # number's whole part has nine digits. Keys are checked as text too, so
+    # an SSN cannot hide in a key name. Free text has no money exemption.
     def contains_ssn?(value)
       case value
       when Hash then value.any? { |key, entry| ssn_key?(key) || contains_ssn?(entry) }
       when Array then value.any? { |entry| contains_ssn?(entry) }
+      when Numeric then value.abs >= 100_000_000 && value.abs < 1_000_000_000
       else ssn_text?(value)
       end
     end
 
     # contains_ssn? for W-2c box values (Previously Reported, Correct, delta,
     # or an adjustment's partial values): a canonical amount is allowed only
-    # directly under a money field or a Box 12 code. Mirrors the database
+    # directly under a money field or a valid Box 12 code. Mirrors the database
     # checks in 20261206010000.
     def box_values_contain_ssn?(values)
       return contains_ssn?(values) unless values.is_a?(Hash)
@@ -171,7 +172,7 @@ module W2c
         when "box12"
           next contains_ssn?(entry) unless entry.is_a?(Hash)
 
-          entry.any? { |code, amount| ssn_key?(code) || (!money_amount?(amount) && contains_ssn?(amount)) }
+          entry.any? { |code, amount| ssn_key?(code) || (!(code.to_s.match?(BOX12_CODE_PATTERN) && money_amount?(amount)) && contains_ssn?(amount)) }
         else contains_ssn?(entry)
         end
       end

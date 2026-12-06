@@ -203,6 +203,38 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
     expect(W2cCorrectionBatch.find(batch["id"]).attributes.to_json).not_to include("6789")
   end
 
+  it "keeps a separated SSN right after letters out of the request log" do
+    batch = create_batch
+    log = capture_rails_log do
+      get "#{base}/#{batch['id']}?reference=ref123%2D45%2D6789&keep=keep"
+      expect(response).to have_http_status(:ok)
+
+      patch "#{base}/#{batch['id']}/drt_sibling_tracking", params: {
+        status: "prepared", reference: "ref123-45-6789", lock_version: batch["lock_version"]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+    expect(log).to include("Started GET", "keep=keep", "[FILTERED]")
+    expect(log).not_to include("6789")
+  end
+
+  it "redacts an SSN-shaped proof file name in the download header and request log" do
+    batch = create_batch
+    existing = create(:client_document, company: company, uploaded_by: org_admin, scan_status: "clean", visible_to_client: false,
+      title: "Original proof", file_name: "proof-123-45-6789.pdf")
+    R2StorageService.new.upload(existing.file_key, "proof bytes", content_type: existing.content_type)
+    post "#{base}/#{batch['id']}/external_original_evidence", params: { agency: "drt", client_document_id: existing.id, lock_version: batch["lock_version"] }
+    expect(response).to have_http_status(:created), response.body
+
+    log = capture_rails_log do
+      get "#{base}/#{batch['id']}/evidence/#{existing.id}/download"
+      expect(response).to have_http_status(:ok), response.body
+    end
+    expect(response.headers["Content-Disposition"]).to include("proof-%5BREDACTED%5D.pdf")
+    expect(response.headers["Content-Disposition"]).not_to include("6789")
+    expect(log).not_to include("123-45-6789", "45-6789")
+  end
+
   it "returns a baseline fingerprint and refuses a stale accepted-history save with 409" do
     original = w2c_original_record(company, agency: "ssa")
     w2c_filed_batch!(company, employee: employee, before: w2c_values, after: w2c_values("social_security_wages" => "52000.00"),

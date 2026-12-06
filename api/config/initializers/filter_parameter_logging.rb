@@ -86,8 +86,10 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   drt_sibling_tracking ssa_external_original_reference drt_external_original_reference
 ].freeze
 
-# Letters count as boundaries so hex digests and UUIDs stay readable.
-SSN_SHAPED_PARAM_VALUE_PATTERN = /(?<![0-9A-Za-z])(?:\d{3}(?:[-\s+]|%20|%2D)\d{2}(?:[-\s+]|%20|%2D)\d{4}|\d{9})(?![0-9A-Za-z])/i
+# A separated SSN needs only non-digit boundaries (`ref123-45-6789`). For a
+# bare nine-digit run, letters count as boundaries too so hex digests and
+# UUIDs stay readable.
+SSN_SHAPED_PARAM_VALUE_PATTERN = /(?<!\d)\d{3}(?:[-\s+]|%20|%2D)\d{2}(?:[-\s+]|%20|%2D)\d{4}(?!\d)|(?<![0-9A-Za-z])\d{9}(?![0-9A-Za-z])/i
 SSN_SHAPED_NUMBER_EXEMPT_KEY_PATTERN = /\A(?:id|.+_ids?|(?:.+_)?count|(?:lock_)?version|(?:tax_)?year|sequence_number|page|per_page|limit|offset|.+_at|.+_cents)\z/i
 
 module SsnShapedParamFilter

@@ -248,6 +248,44 @@ RSpec.describe W2cCorrectionBatch, type: :model do
       end.to raise_error(ActiveRecord::StatementInvalid, /w2c_batches_no_ssn_text_check/)
     end
 
+    it "exempts money only under valid Box 12 codes and rejects nine-digit JSON numbers, in Ruby and at the database" do
+      money = "123456789.00"
+      digest = "ab123456789cd#{'f' * 51}"
+      expect(W2c::Fields.box_values_contain_ssn?({ "box12" => { "notes" => money } })).to be(true)
+      expect(W2c::Fields.box_values_contain_ssn?({ "box12" => { "d" => money } })).to be(true)
+      expect(W2c::Fields.box_values_contain_ssn?({ "box12" => { "D" => money } })).to be(false)
+      expect(W2c::Fields.box_values_contain_ssn?({ "first_name" => 123_456_789 })).to be(true)
+      expect(W2c::Fields.contains_ssn?({ "external_reference_fingerprint" => 123_456_789 })).to be(true)
+      expect(W2c::Fields.contains_ssn?({ "nested" => [ -123_456_789.5 ] })).to be(true)
+      expect(W2c::Fields.contains_ssn?({ "count" => 12_345_678, "big" => 1_234_567_890 })).to be(false)
+      expect(build_batch(ssa_original_complete_metadata: { "external_reference_fingerprint" => 123_456_789 })).not_to be_valid
+      expect(build_batch(drt_sibling_tracking: { "reference" => 123_456_789 })).not_to be_valid
+      expect(build_batch(shared_baseline_attestation: { "notes" => [ 123_456_789 ] })).not_to be_valid
+      expect(build_batch(ssa_external_original_reference: w2c_external_reference("confirmation_number" => 123_456_789))).not_to be_valid
+      expect(item_for(batch, after_values: w2c_values.merge("box12" => { "notes" => money }))).not_to be_valid
+
+      item = item_for(batch).tap(&:save!)
+      sql = ->(statement) { W2cCorrectionItem.transaction(requires_new: true) { W2cCorrectionItem.connection.execute(statement) } }
+      {
+        %(UPDATE w2c_correction_items SET before_values = '{"box12": {"notes": "#{money}"}}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET after_values = '{"box12": {"d": "#{money}"}}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET delta_values = '{"first_name": 123456789}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET ssa_original_complete_metadata = '{"external_reference_fingerprint": 123456789}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET ssa_external_original_reference = '{"confirmation_number": 123456789}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET drt_external_original_reference = '{"nested": [-123456789.5]}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET drt_sibling_tracking = '{"reference": 123456789}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET shared_baseline_attestation = '{"notes": [123456789]}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET baseline_adjustments = '[{"proof_reference": 123456789}]' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/
+      }.each do |statement, constraint|
+        expect { sql.call(statement) }.to raise_error(ActiveRecord::StatementInvalid, constraint), statement
+      end
+      [
+        %(UPDATE w2c_correction_items SET before_values = '{"box12": {"D": "#{money}"}}' WHERE id = #{item.id}),
+        %(UPDATE w2c_correction_batches SET ssa_original_complete_metadata = '{"external_reference_fingerprint": "#{digest}", "verified_by_id": 12345678}' WHERE id = #{batch.id}),
+        %(UPDATE w2c_correction_batches SET drt_sibling_tracking = '{"updated_by_id": 1234567890}' WHERE id = #{batch.id})
+      ].each { |statement| expect { sql.call(statement) }.not_to raise_error, statement }
+    end
+
     it "records furnishing method with actor and time together" do
       item = item_for(batch).tap(&:save!)
       item.furnishing_method = "paper_mailed"

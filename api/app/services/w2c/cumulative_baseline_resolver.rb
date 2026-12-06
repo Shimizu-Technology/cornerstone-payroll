@@ -109,11 +109,14 @@ module W2c
     # verified values for diverges only when those values differ, however
     # each agency got there. A leaf only one agency verified diverges when
     # that agency changed it, because the other agency still holds the
-    # original value.
+    # original value. Box 12 codes an agency's history removed ($100 ->
+    # $0.00) are still checked: they come from the original Previously
+    # Reported and from the codes verified adjustments named.
     def divergent_shared_leaves(item:)
       ssa = shared_state("ssa", item)
       drt = shared_state("drt", item)
-      shared_leaves(ssa[:values], drt[:values], item.canonical_before, item.canonical_after).select do |leaf|
+      value_sets = [ ssa[:values], drt[:values], ssa[:base], drt[:base], item.canonical_before, item.canonical_after ].compact
+      shared_leaves(value_sets, ssa[:touched] | drt[:touched]).select do |leaf|
         ssa_known = ssa[:all] || ssa[:touched].include?(leaf)
         drt_known = drt[:all] || drt[:touched].include?(leaf)
         if ssa_known && drt_known
@@ -232,9 +235,12 @@ module W2c
     end
 
     # Every shared leaf across the given canonical value sets: one per Box 12
-    # code any of them holds, one per Box 13 checkbox, and each other field.
-    def shared_leaves(*value_sets)
-      codes = value_sets.flat_map { |values| (values["box12"] || {}).keys }.uniq.sort
+    # code any of them holds or any touched leaf names, one per Box 13
+    # checkbox, and each other field.
+    def shared_leaves(value_sets, touched)
+      codes = value_sets.flat_map { |values| (values["box12"] || {}).keys } |
+        touched.filter_map { |leaf| leaf.delete_prefix("box12.") if leaf.start_with?("box12.") }
+      codes.sort!
       SHARED_WITH_SSN.flat_map do |field|
         case field
         when "box12" then codes.map { |code| "box12.#{code}" }

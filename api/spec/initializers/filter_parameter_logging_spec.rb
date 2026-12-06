@@ -108,4 +108,21 @@ RSpec.describe "W-2c request log filtering" do
     expect(request.filtered_parameters).to include("reference" => "[FILTERED]", "lower" => "[FILTERED]", "keep" => "keep")
     expect(request.query_parameters.fetch("reference")).to eq("123-45-6789")
   end
+
+  it "masks a separated SSN right after letters while keeping digests and UUIDs readable" do
+    environment = Rails.application.env_config.merge(
+      Rack::MockRequest.env_for("/api/v1/admin/w2c_correction_batches/1?reference=ref123%2D45%2D6789&spaced=ref123%2045%206789&keep=keep")
+    )
+    request = ActionDispatch::Request.new(environment)
+
+    expect(request.filtered_path).to include("reference=[FILTERED]", "spaced=[FILTERED]", "keep=keep")
+    expect(request.filtered_path).not_to include("6789")
+    expect(request.filtered_parameters).to include("reference" => "[FILTERED]", "spaced" => "[FILTERED]", "keep" => "keep")
+
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    uuid = "a1b2c3d4-e5f6-4789-8abc-123456789def"
+    digest = "ab123456789cd#{'f' * 51}"
+    filtered = filter.filter("reference" => "ref123-45-6789", "uuid" => uuid, "digest" => digest, "tail" => "x123456789y")
+    expect(filtered).to include("reference" => "[FILTERED]", "uuid" => uuid, "digest" => digest, "tail" => "x123456789y")
+  end
 end
