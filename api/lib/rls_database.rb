@@ -33,6 +33,8 @@ module RlsDatabase
           AND t.tgname = 'audit_logs_no_truncate' AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
       ) AS no_truncate_trigger_enabled,
       EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'payroll_app') AS runtime_role_present,
+      current_user = 'payroll_app' AS current_user_is_runtime,
+      has_table_privilege('public', to_regclass('audit_logs'), 'UPDATE,DELETE,TRUNCATE') AS public_can_mutate,
       (SELECT has_table_privilege(r.oid, to_regclass('audit_logs'), 'SELECT') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_select,
       (SELECT has_table_privilege(r.oid, to_regclass('audit_logs'), 'INSERT') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_insert,
       (SELECT has_table_privilege(r.oid, to_regclass('audit_logs'), 'UPDATE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_update,
@@ -244,17 +246,20 @@ module RlsDatabase
   def self.audit_logs_append_only_ready?(connection)
     status = audit_logs_append_only_status(connection)
     return false unless status.values_at("append_only_trigger_enabled", "no_truncate_trigger_enabled").all?(true)
+    return false unless status["public_can_mutate"] == false
 
     if status["runtime_role_present"]
-      return false unless status["runtime_can_select"] == true && status["runtime_can_insert"] == true &&
-        status.values_at("runtime_can_update", "runtime_can_delete", "runtime_can_truncate").all?(false)
+      return false unless status.values_at("runtime_can_update", "runtime_can_delete", "runtime_can_truncate").all?(false)
+      if status["current_user_is_runtime"]
+        return false unless status["runtime_can_select"] == true && status["runtime_can_insert"] == true
+      end
     end
 
     rehome = status.fetch("rehome_function")
     expected = [ rehome["owner"], ("payroll_app" unless rehome["runtime_can_execute"].nil?) ].compact.uniq.sort
     rehome.values_at("installed", "security_definer", "search_path_pinned", "row_security_off", "owner_bypasses_rls").all?(true) &&
-      rehome["execute_grantees"].sort == expected && rehome["grant_option_granted"] == false &&
-      rehome["runtime_can_execute"] != false
+      rehome["execute_grantees"].sort == expected && rehome["public_can_execute"] == false &&
+      rehome["grant_option_granted"] == false && rehome["runtime_can_execute"] != false
   end
 
   # The guard and tenant scope treat only a known bypass as a bypass, so an

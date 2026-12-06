@@ -304,6 +304,7 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
 
           connection.execute("SET LOCAL ROLE payroll_app")
           expect(RlsDatabase.verify_runtime!(connection)).to be(true)
+          expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
 
           TenantScope.with_company(company.id) do
             inserted = AuditLog.record!(
@@ -381,6 +382,18 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
               expect(AuditLog.where(id: log.id).update_all(subject_name: "Maintenance note")).to eq(1)
             end
             expect(log.reload.subject_name).to eq("Maintenance note")
+
+            # Rehome maintenance op refuses changing any column other than organization_id (to_jsonb check).
+            other_org = create(:organization, slug: "g8-rehome-col-#{SecureRandom.hex(4)}")
+            log.company.update!(organization: other_org)
+            expect do
+              connection.transaction(requires_new: true) do
+                connection.execute("SET LOCAL app.audit_log_maintenance_op = 'rehome_company_organization'")
+                connection.execute(
+                  "UPDATE audit_logs SET organization_id = #{other_org.id}, subject_name = 'Tampered' WHERE id = #{log.id}"
+                )
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid, /audit_logs are append-only/)
 
             # After the block ends, mutations are refused again.
             expect do
@@ -468,6 +481,25 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
             tx.exec("DELETE FROM public.audit_logs WHERE id = #{log.id}")
           end
         end.to raise_error(PG::CheckViolation, /audit_logs are append-only/)
+
+        # Rehome requires the company row to have been modified in the current transaction (xmin check).
+        other_org = TenantScope.as_system(reason: "Create second org for xmin check") do
+          create(:organization, slug: "g8-xmin-#{SecureRandom.hex(4)}")
+        end
+        begin
+          expect do
+            non_owner_conn.transaction do |tx|
+              tx.exec("SET LOCAL app.rls_mode = 'system'")
+              tx.exec_params("SELECT public.rehome_company_audit_logs($1::bigint, $2::bigint, $3::bigint)",
+                [ company.id, other_org.id, organization.id ])
+            end
+          end.to raise_error(PG::CheckViolation, /was not moved to destination organization.*in the current transaction/)
+        ensure
+          TenantScope.as_system(reason: "Clean up xmin check org") do
+            FinanceBook.where(organization_id: other_org.id).delete_all
+            Organization.where(id: other_org.id).delete_all
+          end
+        end
       ensure
         non_owner_conn&.close
         TenantScope.as_system(reason: "Clean up real-session G-8 fixtures") do
@@ -488,6 +520,68 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
             Company.where(organization_id: organization.id).delete_all
             Organization.where(id: organization.id).delete_all
           end
+        end
+      end
+    end
+  end
+
+  describe "RlsDatabase.audit_logs_append_only_ready?" do
+    it "verifies payroll_app table privileges, SECURITY DEFINER, pinned search_path, and EXECUTE grants" do
+      pool.with_connection do |connection|
+        connection.transaction do
+          TenantScope.as_system(reason: "Verify audit_logs append-only readiness checks") do
+            unless connection.select_value("SELECT 1 FROM pg_roles WHERE rolname = 'payroll_app'").present?
+              connection.execute("CREATE ROLE payroll_app NOLOGIN NOSUPERUSER NOBYPASSRLS")
+            end
+            grant_runtime_role!(connection, "payroll_app")
+
+            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
+
+            %w[UPDATE DELETE TRUNCATE].each do |privilege|
+              connection.execute("GRANT #{privilege} ON TABLE public.audit_logs TO payroll_app")
+              expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(false)
+              connection.execute("REVOKE #{privilege} ON TABLE public.audit_logs FROM payroll_app")
+              expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
+            end
+
+            connection.execute("ALTER FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} SECURITY INVOKER")
+            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(false)
+            connection.execute("ALTER FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} SECURITY DEFINER")
+            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
+
+            connection.execute("ALTER FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} RESET search_path")
+            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(false)
+            connection.execute("ALTER FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} SET search_path = pg_catalog, pg_temp")
+            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
+
+            connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} TO PUBLIC")
+            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(false)
+            connection.execute("REVOKE EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} FROM PUBLIC")
+            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
+
+            connection.execute("REVOKE EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} FROM payroll_app")
+            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(false)
+            connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} TO payroll_app")
+            expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
+
+            # As payroll_app itself, SELECT and INSERT are also required.
+            connection.transaction(requires_new: true) do
+              connection.execute("SET LOCAL ROLE payroll_app")
+              expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(true)
+            ensure
+              connection.execute("RESET ROLE")
+            end
+
+            connection.execute("REVOKE INSERT ON TABLE public.audit_logs FROM payroll_app")
+            connection.transaction(requires_new: true) do
+              connection.execute("SET LOCAL ROLE payroll_app")
+              expect(RlsDatabase.audit_logs_append_only_ready?(connection)).to be(false)
+            ensure
+              connection.execute("RESET ROLE")
+            end
+          end
+
+          raise ActiveRecord::Rollback
         end
       end
     end

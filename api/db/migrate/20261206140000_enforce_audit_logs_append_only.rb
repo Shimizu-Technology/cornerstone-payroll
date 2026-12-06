@@ -10,8 +10,9 @@ require_relative "support/audit_log_append_only_guards"
 #   mutations unless an explicit owner-only escape hatch is set or the narrowly
 #   scoped SECURITY DEFINER rehome_company_audit_logs(...) function runs during
 #   an organization transfer.
-# - No table rewrite; trigger DDL acquires SHARE ROW EXCLUSIVE on `audit_logs`
-#   bounded by SET LOCAL lock_timeout = '5s'.
+# - No table rewrite; trigger DDL uses CREATE OR REPLACE TRIGGER (acquiring
+#   SHARE ROW EXCLUSIVE on `audit_logs` rather than ACCESS EXCLUSIVE on
+#   re-install), bounded by SET LOCAL lock_timeout = '5s'.
 class EnforceAuditLogsAppendOnly < ActiveRecord::Migration[8.1]
   def up
     execute "SET LOCAL lock_timeout = '5s'"

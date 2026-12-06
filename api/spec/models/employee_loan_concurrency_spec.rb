@@ -176,7 +176,10 @@ RSpec.describe EmployeeLoan, :postgres_concurrency, type: :model do
       loans.last.loan_transactions.delete_all
       loans.last.destroy!
     end
-    actor&.destroy!
+    if actor
+      with_audit_log_owner_escape_hatch { AuditLog.where(user_id: actor.id).delete_all }
+      actor.destroy!
+    end
   end
 
   private

@@ -20,10 +20,11 @@ require "pg"
 #      is a SECURITY DEFINER function owned by the migration owner with
 #      `search_path = pg_catalog, pg_temp` and `row_security = off`. Granted
 #      only to `payroll_app` (and the owner). Requires `app.rls_mode = 'system'`,
-#      verifies both organizations exist and that the company already belongs to
-#      the destination organization (`FOR KEY SHARE`), and updates ONLY
+#      verifies both organizations exist and that the company was moved to the
+#      destination organization in the current transaction (top-level XID or an
+#      in-progress subtransaction of it, `FOR KEY SHARE`), and updates ONLY
 #      `organization_id` while the trigger verifies every other column on
-#      `audit_logs` is unchanged.
+#      `audit_logs` is unchanged via `to_jsonb(OLD) - 'organization_id'`.
 module AuditLogAppendOnlyGuards
   REHOME_NAME = "rehome_company_audit_logs"
   REHOME_ARGS = "(bigint, bigint, bigint)"
@@ -73,26 +74,7 @@ module AuditLogAppendOnlyGuards
           AND OLD.company_id IS NOT NULL
           AND NEW.organization_id IS NOT NULL
           AND OLD.organization_id IS DISTINCT FROM NEW.organization_id
-          AND OLD.id IS NOT DISTINCT FROM NEW.id
-          AND OLD.action IS NOT DISTINCT FROM NEW.action
-          AND OLD.actor_email IS NOT DISTINCT FROM NEW.actor_email
-          AND OLD.actor_id IS NOT DISTINCT FROM NEW.actor_id
-          AND OLD.actor_name IS NOT DISTINCT FROM NEW.actor_name
-          AND OLD.actor_role IS NOT DISTINCT FROM NEW.actor_role
-          AND OLD.actor_type IS NOT DISTINCT FROM NEW.actor_type
-          AND OLD.company_id IS NOT DISTINCT FROM NEW.company_id
-          AND OLD.created_at IS NOT DISTINCT FROM NEW.created_at
-          AND OLD.event_category IS NOT DISTINCT FROM NEW.event_category
-          AND OLD.ip_address IS NOT DISTINCT FROM NEW.ip_address
-          AND OLD.metadata IS NOT DISTINCT FROM NEW.metadata
-          AND OLD.record_id IS NOT DISTINCT FROM NEW.record_id
-          AND OLD.record_type IS NOT DISTINCT FROM NEW.record_type
-          AND OLD.request_id IS NOT DISTINCT FROM NEW.request_id
-          AND OLD.subject_name IS NOT DISTINCT FROM NEW.subject_name
-          AND OLD.user_agent IS NOT DISTINCT FROM NEW.user_agent
-          AND OLD.user_id IS NOT DISTINCT FROM NEW.user_id
-          AND OLD.real_user_id IS NOT DISTINCT FROM NEW.real_user_id
-          AND OLD.view_as_grant_id IS NOT DISTINCT FROM NEW.view_as_grant_id
+          AND (to_jsonb(OLD) - 'organization_id') = (to_jsonb(NEW) - 'organization_id')
           AND EXISTS (
             SELECT 1 FROM #{target}.companies c
             WHERE c.id = OLD.company_id AND c.organization_id = NEW.organization_id
@@ -105,13 +87,11 @@ module AuditLogAppendOnlyGuards
       END;
       $$;
 
-      DROP TRIGGER IF EXISTS audit_logs_append_only ON audit_logs;
-      CREATE TRIGGER audit_logs_append_only
+      CREATE OR REPLACE TRIGGER audit_logs_append_only
         BEFORE UPDATE OR DELETE ON audit_logs
         FOR EACH ROW EXECUTE FUNCTION protect_audit_logs_append_only();
 
-      DROP TRIGGER IF EXISTS audit_logs_no_truncate ON audit_logs;
-      CREATE TRIGGER audit_logs_no_truncate
+      CREATE OR REPLACE TRIGGER audit_logs_no_truncate
         BEFORE TRUNCATE ON audit_logs
         FOR EACH STATEMENT EXECUTE FUNCTION protect_audit_logs_append_only();
 
@@ -127,6 +107,9 @@ module AuditLogAppendOnlyGuards
       SET row_security = off
       AS $$
       DECLARE
+        v_company_xmin xid;
+        v_current_xid xid8;
+        v_age_delta bigint;
         v_updated bigint := 0;
       BEGIN
         IF p_company_id IS NULL OR p_source_organization_id IS NULL OR p_destination_organization_id IS NULL THEN
@@ -150,7 +133,7 @@ module AuditLogAppendOnlyGuards
             USING ERRCODE = 'check_violation';
         END IF;
 
-        PERFORM 1
+        SELECT xmin INTO v_company_xmin
         FROM #{target}.companies
         WHERE id = p_company_id
           AND organization_id = p_destination_organization_id
@@ -161,19 +144,23 @@ module AuditLogAppendOnlyGuards
             USING ERRCODE = 'check_violation';
         END IF;
 
-        PERFORM set_config('#{MAINTENANCE_OP_GUC}', '#{REHOME_OP_VALUE}', true);
-        BEGIN
-          UPDATE #{target}.audit_logs
-          SET organization_id = p_destination_organization_id
-          WHERE company_id = p_company_id
-            AND organization_id = p_source_organization_id;
+        v_current_xid := pg_current_xact_id();
+        IF v_company_xmin IS DISTINCT FROM v_current_xid::xid THEN
+          v_age_delta := age(v_company_xmin)::bigint - age(v_current_xid::xid)::bigint;
+          IF v_age_delta > 0
+            OR pg_xact_status(((v_current_xid::text::bigint - v_age_delta)::text)::xid8) IS DISTINCT FROM 'in progress' THEN
+            RAISE EXCEPTION 'company % was not moved to destination organization % in the current transaction', p_company_id, p_destination_organization_id
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
 
-          GET DIAGNOSTICS v_updated = ROW_COUNT;
-        EXCEPTION
-          WHEN OTHERS THEN
-            PERFORM set_config('#{MAINTENANCE_OP_GUC}', '', true);
-            RAISE;
-        END;
+        PERFORM set_config('#{MAINTENANCE_OP_GUC}', '#{REHOME_OP_VALUE}', true);
+        UPDATE #{target}.audit_logs
+        SET organization_id = p_destination_organization_id
+        WHERE company_id = p_company_id
+          AND organization_id = p_source_organization_id;
+
+        GET DIAGNOSTICS v_updated = ROW_COUNT;
 
         PERFORM set_config('#{MAINTENANCE_OP_GUC}', '', true);
         RETURN v_updated;

@@ -94,6 +94,7 @@ RSpec.describe PayrollCompanySetupReview do
       notes: "Matched EIN and filing address to the employer records."
     )
 
+    with_audit_log_owner_escape_hatch { AuditLog.where(user_id: actor.id).delete_all }
     actor.destroy!
 
     expect(review.reload.company_setup_reviewed_by_id).to be_nil

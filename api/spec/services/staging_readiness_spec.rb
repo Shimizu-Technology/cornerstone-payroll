@@ -44,4 +44,25 @@ RSpec.describe StagingReadiness do
     report = described_class.new.run(live: false)
     expect(report.failures.map(&:name)).to include("Solid Queue is the effective durable job adapter")
   end
+
+  it "checks audit_logs append-only readiness when RLS is configured" do
+    env = ENV.to_h.merge(
+      "DEPLOYMENT_ENV" => "staging",
+      "USE_SOLID_QUEUE" => "true",
+      "SOLID_QUEUE_IN_PUMA" => "false",
+      "RLS_DATABASE_URL" => "postgres://payroll_app@localhost/test"
+    )
+    allow(StagingOutboundPolicy).to receive(:validate!).with(env: env).and_return(true)
+    allow(ActiveJob::Base).to receive(:queue_adapter).and_return(ActiveJob::QueueAdapters::SolidQueueAdapter.new)
+    allow(StagingQuarantine).to receive(:complete?).and_return(true)
+    allow(SolidQueue::Process).to receive(:where).and_return(double(exists?: true))
+    allow_any_instance_of(StagingReadiness).to receive(:decryptable?).and_return(true)
+
+    check_name = "Audit logs are append-only with a restricted SECURITY DEFINER rehome function"
+    results = described_class.new(env: env).run(live: true).checks.to_h { |check| [ check.name, check.passed ] }
+    expect(results).to include(check_name => true)
+
+    allow(RlsDatabase).to receive(:audit_logs_append_only_ready?).and_return(false)
+    expect(described_class.new(env: env).run(live: true).failures.map(&:name)).to include(check_name)
+  end
 end
