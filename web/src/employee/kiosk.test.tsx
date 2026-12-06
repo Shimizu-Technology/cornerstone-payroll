@@ -150,21 +150,8 @@ describe('KioskScreen', () => {
         expires_at: '2027-01-04T08:00:00+10:00',
       },
     });
-    vi.spyOn(kioskApi, 'status').mockResolvedValue({
-      device: {
-        id: '10',
-        name: 'Lobby Tablet',
-        company_name: 'Harbor Demo Co',
-        site_id: '5',
-        site_name: 'Tamuning Clinic',
-        timezone: 'Pacific/Guam',
-        paired_at: '2026-12-05T08:00:00+10:00',
-        expires_at: '2027-01-04T08:00:00+10:00',
-      },
-      timezone: 'Pacific/Guam',
-      server_now: '2026-12-05T08:01:00+10:00',
-      local_date: '2026-12-05',
-    });
+    const pairingStatus = deferred<Awaited<ReturnType<typeof kioskApi.status>>>();
+    vi.spyOn(kioskApi, 'status').mockReturnValue(pairingStatus.promise);
 
     const startSpy = vi.spyOn(kioskApi, 'startSession')
       .mockResolvedValueOnce({
@@ -236,13 +223,19 @@ describe('KioskScreen', () => {
     fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: 'K7M9P-2Q4WX' } });
     fireEvent.click(screen.getByRole('button', { name: 'Pair kiosk' }));
 
-    await waitFor(() => {
-      expect(screen.getByText('Lobby Tablet')).toBeTruthy();
+    await screen.findByText('Checking kiosk pairing…');
+    pairingStatus.resolve({
+      device: fixtureDevice,
+      timezone: 'Pacific/Guam',
+      server_now: '2026-12-05T08:01:00+10:00',
+      local_date: '2026-12-05',
     });
+    const workerCodeInput = await screen.findByLabelText('Worker code');
+    expect(screen.getByText('Lobby Tablet')).toBeTruthy();
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_test_token');
 
     // Worker 1 signs in, clocks in, and clears screen
-    fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
+    fireEvent.change(workerCodeInput, { target: { value: 'W101' } });
     fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
 
