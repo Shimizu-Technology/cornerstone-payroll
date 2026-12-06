@@ -83,7 +83,7 @@ module RlsTables
     invoice_chat_sessions invoice_credit_notes invoice_deliveries invoice_events invoice_line_items
     invoice_number_sequences invoice_payments invoice_recipients invoice_recurrences
     invoice_send_schedules invoices organizations portal_notification_preferences printer_profiles
-    user_daily_activities user_invitations user_printer_profile_selections user_sessions users work_hour_client_links
+    user_daily_activities user_printer_profile_selections user_sessions users work_hour_client_links
     work_hour_imports work_hour_rows work_hour_staff_links
   ].freeze
 

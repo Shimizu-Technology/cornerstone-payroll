@@ -71,7 +71,8 @@ RSpec.describe PayrollReminderService do
 
       it "sends an upcoming reminder email" do
         expect(Resend::Emails).to receive(:send).with(
-          hash_including(to: "boss@test.com", from: "payroll@test.com")
+          hash_including(to: "boss@test.com", from: "payroll@test.com"),
+          options: hash_including(idempotency_key: a_string_starting_with(described_class::IDEMPOTENCY_KEY_PREFIX))
         )
         described_class.run_all!
 
@@ -116,7 +117,8 @@ RSpec.describe PayrollReminderService do
 
       it "sends an overdue alert" do
         expect(Resend::Emails).to receive(:send).with(
-          hash_including(to: "boss@test.com")
+          hash_including(to: "boss@test.com"),
+          options: hash_including(idempotency_key: a_string_starting_with(described_class::IDEMPOTENCY_KEY_PREFIX))
         )
         described_class.run_all!
 
@@ -185,7 +187,8 @@ RSpec.describe PayrollReminderService do
         # No existing period covers current-16..current-3 (only the committed one which ends at current-17)
 
         expect(Resend::Emails).to receive(:send).with(
-          hash_including(to: "boss@test.com")
+          hash_including(to: "boss@test.com"),
+          options: hash_including(idempotency_key: a_string_starting_with(described_class::IDEMPOTENCY_KEY_PREFIX))
         )
 
         described_class.run_all!
@@ -274,6 +277,113 @@ RSpec.describe PayrollReminderService do
         described_class.run_all!
 
         expect(PayrollReminderLog.where(company: workspace)).to be_empty
+      end
+    end
+
+    context "Resend idempotency keys and pre-send log checks" do
+      let!(:config) do
+        create(
+          :payroll_reminder_config,
+          company: company,
+          enabled: true,
+          recipients: [ "boss@test.com", "acct@test.com" ],
+          days_before_due: 3,
+          send_overdue_alerts: true
+        )
+      end
+
+      let!(:pay_period) do
+        create(
+          :pay_period,
+          company: company,
+          start_date: PayrollBusinessClock.today - 14,
+          end_date: PayrollBusinessClock.today,
+          pay_date: PayrollBusinessClock.today + 2,
+          status: "draft"
+        )
+      end
+
+      it "sends the exact same idempotency key per recipient across re-runs after a database restore" do
+        delivered = []
+        allow(Resend::Emails).to receive(:send) do |payload, options: {}|
+          delivered << [ payload.fetch(:to), options.fetch(:idempotency_key) ]
+          { "id" => "em_rem" }
+        end
+
+        described_class.run_all!
+        first_run = delivered.to_h
+        expect(first_run.keys).to contain_exactly("boss@test.com", "acct@test.com")
+        expect(first_run.values.uniq.size).to eq(2)
+        expect(first_run.values).to all(start_with(described_class::IDEMPOTENCY_KEY_PREFIX))
+
+        # Simulate a PITR restore rolling back payroll_reminder_logs and a
+        # worker restart later (including after crossing midnight).
+        PayrollReminderLog.delete_all
+        delivered.clear
+
+        travel 18.hours
+        described_class.run_all!
+
+        expect(delivered.to_h).to eq(first_run)
+      end
+
+      it "produces distinct keys for upcoming vs overdue reminders on the same pay period" do
+        upcoming_key = described_class.idempotency_key(
+          company_id: company.id,
+          config_id: config.id,
+          pay_period_id: pay_period.id,
+          reminder_type: "upcoming",
+          reminder_date: pay_period.pay_date,
+          recipient: "boss@test.com"
+        )
+        overdue_key = described_class.idempotency_key(
+          company_id: company.id,
+          config_id: config.id,
+          pay_period_id: pay_period.id,
+          reminder_type: "overdue",
+          reminder_date: pay_period.pay_date,
+          recipient: "boss@test.com"
+        )
+
+        expect(upcoming_key).not_to eq(overdue_key)
+      end
+
+      it "keeps the create_payroll reminder key stable across re-runs" do
+        pay_period.update!(
+          start_date: PayrollBusinessClock.today - 30,
+          end_date: PayrollBusinessClock.today - 17,
+          pay_date: PayrollBusinessClock.today - 14,
+          status: "committed"
+        )
+        config.update!(recipients: [ "boss@test.com" ])
+
+        keys = []
+        allow(Resend::Emails).to receive(:send) do |_payload, options: {}|
+          keys << options.fetch(:idempotency_key)
+          { "id" => "em_create" }
+        end
+
+        described_class.run_all!
+        PayrollReminderLog.delete_all
+        travel 5.hours
+        described_class.run_all!
+
+        expect(keys.size).to eq(2)
+        expect(keys.first).to eq(keys.second)
+      end
+
+      it "checks payroll_reminder_logs before delivering even when send_period_reminder is called directly" do
+        PayrollReminderLog.create!(
+          company: company,
+          pay_period: pay_period,
+          reminder_type: "upcoming",
+          recipients_snapshot: [ "boss@test.com" ],
+          sent_at: Time.current
+        )
+        expect(StagingMailTransport).not_to receive(:deliver)
+        expect(Rails.logger).not_to receive(:error)
+
+        described_class.send(:send_period_reminder, config, pay_period, "upcoming")
       end
     end
   end
