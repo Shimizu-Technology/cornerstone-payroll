@@ -228,7 +228,7 @@ module Api
           rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotSaved => e
             Rails.logger.warn("apply_to_payroll validation failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
             return render json: { error: e.message.presence || "Could not apply timecard to payroll" }, status: :unprocessable_entity
-          rescue HoursSources::Write::Conflict
+          rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged
             raise
           rescue StandardError => e
             Rails.logger.error("apply_to_payroll failed for timecard #{timecard.id}: #{e.class}: #{e.message}")

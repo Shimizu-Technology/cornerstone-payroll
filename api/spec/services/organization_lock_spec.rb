@@ -472,6 +472,27 @@ RSpec.describe OrganizationLock do
     end
   end
 
+  describe "PayPeriod#with_financial_lock" do
+    it "raises PayPeriod::OrganizationChanged when the company's organization changes before locking" do
+      company = create(:company, organization: organization)
+      pay_period = create(:pay_period, company: company)
+      yielded = false
+
+      allow(described_class).to receive(:acquire!).and_wrap_original do |original, org_id, **kwargs|
+        Company.where(id: company.id).update_all(organization_id: other_organization.id)
+        original.call(org_id, **kwargs)
+      end
+
+      expect do
+        pay_period.with_financial_lock { yielded = true }
+      end.to raise_error(
+        PayPeriod::OrganizationChanged,
+        /Company ##{company.id} organization changed from #{organization.id} to #{other_organization.id}/
+      )
+      expect(yielded).to be(false)
+    end
+  end
+
   describe "static guard against unguarded raw Organization row locks" do
     # Associations on Organization whose `.lock` locks child rows, not organizations.
     ORGANIZATION_CHILD_ASSOCIATIONS = %w[

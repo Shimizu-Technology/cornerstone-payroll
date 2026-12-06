@@ -459,7 +459,8 @@ class PayPeriod < ApplicationRecord
   # Financial writers lock Organization (FOR SHARE), then Company, then
   # PayPeriod, so entitlement writers (Organization FOR NO KEY UPDATE) and
   # compensation changes cannot race payroll reads or writes. Callers must not
-  # already hold a Company lock or a weaker Organization lock.
+  # already hold a Company lock (unless Organization FOR SHARE or stronger is
+  # already held) or a weaker Organization lock.
   # FOR NO KEY UPDATE also lets foreign-key checks from source previews finish.
   def with_financial_lock(lock: true, **transaction_options)
     self.class.transaction(**transaction_options) do
