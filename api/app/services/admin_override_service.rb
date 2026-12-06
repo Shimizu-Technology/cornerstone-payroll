@@ -119,7 +119,7 @@ class AdminOverrideService
 
     ApplicationRecord.transaction(requires_new: true) do
       if organization_wide
-        company.organization.lock!
+        OrganizationLock.acquire!(company.organization, mode: "FOR UPDATE")
         companies = Company.where(organization_id: company.organization_id)
         companies.where(id: company.id).or(companies.demo).order(:id).lock.load
         company.reload
