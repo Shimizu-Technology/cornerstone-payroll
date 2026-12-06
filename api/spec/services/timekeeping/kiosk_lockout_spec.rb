@@ -82,6 +82,45 @@ RSpec.describe Timekeeping::KioskLockout do
     end
   end
 
+  describe "lookup key rotation" do
+    it "counts typed-number failures under every recent key version and clears them all with one unlock row per version" do
+      device = device!
+      in_company do
+        digest = ->(version) { Timekeeping::KioskLookupKey.digest(purpose: "kiosk-code", company_id: company.id, value: "4321", version: version) }
+        { 2 => 2, 1 => 3 }.each do |version, count|
+          count.times do |index|
+            TimekeepingKioskLockEvent.create!(company_id: company.id, kiosk_device_id: device.id, kind: "failure", scope: "device",
+              code_digest: digest.call(version), code_digest_key_version: version, occurred_at: Time.current - (5 - index).minutes)
+          end
+        end
+        expect(policy(device).code_locked_until("4321")).to eq(Time.current - 3.minutes + 15.minutes)
+        expect { policy(device).assert_attempt_allowed!(code: "4321") }
+          .to raise_error(Timekeeping::Kiosk::RateLimitError) { |raised| expect(raised.code).to eq("pin_attempts_limited") }
+
+        unlocks = described_class.unlock_worker_code!(company: company, code: "4321", actor: admin)
+        expect(unlocks.map { |event| [ event.code_digest_key_version, event.code_digest ] })
+          .to eq([ [ 1, digest.call(1) ], [ 2, digest.call(2) ] ])
+        expect(policy(device).code_locked_until("4321")).to be_nil
+        expect { policy(device).assert_attempt_allowed!(code: "4321") }.not_to raise_error
+      end
+    end
+  end
+
+  describe "device unlocks" do
+    it "reflects the unlock on the same instance" do
+      device = device!
+      in_company do
+        TimekeepingKioskLockEvent.create!(company_id: company.id, kiosk_device_id: device.id, kind: "device_pause", scope: "device",
+          trigger: "repeat_pause", requires_manager: true, occurred_at: Time.current)
+        lockout = policy(device)
+        expect(lockout.public_state).to include("state" => "paused", "requires_manager" => true)
+        lockout.unlock_device!(actor: admin)
+        expect(lockout.public_state).to eq("state" => "open")
+        expect(lockout.device_pause_count_24h).to eq(0)
+      end
+    end
+  end
+
   describe "the lock events table" do
     def insert!(**attributes)
       ActiveRecord::Base.transaction(requires_new: true) do

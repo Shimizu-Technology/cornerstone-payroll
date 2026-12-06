@@ -62,6 +62,8 @@ module Timekeeping
     def dummy_verify!
       OpenSSL::KDF.scrypt(DUMMY_PIN, salt: DUMMY_SALT, N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, length: SCRYPT_KEY_LENGTH)
       false
+    rescue OpenSSL::KDF::KDFError, ArgumentError
+      false
     end
 
     def generate_pairing_code

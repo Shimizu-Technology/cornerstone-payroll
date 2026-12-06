@@ -43,14 +43,23 @@ RSpec.describe Timekeeping::KioskLookupKey do
     end
     let(:admin) { create(:user, role: :super_admin, organization: organization, company: company) }
 
-    it "needs no key until a company uses a kiosk, then the current version and every recent lock event version" do
+    it "needs the current version as soon as the switch is on, before any device" do
       expect(described_class.required_versions).to eq([])
 
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+      end
+      expect(TenantScope.as_system(reason: "spec") { TimekeepingKioskDevice.count }).to eq(0)
+      expect(described_class.required_versions).to eq([ 1 ])
+    end
+
+    it "keeps every recent lock event version after the switch is paused and every device is revoked" do
       auth = ->(_locked) { admin }
+      kiosk = Timekeeping::Kiosk.new
       device_id = TenantScope.with_company(company.id) do
         ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
         site_id = Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
-        Timekeeping::Kiosk.new.create_device!(company: company, site_id: site_id, name: "Desk", authorize: auth)[:device][:id]
+        kiosk.create_device!(company: company, site_id: site_id, name: "Desk", authorize: auth)[:device][:id]
       end
       expect(described_class.required_versions).to eq([ 1 ])
 
@@ -61,6 +70,14 @@ RSpec.describe Timekeeping::KioskLookupKey do
           code_digest: "d" * 64, code_digest_key_version: 3, occurred_at: 25.hours.ago)
       end
       expect(described_class.required_versions).to eq([ 1, 2 ])
+
+      TenantScope.with_company(company.id) do
+        kiosk.revoke_device!(company: company, device_id: device_id, authorize: auth)
+        open_switch = CompanyModuleSwitch.open.find_by!(company: company, key: Timekeeping::Kiosk::SWITCH_KEY)
+        ModuleSwitch.turn_off!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: open_switch.id, reason: "Pause")
+      end
+      expect(described_class.required_versions).to eq([ 1, 2 ])
+      expect(described_class.required_versions(now: 3.days.from_now)).to eq([])
     end
   end
 end

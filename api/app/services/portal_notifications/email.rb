@@ -277,9 +277,15 @@ module PortalNotifications
         date = Date.iso8601(event.metadata.fetch("effective_on")).strftime("%b %-d, %Y")
         details = [ "Your new W-4 is effective #{date}." ]
       elsif events.one? && event.event_type == "timekeeping_kiosk_paused"
-        site = safe_display_text(event.metadata["site_name"]) || "a site kiosk"
         window = event.metadata["window_minutes"].to_i >= 1440 ? "24 hours" : "an hour"
-        details = [ "Possible PIN guessing at #{site}: #{event.metadata['failures'].to_i} wrong PINs in #{window}.", details.last ].compact
+        count = event.metadata["failures"].to_i
+        # A company pause counts every site, so no one site is named.
+        line = if event.metadata["scope"] == "company"
+          "Possible PIN guessing across your time clocks: #{count} wrong PINs in #{window}."
+        else
+          "Possible PIN guessing at #{safe_display_text(event.metadata['site_name']) || 'a site kiosk'}: #{count} wrong PINs in #{window}."
+        end
+        details = [ line, details.last ].compact
       elsif events.one? && event.event_type == "w4_received" && event.metadata["received_on"]
         date = Date.iso8601(event.metadata.fetch("received_on")).strftime("%b %-d, %Y")
         details = [ "We received your Form W-4 on #{date}." ]

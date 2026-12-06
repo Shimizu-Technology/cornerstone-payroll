@@ -44,6 +44,9 @@ module Timekeeping
     MANAGER_HOLD_RETRY_SECONDS = 10
 
     attr_reader :company, :device, :identification_mode, :now
+    # The pause alert record_failure! leaves for the caller to send after its
+    # transaction commits: at most one per failure.
+    attr_reader :pending_alert
 
     def self.acquire!(company_id)
       ApplicationRecord.connection.execute(
@@ -72,15 +75,19 @@ module Timekeeping
       end
     end
 
-    def self.code_digest_pairs(company:, code:, now:)
+    def self.code_digest_pairs(company:, code:, now:, versions: code_digest_versions(company: company, now: now))
+      versions.map do |version|
+        [ KioskLookupKey.digest(purpose: "kiosk-code", company_id: company.id, value: code, version: version), version ]
+      end
+    end
+
+    def self.code_digest_versions(company:, now:)
       recent_versions = TimekeepingKioskLockEvent.where(company_id: company.id).failures
         .where("occurred_at > ?", now - CODE_WINDOW - CODE_LOCK_DURATION)
         .where.not(code_digest_key_version: nil)
         .distinct
         .pluck(:code_digest_key_version)
-      ([ KioskLookupKey::CURRENT_VERSION ] + recent_versions).uniq.sort.map do |version|
-        [ KioskLookupKey.digest(purpose: "kiosk-code", company_id: company.id, value: code, version: version), version ]
-      end
+      ([ KioskLookupKey::CURRENT_VERSION ] + recent_versions).uniq.sort
     end
 
     def self.clear_device_state!(device)
@@ -122,13 +129,14 @@ module Timekeeping
     # the typed number, applies any pause it trips, and returns the error the
     # sign-in answers with.
     def record_failure!(code: nil)
+      digest = code_digest_for(code)
       TimekeepingKioskLockEvent.create!(
         company_id: company.id,
         kiosk_device_id: device.id,
         kind: "failure",
         scope: "device",
-        code_digest: code_digest_for(code),
-        code_digest_key_version: code_digest_for(code) && KioskLookupKey::CURRENT_VERSION,
+        code_digest: digest,
+        code_digest_key_version: digest && KioskLookupKey::CURRENT_VERSION,
         occurred_at: now
       )
       apply_company_budget!
@@ -164,6 +172,8 @@ module Timekeeping
         actor_user_id: actor.id, occurred_at: now
       )
       self.class.clear_device_state!(device) unless device.revoked?
+      # Later reads on this instance count from the new unlock.
+      @device_unlock_floor_id = [ device_unlock_floor_id, event.id ].max
       event
     end
 
@@ -190,6 +200,37 @@ module Timekeeping
 
     def company_pause_count_24h
       company_pauses.where("occurred_at > ?", now - DAY).count
+    end
+
+    # 5 wrong PINs for one typed number within 15 minutes lock that number for
+    # 15 minutes from the 5th, whether or not the number belongs to anyone.
+    # Public for the admin worker list; it never reaches the tablet.
+    def code_locked_until(code)
+      return nil if pin_only? || code.blank?
+
+      @code_digest_versions ||= self.class.code_digest_versions(company: company, now: now)
+      digests = self.class.code_digest_pairs(company: company, code: code, now: now, versions: @code_digest_versions).map(&:first)
+      floor_id = [
+        company_unlock_id,
+        events.unlocks.where(scope: "worker_code", code_digest: digests).maximum(:id) || 0
+      ].max
+      recent = events.failures.where(code_digest: digests).where("id > ?", floor_id)
+        .order(occurred_at: :desc, id: :desc)
+        .limit(CODE_LOCK_FAILURES)
+        .pluck(:occurred_at)
+      return nil unless recent.size == CODE_LOCK_FAILURES && recent.last > recent.first - CODE_WINDOW
+
+      locked_until = recent.first + CODE_LOCK_DURATION
+      locked_until if locked_until > now
+    end
+
+    def code_locked_error(locked_until)
+      Kiosk::RateLimitError.new(
+        "pin_attempts_limited",
+        "Too many incorrect PIN attempts. Try again later.",
+        retry_after: [ (locked_until - now).ceil, 1 ].max,
+        details: { "locked_until" => locked_until.iso8601(3) }
+      )
     end
 
     private
@@ -320,10 +361,12 @@ module Timekeeping
       end
 
       # Each company trip and any manager-only pause emails the kiosk admins.
+      # The company budget runs first, so when one failure trips both, the
+      # company alert stands for both and the email keeps its specific copy.
       if !device_scope || requires_manager
-        PortalNotifications.timekeeping_kiosk_paused!(
+        @pending_alert ||= {
           company: company, lock_event: pause, site_name: site&.name, failures: failures, window_minutes: (window / 60).to_i
-        )
+        }
       end
       pause
     end
@@ -333,27 +376,6 @@ module Timekeeping
 
       @code_digest_for ||= {}
       @code_digest_for[code] ||= KioskLookupKey.digest(purpose: "kiosk-code", company_id: company.id, value: code)
-    end
-
-    # 5 wrong PINs for one typed number within 15 minutes lock that number for
-    # 15 minutes from the 5th, whether or not the number belongs to anyone.
-    def code_locked_until(code)
-      return nil if pin_only? || code.blank?
-
-      pairs = self.class.code_digest_pairs(company: company, code: code, now: now)
-      digests = pairs.map(&:first)
-      floor_id = [
-        company_unlock_id,
-        events.unlocks.where(scope: "worker_code", code_digest: digests).maximum(:id) || 0
-      ].max
-      recent = events.failures.where(code_digest: digests).where("id > ?", floor_id)
-        .order(occurred_at: :desc, id: :desc)
-        .limit(CODE_LOCK_FAILURES)
-        .pluck(:occurred_at)
-      return nil unless recent.size == CODE_LOCK_FAILURES && recent.last > recent.first - CODE_WINDOW
-
-      locked_until = recent.first + CODE_LOCK_DURATION
-      locked_until if locked_until > now
     end
 
     def retry_delay_for(consecutive)
@@ -392,15 +414,6 @@ module Timekeeping
         "This time clock is paused after too many wrong PINs.",
         retry_after: payload.fetch("retry_after_seconds"),
         details: payload.slice("paused_until", "scope", "requires_manager", "trigger")
-      )
-    end
-
-    def code_locked_error(locked_until)
-      Kiosk::RateLimitError.new(
-        "pin_attempts_limited",
-        "Too many incorrect PIN attempts. Try again later.",
-        retry_after: [ (locked_until - now).ceil, 1 ].max,
-        details: { "locked_until" => locked_until.iso8601(3) }
       )
     end
 

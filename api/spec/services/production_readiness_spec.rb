@@ -189,23 +189,40 @@ RSpec.describe ProductionReadiness do
       expect(kiosk_readiness([ 1, 2 ]).failures.map(&:name)).to include(check_name)
     end
 
-    it "reads the real kiosk state by default", :rls do
+    it "reads the real kiosk state by default: the switch alone needs the key, and recent lock events keep needing it", :rls do
       organization = create(:organization)
       company = create(:company, organization: organization, name: "Readiness Kiosk Demo", payroll_environment: "live", demo: true,
         subdomain_slug: "readiness-kiosk-#{SecureRandom.hex(3)}",
         test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "readiness-kiosk" })
       admin = create(:user, role: :super_admin, organization: organization, company: company)
       auth = ->(_locked) { admin }
+      default_report = lambda do
+        described_class.new(env: env, environment: environment, config: config, time_sources: -> { [] },
+          tax_configuration_valid: -> { true }, tax_year_readiness: -> { { warnings: [] } },
+          kiosk_lookup_credentials: kiosk_credentials).run(live: false)
+      end
+      expect(default_report.call.failures.map(&:name)).not_to include(check_name)
+
+      # Switch on with no device yet.
       TenantScope.with_company(company.id) do
         ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
-        site_id = Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
-        Timekeeping::Kiosk.new.create_device!(company: company, site_id: site_id, name: "Desk", authorize: auth)
       end
+      expect(Timekeeping::KioskLookupKey.required_versions).to eq([ 1 ])
+      expect(default_report.call.failures.map(&:name)).to include(check_name)
 
-      report = described_class.new(env: env, environment: environment, config: config, time_sources: -> { [] },
-        tax_configuration_valid: -> { true }, tax_year_readiness: -> { { warnings: [] } },
-        kiosk_lookup_credentials: kiosk_credentials).run(live: false)
-      expect(report.failures.map(&:name)).to include(check_name)
+      # A recent lock event still needs its key after revocation and a pause.
+      kiosk = Timekeeping::Kiosk.new
+      TenantScope.with_company(company.id) do
+        site_id = Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
+        device_id = kiosk.create_device!(company: company, site_id: site_id, name: "Desk", authorize: auth)[:device][:id]
+        TimekeepingKioskLockEvent.create!(company_id: company.id, kiosk_device_id: device_id, kind: "failure", scope: "device",
+          code_digest: "e" * 64, code_digest_key_version: 1, occurred_at: 1.hour.ago)
+        kiosk.revoke_device!(company: company, device_id: device_id, authorize: auth)
+        open_switch = CompanyModuleSwitch.open.find_by!(company: company, key: Timekeeping::Kiosk::SWITCH_KEY)
+        ModuleSwitch.turn_off!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: open_switch.id, reason: "Pause")
+      end
+      expect(Timekeeping::KioskLookupKey.required_versions).to eq([ 1 ])
+      expect(default_report.call.failures.map(&:name)).to include(check_name)
     end
   end
 

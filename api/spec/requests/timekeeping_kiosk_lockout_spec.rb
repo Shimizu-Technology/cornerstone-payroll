@@ -241,9 +241,11 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
 
     it "still pauses at the 20th failure two minutes after where a fixed window would have reset" do
       device = pair_kiosk!("Front")
-      travel_to(start_time + 14.minutes)
+      # 10 before and 10 after 11:00, a boundary for both a fixed hour and a
+      # fixed 15-minute window.
+      travel_to(start_time + 59.minutes)
       misses!(device, 10)
-      travel_to(start_time + 17.minutes)
+      travel_to(start_time + 61.minutes)
       misses!(device, 9)
       miss(device)
       expect_paused(response, scope: "device", trigger: "hourly_device", requires_manager: false,
@@ -268,6 +270,8 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
       expect(failure_count).to eq(22)
       expect(kiosk_alerts.size).to eq(1)
       expect(kiosk_alerts.first.metadata).to include("trigger" => "repeat_pause", "site_name" => "Tamuning Clinic", "failures" => 22)
+      email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "immediate", events: kiosk_alerts)
+      expect(email.lines).to include("Possible PIN guessing at Tamuning Clinic: 22 wrong PINs in an hour.")
 
       # No automatic reopening.
       travel_to(second_end + 23.hours)
@@ -358,7 +362,7 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
       alert = kiosk_alerts.sole
       expect(alert.metadata).to include("trigger" => "hourly_company", "failures" => 40, "window_minutes" => 60)
       email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "immediate", events: [ alert ])
-      expect(email.lines).to include("Possible PIN guessing at Tamuning Clinic: 40 wrong PINs in an hour.")
+      expect(email.lines).to include("Possible PIN guessing across your time clocks: 40 wrong PINs in an hour.")
       expect(email.link).to end_with("/companies/#{company.id}/timekeeping-kiosks")
       # Kiosk admins only: listed staff who can manage the company's kiosks.
       recipients = TenantScope.with_company(company.id) { alert.deliveries.pluck(:user_id) }
@@ -383,6 +387,28 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
       expect(response).to have_http_status(:ok)
       (devices + [ quiet ]).each { |device| expect(lock_of(device)).to eq("state" => "open") }
       expect(lock_events.last).to have_attributes(kind: "unlock", scope: "company", kiosk_device_id: nil, actor_user_id: admin.id)
+    end
+  end
+
+  describe "one failure that trips both budgets" do
+    it "sends only the company alert, keeping the specific email copy" do
+      TenantScope.with_company(company.id) { PortalNotificationRecipient.create!(company: company, user: admin) }
+      device = pair_kiosk!("Front")
+      # 20 earlier today and 39 in the last hour: the next failure is both the
+      # device's 60th in 24 hours and the company's 40th in an hour.
+      seed_failures!(device, 20, at: Time.current - 3.hours)
+      seed_failures!(device, 39, at: Time.current - 10.minutes)
+      miss(device)
+      expect_paused(response, scope: "device", trigger: "daily_device", requires_manager: true)
+
+      pauses = lock_events.select(&:pause?)
+      expect(pauses.map { |event| [ event.scope, event.trigger ] }).to eq([ %w[company hourly_company], %w[device daily_device] ])
+      expect(audit_actions.count("timekeeping_kiosk#paused")).to eq(2)
+
+      alert = kiosk_alerts.sole
+      expect(alert.metadata).to include("trigger" => "hourly_company", "failures" => 40, "window_minutes" => 60)
+      email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "immediate", events: kiosk_alerts)
+      expect(email.lines).to include("Possible PIN guessing across your time clocks: 40 wrong PINs in an hour.")
     end
   end
 
@@ -417,9 +443,19 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
       sign_in(device, "1101", "2468")
       expect(response.parsed_body.fetch("code")).to eq("pin_attempts_limited")
 
+      locked_until = (Time.current + 15.minutes).iso8601
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      credentials = response.parsed_body.fetch("workers").to_h { |worker| [ worker["employee_id"], worker["credential"] ] }
+      expect(credentials.fetch(employee_a.id.to_s).fetch("locked_until")).to eq(locked_until)
+      expect(credentials.fetch(employee_b.id.to_s).fetch("locked_until")).to be_nil
+
       post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/credential/unlock", headers: admin_headers
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("credential", "employee_id")).to eq(employee_a.id.to_s)
+      expect(response.parsed_body.dig("credential", "locked_until")).to be_nil
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      listed = response.parsed_body.fetch("workers").find { |worker| worker["employee_id"] == employee_a.id.to_s }
+      expect(listed.dig("credential", "locked_until")).to be_nil
       unlock = lock_events.last
       expect(unlock).to have_attributes(kind: "unlock", scope: "worker_code", kiosk_device_id: nil, actor_user_id: admin.id,
         code_digest_key_version: Timekeeping::KioskLookupKey::CURRENT_VERSION)
@@ -433,6 +469,34 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
       sign_in(device, "1102", "0000") # 1102's count was not restarted
       expect(response.parsed_body.fetch("code")).to eq("pin_attempts_limited")
       expect(failure_count(device)).to eq(10)
+    end
+
+    it "honors a per-credential lock from before the lock events table until a manager clears it" do
+      device = pair_kiosk!("Front")
+      legacy_until = Time.current + 10.minutes
+      TenantScope.with_company(company.id) do
+        TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_a.id).update_columns(failed_attempts: 5, locked_until: legacy_until)
+      end
+
+      sign_in(device, "1101", "2468")
+      expect(response).to have_http_status(:too_many_requests)
+      expect(response.parsed_body).to include("code" => "pin_attempts_limited", "locked_until" => legacy_until.iso8601(3),
+        "retry_after_seconds" => 600)
+      expect(failure_count).to eq(0)
+      expect(TenantScope.with_company(company.id) { TimekeepingKioskSession.where(company_id: company.id).count }).to eq(0)
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      listed = response.parsed_body.fetch("workers").find { |worker| worker["employee_id"] == employee_a.id.to_s }
+      expect(listed.dig("credential", "locked_until")).to eq(legacy_until.iso8601)
+
+      post "/api/v1/admin/timekeeping_kiosks/unlock_all", headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_a.id))
+          .to have_attributes(failed_attempts: 0, locked_until: nil)
+      end
+      sign_in(device, "1101", "2468")
+      expect(response).to have_http_status(:created)
     end
 
     it "works while the switch is paused and only for staff who manage kiosks" do
@@ -452,6 +516,75 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
       expect(response).to have_http_status(:ok)
       post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/credential/unlock", headers: admin_headers
       expect(response).to have_http_status(:ok)
+    end
+  end
+
+  describe "admin unlock refusals" do
+    it "refuses a revoked device, another company's device, and a worker unlock without kiosk rights" do
+      device = pair_kiosk!("Front")
+      post "/api/v1/admin/timekeeping_kiosks/#{device[:id]}/revoke", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      post "/api/v1/admin/timekeeping_kiosks/#{device[:id]}/unlock", headers: admin_headers
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("already_revoked")
+
+      # A revoked device can never sign in again, so it shows no lock.
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      listed = response.parsed_body.fetch("devices").find { |entry| entry["id"] == device[:id] }
+      expect(listed.fetch("lock")).to be_nil
+
+      other = create(:company, organization: organization, name: "Other Demo Co", payroll_environment: "live", demo: true,
+        subdomain_slug: "lockout-kiosk-other",
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "lockout-kiosk-other" })
+      other_device_id = TenantScope.with_company(other.id) do
+        auth = ->(_locked) { admin }
+        ModuleSwitch.turn_on_for_demo!(other, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        site_id = Timekeeping::Assignments.new.create_site!(company: other, params: { name: "Other Site" }, authorize: auth)[:id]
+        Timekeeping::Kiosk.new.create_device!(company: other, site_id: site_id, name: "Other Desk", authorize: auth)[:device][:id]
+      end
+      post "/api/v1/admin/timekeeping_kiosks/#{other_device_id}/unlock", headers: admin_headers
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("device_not_found")
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/credential/unlock", headers: admin_headers(viewer_user)
+      expect(response).to have_http_status(:forbidden)
+      expect(lock_events.select { |event| event.kind == "unlock" }).to be_empty
+    end
+  end
+
+  describe "malformed sign-in input" do
+    it "answers 422 invalid_credentials_format and records nothing" do
+      device = pair_kiosk!("Front")
+      [
+        { worker_code: "", pin: "2468" },
+        { worker_code: "   ", pin: "2468" },
+        { worker_code: "1101" },
+        { worker_code: "1101", pin: 2468 },
+        { worker_code: "1101", pin: [ "2468" ] }
+      ].each do |body|
+        post "/api/v1/kiosk/sessions", params: body.to_json,
+          headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device[:token] }
+        expect(response).to have_http_status(:unprocessable_entity), body.inspect
+        expect(response.parsed_body.fetch("code")).to eq("invalid_credentials_format")
+      end
+      expect(lock_events).to be_empty
+    end
+  end
+
+  describe "a missing lookup key" do
+    it "answers 503 kiosk_unavailable on sign-in and on a worker-number unlock" do
+      device = pair_kiosk!("Front")
+      allow(Timekeeping::KioskLookupKey).to receive(:key)
+        .and_raise(Timekeeping::KioskLookupKey::KeyUnavailable, "Timekeeping kiosk lookup key version 1 is unavailable")
+
+      sign_in(device, "1101", "2468")
+      expect(response).to have_http_status(:service_unavailable)
+      expect(response.parsed_body).to eq("error" => "Time clock sign-in is temporarily unavailable", "code" => "kiosk_unavailable")
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/credential/unlock", headers: admin_headers
+      expect(response).to have_http_status(:service_unavailable)
+      expect(response.parsed_body.fetch("code")).to eq("kiosk_unavailable")
+      expect(lock_events).to be_empty
     end
   end
 

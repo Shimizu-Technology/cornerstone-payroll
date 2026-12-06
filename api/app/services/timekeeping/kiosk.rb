@@ -125,6 +125,10 @@ module Timekeeping
         .includes(assignment_sites: :site)
         .index_by(&:employee_id)
 
+      # Typed-number locks for the worker list; one instance shares the key
+      # versions across every credential.
+      code_lockout = code_lockout_for(company)
+
       {
         company_id: company.id,
         module_open: module_open,
@@ -142,7 +146,9 @@ module Timekeeping
             device,
             active_session: active_session_device_ids.include?(device.id),
             current_activation_id: open_activation_id,
-            lockout: KioskLockout.new(company: company, device: device, identification_mode: identification_mode_for(company))
+            # A revoked device can never sign in again, so it shows no lock.
+            lockout: device.revoked? ? nil : KioskLockout.new(company: company, device: device,
+              identification_mode: identification_mode_for(company))
           )
         end,
         company_lock: company_lock_payload(company),
@@ -154,7 +160,7 @@ module Timekeeping
             employee_id: emp.id.to_s,
             full_name: emp.full_name,
             status: emp.status,
-            credential: cred ? serialize_admin_credential(cred) : nil,
+            credential: cred ? serialize_admin_credential(cred, lockout: code_lockout) : nil,
             assigned_sites: assigned_sites.sort_by { |s| [ s.name.downcase, s.id ] }.map do |s|
               { id: s.id.to_s, name: s.name }
             end
@@ -349,7 +355,7 @@ module Timekeeping
           }
         )
 
-        serialize_admin_credential(credential)
+        serialize_admin_credential(credential, lockout: code_lockout_for(locked_company))
       end
     rescue ActiveRecord::RecordNotUnique => error
       if error.message.to_s.include?("idx_tk_kiosk_creds_company_code")
@@ -406,7 +412,7 @@ module Timekeeping
           }
         )
 
-        serialize_admin_credential(credential)
+        serialize_admin_credential(credential, lockout: code_lockout_for(locked_company))
       end
     end
 
@@ -425,7 +431,7 @@ module Timekeeping
           raise ConflictError.new("already_revoked", "This kiosk device has been revoked and can't be unlocked.")
         end
 
-        lockout = KioskLockout.new(company: locked_company, device: device)
+        lockout = KioskLockout.new(company: locked_company, device: device, identification_mode: identification_mode_for(locked_company))
         lockout.acquire!
         event = lockout.unlock_device!(actor: actor)
 
@@ -441,8 +447,11 @@ module Timekeeping
         )
 
         open_activation_id = CompanyModuleSwitch.open.where(company_id: locked_company.id, key: SWITCH_KEY).pick(:id)
-        serialize_admin_device(device, active_session: false, current_activation_id: open_activation_id,
-          lockout: KioskLockout.new(company: locked_company, device: device))
+        active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
+          .active
+          .where("expires_at > ?", Time.current)
+          .exists?
+        serialize_admin_device(device, active_session: active_session, current_activation_id: open_activation_id, lockout: lockout)
       end
     end
 
@@ -450,6 +459,11 @@ module Timekeeping
       with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
         devices = TimekeepingKioskDevice.where(company_id: locked_company.id).order(:id).lock("FOR UPDATE").to_a
         event = KioskLockout.unlock_company!(company: locked_company, devices: devices, actor: actor)
+        # Retired per-credential locks, cleared after the advisory lock as
+        # sign-in orders them.
+        TimekeepingKioskWorkerCredential.where(company_id: locked_company.id)
+          .where("failed_attempts > 0 OR locked_until IS NOT NULL")
+          .update_all(failed_attempts: 0, failed_window_started_at: nil, locked_until: nil, updated_at: Time.current)
 
         AuditLog.record!(
           user: actor,
@@ -501,7 +515,7 @@ module Timekeeping
           metadata: { employee_id: employee.id, clock_subject_id: subject.id, lock_event_ids: events.map(&:id) }
         )
 
-        serialize_admin_credential(credential)
+        serialize_admin_credential(credential, lockout: code_lockout_for(locked_company))
       end
     end
 
@@ -609,6 +623,7 @@ module Timekeeping
       end
 
       failure_to_raise = nil
+      pending_alert = nil
       response_payload = nil
 
       with_kiosk_company_lock(company_id) do |locked_company, activation|
@@ -620,18 +635,19 @@ module Timekeeping
           lock_mode: "FOR UPDATE"
         )
         site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+
+        # The lockout counts run under the company advisory lock, which can
+        # wait on another sign-in; take the time and check the device after it.
+        # Device checks come first and reveal nothing about any PIN.
+        KioskLockout.acquire!(locked_company.id)
         now = Time.current
         assert_device_current!(device, now)
-
-        # Device checks come first and reveal nothing about any PIN. The
-        # lockout counts run under the company advisory lock.
         lockout = KioskLockout.new(
           company: locked_company,
           device: device,
           identification_mode: identification_mode_for(locked_company),
           now: now
         )
-        lockout.acquire!
         lockout_code = lockout.pin_only? ? nil : clean_code
         lockout.assert_attempt_allowed!(code: lockout_code)
 
@@ -642,6 +658,10 @@ module Timekeeping
         end
         now = Time.current
         assert_device_current!(device, now)
+        # A per-credential lock from before the lock events table still
+        # holds, as it does for punches, so no one signs in only to be
+        # refused at clock-in.
+        raise lockout.code_locked_error(credential.locked_until) if credential&.active? && credential.locked?(now)
 
         # Only a kiosk authorized for this worker can check their PIN. Every
         # other attempt (unknown number, wrong site, wrong-length PIN) runs
@@ -654,12 +674,14 @@ module Timekeeping
         now = Time.current
         assert_device_current!(device, now)
         unless pin_valid && employee_eligible_for_kiosk?(employee, now)
-          failure_to_raise = KioskLockout.new(
+          failure_lockout = KioskLockout.new(
             company: locked_company,
             device: device,
             identification_mode: lockout.identification_mode,
             now: now
-          ).record_failure!(code: lockout_code)
+          )
+          failure_to_raise = failure_lockout.record_failure!(code: lockout_code)
+          pending_alert = failure_lockout.pending_alert
           next
         end
 
@@ -749,6 +771,8 @@ module Timekeeping
         }
       end
 
+      # Alerts go out after the commit, never while holding the advisory lock.
+      PortalNotifications.timekeeping_kiosk_paused!(**pending_alert) if pending_alert
       raise failure_to_raise if failure_to_raise
 
       response_payload
@@ -1662,7 +1686,15 @@ module Timekeeping
       lockout.company_state.merge("pause_count_24h" => lockout.company_pause_count_24h)
     end
 
-    def serialize_admin_credential(credential)
+    def code_lockout_for(company)
+      KioskLockout.new(company: company, device: nil, identification_mode: identification_mode_for(company))
+    end
+
+    # locked_until is the typed-number lock on this worker's number, or a
+    # retired per-credential lock that has not ended yet.
+    def serialize_admin_credential(credential, lockout: nil)
+      locked_until = lockout&.code_locked_until(credential.worker_code)
+      locked_until ||= credential.locked_until if credential.locked?
       {
         id: credential.id.to_s,
         employee_id: credential.employee_id.to_s,
@@ -1670,7 +1702,7 @@ module Timekeeping
         status: credential.status,
         configured_at: credential.configured_at.iso8601,
         disabled_at: credential.disabled_at&.iso8601,
-        locked_until: credential.locked? ? credential.locked_until.iso8601 : nil
+        locked_until: locked_until&.iso8601
       }
     end
 

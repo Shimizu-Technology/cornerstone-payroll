@@ -43,20 +43,20 @@ module Timekeeping
       raise KeyUnavailable, "Timekeeping kiosk lookup key version #{Integer(version)} is unavailable"
     end
 
-    # Versions sign-in needs right now: the current one whenever any company
-    # uses a kiosk, plus every version a recent lock event was counted under.
-    # B2 adds the versions active PIN-only credentials reference.
+    # Versions sign-in needs right now: the current one as soon as any company
+    # turns the kiosk on (before its first device), plus every version a lock
+    # event was counted under in the last 24 hours, which an unlock still needs
+    # after the switch is paused or every device is revoked. B2 adds the
+    # versions active PIN-only credentials reference.
     def required_versions(now: Time.current)
       TenantScope.as_system(reason: "Check kiosk lookup key versions for production readiness") do
-        in_use = TimekeepingKioskDevice.where.not(status: "revoked")
-          .where(company_id: CompanyModuleSwitch.open.where(key: Timekeeping::Kiosk::SWITCH_KEY).select(:company_id))
-          .exists?
-        next [] unless in_use
-
+        module_enabled = CompanyModuleSwitch.open.where(key: Timekeeping::Kiosk::SWITCH_KEY).exists?
         recent = TimekeepingKioskLockEvent.where(occurred_at: (now - 24.hours)..)
           .where.not(code_digest_key_version: nil)
           .distinct
           .pluck(:code_digest_key_version)
+        next [] unless module_enabled || recent.any?
+
         ([ CURRENT_VERSION ] + recent).uniq.sort
       end
     end
