@@ -445,6 +445,31 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       expect(response).to have_http_status(:ok)
       expect(platform_org.reload.client_limit).to eq(6)
     end
+
+    it "refuses direct client_limit and unlimited_clients edits once an organization entitlement exists while allowing metadata updates" do
+      PlatformEntitlements::InitialAssigner.new(actor: super_admin, reason: "Assign org entitlements")
+        .assign_organization!(organization: platform_org, enforcement_mode: "enforced", limits: { client_limit: 5 })
+
+      patch "/api/v1/admin/organizations/#{platform_org.id}",
+        params: { organization: { client_limit: 12 } }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "client_limit_managed_by_entitlements")
+      expect(platform_org.reload.client_limit).to eq(5)
+
+      [ true, false ].each do |flag|
+        patch "/api/v1/admin/organizations/#{platform_org.id}",
+          params: { organization: { unlimited_clients: flag } }
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to include("code" => "client_limit_managed_by_entitlements")
+        expect(platform_org.reload.client_limit).to eq(5)
+      end
+
+      patch "/api/v1/admin/organizations/#{platform_org.id}",
+        params: { organization: { name: "Renamed Platform Org" } }
+      expect(response).to have_http_status(:ok)
+      expect(platform_org.reload.name).to eq("Renamed Platform Org")
+      expect(platform_org.client_limit).to eq(5)
+    end
   end
 
   describe "POST /api/v1/admin/organizations/:id/admin_users" do

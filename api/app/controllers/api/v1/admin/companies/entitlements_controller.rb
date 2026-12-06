@@ -5,21 +5,81 @@ module Api
     module Admin
       module Companies
         # A company's current plan, add-ons, payer, enforcement mode and
-        # effective modules. Read-only. Access is decided against the company
-        # in the URL, never a stale X-Company-Id workspace header.
+        # effective modules. Access is decided against the company in the URL,
+        # never a stale X-Company-Id workspace header. Writes require
+        # :manage_platform and unconditional fresh second-factor verification.
         class EntitlementsController < BaseController
+          include PlatformEntitlementStepUp
+
+          COMPANY_UPDATE_KEYS = %w[
+            plan_key addon_module_keys payer_type enforcement_mode limits effective_on reason
+          ].freeze
+
           prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
           skip_before_action :enforce_test_workspace_access!, :enforce_contained_company_safety!,
             :enforce_high_impact_role_policy!
+          before_action :enforce_high_impact_role_policy!, only: :update
+          before_action :forbid_entitlement_impersonation!, only: :update
           before_action :load_entitlement_company!
-          before_action :enforce_high_impact_role_policy!
+          before_action :enforce_high_impact_role_policy!, only: :show
 
           def show
             view = PlatformEntitlements.for_company(@entitlement_company)
             render json: PlatformEntitlements::Presenter.company(view)
           end
 
+          def update
+            skip_default_audit_log!
+            dry_run = ActiveModel::Type::Boolean.new.cast(params[:dry_run]) == true
+            return unless dry_run || require_unconditional_second_factor!
+
+            result = PlatformEntitlements::Updater.new(
+              actor: current_user,
+              session_claims: @clerk_token_payload,
+              impersonated: impersonated_session?
+            ).update_company!(
+              company: @entitlement_company,
+              params: entitlement_update_params,
+              dry_run: dry_run
+            )
+
+            if result.dry_run
+              render json: {
+                dry_run: true,
+                can_apply: result.can_apply,
+                requires_confirmation: result.requires_confirmation,
+                confirmation_flags_required: result.confirmation_flags_required,
+                current: PlatformEntitlements::Presenter.company(result.current_view),
+                proposed: PlatformEntitlements::Presenter.company(result.proposed_view),
+                conflicts: result.conflicts
+              }
+            else
+              render json: PlatformEntitlements::Presenter.company(result.proposed_view).merge(
+                conflicts: result.conflicts
+              )
+            end
+          rescue PlatformEntitlements::Updater::StepUpRequired
+            render_entitlement_second_factor_required
+          rescue PlatformEntitlements::Updater::Forbidden => error
+            render json: { error: error.message }, status: :forbidden
+          rescue PlatformEntitlements::Updater::Conflict => error
+            render_entitlement_conflict(error)
+          rescue PlatformEntitlements::InitialAssigner::PracticeCopyRefused => error
+            render json: { error: error.message, code: "practice_copy_refused" }, status: :unprocessable_entity
+          rescue PlatformEntitlements::Updater::Invalid => error
+            render json: { error: error.message, code: error.code }, status: :unprocessable_entity
+          rescue ActiveRecord::RecordInvalid => error
+            render json: { error: error.record.errors.full_messages.join(", "), code: "invalid_entitlement" },
+              status: :unprocessable_entity
+          end
+
           private
+
+          def entitlement_update_params
+            COMPANY_UPDATE_KEYS.each_with_object({}) do |key, extracted|
+              extracted[key] = params[key] if params.key?(key)
+            end
+          end
 
           # Treat a header outside the user's tenant as a missing resource.
           def require_explicit_company_access

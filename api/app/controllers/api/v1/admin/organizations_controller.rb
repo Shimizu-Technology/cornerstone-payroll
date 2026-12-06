@@ -69,7 +69,32 @@ module Api
 
         # PATCH /api/v1/admin/organizations/:id
         def update
-          if @organization.update(update_params)
+          org_params = params.require(:organization)
+          touches_client_limit = org_params.key?(:client_limit) || org_params.key?(:unlimited_clients)
+          permitted = update_params
+
+          updated = false
+          managed_by_entitlements = false
+          ActiveRecord::Base.transaction do
+            locked = Organization.lock("FOR NO KEY UPDATE").find(@organization.id)
+            if touches_client_limit && OrganizationEntitlement.exists?(organization_id: locked.id)
+              managed_by_entitlements = true
+              next
+            end
+
+            updated = locked.update(permitted)
+            @organization = locked
+          end
+
+          if managed_by_entitlements
+            return render json: {
+              error: "Client limits for this organization are managed through organization entitlements. " \
+                "Update limits via organization entitlements instead.",
+              code: "client_limit_managed_by_entitlements"
+            }, status: :unprocessable_entity
+          end
+
+          if updated
             render json: { data: serialize_organizations([ @organization.reload ], detailed: true).first }
           else
             render json: { error: @organization.errors.full_messages }, status: :unprocessable_entity

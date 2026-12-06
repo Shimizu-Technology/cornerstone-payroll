@@ -213,5 +213,12 @@ RSpec.describe StaffRolePolicy do
         expect(described_class.capability_for(controller_path: "api/v1/admin/form_941x_corrections", action_name: action)).to eq(:manage_filing_review)
       end
     end
+
+    it "restricts organization and company entitlement writes to manage_platform while keeping read capabilities scoped" do
+      expect(described_class.capability_for(controller_path: "api/v1/admin/organizations/entitlements", action_name: "show")).to eq(:manage_organization)
+      expect(described_class.capability_for(controller_path: "api/v1/admin/organizations/entitlements", action_name: "update")).to eq(:manage_platform)
+      expect(described_class.capability_for(controller_path: "api/v1/admin/companies/entitlements", action_name: "show")).to eq(:manage_client_administration)
+      expect(described_class.capability_for(controller_path: "api/v1/admin/companies/entitlements", action_name: "update")).to eq(:manage_platform)
+    end
   end
 end
