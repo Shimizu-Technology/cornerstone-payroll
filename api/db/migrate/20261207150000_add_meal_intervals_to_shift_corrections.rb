@@ -15,6 +15,8 @@ class AddMealIntervalsToShiftCorrections < ActiveRecord::Migration[8.1]
     execute "SET LOCAL lock_timeout = '5s'"
     # Corrections force RLS; without this the check below sees no rows.
     execute "SET LOCAL row_security = off"
+    # Hold writers off until the column is gone, so no interval lands between the check and the drop.
+    execute "LOCK TABLE timekeeping_shift_corrections IN ACCESS EXCLUSIVE MODE"
     if select_value("SELECT EXISTS (SELECT 1 FROM timekeeping_shift_corrections WHERE corrected_unpaid_meal_intervals <> '[]'::jsonb)")
       raise ActiveRecord::IrreversibleMigration,
         "Shift corrections with unpaid meal intervals must be retained; dropping them would leave their deductions unplaced."

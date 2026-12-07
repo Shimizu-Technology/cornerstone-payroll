@@ -894,6 +894,7 @@ module Timekeeping
             brk.started_at >= in_at && brk.ended_at <= out_at
         end.sum { |b| b.duration_seconds.to_i }
         meal_interval_seconds = meal_intervals.sum(&:duration_seconds)
+        paid_break_base = nil
 
         if meal_intervals.any?
           computed_unpaid = recorded_qualifying_unpaid + meal_interval_seconds
@@ -910,7 +911,14 @@ module Timekeeping
             )
           end
           resolved_unpaid = computed_unpaid
-          resolved_paid = parsed_paid.nil? ? default_paid_with_replaced_breaks(shift: shift, latest_correction: latest_correction, breaks: breaks, meal_intervals: meal_intervals) : parsed_paid
+          replaced_seconds = replaced_break_seconds(breaks: breaks, meal_intervals: meal_intervals)
+          if parsed_paid.nil?
+            paid_break_base = paid_break_base_seconds(shift: shift, latest_correction: latest_correction, breaks: breaks)
+            resolved_paid = [ paid_break_base - replaced_seconds, 0 ].max
+          else
+            resolved_paid = parsed_paid
+            paid_break_base = parsed_paid + replaced_seconds
+          end
         elsif meal_intervals_cleared
           # A cleared deduction can't linger: fall back to the shift's recorded totals.
           resolved_paid = parsed_paid.nil? ? shift.paid_break_seconds : parsed_paid
@@ -1007,7 +1015,10 @@ module Timekeeping
             "prior_paid_break_seconds" => prior_effective[:paid_break_seconds],
             "prior_unpaid_break_seconds" => prior_effective[:unpaid_break_seconds],
             "prior_correction_revision" => actual_corr
-          }.merge(meal_interval_correction_metadata(meal_intervals, carried_forward: meal_intervals_carried_forward, cleared: meal_intervals_cleared))
+          }.merge(meal_interval_correction_metadata(
+            meal_intervals, carried_forward: meal_intervals_carried_forward, cleared: meal_intervals_cleared,
+            paid_break_base: paid_break_base
+          ))
         )
 
         AuditLog.create!(
@@ -2420,9 +2431,7 @@ module Timekeeping
       return if meal_intervals.empty?
 
       breaks_by_id = breaks.index_by(&:id)
-      reviews_by_break_id = exceptions
-        .select { |exc| exc.exception_type == LONG_BREAK_REVIEW_TYPE }
-        .group_by { |exc| exc.metadata.to_h["break_id"].to_s }
+      reviews_by_break_id = long_break_reviews_by_break_id(exceptions)
       recorded_meals = breaks.select { |brk| brk.completed? && brk.qualifying_unpaid_meal? && brk.started_at && brk.ended_at }
 
       meal_intervals.each_with_index do |interval, index|
@@ -2488,23 +2497,40 @@ module Timekeeping
       end
     end
 
-    # A replaced break stops counting as a paid break. Only breaks newly replaced by this revision
-    # are subtracted, so a carried-forward revision keeps the paid total it already had.
-    def default_paid_with_replaced_breaks(shift:, latest_correction:, breaks:, meal_intervals:)
-      latest_paid = latest_correction&.corrected_paid_break_seconds || shift.paid_break_seconds
-      durations = breaks.to_h { |brk| [ brk.id, brk.duration_seconds.to_i ] }
-      prior_replaced = self.class.meal_intervals_from(latest_correction).map(&:source_break_id).uniq
-      replaced = meal_intervals.map(&:source_break_id).uniq
-      newly_replaced = (replaced - prior_replaced).sum { |id| durations.fetch(id, 0) }
-      restored = (prior_replaced - replaced).sum { |id| durations.fetch(id, 0) }
-      [ latest_paid - newly_replaced + restored, 0 ].max
+    def long_break_reviews_by_break_id(exceptions)
+      exceptions
+        .select { |exc| exc.exception_type == LONG_BREAK_REVIEW_TYPE }
+        .group_by { |exc| exc.metadata.to_h["break_id"].to_s }
     end
 
-    def meal_interval_correction_metadata(meal_intervals, carried_forward:, cleared:)
+    # Recorded seconds of the breaks these intervals replace: they stop counting as breaks at all.
+    def replaced_break_seconds(breaks:, meal_intervals:)
+      durations = breaks.to_h { |brk| [ brk.id, brk.duration_seconds.to_i ] }
+      meal_intervals.map(&:source_break_id).uniq.sum { |id| durations.fetch(id, 0) }
+    end
+
+    # Paid break seconds before any replaced break is taken out. Each interval correction stores it,
+    # so every later revision subtracts its own replaced breaks from the same base: a carried-forward
+    # revision keeps its paid total, and a swapped or dropped break never adds back more than an
+    # earlier revision actually deducted (a clamped or overridden total stays clamped).
+    def paid_break_base_seconds(shift:, latest_correction:, breaks:)
+      return shift.paid_break_seconds unless latest_correction
+
+      stored = latest_correction.metadata.to_h["paid_break_base_seconds"]
+      return stored if stored.is_a?(Integer)
+
+      prior_intervals = self.class.meal_intervals_from(latest_correction)
+      latest_correction.corrected_paid_break_seconds + replaced_break_seconds(breaks: breaks, meal_intervals: prior_intervals)
+    end
+
+    def meal_interval_correction_metadata(meal_intervals, carried_forward:, cleared:, paid_break_base:)
       if cleared
         { "unpaid_meal_intervals_source" => "cleared" }
       elsif meal_intervals.any?
-        { "unpaid_meal_intervals_source" => carried_forward ? "carried_forward" : "request" }
+        {
+          "unpaid_meal_intervals_source" => carried_forward ? "carried_forward" : "request",
+          "paid_break_base_seconds" => paid_break_base
+        }
       else
         {}
       end
@@ -2512,9 +2538,7 @@ module Timekeeping
 
     # The long breaks a manager can fix with a real meal interval, for the ShiftReview correction form.
     def long_break_correction_sources(breaks:, exceptions:)
-      reviews_by_break_id = exceptions
-        .select { |exc| exc.exception_type == LONG_BREAK_REVIEW_TYPE }
-        .group_by { |exc| exc.metadata.to_h["break_id"].to_s }
+      reviews_by_break_id = long_break_reviews_by_break_id(exceptions)
       breaks.filter_map do |brk|
         reviews = reviews_by_break_id[brk.id.to_s]
         next if reviews.blank?

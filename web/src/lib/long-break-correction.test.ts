@@ -4,28 +4,34 @@ import {
   guamLocalInputFromIso,
   initialRealBreakDrafts,
   isoFromGuamLocalInput,
+  microsFromIso,
   previewLongBreakCorrection,
   type RealBreakDraft,
 } from '@/lib/long-break-correction';
 import type { TimekeepingShiftReviewItem } from '@/services/timekeeping-reviews';
 
-// Spec 8.13 worked example: Mon 9:30 PM to Tue 6:00 AM, a 15-minute rest and a meal recorded
-// 11:30 PM to 4:05 AM that the long-break rule saved as paid.
+const MEAL_START = '2026-12-07T23:30:00.412839+10:00';
+const MEAL_END = '2026-12-08T04:05:00.118204+10:00';
+const CLOCK_OUT = '2026-12-08T06:00:00.731455+10:00';
+
+// Spec 8.13 worked example with recorded microseconds: Mon 9:30 PM to Tue 6:00 AM, a 15-minute rest
+// and a meal recorded 11:30 PM to 4:05 AM that the long-break rule saved as paid.
 function overnightShift(overrides: Partial<TimekeepingShiftReviewItem> = {}): TimekeepingShiftReviewItem {
   const totals = {
-    clocked_in_at: '2026-12-07T21:30:00+10:00',
-    clocked_out_at: '2026-12-08T06:00:00+10:00',
+    clocked_in_at: '2026-12-07T21:30:00.250000+10:00',
+    clocked_out_at: CLOCK_OUT,
     clock_in_work_date: '2026-12-07',
     clock_out_work_date: '2026-12-08',
     workweek_started_on: '2026-12-06',
     timezone: 'Pacific/Guam',
     worked_seconds: 30600,
-    paid_break_seconds: 17400,
+    paid_break_seconds: 17399,
     unpaid_break_seconds: 0,
   };
   return {
     original: totals,
     effective: { ...totals, corrected: false, unpaid_meal_intervals: [] },
+    corrections: [],
     breaks: [
       {
         id: '1', break_type: 'paid_rest', status: 'completed', paid: true, qualifying_unpaid_meal: false,
@@ -33,77 +39,126 @@ function overnightShift(overrides: Partial<TimekeepingShiftReviewItem> = {}): Ti
       },
       {
         id: '2', break_type: 'unpaid_meal', status: 'completed', paid: true, qualifying_unpaid_meal: false,
-        started_at: '2026-12-07T23:30:00+10:00', ended_at: '2026-12-08T04:05:00+10:00', duration_seconds: 16500, notes: null,
+        started_at: MEAL_START, ended_at: MEAL_END, duration_seconds: 16499, notes: null,
       },
     ],
     long_break_corrections: [
       {
         source_break_id: '2', exception_ids: ['9'], break_type: 'unpaid_meal',
-        started_at: '2026-12-07T23:30:00+10:00', ended_at: '2026-12-08T04:05:00+10:00',
-        duration_seconds: 16500, worker_said_relieved: false,
+        started_at: MEAL_START, ended_at: MEAL_END, duration_seconds: 16499, worker_said_relieved: false,
       },
     ],
     ...overrides,
   } as TimekeepingShiftReviewItem;
 }
 
-const clock = { clockIn: '2026-12-07T21:30:00', clockOut: '2026-12-08T06:00:00', paidOverrideSeconds: null, unpaidOverrideSeconds: null };
+const recordedClock = { clockInIso: '2026-12-07T21:30:00.250000+10:00', clockOutIso: CLOCK_OUT, paidOverrideSeconds: null, unpaidOverrideSeconds: null };
+
+function draft(change: Partial<RealBreakDraft> = {}): RealBreakDraft {
+  return {
+    enabled: true, start: '2026-12-07T23:30:00', end: '2026-12-08T04:05:00',
+    startEdited: false, endEdited: false, reliefBasis: 'confirmed_with_worker', touched: true, ...change,
+  };
+}
 
 describe('long-break correction preview', () => {
-  it('converts between UTC and Guam datetime-local values, keeping milliseconds', () => {
-    expect(guamLocalInputFromIso('2026-12-07T13:30:00Z')).toBe('2026-12-07T23:30:00');
-    expect(guamLocalInputFromIso('2026-12-07T13:30:00.250000Z')).toBe('2026-12-07T23:30:00.250');
-    expect(guamLocalInputFromIso('2026-12-08T04:05:00+10:00')).toBe('2026-12-08T04:05:00');
+  it('reads every microsecond and shows whole seconds in the inputs', () => {
+    expect(microsFromIso(MEAL_START)! - microsFromIso('2026-12-07T23:30:00+10:00')!).toBe(412_839);
+    expect(microsFromIso('2026-12-07T13:30:00Z')).toBe(Date.parse('2026-12-07T13:30:00Z') * 1000);
+    expect(guamLocalInputFromIso(MEAL_START)).toBe('2026-12-07T23:30:00');
+    expect(guamLocalInputFromIso('2026-12-07T13:30:00.250000Z')).toBe('2026-12-07T23:30:00');
     expect(isoFromGuamLocalInput('2026-12-07T23:30')).toBe('2026-12-07T23:30:00+10:00');
-    expect(isoFromGuamLocalInput('2026-12-07T23:30:00.250')).toBe('2026-12-07T23:30:00.250+10:00');
+    expect(isoFromGuamLocalInput('2026-12-08T00:15:00')).toBe('2026-12-08T00:15:00+10:00');
   });
 
-  it('prefills each long break off, with the recorded times', () => {
+  it('prefills each long break off, with whole-second recorded times and nothing edited', () => {
     expect(initialRealBreakDrafts(overnightShift())).toEqual({
-      2: { enabled: false, start: '2026-12-07T23:30:00', end: '2026-12-08T04:05:00', reliefBasis: 'confirmed_with_worker' },
+      2: draft({ enabled: false, touched: false }),
     });
   });
 
-  it('gives the worked example totals: the replaced break leaves the paid total', () => {
-    const drafts = { 2: { enabled: true, start: '2026-12-07T23:30:00', end: '2026-12-08T00:15:00', reliefBasis: 'confirmed_with_worker' as const } };
-    const preview = previewLongBreakCorrection({ shift: overnightShift(), drafts, ...clock });
-    expect(preview).toMatchObject({ usingRealBreaks: true, clearing: false, valid: true, paidSeconds: 900, unpaidSeconds: 2700, workedSeconds: 27900 });
+  it('keeps an untouched start exact when only the end is edited', () => {
+    const preview = previewLongBreakCorrection({
+      shift: overnightShift(), drafts: { 2: draft({ end: '2026-12-08T00:15:00', endEdited: true }) }, ...recordedClock,
+    });
+    expect(preview.problems['2']).toBeNull();
     expect(preview.intervals).toEqual([{
-      started_at: '2026-12-07T23:30:00+10:00', ended_at: '2026-12-08T00:15:00+10:00', source_break_id: 2, relief_basis: 'confirmed_with_worker',
+      started_at: MEAL_START, ended_at: '2026-12-08T00:15:00+10:00', source_break_id: 2, relief_basis: 'confirmed_with_worker',
     }]);
+    // 2 699.587 s floors to 2 699; replaced break 16 499 leaves the rest break.
+    expect(preview).toMatchObject({ paidSeconds: 900, unpaidSeconds: 2699, valid: true });
+  });
+
+  it('treats a typed start in the break’s first second as the recorded start', () => {
+    const preview = previewLongBreakCorrection({
+      shift: overnightShift(),
+      drafts: { 2: draft({ start: '2026-12-07T23:30:00', startEdited: true, end: '2026-12-08T00:15:00', endEdited: true }) },
+      ...recordedClock,
+    });
+    expect(preview.problems['2']).toBeNull();
+    expect(preview.intervals[0].started_at).toBe(MEAL_START);
+
+    const early = previewLongBreakCorrection({
+      shift: overnightShift(),
+      drafts: { 2: draft({ start: '2026-12-07T23:29:59', startEdited: true, end: '2026-12-08T00:15:00', endEdited: true }) },
+      ...recordedClock,
+    });
+    expect(early.problems['2']).toMatch(/inside the recorded break/);
+  });
+
+  it('accepts a Go home break that ends exactly at the microsecond clock-out', () => {
+    const goHome = overnightShift({
+      breaks: [{
+        id: '2', break_type: 'unpaid_meal', status: 'completed', paid: true, qualifying_unpaid_meal: false,
+        started_at: MEAL_START, ended_at: CLOCK_OUT, duration_seconds: 23400, notes: null,
+      }],
+      long_break_corrections: [{
+        source_break_id: '2', exception_ids: ['9'], break_type: 'unpaid_meal',
+        started_at: MEAL_START, ended_at: CLOCK_OUT, duration_seconds: 23400, worker_said_relieved: false,
+      }],
+    });
+    const preview = previewLongBreakCorrection({ shift: goHome, drafts: { 2: draft() }, ...recordedClock });
+    expect(preview.problems['2']).toBeNull();
+    expect(preview.intervals[0]).toMatchObject({ started_at: MEAL_START, ended_at: CLOCK_OUT });
   });
 
   it('flags what the server refuses, including 29:59 and an unrecorded kiosk answer', () => {
-    const base: RealBreakDraft = { enabled: true, start: '2026-12-07T23:30:00', end: '2026-12-08T00:15:00', reliefBasis: 'confirmed_with_worker' };
-    const problem = (draft: Partial<RealBreakDraft>, clockOverrides = {}) =>
-      previewLongBreakCorrection({ shift: overnightShift(), drafts: { 2: { ...base, ...draft } }, ...clock, ...clockOverrides }).problems['2'];
-    expect(problem({ end: '2026-12-07T23:59:59' })).toMatch(/under 30 minutes/);
-    expect(problem({ start: '2026-12-07T23:00:00' })).toMatch(/inside the recorded break/);
-    expect(problem({}, { clockOut: '2026-12-08T00:10:00' })).toMatch(/inside the corrected shift/);
+    const problem = (change: Partial<RealBreakDraft>, clock = {}) =>
+      previewLongBreakCorrection({ shift: overnightShift(), drafts: { 2: draft(change) }, ...recordedClock, ...clock }).problems['2'];
+    expect(problem({ end: '2026-12-08T00:00:00', endEdited: true })).toMatch(/under 30 minutes/);
+    expect(problem({ end: '2026-12-08T04:30:00', endEdited: true })).toMatch(/inside the recorded break/);
+    expect(problem({ end: '2026-12-08T01:00:00', endEdited: true }, { clockOutIso: '2026-12-08T00:10:00+10:00' }))
+      .toMatch(/inside the corrected shift/);
     expect(problem({ reliefBasis: 'worker_answer_at_kiosk' })).toMatch(/didn’t say they did no work/);
-    expect(problem({ end: '' })).toMatch(/started and ended/);
+    expect(problem({ end: '', endEdited: true })).toMatch(/started and ended/);
     expect(problem({})).toBeNull();
   });
 
-  it('keeps the paid total on a carried-forward revision and falls back to recorded totals when cleared', () => {
+  it('carries untouched saved breaks forward, and clears to recorded totals when switched off', () => {
+    const saved = {
+      started_at: '2026-12-07T13:30:00.412839Z', ended_at: '2026-12-07T14:15:00Z', duration_seconds: 2699,
+      source_break_id: 2, relief_basis: 'confirmed_with_worker' as const,
+    };
     const corrected = overnightShift({
-      effective: {
-        ...overnightShift().effective,
-        corrected: true,
-        paid_break_seconds: 900,
-        unpaid_break_seconds: 2700,
-        unpaid_meal_intervals: [{
-          started_at: '2026-12-07T13:30:00Z', ended_at: '2026-12-07T14:15:00Z', duration_seconds: 2700,
-          source_break_id: 2, relief_basis: 'confirmed_with_worker',
-        }],
-      },
-    });
+      effective: { ...overnightShift().effective, corrected: true, paid_break_seconds: 900, unpaid_break_seconds: 2699, unpaid_meal_intervals: [saved] },
+      corrections: [{ revision_number: 1, corrected_paid_break_seconds: 900, unpaid_meal_intervals: [saved], metadata: { paid_break_base_seconds: 17399 } }],
+    } as unknown as Partial<TimekeepingShiftReviewItem>);
     const drafts = initialRealBreakDrafts(corrected);
-    expect(drafts['2']).toMatchObject({ enabled: true, start: '2026-12-07T23:30:00', end: '2026-12-08T00:15:00' });
-    expect(previewLongBreakCorrection({ shift: corrected, drafts, ...clock })).toMatchObject({ paidSeconds: 900, unpaidSeconds: 2700 });
+    expect(drafts['2']).toMatchObject({ enabled: true, touched: false, start: '2026-12-07T23:30:00', end: '2026-12-08T00:15:00' });
 
-    const cleared = previewLongBreakCorrection({ shift: corrected, drafts: { 2: { ...drafts['2'], enabled: false } }, ...clock });
-    expect(cleared).toMatchObject({ usingRealBreaks: false, clearing: true, paidSeconds: 17400, unpaidSeconds: 0, intervals: [] });
+    // Revision 2 that only moves the clock-out: nothing touched, so the saved row carries forward.
+    const revision2 = previewLongBreakCorrection({
+      shift: corrected, drafts, ...recordedClock, clockOutIso: '2026-12-08T05:30:00+10:00',
+    });
+    expect(revision2).toMatchObject({ carryForward: true, usingRealBreaks: true, paidSeconds: 900, unpaidSeconds: 2699, valid: true });
+    expect(revision2.intervals).toEqual([{
+      started_at: saved.started_at, ended_at: saved.ended_at, source_break_id: 2, relief_basis: 'confirmed_with_worker',
+    }]);
+
+    const cleared = previewLongBreakCorrection({
+      shift: corrected, drafts: { 2: { ...drafts['2'], enabled: false, touched: true } }, ...recordedClock,
+    });
+    expect(cleared).toMatchObject({ carryForward: false, clearing: true, paidSeconds: 17399, unpaidSeconds: 0, intervals: [] });
   });
 
   it('writes durations in words', () => {

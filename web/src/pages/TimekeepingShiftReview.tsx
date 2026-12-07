@@ -130,7 +130,6 @@ interface StaleCorrectionDraft {
   paidBreakEdited: boolean;
   unpaidBreakEdited: boolean;
   realBreaks: RealBreakDrafts;
-  realBreaksEdited: boolean;
   reason: string;
 }
 
@@ -232,7 +231,6 @@ export default function TimekeepingShiftReview() {
   const [corrUnpaidBreakEdited, setCorrUnpaidBreakEdited] = useState(false);
   const [corrReason, setCorrReason] = useState('');
   const [realBreakDrafts, setRealBreakDrafts] = useState<RealBreakDrafts>({});
-  const [realBreaksEdited, setRealBreaksEdited] = useState(false);
   // Shown under the save button in reserved space, so feedback never moves the button (UI-07).
   const [correctionStatus, setCorrectionStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
 
@@ -270,7 +268,6 @@ export default function TimekeepingShiftReview() {
     setCorrUnpaidBreakEdited(false);
     setCorrReason('');
     setRealBreakDrafts(initialRealBreakDrafts(shift));
-    setRealBreaksEdited(false);
     setAttestWorkDate(shift.effective.clock_in_work_date);
     setAttestRelatedShiftId(findPendingSplitPairedShiftId(shift));
     setAttestType(
@@ -466,6 +463,22 @@ export default function TimekeepingShiftReview() {
     }
   };
 
+  // The exact recorded clock time (microseconds kept) until the reviewer edits the field.
+  const exactClockIso = (shift: TimekeepingShiftReviewItem, which: 'in' | 'out'): string => {
+    const recorded = which === 'in' ? shift.effective.clocked_in_at : shift.effective.clocked_out_at;
+    const edited = which === 'in' ? corrClockInEdited : corrClockOutEdited;
+    return !edited && recorded ? recorded : fromGuamLocalInput(which === 'in' ? corrClockIn : corrClockOut);
+  };
+
+  const buildCorrectionPreview = (shift: TimekeepingShiftReviewItem) => previewLongBreakCorrection({
+    shift,
+    drafts: realBreakDrafts,
+    clockInIso: exactClockIso(shift, 'in'),
+    clockOutIso: exactClockIso(shift, 'out'),
+    paidOverrideSeconds: corrPaidBreakEdited ? breakMinutesToSeconds(corrPaidBreakMins) : null,
+    unpaidOverrideSeconds: corrUnpaidBreakEdited ? breakMinutesToSeconds(corrUnpaidBreakMins) : null,
+  });
+
   const handleCorrectionSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedShift || !corrReason.trim() || !corrClockIn || !corrClockOut) return;
@@ -485,38 +498,30 @@ export default function TimekeepingShiftReview() {
       paidBreakEdited: corrPaidBreakEdited,
       unpaidBreakEdited: corrUnpaidBreakEdited,
       realBreaks: realBreakDrafts,
-      realBreaksEdited,
       reason: corrReason.trim(),
     };
-    const preview = previewLongBreakCorrection({
-      shift: targetShift,
-      drafts: realBreakDrafts,
-      clockIn: corrClockIn,
-      clockOut: corrClockOut,
-      paidOverrideSeconds: corrPaidBreakEdited ? breakMinutesToSeconds(corrPaidBreakMins) : null,
-      unpaidOverrideSeconds: corrUnpaidBreakEdited ? breakMinutesToSeconds(corrUnpaidBreakMins) : null,
-    });
+    const preview = buildCorrectionPreview(targetShift);
     if (!preview.valid) return;
 
     setSaving(true);
     setCorrectionStatus(null);
+    setError('');
+    setFeedback('');
     setConflictMessage('');
     try {
-      const submittedClockIn = (!corrClockInEdited && targetShift.effective.clocked_in_at)
-        ? targetShift.effective.clocked_in_at
-        : fromGuamLocalInput(corrClockIn);
-      const submittedClockOut = (!corrClockOutEdited && targetShift.effective.clocked_out_at)
-        ? targetShift.effective.clocked_out_at
-        : fromGuamLocalInput(corrClockOut);
-      // With real breaks the server works out the totals; [] clears earlier real breaks.
-      // Either way, only totals the reviewer typed are sent.
-      const breakTotals = preview.usingRealBreaks || preview.clearing
+      const submittedClockIn = exactClockIso(targetShift, 'in');
+      const submittedClockOut = exactClockIso(targetShift, 'out');
+      // Saved real breaks nobody touched are left out, so the server carries them forward verbatim.
+      // Otherwise real breaks set both totals on the server, and [] clears earlier real breaks.
+      const breakTotals = preview.carryForward
+        ? {}
+        : preview.usingRealBreaks
+        ? { unpaid_meal_intervals: preview.intervals }
+        : preview.clearing
         ? {
-          unpaid_meal_intervals: preview.intervals,
+          unpaid_meal_intervals: [],
           ...(corrPaidBreakEdited ? { corrected_paid_break_seconds: breakMinutesToSeconds(corrPaidBreakMins) } : {}),
-          ...(corrUnpaidBreakEdited && !preview.usingRealBreaks
-            ? { corrected_unpaid_break_seconds: breakMinutesToSeconds(corrUnpaidBreakMins) }
-            : {}),
+          ...(corrUnpaidBreakEdited ? { corrected_unpaid_break_seconds: breakMinutesToSeconds(corrUnpaidBreakMins) } : {}),
         }
         : {
           corrected_paid_break_seconds: !corrPaidBreakEdited
@@ -642,16 +647,13 @@ export default function TimekeepingShiftReview() {
       setCorrUnpaidBreakMins(staleCorrectionDraft.unpaidBreakMins);
       setCorrUnpaidBreakEdited(true);
     }
-    if (staleCorrectionDraft.realBreaksEdited) {
-      setRealBreakDrafts((current) => {
-        const next = { ...current };
-        for (const [id, draft] of Object.entries(staleCorrectionDraft.realBreaks)) {
-          if (id in next) next[id] = draft;
-        }
-        return next;
-      });
-      setRealBreaksEdited(true);
-    }
+    setRealBreakDrafts((current) => {
+      const next = { ...current };
+      for (const [id, draft] of Object.entries(staleCorrectionDraft.realBreaks)) {
+        if (draft.touched && id in next) next[id] = draft;
+      }
+      return next;
+    });
     setCorrReason(staleCorrectionDraft.reason);
     setStaleCorrectionDraft(null);
     setConflictMessage('');
@@ -662,21 +664,23 @@ export default function TimekeepingShiftReview() {
   );
 
   const longBreakSources = selectedShift?.long_break_corrections ?? [];
-  const correctionPreview = selectedShift
-    ? previewLongBreakCorrection({
-      shift: selectedShift,
-      drafts: realBreakDrafts,
-      clockIn: corrClockIn,
-      clockOut: corrClockOut,
-      paidOverrideSeconds: corrPaidBreakEdited ? breakMinutesToSeconds(corrPaidBreakMins) : null,
-      unpaidOverrideSeconds: corrUnpaidBreakEdited ? breakMinutesToSeconds(corrUnpaidBreakMins) : null,
-    })
-    : null;
+  const correctionPreview = selectedShift ? buildCorrectionPreview(selectedShift) : null;
   const breakTotalsFromPreview = Boolean(correctionPreview && (correctionPreview.usingRealBreaks || correctionPreview.clearing));
+  const realBreaksStaleEdited = Boolean(
+    staleCorrectionDraft && Object.values(staleCorrectionDraft.realBreaks).some((draft) => draft.touched),
+  );
 
   const updateRealBreak = (sourceBreakId: string, change: Partial<RealBreakDrafts[string]>) => {
-    setRealBreakDrafts((current) => ({ ...current, [sourceBreakId]: { ...current[sourceBreakId], ...change } }));
-    setRealBreaksEdited(true);
+    setRealBreakDrafts((current) => ({
+      ...current,
+      [sourceBreakId]: {
+        ...current[sourceBreakId],
+        ...change,
+        ...('start' in change ? { startEdited: true } : {}),
+        ...('end' in change ? { endEdited: true } : {}),
+        touched: true,
+      },
+    }));
   };
 
   if (switchedOff) {
@@ -1118,7 +1122,7 @@ export default function TimekeepingShiftReview() {
                                 {staleCorrectionDraft.clockOutEdited ? ` · Clock-out: ${staleCorrectionDraft.clockOut}` : ''}
                                 {staleCorrectionDraft.paidBreakEdited ? ` · Paid break: ${staleCorrectionDraft.paidBreakMins}m` : ''}
                                 {staleCorrectionDraft.unpaidBreakEdited ? ` · Unpaid break: ${staleCorrectionDraft.unpaidBreakMins}m` : ''}
-                                {staleCorrectionDraft.realBreaksEdited ? ' · Real break time edited' : ''}
+                                {realBreaksStaleEdited ? ' · Real break time edited' : ''}
                               </p>
                               <p className="text-muted-foreground">
                                 Review the updated shift evidence above before reapplying your edited fields to the latest revision.
@@ -1182,9 +1186,11 @@ export default function TimekeepingShiftReview() {
                                 min={0}
                                 step="any"
                                 aria-label="Paid break minutes"
-                                value={breakTotalsFromPreview && !corrPaidBreakEdited && correctionPreview
+                                value={breakTotalsFromPreview && correctionPreview && (correctionPreview.usingRealBreaks || !corrPaidBreakEdited)
                                   ? formatBreakMinutesInput(correctionPreview.paidSeconds)
                                   : corrPaidBreakMins}
+                                readOnly={Boolean(correctionPreview?.usingRealBreaks)}
+                                title={correctionPreview?.usingRealBreaks ? 'Set by the real break time below' : undefined}
                                 disabled={isMutationBlocked}
                                 onChange={(e) => {
                                   setCorrPaidBreakMins(e.target.value);
@@ -1220,14 +1226,24 @@ export default function TimekeepingShiftReview() {
                                 This break ran past its limit, so it was saved as paid. If the worker really took an unpaid meal,
                                 enter when it started and ended. The rest of the break counts as work.
                               </p>
-                              {longBreakSources.map((source) => {
+                              {longBreakSources.map((source, index) => {
                                 const draft = realBreakDrafts[source.source_break_id];
                                 if (!draft) return null;
                                 const label = BREAK_TYPE_WORDS[source.break_type] ?? 'Break';
                                 const fieldsDisabled = isMutationBlocked || !draft.enabled;
                                 const problem = correctionPreview.problems[source.source_break_id];
+                                // With several flagged breaks, each field's name says which break it belongs to.
+                                const nameSuffix = longBreakSources.length > 1 ? `, break ${index + 1}` : '';
+                                const fieldName = (visible: string) => (nameSuffix ? `${visible}${nameSuffix}` : undefined);
+                                const titleId = `real-break-${source.source_break_id}-title`;
                                 return (
-                                  <div key={source.source_break_id} className="space-y-2" data-testid={`real-break-${source.source_break_id}`}>
+                                  <div
+                                    key={source.source_break_id}
+                                    role="group"
+                                    aria-labelledby={titleId}
+                                    className="space-y-2"
+                                    data-testid={`real-break-${source.source_break_id}`}
+                                  >
                                     <label className="flex items-start gap-2 text-sm">
                                       <input
                                         type="checkbox"
@@ -1236,7 +1252,7 @@ export default function TimekeepingShiftReview() {
                                         disabled={isMutationBlocked}
                                         onChange={(e) => updateRealBreak(source.source_break_id, { enabled: e.target.checked })}
                                       />
-                                      <span>
+                                      <span id={titleId}>
                                         Take the real meal off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
                                         {formatGuamTime(source.ended_at)} ({formatDurationWords(source.duration_seconds)})
                                       </span>
@@ -1247,7 +1263,7 @@ export default function TimekeepingShiftReview() {
                                         <Input
                                           type="datetime-local"
                                           step={1}
-                                          aria-label="Real break start"
+                                          aria-label={fieldName('Real break start (Pacific/Guam)')}
                                           value={draft.start}
                                           disabled={fieldsDisabled}
                                           onChange={(e) => updateRealBreak(source.source_break_id, { start: e.target.value })}
@@ -1258,7 +1274,7 @@ export default function TimekeepingShiftReview() {
                                         <Input
                                           type="datetime-local"
                                           step={1}
-                                          aria-label="Real break end"
+                                          aria-label={fieldName('Real break end (Pacific/Guam)')}
                                           value={draft.end}
                                           disabled={fieldsDisabled}
                                           onChange={(e) => updateRealBreak(source.source_break_id, { end: e.target.value })}
@@ -1267,7 +1283,7 @@ export default function TimekeepingShiftReview() {
                                       <label className="space-y-1 text-sm">
                                         <span>How you know they did no work</span>
                                         <select
-                                          aria-label="Relief basis"
+                                          aria-label={fieldName('How you know they did no work')}
                                           className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                                           value={draft.reliefBasis}
                                           disabled={fieldsDisabled}
@@ -1283,7 +1299,7 @@ export default function TimekeepingShiftReview() {
                                       </label>
                                     </div>
                                     <p
-                                      className="min-h-5 text-xs text-red-700"
+                                      className="min-h-9 text-xs text-red-700"
                                       aria-live="polite"
                                       data-testid={`real-break-problem-${source.source_break_id}`}
                                     >
@@ -1292,7 +1308,7 @@ export default function TimekeepingShiftReview() {
                                   </div>
                                 );
                               })}
-                              <dl className="grid grid-cols-3 gap-2 rounded-md bg-muted/50 p-2 text-sm" aria-live="polite" data-testid="correction-preview">
+                              <dl className="grid grid-cols-3 gap-2 rounded-md bg-muted/50 p-2 text-sm" data-testid="correction-preview">
                                 <div>
                                   <dt className="text-xs text-muted-foreground">Paid breaks</dt>
                                   <dd className="font-medium">{formatDurationWords(correctionPreview.paidSeconds)}</dd>

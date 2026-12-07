@@ -1,20 +1,32 @@
 import type {
   MealReliefBasis,
+  TimekeepingLongBreakCorrectionSource,
   TimekeepingShiftReviewItem,
+  TimekeepingUnpaidMealInterval,
   TimekeepingUnpaidMealIntervalInput,
 } from '@/services/timekeeping-reviews';
 
 // Mirrors Timekeeping::ShiftReview's long-break correction rule (spec 8.13) so the manager sees
 // the paid and unpaid result before saving. The server stays the authority.
+//
+// Recorded times carry microseconds (23:30:00.412839+10:00). A datetime-local input with step=1
+// only holds whole seconds, so the inputs show whole seconds while any time the reviewer hasn't
+// typed in is used, and sent, as the exact recorded ISO string.
 
 export const QUALIFYING_MEAL_SECONDS = 30 * 60;
 const GUAM_OFFSET_MS = 10 * 60 * 60 * 1000; // Pacific/Guam has no daylight saving.
 
 export interface RealBreakDraft {
   enabled: boolean;
+  /** Whole-second Guam datetime-local values shown in the inputs. */
   start: string;
   end: string;
+  /** False until the reviewer types in the field; the exact recorded time is used instead. */
+  startEdited: boolean;
+  endEdited: boolean;
   reliefBasis: MealReliefBasis;
+  /** True once the reviewer changes anything for this break. */
+  touched: boolean;
 }
 
 export type RealBreakDrafts = Record<string, RealBreakDraft>;
@@ -22,7 +34,9 @@ export type RealBreakDrafts = Record<string, RealBreakDraft>;
 export interface LongBreakPreview {
   /** True when at least one real break is switched on. */
   usingRealBreaks: boolean;
-  /** True when the latest correction had real breaks and every one is now switched off. */
+  /** Saved real breaks nobody touched: leave unpaid_meal_intervals out so the server carries them forward. */
+  carryForward: boolean;
+  /** The latest correction had real breaks and the reviewer switched every one off: send []. */
   clearing: boolean;
   problems: Record<string, string | null>;
   valid: boolean;
@@ -32,120 +46,174 @@ export interface LongBreakPreview {
   intervals: TimekeepingUnpaidMealIntervalInput[];
 }
 
-/** Any ISO 8601 instant as a Guam `datetime-local` value, keeping milliseconds when present. */
-export function guamLocalInputFromIso(iso: string): string {
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return '';
-  const local = new Date(ms + GUAM_OFFSET_MS).toISOString(); // YYYY-MM-DDTHH:MM:SS.sssZ
-  return local.endsWith('.000Z') ? local.slice(0, 19) : local.slice(0, 23);
+/** Microseconds since the epoch, keeping every fractional digit Date.parse would drop. */
+export function microsFromIso(iso: string): number | null {
+  const match = iso.match(/^(.*T\d{2}:\d{2}(?::\d{2})?)(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})?$/);
+  if (!match) return null;
+  const ms = Date.parse(`${match[1]}${match[3] ?? ''}`);
+  if (Number.isNaN(ms)) return null;
+  const fraction = Number((match[2] ?? '').padEnd(6, '0').slice(0, 6));
+  return ms * 1000 + fraction;
 }
 
-/** A Guam `datetime-local` value (minutes, seconds or milliseconds) as an ISO string with +10:00. */
+/** Any ISO 8601 instant as a whole-second Guam datetime-local value (seconds are floored). */
+export function guamLocalInputFromIso(iso: string): string {
+  const micros = microsFromIso(iso);
+  if (micros == null) return '';
+  const wholeMs = Math.floor(micros / 1_000_000) * 1000;
+  return new Date(wholeMs + GUAM_OFFSET_MS).toISOString().slice(0, 19);
+}
+
+/** A Guam datetime-local value (minutes or seconds) as an ISO string with +10:00. */
 export function isoFromGuamLocalInput(local: string): string {
   if (!local) return '';
   return /T\d{2}:\d{2}$/.test(local) ? `${local}:00+10:00` : `${local}+10:00`;
 }
 
-function msFromGuamLocal(local: string): number | null {
-  if (!local) return null;
-  const ms = Date.parse(isoFromGuamLocalInput(local));
-  return Number.isNaN(ms) ? null : ms;
+function wholeSecond(micros: number): number {
+  return Math.floor(micros / 1_000_000);
 }
 
-function wholeSeconds(startMs: number, endMs: number): number {
-  return Math.floor((endMs - startMs) / 1000);
+function savedIntervalsFor(shift: TimekeepingShiftReviewItem, sourceBreakId: string): TimekeepingUnpaidMealInterval[] {
+  return (shift.effective.unpaid_meal_intervals ?? []).filter((row) => String(row.source_break_id) === sourceBreakId);
 }
 
 export function initialRealBreakDrafts(shift: TimekeepingShiftReviewItem): RealBreakDrafts {
-  const saved = shift.effective.unpaid_meal_intervals ?? [];
   return Object.fromEntries((shift.long_break_corrections ?? []).map((source) => {
-    const interval = saved.find((row) => String(row.source_break_id) === source.source_break_id);
+    const saved = savedIntervalsFor(shift, source.source_break_id)[0];
     return [source.source_break_id, {
-      enabled: Boolean(interval),
-      start: guamLocalInputFromIso(interval?.started_at ?? source.started_at),
-      end: guamLocalInputFromIso(interval?.ended_at ?? source.ended_at),
-      reliefBasis: interval?.relief_basis ?? 'confirmed_with_worker',
+      enabled: Boolean(saved),
+      start: guamLocalInputFromIso(saved?.started_at ?? source.started_at),
+      end: guamLocalInputFromIso(saved?.ended_at ?? source.ended_at),
+      startEdited: false,
+      endEdited: false,
+      reliefBasis: saved?.relief_basis ?? 'confirmed_with_worker',
+      touched: false,
     }];
   }));
+}
+
+interface CandidateRow {
+  sourceBreakId: string;
+  startIso: string;
+  endIso: string;
+  reliefBasis: MealReliefBasis;
+}
+
+/** The rows a draft stands for: saved rows verbatim while untouched, otherwise one row. */
+function candidateRows(shift: TimekeepingShiftReviewItem, source: TimekeepingLongBreakCorrectionSource, draft: RealBreakDraft): CandidateRow[] {
+  const saved = savedIntervalsFor(shift, source.source_break_id);
+  if (!draft.touched && saved.length > 0) {
+    return saved.map((row) => ({
+      sourceBreakId: source.source_break_id, startIso: row.started_at, endIso: row.ended_at, reliefBasis: row.relief_basis,
+    }));
+  }
+  let startIso = draft.startEdited ? isoFromGuamLocalInput(draft.start) : (saved[0]?.started_at ?? source.started_at);
+  const endIso = draft.endEdited ? isoFromGuamLocalInput(draft.end) : (saved[0]?.ended_at ?? source.ended_at);
+  // A typed start in the same second the break began means the break's start: the input can't hold
+  // the recorded microseconds, and the whole second alone would fall just before the break.
+  const typedStart = draft.startEdited ? microsFromIso(startIso) : null;
+  const breakStart = microsFromIso(source.started_at);
+  if (typedStart != null && breakStart != null && typedStart < breakStart && wholeSecond(typedStart) === wholeSecond(breakStart)) {
+    startIso = source.started_at;
+  }
+  return [{ sourceBreakId: source.source_break_id, startIso, endIso, reliefBasis: draft.reliefBasis }];
+}
+
+/** Paid break seconds before replaced breaks come out, as the server stores it (paid_break_base_seconds). */
+function paidBreakBase(shift: TimekeepingShiftReviewItem, durationOf: (id: string) => number): number {
+  const latest = [...shift.corrections].sort((a, b) => a.revision_number - b.revision_number).at(-1);
+  if (!latest) return shift.original.paid_break_seconds;
+  const stored = latest.metadata?.paid_break_base_seconds;
+  if (typeof stored === 'number') return stored;
+  const priorReplaced = new Set((latest.unpaid_meal_intervals ?? []).map((row) => String(row.source_break_id)));
+  return latest.corrected_paid_break_seconds + [...priorReplaced].reduce((sum, id) => sum + durationOf(id), 0);
 }
 
 export function previewLongBreakCorrection({
   shift,
   drafts,
-  clockIn,
-  clockOut,
+  clockInIso,
+  clockOutIso,
   paidOverrideSeconds,
   unpaidOverrideSeconds,
 }: {
   shift: TimekeepingShiftReviewItem;
   drafts: RealBreakDrafts;
-  /** Guam `datetime-local` values from the correction form. */
-  clockIn: string;
-  clockOut: string;
-  /** The reviewer's own paid break seconds, when they typed one. */
+  /** Exact corrected clock times: the recorded ISO string when the reviewer hasn't edited the field. */
+  clockInIso: string;
+  clockOutIso: string;
+  /** The reviewer's own totals; ignored while real breaks set both totals. */
   paidOverrideSeconds: number | null;
-  /** The reviewer's own unpaid break seconds; ignored while real breaks set the unpaid total. */
   unpaidOverrideSeconds: number | null;
 }): LongBreakPreview {
   const sources = shift.long_break_corrections ?? [];
-  const priorReplaced = new Set((shift.effective.unpaid_meal_intervals ?? []).map((row) => String(row.source_break_id)));
-  const inMs = msFromGuamLocal(clockIn);
-  const outMs = msFromGuamLocal(clockOut);
+  const savedIntervals = shift.effective.unpaid_meal_intervals ?? [];
+  const priorReplaced = new Set(savedIntervals.map((row) => String(row.source_break_id)));
+  const inMicros = microsFromIso(clockInIso);
+  const outMicros = microsFromIso(clockOutIso);
   const problems: Record<string, string | null> = {};
-  const accepted: { id: string; startMs: number; endMs: number; seconds: number; reliefBasis: MealReliefBasis }[] = [];
+  const accepted: (CandidateRow & { startMicros: number; endMicros: number; seconds: number })[] = [];
 
   for (const source of sources) {
     const draft = drafts[source.source_break_id];
     problems[source.source_break_id] = null;
     if (!draft?.enabled) continue;
 
-    const startMs = msFromGuamLocal(draft.start);
-    const endMs = msFromGuamLocal(draft.end);
-    const breakStart = Date.parse(source.started_at);
-    const breakEnd = Date.parse(source.ended_at);
-    let problem: string | null = null;
-    if (startMs == null || endMs == null) {
-      problem = 'Enter when the real break started and ended.';
-    } else if (endMs <= startMs) {
-      problem = 'The real break must end after it starts.';
-    } else if (startMs < breakStart || endMs > breakEnd) {
-      problem = 'Keep the real break inside the recorded break.';
-    } else if (inMs == null || outMs == null || startMs < inMs || endMs > outMs) {
-      problem = 'Keep the real break inside the corrected shift.';
-    } else if (wholeSeconds(startMs, endMs) < QUALIFYING_MEAL_SECONDS) {
-      problem = 'A meal under 30 minutes stays paid, so it can’t be taken off.';
-    } else if (draft.reliefBasis === 'worker_answer_at_kiosk' && !source.worker_said_relieved) {
-      problem = 'The worker didn’t say they did no work. Confirm it with them.';
-    } else if (accepted.some((row) => startMs < row.endMs && row.startMs < endMs)) {
-      problem = 'Real breaks can’t overlap.';
-    }
-    problems[source.source_break_id] = problem;
-    if (problem == null && startMs != null && endMs != null) {
-      accepted.push({ id: source.source_break_id, startMs, endMs, seconds: wholeSeconds(startMs, endMs), reliefBasis: draft.reliefBasis });
+    const breakStart = microsFromIso(source.started_at);
+    const breakEnd = microsFromIso(source.ended_at);
+    for (const row of candidateRows(shift, source, draft)) {
+      const startMicros = row.startIso ? microsFromIso(row.startIso) : null;
+      const endMicros = row.endIso ? microsFromIso(row.endIso) : null;
+      let problem: string | null = null;
+      if (startMicros == null || endMicros == null) {
+        problem = 'Enter when the real break started and ended.';
+      } else if (endMicros <= startMicros) {
+        problem = 'The real break must end after it starts.';
+      } else if (breakStart == null || breakEnd == null || startMicros < breakStart || endMicros > breakEnd) {
+        problem = 'Keep the real break inside the recorded break.';
+      } else if (inMicros == null || outMicros == null || startMicros < inMicros || endMicros > outMicros) {
+        problem = 'Keep the real break inside the corrected shift.';
+      } else if (Math.floor((endMicros - startMicros) / 1_000_000) < QUALIFYING_MEAL_SECONDS) {
+        problem = 'A meal under 30 minutes stays paid, so it can’t be taken off.';
+      } else if (row.reliefBasis === 'worker_answer_at_kiosk' && !source.worker_said_relieved) {
+        problem = 'The worker didn’t say they did no work. Confirm it with them.';
+      } else if (accepted.some((other) => startMicros < other.endMicros && other.startMicros < endMicros)) {
+        problem = 'Real breaks can’t overlap.';
+      }
+      if (problem != null) {
+        problems[source.source_break_id] = problem;
+        break;
+      }
+      accepted.push({
+        ...row, startMicros: startMicros!, endMicros: endMicros!, seconds: Math.floor((endMicros! - startMicros!) / 1_000_000),
+      });
     }
   }
 
   const enabledIds = sources.filter((source) => drafts[source.source_break_id]?.enabled).map((source) => source.source_break_id);
+  const touched = sources.some((source) => drafts[source.source_break_id]?.touched);
   const usingRealBreaks = enabledIds.length > 0;
+  const carryForward = !touched && savedIntervals.length > 0;
   // Only a break the form shows can be switched off, so only then does saving send [].
-  const clearing = !usingRealBreaks && sources.some((source) => priorReplaced.has(source.source_break_id));
+  const clearing = touched && !usingRealBreaks && sources.some((source) => priorReplaced.has(source.source_break_id));
   const valid = Object.values(problems).every((problem) => problem == null);
-  const elapsed = inMs != null && outMs != null && outMs > inMs ? Math.round((outMs - inMs) / 1000) : 0;
+  const elapsed = inMicros != null && outMicros != null && outMicros > inMicros ? Math.round((outMicros - inMicros) / 1_000_000) : 0;
+  const durationOf = (id: string) => shift.breaks.find((brk) => brk.id === id)?.duration_seconds ?? 0;
 
   let paidSeconds: number;
   let unpaidSeconds: number;
   if (usingRealBreaks) {
     const recordedMeals = shift.breaks.filter((brk) => {
       if (brk.status !== 'completed' || !brk.qualifying_unpaid_meal || !brk.ended_at) return false;
-      return inMs != null && outMs != null && Date.parse(brk.started_at) >= inMs && Date.parse(brk.ended_at) <= outMs;
+      const start = microsFromIso(brk.started_at);
+      const end = microsFromIso(brk.ended_at);
+      return start != null && end != null && inMicros != null && outMicros != null && start >= inMicros && end <= outMicros;
     });
     unpaidSeconds = recordedMeals.reduce((sum, brk) => sum + (brk.duration_seconds ?? 0), 0)
       + accepted.reduce((sum, row) => sum + row.seconds, 0);
-    const durationOf = (id: string) => shift.breaks.find((brk) => brk.id === id)?.duration_seconds ?? 0;
-    const replaced = new Set(enabledIds);
-    const newlyReplaced = [...replaced].filter((id) => !priorReplaced.has(id)).reduce((sum, id) => sum + durationOf(id), 0);
-    const restored = [...priorReplaced].filter((id) => !replaced.has(id)).reduce((sum, id) => sum + durationOf(id), 0);
-    paidSeconds = paidOverrideSeconds ?? Math.max(shift.effective.paid_break_seconds - newlyReplaced + restored, 0);
+    const replacedSeconds = enabledIds.reduce((sum, id) => sum + durationOf(id), 0);
+    paidSeconds = Math.max(paidBreakBase(shift, durationOf) - replacedSeconds, 0);
   } else if (clearing) {
     paidSeconds = paidOverrideSeconds ?? shift.original.paid_break_seconds;
     unpaidSeconds = unpaidOverrideSeconds ?? shift.original.unpaid_break_seconds;
@@ -156,6 +224,7 @@ export function previewLongBreakCorrection({
 
   return {
     usingRealBreaks,
+    carryForward,
     clearing,
     problems,
     valid,
@@ -163,9 +232,9 @@ export function previewLongBreakCorrection({
     unpaidSeconds,
     workedSeconds: Math.max(elapsed - unpaidSeconds, 0),
     intervals: accepted.map((row) => ({
-      started_at: isoFromGuamLocalInput(drafts[row.id].start),
-      ended_at: isoFromGuamLocalInput(drafts[row.id].end),
-      source_break_id: Number(row.id),
+      started_at: row.startIso,
+      ended_at: row.endIso,
+      source_break_id: Number(row.sourceBreakId),
       relief_basis: row.reliefBasis,
     })),
   };

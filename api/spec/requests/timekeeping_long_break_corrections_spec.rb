@@ -6,6 +6,7 @@ require Rails.root.join("db/migrate/20261207150000_add_meal_intervals_to_shift_c
 # p1.08 B6 (spec 8.13, 11.3 PR B6): a manager corrects a long break by naming the real meal interval.
 RSpec.describe "Timekeeping long-break corrections (p1.08 B6)", type: :request do
   include EmployeeLinkHelpers
+  include EnforcedRlsHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:organization) { create(:organization) }
@@ -104,14 +105,16 @@ RSpec.describe "Timekeeping long-break corrections (p1.08 B6)", type: :request d
   end
 
   # Fits both main's constraints and M7's: a manual-recovery worker report naming its break.
+  # work_date is the break's start date: main's meal-waiver unique index (replaced by M7b) would
+  # otherwise refuse two reviews on one shift and date.
   def create_long_break_review!(shift:, brk:, worker_said_relieved: false)
-    allow_long_break_review_type!
     TenantScope.with_company(company.id) do
+      allow_long_break_review_type!
       exception = TimekeepingShiftException.new(
         company: company, clock_subject: @subject_a, employee_id: employee_a.id, shift: shift,
         module_switch: @activation, actor_user: org_admin, exception_type: "long_break_review",
         authority_kind: "worker_report", capture_channel: "manual_recovery",
-        work_date: brk.end_work_date, workweek_started_on: shift.workweek_started_on, timezone: "Pacific/Guam",
+        work_date: brk.start_work_date, workweek_started_on: shift.workweek_started_on, timezone: "Pacific/Guam",
         reason: "Break was longer than its limit", evidence_summary: "Long-break rule",
         recorded_at: brk.ended_at, client_action_key: "lbr-#{brk.id}-#{SecureRandom.hex(4)}",
         metadata: {
@@ -170,6 +173,27 @@ RSpec.describe "Timekeeping long-break corrections (p1.08 B6)", type: :request d
     )
     review = create_long_break_review!(shift: shift, brk: meal, worker_said_relieved: worker_said_relieved)
     { shift: shift, rest: rest, meal: meal, review: review }
+  end
+
+  # The worked example plus a second flagged break: a 45-minute rest Tue 4:30-5:15 AM (2 700 s, paid).
+  # Recorded paid total 900 + 16 500 + 2 700 = 20 100.
+  def create_two_break_example!
+    shift, (rest, meal, long_rest) = create_completed_shift!(
+      in_at: guam_ts("2026-12-07", "21:30:00"), out_at: guam_ts("2026-12-08", "06:00:00"),
+      breaks: [
+        { break_type: "paid_rest", paid: true, started_at: guam_ts("2026-12-07", "22:30:00"), ended_at: guam_ts("2026-12-07", "22:45:00") },
+        { break_type: "unpaid_meal", paid: true, fully_relieved: nil,
+          started_at: guam_ts("2026-12-07", "23:30:00"), ended_at: guam_ts("2026-12-08", "04:05:00") },
+        { break_type: "paid_rest", paid: true, started_at: guam_ts("2026-12-08", "04:30:00"), ended_at: guam_ts("2026-12-08", "05:15:00") }
+      ]
+    )
+    create_long_break_review!(shift: shift, brk: meal)
+    create_long_break_review!(shift: shift, brk: long_rest)
+    { shift: shift, rest: rest, meal: meal, long_rest: long_rest }
+  end
+
+  def connection
+    ApplicationRecord.connection
   end
 
   def shift_detail(shift)
@@ -416,6 +440,54 @@ RSpec.describe "Timekeeping long-break corrections (p1.08 B6)", type: :request d
     end
   end
 
+  describe "paid totals across revisions with two flagged breaks" do
+    let(:times) { { clocked_in_at: iso("2026-12-07", "21:30:00"), clocked_out_at: iso("2026-12-08", "06:00:00") } }
+
+    def second_rest_meal(long_rest)
+      real_meal(long_rest, from: "2026-12-08 04:30:00", to: "2026-12-08 05:00:00")
+    end
+
+    it "adds a second replaced break: [A] then [A, B]" do
+      ex = create_two_break_example!
+      expect(ex[:shift].paid_break_seconds).to eq(20_100)
+      first = post_correction(ex[:shift], action_key: "b6-add-1", **times, unpaid_meal_intervals: [ real_meal(ex[:meal]) ])
+      expect(first.fetch("correction")).to include("corrected_paid_break_seconds" => 3600, "corrected_unpaid_break_seconds" => 2700)
+      expect(first.dig("correction", "metadata", "paid_break_base_seconds")).to eq(20_100)
+
+      second = post_correction(ex[:shift], action_key: "b6-add-2", **times,
+        unpaid_meal_intervals: [ real_meal(ex[:meal]), second_rest_meal(ex[:long_rest]) ])
+      expect(response).to have_http_status(:created), response.body
+      expect(second.fetch("correction")).to include("corrected_paid_break_seconds" => 900, "corrected_unpaid_break_seconds" => 4500)
+    end
+
+    it "swaps the replaced break: [A] then [B] gives A back as a paid break" do
+      ex = create_two_break_example!
+      post_correction(ex[:shift], action_key: "b6-swap-1", **times, unpaid_meal_intervals: [ real_meal(ex[:meal]) ])
+      expect(response).to have_http_status(:created), response.body
+
+      swapped = post_correction(ex[:shift], action_key: "b6-swap-2", **times, unpaid_meal_intervals: [ second_rest_meal(ex[:long_rest]) ])
+      expect(response).to have_http_status(:created), response.body
+      # 20 100 recorded paid - 2 700 replaced rest = 17 400.
+      expect(swapped.fetch("correction")).to include("corrected_paid_break_seconds" => 17_400, "corrected_unpaid_break_seconds" => 1800)
+    end
+
+    it "never adds back more than was deducted after a clamped paid total" do
+      ex = create_two_break_example!
+      post_correction(ex[:shift], action_key: "b6-clamp-1", **times, corrected_paid_break_seconds: 600, corrected_unpaid_break_seconds: 0)
+      expect(response).to have_http_status(:created), response.body
+
+      clamped = post_correction(ex[:shift], action_key: "b6-clamp-2", **times, unpaid_meal_intervals: [ real_meal(ex[:meal]) ])
+      expect(response).to have_http_status(:created), response.body
+      expect(clamped.fetch("correction")).to include("corrected_paid_break_seconds" => 0)
+      expect(clamped.dig("correction", "metadata", "paid_break_base_seconds")).to eq(600)
+
+      # The old relative formula gave 0 - 2 700 + 16 500 = 13 800 here: paid time the reviewer never allowed.
+      swapped = post_correction(ex[:shift], action_key: "b6-clamp-3", **times, unpaid_meal_intervals: [ second_rest_meal(ex[:long_rest]) ])
+      expect(response).to have_http_status(:created), response.body
+      expect(swapped.fetch("correction")).to include("corrected_paid_break_seconds" => 0, "corrected_unpaid_break_seconds" => 1800)
+    end
+  end
+
   describe "fingerprints and evidence" do
     let(:service) { Timekeeping::ShiftReview.new }
 
@@ -541,6 +613,33 @@ RSpec.describe "Timekeeping long-break corrections (p1.08 B6)", type: :request d
         end.to raise_error(ActiveRecord::IrreversibleMigration, /unpaid meal intervals must be retained/)
         expect(connection.column_exists?(:timekeeping_shift_corrections, :corrected_unpaid_meal_intervals)).to be(true)
       end
+    end
+
+    # Not :rls: like the kiosk rollback spec, this tests PostgreSQL's own policies, not the app's query guard.
+    it "fails closed under forced RLS: the runtime role can't see the row and can't roll back" do
+      ex = create_overnight_example!
+      post_correction(ex[:shift], action_key: "b6-m9-runtime",
+        clocked_in_at: iso("2026-12-07", "21:30:00"), clocked_out_at: iso("2026-12-08", "06:00:00"),
+        unpaid_meal_intervals: [ real_meal(ex[:meal]) ])
+      expect(response).to have_http_status(:created)
+
+      enforce_as_runtime_role!
+      retained_sql = "SELECT EXISTS (SELECT 1 FROM timekeeping_shift_corrections WHERE corrected_unpaid_meal_intervals <> '[]'::jsonb)"
+      # The runtime role sees the row only inside its company; with no company it's refused outright.
+      TenantScope.with_company(company.id) { expect(connection.select_value(retained_sql)).to be(true) }
+      expect do
+        ApplicationRecord.transaction(requires_new: true) { connection.select_value(retained_sql) }
+      end.to raise_error(ActiveRecord::StatementInvalid, /RLS context missing/)
+      # down under a role without BYPASSRLS errors instead of reading past the policy, so it can't drop the column.
+      expect do
+        ApplicationRecord.transaction(requires_new: true) { migration.suppress_messages { migration.down } }
+      end.to raise_error(ActiveRecord::StatementInvalid, /row-level security|RLS context missing/)
+
+      connection.execute("RESET ROLE")
+      expect do
+        ApplicationRecord.transaction(requires_new: true) { migration.suppress_messages { migration.down } }
+      end.to raise_error(ActiveRecord::IrreversibleMigration, /unpaid meal intervals must be retained/)
+      expect(connection.column_exists?(:timekeeping_shift_corrections, :corrected_unpaid_meal_intervals)).to be(true)
     end
   end
 end
