@@ -42,6 +42,7 @@ import {
   PieChart,
   Smartphone,
   ToggleRight,
+  Timer,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -53,6 +54,7 @@ import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
+import { safeExternalUrl } from '@/lib/safe-url';
 import { employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
 
 interface NavItem {
@@ -283,6 +285,8 @@ function SectionDivider({ icon, label, collapsed }: { icon: React.ReactNode; lab
 export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette }: SidebarProps) {
   const counts = usePortalCounts();
   const { user, isAccountant, hasCapability, signOut } = useAuth();
+  const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
+  const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
   const navigate = useNavigate();
   const isAdmin = user?.role === 'admin' || user?.role === 'org_admin' || user?.role === 'super_admin';
@@ -579,16 +583,39 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               <NavLink
                 to="/app/account-security"
                 onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
               >
                 <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
                 Account &amp; security
               </NavLink>
+              {/* View switch for a login with more than one role (p2.01). Each destination checks its own access. */}
+              {employeeAppUrl && (
+                <a
+                  href={employeeAppUrl}
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                >
+                  <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  My employee app
+                </a>
+              )}
+              {timeEntryUrl && (
+                <a
+                  href={timeEntryUrl}
+                  title="Record time for client costing. It isn't paid time."
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                >
+                  <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="flex min-w-0 flex-col">
+                    <span>Time for costing</span>
+                    <span className="text-xs text-neutral-600">Not paid time</span>
+                  </span>
+                </a>
+              )}
               {user?.role !== 'employee' && (
                 <NavLink
                   to="/app/notifications"
                   onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
                 >
                   <Bell className="h-4 w-4" />
                   Notifications
@@ -596,7 +623,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               )}
               <button
                 type="button"
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-danger-600 hover:bg-danger-50"
+                className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-danger-600 hover:bg-danger-50"
                 onClick={() => void handleSignOut()}
               >
                 <LogOut className="h-4 w-4" />

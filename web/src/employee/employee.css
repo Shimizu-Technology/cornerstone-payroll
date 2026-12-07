@@ -246,6 +246,57 @@ body {
   background: #f1f5f9;
 }
 
+/* Time for costing: a frame outside the link session, so Sign out shows at every width. */
+.emp-time-signout {
+  flex: none;
+  margin-left: auto;
+}
+
+/* Hidden until a keyboard user tabs to it. */
+.emp-skip-link {
+  position: absolute;
+  top: 8px;
+  left: 16px;
+  z-index: 60;
+  padding: 10px 16px;
+  min-height: 44px;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--action);
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgb(15 23 42 / 0.18);
+  transform: translateY(-200%);
+}
+
+.emp-skip-link:focus {
+  transform: none;
+}
+
+.emp-time-textarea {
+  min-height: 96px;
+  padding: 12px 14px;
+  resize: vertical;
+}
+
+.emp-time-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.emp-time-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-time-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
 .emp-brand-text {
   display: flex;
   flex-direction: column;
@@ -534,6 +585,28 @@ body {
   .emp-narrow-button {
     width: auto;
     align-self: flex-start;
+  }
+}
+
+/* View switch (p2.01): brand, tabs, both switch links and Sign out don't fit the
+   top bar beside a long employer name, so a login with a switch keeps the Account
+   menu, which lists the switch links and Sign out, at every width. */
+@media (min-width: 600px) {
+  .emp-shell[data-switch="true"] .emp-header-account-wrap {
+    display: block;
+    margin-left: auto;
+  }
+
+  .emp-shell[data-switch="true"] .emp-header .emp-header-signout {
+    display: none;
+  }
+}
+
+/* From 900px the employer's name shows, and a long one shortens with an ellipsis
+   instead of wrapping the tab labels onto two lines. */
+@media (min-width: 900px) {
+  .emp-tab {
+    white-space: nowrap;
   }
 }
 

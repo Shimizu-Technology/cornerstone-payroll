@@ -117,6 +117,11 @@ for (const width of [390, 1280]) {
           expect(request.headers()['x-view-as-grant']).toBeUndefined();
           return json(route, { links: [] });
         }
+        if (path === '/employee/workspaces') {
+          expect(ended).toBe(true);
+          expect(request.headers()['x-view-as-grant']).toBeUndefined();
+          return json(route, { employee_app: false, staff_console_url: null, time_only_grants: [] });
+        }
         expect(request.headers()['x-view-as-grant']).toBe(token);
         expect(request.headers().authorization).toBe('Bearer dev-preview-token');
         expect(request.headers()['x-employee-link-id']).toBeUndefined();

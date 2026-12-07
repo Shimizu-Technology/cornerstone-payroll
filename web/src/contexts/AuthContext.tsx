@@ -17,6 +17,8 @@ interface User {
   company_id: number | null;
   company_name: string | null;
   employee_app_url?: string | null;
+  /** Time for costing in the employee app, when the firm granted it (p2.01). */
+  time_entry_url?: string | null;
   assigned_company_ids: number[];
   capabilities: string[];
   company_capabilities?: Record<string, string[]>;
@@ -77,6 +79,7 @@ function mapAuthUser(user: AuthResponseUser): User {
     company_id: user.company_id,
     company_name: user.company_name,
     employee_app_url: user.employee_app_url,
+    time_entry_url: user.time_entry_url,
     assigned_company_ids: user.assigned_company_ids || [],
     capabilities: user.capabilities || [],
     company_capabilities: user.company_capabilities || {},
