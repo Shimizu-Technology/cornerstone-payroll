@@ -8,6 +8,12 @@ class OcrProcessJob < ApplicationJob
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
 
   def perform(timecard_id)
+    claimed = false
+    timecard = Timecard.find_by(id: timecard_id)
+    return unless timecard
+
+    timecard.ensure_upload_usable!(:intake)
+
     # Atomic guard: only proceed if we can claim the timecard for processing.
     # Prevents duplicate work if concurrency is ever increased.
     updated = Timecard
@@ -15,7 +21,9 @@ class OcrProcessJob < ApplicationJob
       .update_all(ocr_status: Timecard.ocr_statuses[:processing])
     return if updated == 0
 
-    timecard = Timecard.find(timecard_id)
+    claimed = true
+    timecard.reload
+    timecard.ensure_upload_usable!(:intake)
 
     result = TimecardOcr::OcrService.process(timecard)
     entries = Array(result["entries"])
@@ -51,6 +59,8 @@ class OcrProcessJob < ApplicationJob
 
       timecard.update!(ocr_status: :complete)
     end
+  rescue ClientDocumentScanner::Blocked => e
+    handle_scan_blocked(timecard_id, timecard, claimed: claimed, message: e.message)
   rescue StandardError => e
     if executions >= 3
       Rails.logger.error("OCR permanently failed for timecard #{timecard_id}: #{e.class}: #{e.message}")
@@ -67,5 +77,24 @@ class OcrProcessJob < ApplicationJob
     else
       raise
     end
+  end
+
+  private
+
+  def handle_scan_blocked(timecard_id, timecard, claimed:, message:)
+    status = timecard&.reload&.upload_scan_status
+    if status == "pending"
+      # ScanUploadJob enqueues OCR once the scan settles clean; never retry-loop.
+      if claimed
+        Timecard.where(id: timecard_id, ocr_status: Timecard.ocr_statuses[:processing])
+                .update_all(ocr_status: Timecard.ocr_statuses[:pending])
+      end
+      return
+    end
+
+    Timecard.where(id: timecard_id, ocr_status: [ :pending, :processing ]).update_all(
+      ocr_status: Timecard.ocr_statuses[:failed],
+      raw_ocr_response: { "error" => message }
+    )
   end
 end

@@ -3,6 +3,7 @@
 class ClientPortalMessage < ApplicationRecord
   include PortalInboxUpdates
   MAX_ATTACHMENTS = 10
+  FRESH_PENDING_ATTACHMENT_WINDOW = 15.minutes
   KINDS = %w[message file_request file_response file_request_accepted file_request_asked_again file_request_withdrawn].freeze
 
   attr_readonly :author_audience, :author_name_snapshot, :kind, :portal_file_request_id, :client_document_id
@@ -102,7 +103,7 @@ class ClientPortalMessage < ApplicationRecord
         errors.add(:client_document, "must be visible to the client")
         raise ActiveRecord::RecordInvalid.new(self)
       end
-      current.ensure_usable_for!(:message_attachment)
+      ensure_attachment_usable!(current)
     end
     yield
     # Saved outside the association so autosave never re-saves them.
@@ -113,6 +114,28 @@ class ClientPortalMessage < ApplicationRecord
   rescue ClientDocumentScanner::Blocked => e
     errors.add(:client_document, e.message)
     raise ActiveRecord::RecordInvalid.new(self)
+  end
+
+  def ensure_attachment_usable!(document)
+    return if allow_fresh_pending_upload?(document)
+
+    document.ensure_usable_for!(:message_attachment)
+  end
+
+  # A file uploaded in the message composer starts pending under a real scanner
+  # and is attached by the next request before the background scan finishes.
+  # Allow only that author's fresh, unattached composer upload to link to the
+  # message; downloads, previews and file-request acceptance stay gated until
+  # the scan marks it clean.
+  def allow_fresh_pending_upload?(document)
+    return false unless document.scan_status == "pending"
+    return false if document.archived?
+    return false unless document.uploaded_for_message?
+    return false unless author_id.present? && document.uploaded_by_id == author_id
+    return false unless document.created_at.present? && document.created_at >= FRESH_PENDING_ATTACHMENT_WINDOW.ago
+    return false if document.client_portal_messages.exists? || document.portal_message_attachments.exists?
+
+    ClientDocumentScanner.adapter.allowed?(document: document, purpose: :message_attachment)
   end
 
   # A reply to a resolved conversation reopens it in the same transaction.

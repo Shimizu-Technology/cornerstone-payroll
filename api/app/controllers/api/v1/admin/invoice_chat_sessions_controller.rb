@@ -78,6 +78,13 @@ module Api
           end
 
           image_urls = upload_message_attachments
+          if image_urls.any?
+            candidate = InvoiceChatMessage.new(
+              image_urls: image_urls,
+              scan_status: ClientDocumentScanner.adapter.initial_status
+            )
+            ClientDocumentScanner.ensure_allowed!(candidate, purpose: :intake)
+          end
           preview = InvoiceAiPreviewService.new(
             company: @session.company || current_company,
             user: current_user,
@@ -111,6 +118,9 @@ module Api
             user_message: message_payload(user_message),
             assistant_message: message_payload(assistant_message)
           }
+        rescue ClientDocumentScanner::Blocked => e
+          cleanup_uploaded_attachments(image_urls) unless attachments_persisted
+          render json: { error: e.message }, status: :unprocessable_entity
         rescue ArgumentError => e
           cleanup_uploaded_attachments(image_urls)
           render json: { error: e.message }, status: :unprocessable_entity
@@ -405,12 +415,14 @@ module Api
         end
 
         def message_payload(message)
+          attachments_blocked = message.image_urls.any? && !message.upload_scan_usable?
           {
             id: message.id,
             role: message.role,
             content: message.content,
-            image_urls: StagingOutboundPolicy.staging? ? [] : message.image_urls,
+            image_urls: StagingOutboundPolicy.staging? || attachments_blocked ? [] : message.image_urls,
             **(StagingOutboundPolicy.staging? ? { staging_artifact_blocked: true } : {}),
+            **(attachments_blocked ? { attachments_withheld_until_scanned: true } : {}),
             preview: message.preview,
             preview_version: message.preview_version,
             has_preview: message.has_preview,

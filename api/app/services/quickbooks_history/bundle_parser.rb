@@ -34,7 +34,7 @@ module QuickbooksHistory
       keyword_init: true
     )
 
-    SourceFile = Struct.new(:original_filename, :path, :size, :content_type, :source, keyword_init: true)
+    SourceFile = Struct.new(:original_filename, :path, :size, :content_type, :source, :scan_record, keyword_init: true)
 
     def initialize(files:)
       @files = Array(files).map { |file| normalize_file(file) }
@@ -42,6 +42,7 @@ module QuickbooksHistory
 
     def call
       validate_bundle!
+      ensure_files_allowed!
       inventory = files.map { |file| inventory_file(file) }
       digest_entries = inventory.map { |entry| "#{entry.fetch(:filename)}:#{entry.fetch(:sha256)}" }.sort
       bundle_digest = Digest::SHA256.hexdigest(digest_entries.join("\n"))
@@ -163,6 +164,16 @@ module QuickbooksHistory
       # when the uploaded-file wrapper is garbage collected.
       content_type = file.respond_to?(:content_type) ? file.content_type : nil
       SourceFile.new(original_filename: filename, path: path, size: size, content_type: content_type, source: file)
+    end
+
+    def ensure_files_allowed!
+      files.each do |file|
+        record = file.scan_record || HistoricalImportSourceFile.new(
+          original_filename: file.original_filename,
+          scan_status: ClientDocumentScanner.enforcing? ? "not_scanned" : ClientDocumentScanner.adapter.initial_status
+        )
+        ClientDocumentScanner.ensure_allowed!(record, purpose: :intake)
+      end
     end
 
     def validate_bundle!
