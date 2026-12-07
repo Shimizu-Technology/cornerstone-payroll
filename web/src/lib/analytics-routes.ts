@@ -118,6 +118,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/tools/invoices/billing-profiles/:profileId/style' },
   { path: '/settings/users' },
   { path: '/settings/organizations' },
+  { path: '/settings/organization-package' },
   { path: '/settings/tax-config' },
   { path: '/settings/audit-logs' },
   { path: '/settings/activity' },

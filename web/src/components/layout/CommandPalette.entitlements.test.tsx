@@ -5,13 +5,13 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from './CommandPalette';
 
-const actor = vi.hoisted(() => ({ role: 'admin', entitlements: undefined as unknown, organizationId: 1 }));
+const actor = vi.hoisted(() => ({ role: 'admin', entitlements: undefined as unknown, organizationId: 1, capabilities: [] as string[] }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => true }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   isAdmin: actor.role === 'admin', isSuperAdmin: false, isAccountant: false, isClient: actor.role === 'client',
   entitlements: actor.entitlements,
-  hasCapability: (capability: string) => actor.role !== 'client' && capability === 'manage_employee_app_switch',
+  hasCapability: (capability: string) => actor.role !== 'client' && (capability === 'manage_employee_app_switch' || actor.capabilities.includes(capability)),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   companies: [], activeCompany: { id: 7 }, activeOrganizationId: actor.organizationId, canSwitchCompany: false, switchCompany: vi.fn(),
@@ -38,6 +38,7 @@ function renderPalette(entitlements: unknown) {
 beforeEach(() => {
   actor.role = 'admin';
   actor.organizationId = 1;
+  actor.capabilities = [];
   Element.prototype.scrollIntoView = vi.fn();
 });
 afterEach(cleanup);
@@ -67,6 +68,19 @@ describe('Command menu entitlement adaptation', () => {
     actor.organizationId = 2;
     renderPalette(staff({ organization_enforcement_mode: 'enforced' }));
     expect(await offers('Invoice Center')).toBe(true);
+  });
+
+  it('finds Organization package by the page title words, only for those who manage organization modules', async () => {
+    actor.capabilities = ['manage_organization_modules'];
+    renderPalette(staff());
+    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    await userEvent.setup().type(input, 'firm defaults');
+    expect(screen.getByRole('button', { name: /^Organization package/ })).toBeTruthy();
+    cleanup();
+    actor.capabilities = [];
+    renderPalette(staff());
+    await userEvent.setup().type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'firm defaults');
+    expect(screen.queryByRole('button', { name: /^Organization package/ })).toBeNull();
   });
 
   it('never offers Company package to a client login', async () => {

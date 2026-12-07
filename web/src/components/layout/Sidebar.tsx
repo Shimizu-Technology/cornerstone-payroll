@@ -55,7 +55,7 @@ import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { companyPackagePath, employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
+import { ORGANIZATION_PACKAGE_PATH, companyPackagePath, employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
 
 interface NavItem {
   name: string;
@@ -139,6 +139,7 @@ const clientSettingsNavigation: NavItem[] = [
 const adminNavigation: NavItem[] = [
   { name: 'Live Activity', href: '/settings/activity', icon: <ActivityIcon className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Client Management', href: '/settings/clients', icon: <Building2 className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Organization package', href: ORGANIZATION_PACKAGE_PATH, icon: <Package className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Tax Configuration', href: '/settings/tax-config', icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'User Management', href: '/settings/users', icon: <UserCog className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Activity History', href: '/settings/audit-logs', icon: <ClipboardList className="h-[18px] w-[18px] shrink-0" /> },
@@ -502,7 +503,10 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 <NavSection items={platformNavigation} collapsed={collapsed} onNavigate={onNavigate} />
               )}
               <NavSection
-                items={isAdmin ? adminNavigation : adminNavigation.filter((item) => item.href === CLIENT_MANAGEMENT_PATH)}
+                items={isAdmin
+                  // Organization admins and platform admins manage the organization package and switches.
+                  ? adminNavigation.filter((item) => item.href !== ORGANIZATION_PACKAGE_PATH || hasCapability('manage_organization_modules'))
+                  : adminNavigation.filter((item) => item.href === CLIENT_MANAGEMENT_PATH)}
                 collapsed={collapsed}
                 onNavigate={onNavigate}
               />
