@@ -5,6 +5,7 @@ import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken,
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetAnalytics } from '@/lib/analytics';
+import type { AuthEntitlements } from '@/services/platform-entitlements';
 
 interface User {
   id: number;
@@ -33,6 +34,8 @@ export interface AuthProblem {
 
 interface AuthContextType {
   user: User | null;
+  /** /auth/me entitlements, role-scoped by the server (and for the viewed user in a support view). */
+  entitlements?: AuthEntitlements | null;
   authProblem: AuthProblem | null;
   isLoading: boolean;
   isAuthenticated: boolean;
@@ -95,6 +98,7 @@ function isAdminRole(role?: string) {
 
 function DevAuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(!authEnabled);
   const previousUserIdRef = useRef<number | null>(null);
@@ -126,9 +130,10 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
       .then((res) => {
         if (!res.user) throw new Error('Could not load your account');
         updateUser(mapAuthUser(res.user));
+        setEntitlements(res.entitlements ?? null);
         setAuthProblem(null);
       })
-      .catch((err) => { updateUser(null); setAuthProblem(authProblemFrom(err)); })
+      .catch((err) => { updateUser(null); setEntitlements(null); setAuthProblem(authProblemFrom(err)); })
       .finally(() => setIsLoading(false));
   }, [updateUser]);
 
@@ -136,6 +141,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
+        entitlements,
         authProblem,
         isLoading,
         isAuthenticated: !!user,
@@ -152,11 +158,13 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
           authApi.logout();
           options?.onSignedOut?.();
           updateUser(null);
+          setEntitlements(null);
         },
         refreshUser: async () => {
           const res = await authApi.me();
           if (!res.user) throw new Error('Could not load your account');
           updateUser(mapAuthUser(res.user));
+          setEntitlements(res.entitlements ?? null);
           setAuthProblem(null);
         },
       }}
@@ -169,6 +177,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
 function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   const { isSignedIn, isLoaded, getToken, signOut: clerkSignOut } = useClerkAuth();
   const [user, setUser] = useState<User | null>(null);
+  const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const backendUnauthorized = useRef(false);
@@ -184,6 +193,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     }
     previousUserIdRef.current = nextUserId;
     setUser(nextUser);
+    if (!nextUser) setEntitlements(null);
   }, []);
 
   useEffect(() => {
@@ -252,6 +262,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
 
       if (!res.user) throw new Error('Could not load your account');
       updateUser(mapAuthUser(res.user));
+      setEntitlements(res.entitlements ?? null);
       setAuthProblem(null);
     } catch (err) {
       const problem = authProblemFrom(err);
@@ -311,6 +322,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
+        entitlements,
         authProblem,
         isLoading: !isLoaded || isLoading,
         isAuthenticated: !!user && isSignedIn === true,

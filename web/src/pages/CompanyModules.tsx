@@ -1,6 +1,7 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowRight } from 'lucide-react';
 import { formatISO, parseISO, subDays } from 'date-fns';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -8,10 +9,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
+import { companyPackagePath } from '@/lib/routes';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
 import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus, type Transition, type W4ReadinessCheck } from '@/services/module-switches';
+import { moduleLabel } from '@/services/platform-entitlements';
 
 const guamTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', dateStyle: 'medium', timeStyle: 'short',
@@ -28,6 +31,22 @@ const missedTaskLabels: Record<string, string> = {
 };
 const displayTime = (at: string) => guamTime.format(new Date(at));
 const UPDATE_FAILED = 'The module could not be updated.';
+export const MODULES_ANCHOR = 'company-modules';
+
+/** Plan (entitlement) and readiness together, as one state per switch. */
+function ModuleStatusBadge({ item, practiceCopy }: { item: CompanyModule; practiceCopy: boolean }) {
+  const status = practiceCopy ? undefined : item.combined_status;
+  if (!status || status === 'active') return <Badge variant={item.on ? 'success' : 'outline'}>{item.on ? 'On' : 'Off'}</Badge>;
+  if (status === 'entitled_ready') return <Badge variant="info">Ready to turn on</Badge>;
+  if (status === 'entitled_off_readiness_pending') return <Badge variant="warning">Off · checks pending</Badge>;
+  return <Badge variant="default">Not in plan</Badge>;
+}
+
+/** Which module(s) would put this switch in the plan, in plain English. */
+function neededModules(item: CompanyModule): string {
+  return [item.owning_module, ...(item.also_entitled_by ?? [])].filter((key): key is string => Boolean(key))
+    .map((key) => moduleLabel(key)).join(' or ');
+}
 
 export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
   const [status, setStatus] = useState<ModuleSwitchStatus>();
@@ -39,6 +58,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
   const [saved, setSaved] = useState('');
   const [catchUpFrom, setCatchUpFrom] = useState('');
   const [catchUp, setCatchUp] = useState<{ date: string; employees?: number; sources?: number }>();
+  const cardRef = useRef<HTMLDivElement>(null);
   // The server shows its enrollment message in the form, so the app-wide
   // sign-in MFA flow stays out of it (two-step sign-in may not be available).
   const sendWithStepUp = useOptionalStepUpRequest((token: string, transition: Transition) =>
@@ -72,6 +92,12 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
       });
     return () => controller.abort();
   }, [companyId, attempt]);
+
+  // Company package links here by anchor; the card loads after the page, so scroll once it has content.
+  const loaded = Boolean(status);
+  useEffect(() => {
+    if (loaded && window.location.hash === `#${MODULES_ANCHOR}`) cardRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [loaded]);
 
   function reload() {
     setStatus(undefined);
@@ -125,8 +151,13 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
   }
 
   return (
-    <Card>
-      <CardHeader><CardTitle>Modules</CardTitle></CardHeader>
+    <Card id={MODULES_ANCHOR} ref={cardRef} className="scroll-mt-24">
+      <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <CardTitle>Modules</CardTitle>
+        <a href={companyPackagePath(companyId)} className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary-700 underline-offset-4 hover:underline sm:min-h-0">
+          Company package <ArrowRight aria-hidden="true" className="h-4 w-4" />
+        </a>
+      </CardHeader>
       <CardContent className="space-y-3">
         {loadError && <div className="space-y-2">
           <Alert tone="error" role="alert">{loadError}</Alert>
@@ -152,13 +183,16 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
               const open = canManage && editing === item.key;
               const needsCatchUpPreview = !item.on && catchUpKeys.includes(item.key) && Boolean(catchUpFrom);
               const blocker = item.activation_blocker || (!item.parent_on && `Turn on ${item.parent_label} first.`);
+              // Plan assignment is separate from readiness: a module outside an enforced plan can't turn on whatever its checks say.
+              const notInPlan = !status.practice_copy && item.combined_status === 'not_in_plan';
+              const outsideAdvisoryPlan = !status.practice_copy && !item.on && item.advisory === true && item.entitled === false;
               const children = status.modules.filter(child => child.on && child.parent_label === item.label);
               return <li key={item.key} className="min-w-0 space-y-2 py-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-medium">{item.label}</h3>
-                      <Badge variant={item.on ? 'success' : 'outline'}>{item.on ? 'On' : 'Off'}</Badge>
+                    <div className="flex items-start gap-2">
+                      <h3 className="min-w-0 font-medium">{item.label}</h3>
+                      <ModuleStatusBadge item={item} practiceCopy={status.practice_copy} />
                     </div>
                     {latest && <p className="break-words text-sm text-neutral-600">
                       Turned {latest.on ? 'on' : 'off'} {displayTime(latest.at)}{latest.by && ` by ${latest.by}`}
@@ -170,6 +204,13 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                     </p>}
                     {!!item.missed_task_sources && <p className="text-sm text-neutral-600">
                       Missed while on · {item.missed_task_sources} {missedTaskLabels[item.key]}
+                    </p>}
+                    {notInPlan && <p className="text-sm text-neutral-700">
+                      Not in this client’s plan, so it can’t be turned on. It needs {neededModules(item)}.{' '}
+                      <a href={companyPackagePath(companyId)} className="font-medium text-primary-700 underline">See company package</a>
+                    </p>}
+                    {outsideAdvisoryPlan && <p className="text-sm text-neutral-600">
+                      Not in this client’s plan ({neededModules(item)}). It can still be turned on because the plan isn’t enforced yet.
                     </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
                     {!status.practice_copy && item.key === 'hr.policies' && (
@@ -187,7 +228,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       </p>
                     )}
                   </div>
-                  {canManage && !status.practice_copy && (item.on || !blocker) && <Button type="button" variant="outline"
+                  {canManage && !status.practice_copy && (item.on || (!blocker && !notInPlan)) && <Button type="button" variant="outline"
                     aria-label={`Turn ${item.on ? 'off' : 'on'} ${item.label}`} aria-expanded={open} disabled={saving}
                     onClick={() => { setEditing(open ? undefined : item.key); setError(undefined); setSaved(''); setCatchUpFrom(''); setCatchUp(undefined); }}>
                     Turn {item.on ? 'off' : 'on'}
