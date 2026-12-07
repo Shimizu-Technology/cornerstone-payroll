@@ -336,6 +336,26 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
       expect(TimecardOcr::OcrService).to have_received(:process).once
       expect(card.reload.ocr_status).to eq("complete")
     end
+
+    it "leaves the timecard pending without enqueueing OCR when an async scanner adapter returns pending" do
+      scanner = enforce_upload_scans!
+      scanner.result = "pending"
+
+      card = Timecard.create!(
+        company: company,
+        image_url: "#{company.id}/#{SecureRandom.uuid}/original.jpg",
+        image_hash: SecureRandom.hex(32),
+        ocr_status: "pending",
+        scan_status: "pending"
+      )
+      clear_enqueued_jobs
+
+      expect { ScanUploadJob.perform_now("Timecard", card.id) }.not_to raise_error
+      expect(card.reload.scan_status).to eq("pending")
+      expect(card.ocr_status).to eq("pending")
+      expect(card.raw_ocr_response).to be_nil
+      expect(enqueued_jobs).to be_empty
+    end
   end
 
   describe "3. Portal message attach flow" do
@@ -374,6 +394,22 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
 
       get "/api/v1/client/documents/#{doc_id}/download"
       expect(response).to have_http_status(:ok)
+
+      # With the default Noop adapter (initial_status != "pending"), even a fresh
+      # same-author composer upload marked pending is refused.
+      stray_pending = create(
+        :client_document,
+        company: company,
+        uploaded_by: client,
+        uploaded_for_message: true,
+        scan_status: "pending"
+      )
+      expect do
+        post "/api/v1/client/portal_threads/#{thread.id}/messages", params: { body: "Stray pending", document_ids: [ stray_pending.id ] }
+      end.to change(ClientPortalMessage, :count).by(0)
+        .and change(PortalMessageAttachment, :count).by(0)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.dig("details", "client_document").join).to include("safety check")
     end
 
     it "allows attaching a fresh same-author pending composer upload while gating reads until clean, and refuses arbitrary pending/infected/error IDs" do
@@ -570,7 +606,7 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
       allow(R2StorageService).to receive(:new).and_return(storage)
       allow(InvoiceAiAttachmentStorageService).to receive(:upload).and_return("invoice-assistant/org-1/session-1/pending.jpg")
 
-      # Direct upload in POST /message is blocked before calling OpenRouter and cleans up R2.
+      # Direct upload in POST /message is blocked BEFORE uploading to R2 or calling OpenRouter.
       Tempfile.create([ "invoice-chat", ".jpg" ]) do |file|
         file.binmode
         file.write("\xFF\xD8\xFF\xE0fakejpeg")
@@ -583,8 +619,9 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
         expect(response).to have_http_status(:unprocessable_content)
         expect(response.parsed_body.fetch("error")).to eq(ClientDocumentScanner::SYNCHRONOUS_UPLOAD_ENFORCEMENT_ERROR)
         expect(response.parsed_body.fetch("error")).not_to include("try again later")
+        expect(InvoiceAiAttachmentStorageService).not_to have_received(:upload)
+        expect(storage).not_to have_received(:delete)
         expect(HTTParty).not_to have_received(:post)
-        expect(storage).to have_received(:delete).with("invoice-assistant/org-1/session-1/pending.jpg")
         expect(session.messages.reload).to be_empty
       end
 
@@ -834,9 +871,12 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
         expect(response.parsed_body.fetch("error")).not_to include("try again later")
         expect(QuickbooksHistory::SpreadsheetReader).not_to have_received(:read)
 
-        # Cutover re-parsing of retained HistoricalImportSourceFiles refuses non-clean statuses before parsing.
+        # Cutover re-parsing of retained HistoricalImportSourceFiles refuses non-clean statuses before downloading or parsing.
         (statuses - [ "clean" ]).each do |status|
           batch.historical_import_source_files.update_all(scan_status: status)
+          guarded_storage = instance_double(R2StorageService)
+          expect(guarded_storage).not_to receive(:download_with_limit)
+          allow(R2StorageService).to receive(:new).and_return(guarded_storage)
           expect do
             QuickbooksHistory::CutoverVerificationService.new(batch: batch.reload, actor: admin).call
           end.to raise_error(ClientDocumentScanner::Blocked)
@@ -844,9 +884,78 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
         expect(QuickbooksHistory::SpreadsheetReader).not_to have_received(:read)
 
         # Once all retained source files are clean, cutover re-parsing succeeds.
+        allow(R2StorageService).to receive(:new).and_call_original
         batch.historical_import_source_files.update_all(scan_status: "clean")
         result = QuickbooksHistory::CutoverVerificationService.new(batch: batch.reload, actor: admin).call
         expect(result.passed).to be(true)
+      end
+
+      it "refuses verified_bytes!, verify_source_files, LifecycleService#apply!, and LifecycleService#lock! before downloading blocked files" do
+        post "/api/v1/admin/historical_imports/preview", params: { files: quickbooks_history_uploads + quickbooks_tax_wage_uploads }
+        expect(response).to have_http_status(:ok), response.body
+        batch = HistoricalImportBatch.find(response.parsed_body.dig("data", "id"))
+        batch.historical_workers.update_all(mapping_status: "archive_only")
+        first_source = batch.historical_import_source_files.in_manifest_order.first!
+
+        enforce_upload_scans!
+
+        (statuses - [ "clean" ]).each do |status|
+          batch.historical_import_source_files.update_all(scan_status: status)
+          guarded_storage = instance_double(R2StorageService)
+          expect(guarded_storage).not_to receive(:download_with_limit)
+          allow(R2StorageService).to receive(:new).and_return(guarded_storage)
+
+          expect do
+            QuickbooksHistory::SourceFileVerificationService.new(
+              batch: batch.reload,
+              actor: admin,
+              storage: guarded_storage,
+              audit: false
+            ).verified_bytes!(first_source.reload)
+          end.to raise_error(ClientDocumentScanner::Blocked, /safety check/)
+
+          post "/api/v1/admin/historical_imports/#{batch.id}/verify_source_files"
+          expect(response).to have_http_status(:unprocessable_content), "verify_source_files should refuse #{status}"
+          expect(response.parsed_body.fetch("error")).to include("safety check")
+
+          expect do
+            QuickbooksHistory::LifecycleService.new(batch: batch.reload, actor: admin).apply!(
+              acknowledgement: QuickbooksHistory::LifecycleService::ACKNOWLEDGEMENT
+            )
+          end.to raise_error(ArgumentError, /safety check/)
+          expect(batch.reload.status).to eq("previewed")
+
+          post "/api/v1/admin/historical_imports/#{batch.id}/apply",
+            params: { acknowledgement: QuickbooksHistory::LifecycleService::ACKNOWLEDGEMENT }
+          expect(response).to have_http_status(:unprocessable_content), "apply should return 422 for #{status}"
+          expect(response.parsed_body.fetch("error")).to include("safety check")
+          expect(batch.reload.status).to eq("previewed")
+        end
+
+        # Apply cleanly once files are clean, then verify lock! refuses blocked files before downloading.
+        allow(R2StorageService).to receive(:new).and_call_original
+        batch.historical_import_source_files.update_all(scan_status: "clean")
+        QuickbooksHistory::LifecycleService.new(batch: batch.reload, actor: admin).apply!(
+          acknowledgement: QuickbooksHistory::LifecycleService::ACKNOWLEDGEMENT
+        )
+        expect(batch.reload.status).to eq("applied")
+
+        %w[pending infected error not_scanned].each do |status|
+          batch.historical_import_source_files.update_all(scan_status: status)
+          guarded_storage = instance_double(R2StorageService)
+          expect(guarded_storage).not_to receive(:download_with_limit)
+          allow(R2StorageService).to receive(:new).and_return(guarded_storage)
+
+          expect do
+            QuickbooksHistory::LifecycleService.new(batch: batch.reload, actor: admin).lock!
+          end.to raise_error(ArgumentError, /safety check/)
+          expect(batch.reload.status).to eq("applied")
+
+          post "/api/v1/admin/historical_imports/#{batch.id}/lock"
+          expect(response).to have_http_status(:unprocessable_content), "lock should return 422 for #{status}"
+          expect(response.parsed_body.fetch("error")).to include("safety check")
+          expect(batch.reload.status).to eq("applied")
+        end
       end
     end
   end

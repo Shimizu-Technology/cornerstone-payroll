@@ -21,7 +21,9 @@ class ScanUploadJob < ApplicationJob
     end
 
     recorded = ClientDocumentScanner.scan!(upload)
-    handle_timecard_scan_result(upload) if recorded && upload.is_a?(Timecard)
+    if recorded && upload.is_a?(Timecard) && SETTLED_TIMECARD_SCAN_STATUSES.include?(upload.upload_scan_status)
+      handle_timecard_scan_result(upload)
+    end
   rescue StandardError
     if upload.is_a?(Timecard) && upload.reload.upload_scan_status == "error" && upload.pending?
       mark_timecard_ocr_failed(upload, ClientDocumentScanner.terminal_block_message(upload.upload_scan_status))
@@ -32,7 +34,7 @@ class ScanUploadJob < ApplicationJob
   private
 
   def handle_timecard_scan_result(timecard)
-    return unless timecard.pending?
+    return unless timecard.pending? && SETTLED_TIMECARD_SCAN_STATUSES.include?(timecard.upload_scan_status)
 
     timecard.ensure_upload_usable!(:intake)
     enqueue_timecard_ocr(timecard)

@@ -77,6 +77,14 @@ module Api
             return
           end
 
+          uploaded_files = Array(params[:images]).compact
+          if uploaded_files.any?
+            candidate = InvoiceChatMessage.new(
+              image_urls: uploaded_files.map { |file| file.respond_to?(:original_filename) ? file.original_filename : file.to_s },
+              scan_status: "not_scanned"
+            )
+            ClientDocumentScanner.ensure_synchronous_upload_allowed!(candidate, purpose: :intake)
+          end
           image_urls = upload_message_attachments
           preview = InvoiceAiPreviewService.new(
             company: @session.company || current_company,

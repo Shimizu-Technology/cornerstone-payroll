@@ -129,6 +129,7 @@ class ClientPortalMessage < ApplicationRecord
   # the scan marks it clean.
   def allow_fresh_pending_upload?(document)
     return false unless document.scan_status == "pending"
+    return false unless ClientDocumentScanner.adapter.initial_status == "pending"
     return false if document.archived?
     return false unless document.uploaded_for_message?
     return false unless author_id.present? && document.uploaded_by_id == author_id
