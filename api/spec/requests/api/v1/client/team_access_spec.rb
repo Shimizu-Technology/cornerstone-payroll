@@ -452,6 +452,48 @@ RSpec.describe "Api::V1::Client::TeamAccess", type: :request do
       expect(response).to have_http_status(:conflict)
     end
 
+    it "replays accepted retries even after staff apply the requested role or the manager's name changes" do
+      payload = {
+        request_type: "change_role",
+        target_user_id: client_viewer.id,
+        requested_role: "manager",
+        notes: "Promoted to backup payroll approver.",
+        idempotency_key: "req-role-retry-1"
+      }
+
+      post "/api/v1/client/team_access/change_requests",
+        headers: auth_headers(client_manager),
+        params: payload
+      expect(response).to have_http_status(:created)
+      original = response.parsed_body
+
+      # Staff processes the role change and the manager updates their display name before the client retries.
+      client_viewer.update!(client_access_level: "manager")
+      client_manager.update!(name: "Alex Morgan-Updated")
+
+      expect do
+        post "/api/v1/client/team_access/change_requests",
+          headers: auth_headers(client_manager),
+          params: payload
+      end.not_to change(ClientPortalThread, :count)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("thread_id")).to eq(original.fetch("thread_id"))
+      expect(response.parsed_body.fetch("message_id")).to eq(original.fetch("message_id"))
+      expect(response.parsed_body.fetch("request")).to eq(original.fetch("request"))
+
+      # Changed inputs reusing the same retry key still return 409 Conflict.
+      post "/api/v1/client/team_access/change_requests",
+        headers: auth_headers(client_manager),
+        params: payload.merge(notes: "Different notes")
+      expect(response).to have_http_status(:conflict)
+    end
+
+    it "registers team_access in ActivityPresence::Areas so heartbeat normalization keeps the label" do
+      expect(ActivityPresence::Areas.normalize("team_access", client: true)).to eq("team_access")
+      expect(ActivityPresence::Areas.label_for("team_access", client: true)).to eq("Team Access")
+    end
+
     it "posts change_role and remove_user requests for same-company users without modifying roles or assignments" do
       expect do
         post "/api/v1/client/team_access/change_requests",

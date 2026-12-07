@@ -58,11 +58,6 @@ module ClientTeamAccess
         end
 
         actor = revalidate_manager!(locked_company)
-        target_user = resolve_target_user!(locked_company, parsed)
-        request_summary = finalize_request!(parsed, target_user)
-        subject = build_subject(request_summary)
-        body = build_body(request_summary, actor)
-        creation_payload = build_creation_payload(request_summary, subject, body)
 
         if parsed[:idempotency_key].present?
           existing = ClientPortalThread.find_by(
@@ -71,16 +66,23 @@ module ClientTeamAccess
             idempotency_key: parsed[:idempotency_key]
           )
           if existing
-            unless existing.creation_payload == creation_payload.stringify_keys
+            unless matching_idempotency_payload?(existing, parsed)
               raise IdempotencyConflict, "This retry key was used for a different team access request."
             end
 
             thread = existing
             message = existing.messages.chronological.first
+            request_summary = saved_request_summary(existing)
             replayed = true
             next
           end
         end
+
+        target_user = resolve_target_user!(locked_company, parsed)
+        request_summary = finalize_request!(parsed, target_user)
+        subject = build_subject(request_summary)
+        body = build_body(request_summary, actor)
+        creation_payload = build_creation_payload(parsed, request_summary, subject, body)
 
         thread = ClientPortalThread.create!(
           company_id: locked_company.id,
@@ -271,13 +273,49 @@ module ClientTeamAccess
       lines.join("\n")
     end
 
-    def build_creation_payload(request_summary, subject, body)
+    def idempotency_fingerprint(parsed)
+      {
+        "kind" => "team_access_change_request",
+        "request_type" => parsed[:request_type],
+        "target_user_id" => parsed[:target_user_id],
+        "target_name" => parsed[:target_name],
+        "target_email" => parsed[:target_email],
+        "requested_role" => parsed[:requested_role],
+        "notes" => parsed[:notes]
+      }
+    end
+
+    def matching_idempotency_payload?(existing, parsed)
+      payload = existing.creation_payload
+      payload.is_a?(Hash) && payload["input"] == idempotency_fingerprint(parsed)
+    end
+
+    def saved_request_summary(existing)
+      payload = existing.creation_payload
+      snapshot = payload.is_a?(Hash) ? payload["request"] : nil
+      return snapshot.symbolize_keys if snapshot.is_a?(Hash)
+
+      {
+        request_type: payload["request_type"],
+        target_user_id: payload["target_user_id"],
+        target_name: payload["target_name"],
+        target_email: payload["target_email"],
+        current_role: payload["current_role"],
+        requested_role: payload["requested_role"],
+        notes: payload["notes"]
+      }
+    end
+
+    def build_creation_payload(parsed, request_summary, subject, body)
       {
         kind: "team_access_change_request",
+        input: idempotency_fingerprint(parsed),
+        request: request_summary.stringify_keys,
         request_type: request_summary[:request_type],
         target_user_id: request_summary[:target_user_id],
         target_name: request_summary[:target_name],
         target_email: request_summary[:target_email],
+        current_role: request_summary[:current_role],
         requested_role: request_summary[:requested_role],
         notes: request_summary[:notes],
         subject: subject,
