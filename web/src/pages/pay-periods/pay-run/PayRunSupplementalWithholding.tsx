@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
@@ -10,8 +10,10 @@ import type { PayPeriod, SupplementalWithholdingMethod } from '@/types';
 type Props = {
   payPeriod: PayPeriod;
   canEdit: boolean;
-  // Reloads the pay run; 'failed' when the reload didn't complete.
-  onChanged: () => Promise<unknown> | void;
+  // Applies the saved run (when given) to the pay run on screen, then reloads
+  // it; 'failed' when the reload didn't complete. The panel always shows the
+  // pay run it's given, so the caller must apply the saved run.
+  onChanged: (saved?: PayPeriod) => Promise<unknown> | void;
 };
 
 const purposeTitles: Record<string, string> = {
@@ -39,18 +41,29 @@ function provenance(resolution: NonNullable<PayPeriod['supplemental_withholding'
 // Issue #1057: the run's supplemental withholding method, where it came from,
 // a draft-only override with a reason, and each employee's method line.
 export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }: Props) {
-  // The saved method stays shown even if the reload after saving fails.
-  const [savedInfo, setSavedInfo] = useState<PayPeriod['supplemental_withholding']>(null);
-  const [reloadFailed, setReloadFailed] = useState(false);
-  const info = savedInfo ?? payPeriod.supplemental_withholding;
+  const info = payPeriod.supplemental_withholding;
+  // The run on screen when a reload after saving failed. A failed load leaves
+  // that run in place; any later reload or workspace step (Calculate, Approve)
+  // hands over a new one and the notice goes. The failure is pinned after the
+  // render that applied the saved run, so it names the run actually shown.
+  const [failurePending, setFailurePending] = useState(false);
+  const [failedFor, setFailedFor] = useState<PayPeriod | null>(null);
+  useEffect(() => {
+    if (!failurePending) return;
+    setFailedFor(payPeriod);
+    setFailurePending(false);
+  }, [failurePending, payPeriod]);
+  const reloadFailed = failedFor !== null && failedFor === payPeriod;
   const methodId = useId();
   const reasonId = useId();
   const [editing, setEditing] = useState(false);
-  const [method, setMethod] = useState<string>(payPeriod.supplemental_withholding?.resolution.source === 'run' ? payPeriod.supplemental_withholding.resolution.method : '');
+  const [method, setMethod] = useState('');
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const lines = (payPeriod.payroll_items ?? []).filter((item) => item.supplemental_withholding?.lines.length);
+  // A draft run's method lines are from its last calculation, before any
+  // method change, so they show only once it's calculated again.
+  const lines = payPeriod.status === 'draft' ? [] : (payPeriod.payroll_items ?? []).filter((item) => item.supplemental_withholding?.lines.length);
   if (!info && !lines.length) return null;
   if (!info) {
     // A regular run: only a bonus crossing the $1M limit has a method line.
@@ -63,9 +76,21 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
   }
   const title = purposeTitles[info.run_purpose] ?? 'Supplemental withholding';
 
-  async function reload() {
-    const result = await onChanged();
-    setReloadFailed(result === 'failed');
+  async function reload(saved?: PayPeriod) {
+    const result = await onChanged(saved);
+    if (result === 'failed') {
+      setFailurePending(true);
+    } else if (result !== 'superseded') {
+      // A superseded load says nothing: the newer one decides. A load that
+      // succeeds also hands over a new run, which clears the notice anyway.
+      setFailurePending(false);
+      setFailedFor(null);
+    }
+  }
+
+  function startEditing() {
+    setMethod(info?.resolution.source === 'run' ? info.resolution.method : '');
+    setEditing(true);
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -77,10 +102,9 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
     try {
       const response = await payPeriodsApi.setSupplementalWithholdingMethod(payPeriod.id, payPeriod.company_id,
         (method || null) as SupplementalWithholdingMethod | null, reason.trim());
-      setSavedInfo(response.pay_period?.supplemental_withholding ?? null);
       setEditing(false);
       setReason('');
-      await reload();
+      await reload(response.pay_period);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not change the withholding method.');
     } finally {
@@ -105,7 +129,9 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
       <p className={`mt-2 ${info.guam_confirmation.confirmed ? 'text-neutral-700' : 'text-warning-900'}`}>{info.guam_confirmation.message}</p>
       {reloadFailed && (
         <div role="alert" className="mt-2 text-danger-800">
-          <p>The method was saved and the run is back in draft, but the pay run didn&apos;t reload.</p>
+          <p>{payPeriod.status === 'draft'
+            ? 'The method was saved and the run is back in draft, but the pay run didn’t reload.'
+            : 'The method was saved, but the pay run didn’t reload.'}</p>
           <Button type="button" variant="outline" size="sm" className="mt-1 min-h-11 sm:min-h-9" onClick={() => void reload()}>Reload pay run</Button>
         </div>
       )}
@@ -129,7 +155,7 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
             </div>
           </form>
         ) : (
-          <Button type="button" variant="outline" size="sm" className="mt-3 min-h-11 sm:min-h-9" onClick={() => setEditing(true)}>Change method for this run</Button>
+          <Button type="button" variant="outline" size="sm" className="mt-3 min-h-11 sm:min-h-9" onClick={startEditing}>Change method for this run</Button>
         )
       )}
 

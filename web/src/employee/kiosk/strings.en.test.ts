@@ -92,6 +92,47 @@ describe('strings.en.ts', () => {
     expect(STRINGS['stop.phoneOk']).toBe('You can use your phone instead. Sign in on your phone to clock in, clock out or end a break.');
   });
 
+  // Dafne signs off on this exact English (spec 15, handoff "Dafne's open sign-offs" 1). A change here
+  // is a wording change for her, not a refactor.
+  it('keeps the revision 5 break, meal question and check wording verbatim (4.8, 4.9, 4.19, 4.20, 12 #7, #20)', () => {
+    expect(STRINGS['break.whichTitle']).toBe('Which break are you taking?');
+    expect(STRINGS['break.rest']).toBe('Rest break');
+    expect(STRINGS['break.restSub']).toBe('A short break · paid');
+    expect(STRINGS['break.meal']).toBe('Meal break');
+    expect(STRINGS['break.mealSub']).toBe('For your meal · paid if under 30 minutes or you do any work');
+    expect(STRINGS['meal.notEnded']).toBe('Your break has NOT ended yet. Answer to end it.');
+    expect(t('meal.eyebrow', { dur: '34 min' })).toBe('Meal break · 34 min');
+    expect(STRINGS['meal.question']).toBe('Did you do any work on your break?');
+    expect(STRINGS['meal.payLine']).toBe('If you did any work on your break, the break is paid.');
+    expect(STRINGS['meal.help']).toBe('Work means any task, even a short one.');
+    expect(STRINGS['meal.no']).toBe('No, I did no work');
+    expect(STRINGS['meal.yes']).toBe('Yes, I did some work');
+    expect(STRINGS['meal.over30']).toBe('Your break just passed 30 minutes, so we need to ask.');
+    expect(t('check.breakFact', { type: 'meal break', time: '11:00 AM', ago: '4 hours 35 minutes' }))
+      .toBe('Your meal break started at 11:00 AM. That was 4 hours 35 minutes ago.');
+    expect(STRINGS['check.breakQ']).toBe('Are you still on your break?');
+    expect(STRINGS['check.breakHelp']).toBe('Tap No if you came back earlier and forgot to end your break. Your manager will fix the time.');
+    expect(STRINGS['check.stillBreak']).toBe('Yes, still on break');
+    expect(STRINGS['check.forgotBreak']).toBe('No, I forgot to end it');
+    expect(t('check.shiftFactDay', { day: 'Sunday', time: '7:02 AM', ago: '26 hours 3 minutes' }))
+      .toBe('You clocked in on Sunday at 7:02 AM. That was 26 hours 3 minutes ago.');
+    expect(STRINGS['check.shiftQ']).toBe('Are you still working?');
+    expect(STRINGS['check.stillWorking']).toBe('Yes, still working');
+    expect(STRINGS['check.forgotOut']).toBe('No, I forgot to clock out');
+    // The long-break pay rule: paid for now, and the manager fixes it (4.19, 8.11).
+    expect(`${STRINGS['notice.longBreak.t']} ${STRINGS['notice.longBreak.b']}`)
+      .toBe('Your manager will check this break. It is longer than usual, so it stays paid for now. Now choose: back to work, or go home.');
+    expect(`${STRINGS['notice.forgotBreak.t']} ${STRINGS['notice.forgotBreak.b']}`)
+      .toBe('Your manager will fix your break time. Now choose: back to work, or go home.');
+    expect(STRINGS['cd.longBreak']).toBe('This break is longer than usual, so your manager will check it. It stays paid for now.');
+    expect(t('cd.forgotBreak', { type: 'Meal break' })).toBe('Meal break ends now. Your manager will fix the time.');
+    expect(t('success.longBreak', { type: 'Meal break', dur: '4 h 35 min' })).toBe('Meal break: 4 h 35 min · paid for now. Your manager will check it.');
+    expect(t('success.forgotBreak', { type: 'Meal break' })).toBe('Meal break: paid for now. Your manager will check the time.');
+    expect(STRINGS['cd.cancelSub.break_end_clock_out']).toBe("Don't end my break or clock out");
+    expect(STRINGS['success.leaving']).toBe('Your manager will fix your time');
+    expect(STRINGS['actions.leaving']).toBe("I'm going home now");
+  });
+
   it('reads at a 6th-grade level or lower on worker-facing strings', () => {
     // Short labels ("Continue") give meaningless per-string scores, so every
     // worker string of 8 words or more is scored alone, and the whole worker

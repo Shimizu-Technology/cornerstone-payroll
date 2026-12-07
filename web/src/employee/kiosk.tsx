@@ -1,14 +1,14 @@
 import type { ReactElement, ReactNode } from 'react';
-import { KIOSK_DEVICE_TOKEN_STORAGE_KEY, type KioskBreakType } from './kiosk-api';
+import { KIOSK_DEVICE_TOKEN_STORAGE_KEY } from './kiosk-api';
+import { BreakTypeScreen } from './kiosk/BreakTypeScreen';
 import { CheckScreen } from './kiosk/CheckScreen';
 import { CountdownScreen } from './kiosk/CountdownScreen';
 import type { IdleBanners } from './kiosk/delivery';
 import { Frame } from './kiosk/Frame';
 import { formatClock, t } from './kiosk/i18n';
 import { IdleScreen } from './kiosk/IdleScreen';
+import { MealQuestionScreen } from './kiosk/MealQuestionScreen';
 import { Panel } from './kiosk/Panel';
-import { BottomRow, ExitButton, QuestionFrame } from './kiosk/parts';
-import { useHeadingFocus } from './kiosk/view';
 import { SaveFailedScreen } from './kiosk/SaveFailedScreen';
 import { SavingScreen } from './kiosk/SavingScreen';
 import { SetupReadyScreen } from './kiosk/SetupReadyScreen';
@@ -350,10 +350,27 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
       );
       break;
     case 'breakType':
-      view = <BreakTypeStep types={breakTypesFor(state.session.data.worker, config.breakTypes)} focusSeq={focusSeq} controller={controller} />;
+      view = (
+        <BreakTypeScreen
+          types={breakTypesFor(state.session.data.worker, config.breakTypes)}
+          focusSeq={focusSeq}
+          onChoose={controller.chooseBreakType}
+          onBack={controller.back}
+          onExit={controller.exit}
+        />
+      );
       break;
     case 'mealQuestion':
-      view = <MealQuestionStep over30={state.over30} focusSeq={focusSeq} controller={controller} />;
+      view = (
+        <MealQuestionScreen
+          state={state}
+          serverNow={serverNow}
+          focusSeq={focusSeq}
+          onAnswer={controller.answerMeal}
+          onBack={controller.back}
+          onExit={controller.exit}
+        />
+      );
       break;
     default:
       view = (
@@ -388,67 +405,5 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
         />
       ) : null}
     </Frame>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Interim break steps, so no W2 flow dead-ends. PR W3 replaces both with
-// BreakTypeScreen and MealQuestionScreen (pay words on the tiles, the meal
-// question's not-ended line and over-30 eyebrow, phone side-by-side answers).
-// They already use the band-Q frame, so the landing map holds meanwhile.
-// ---------------------------------------------------------------------------
-
-function BreakTypeStep({ types, focusSeq, controller }: { types: KioskBreakType[]; focusSeq: number; controller: KioskController }): ReactElement {
-  const headingRef = useHeadingFocus(focusSeq);
-  return (
-    <QuestionFrame
-      screen="breakType"
-      info={<h1 ref={headingRef} tabIndex={-1} className="k-q-title">{t('break.whichTitle')}</h1>}
-      answers={types.map((type) => (
-        <button key={type} type="button" className="k-btn k-answer" data-lock="fwd" data-kiosk-answer={type} onClick={() => controller.chooseBreakType(type)}>
-          {t(`type.${type}`)}
-        </button>
-      ))}
-      bottom={(
-        <BottomRow
-          left={<button type="button" className="k-btn k-btn-exit k-btn-small" onClick={controller.back}>{t('common.back')}</button>}
-          right={<ExitButton onClick={controller.exit} />}
-        />
-      )}
-    />
-  );
-}
-
-function MealQuestionStep({ over30, focusSeq, controller }: { over30: boolean; focusSeq: number; controller: KioskController }): ReactElement {
-  const headingRef = useHeadingFocus(focusSeq);
-  return (
-    <QuestionFrame
-      screen="mealQuestion"
-      info={(
-        <>
-          <p className="k-not-ended" role="status">{t('meal.notEnded')}</p>
-          {over30 ? <p className="k-eyebrow k-eyebrow-alert" role="alert">{t('meal.over30')}</p> : null}
-          <h1 ref={headingRef} tabIndex={-1} className="k-q-title">{t('meal.question')}</h1>
-          <p className="k-pay-line">{t('meal.payLine')}</p>
-          <p className="k-q-help">{t('meal.help')}</p>
-        </>
-      )}
-      answers={(
-        <>
-          <button type="button" className="k-btn k-answer" data-lock="fwd" data-kiosk-answer="no-work" onClick={() => controller.answerMeal(true)}>
-            {t('meal.no')}
-          </button>
-          <button type="button" className="k-btn k-answer" data-lock="fwd" data-kiosk-answer="some-work" onClick={() => controller.answerMeal(false)}>
-            {t('meal.yes')}
-          </button>
-        </>
-      )}
-      bottom={(
-        <BottomRow
-          left={<button type="button" className="k-btn k-btn-exit k-btn-small" onClick={controller.back}>{t('common.back')}</button>}
-          right={<ExitButton onClick={controller.exit} />}
-        />
-      )}
-    />
   );
 }
