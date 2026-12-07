@@ -14,8 +14,12 @@ require "pg"
 #   module keys, enforcement mode and custom domain limit. Tax and Website
 #   organization scopes never set app.current_company_id, so they can't read
 #   the RLS_ORG_PROTECTED_TABLES rows themselves, and must not nest
-#   TenantScope.as_system to do so.
+#   TenantScope.as_system to do so. Inside a tenant scope it answers only for
+#   that scope's own organization; before any scope (both GUCs unset) and in
+#   the system scopes it answers for any organization.
 module IsolatedTaxRlsRuntimeFunctions
+  # At most 18 digits always fits in a bigint, so the cast can never overflow
+  # and raise; a 19-digit value reads as NULL and the policy matches nothing.
   BIGINT_PATTERN = "^[1-9][0-9]{0,17}$"
   UUID_PATTERN = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 
@@ -31,6 +35,11 @@ module IsolatedTaxRlsRuntimeFunctions
     "app_try_website_company_scope" => [ "app.website_company_scope", "text" ],
     "app_try_website_public_site_id" => [ "app.website_public_site_id", "bigint" ]
   }.freeze
+
+  # Mirrors PlatformModuleCatalog's implies: so entitled_module_keys matches
+  # OrganizationEntitlement#module_keys; a parity spec guards drift.
+  IMPLIED_MODULES = { "org.firm_ops" => %w[org.website], "org.tax_practice" => %w[org.website] }.freeze
+  SYSTEM_RLS_MODES = %w[system tax_system website_system].freeze
 
   RUNTIME_STATE_NAME = "organization_module_runtime_state"
   RUNTIME_STATE_SIGNATURE = "#{RUNTIME_STATE_NAME}(bigint)".freeze
@@ -52,7 +61,7 @@ module IsolatedTaxRlsRuntimeFunctions
       end
       <<~SQL
         CREATE OR REPLACE FUNCTION #{name}() RETURNS #{type}
-        LANGUAGE sql STABLE AS $$
+        LANGUAGE sql STABLE PARALLEL SAFE AS $$
           SELECT #{expression}
         $$;
       SQL
@@ -78,10 +87,11 @@ module IsolatedTaxRlsRuntimeFunctions
             WHERE s.organization_id = o.id AND s.turned_off_at IS NULL
           ), ARRAY[]::text[]),
           coalesce((
-            SELECT array_agg(DISTINCT k.value ORDER BY k.value)
-            FROM jsonb_array_elements_text(
-              CASE WHEN jsonb_typeof(e.enabled_module_keys) = 'array' THEN e.enabled_module_keys ELSE '[]'::jsonb END
-            ) AS k(value)
+            SELECT array_agg(DISTINCT m.key ORDER BY m.key)
+            FROM (
+              SELECT unnest(enabled.keys)
+              UNION #{implied_modules_sql}
+            ) AS m(key)
           ), ARRAY[]::text[]),
           coalesce(e.enforcement_mode::text, 'advisory'),
           CASE WHEN (e.limits ->> 'custom_domain_limit') ~ '^[0-9]{1,9}$'
@@ -89,7 +99,26 @@ module IsolatedTaxRlsRuntimeFunctions
         FROM #{target}.organizations o
         LEFT JOIN #{target}.organization_entitlements e
           ON e.organization_id = o.id AND e.superseded_at IS NULL
+        CROSS JOIN LATERAL (
+          SELECT coalesce(array_agg(k.value), ARRAY[]::text[]) AS keys
+          FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(e.enabled_module_keys) = 'array' THEN e.enabled_module_keys ELSE '[]'::jsonb END
+          ) AS k(value)
+        ) AS enabled
         WHERE p_organization_id IS NOT NULL AND o.id = p_organization_id
+          AND (
+            coalesce(current_setting('app.rls_mode', true), '') IN (#{SYSTEM_RLS_MODES.map { |mode| "'#{mode}'" }.join(', ')})
+            OR (
+              coalesce(#{target}.app_try_organization_id(), o.id) = o.id
+              AND (
+                #{target}.app_try_company_id() IS NULL
+                OR EXISTS (
+                  SELECT 1 FROM #{target}.companies c
+                  WHERE c.id = #{target}.app_try_company_id() AND c.organization_id = o.id
+                )
+              )
+            )
+          )
       $$;
 
       REVOKE ALL ON FUNCTION #{signature} FROM PUBLIC;
@@ -102,6 +131,12 @@ module IsolatedTaxRlsRuntimeFunctions
       END;
       $isolated_runtime_state_grants$;
     SQL
+  end
+
+  def self.implied_modules_sql
+    IMPLIED_MODULES.flat_map do |key, implied|
+      implied.map { |module_key| "SELECT '#{module_key}' WHERE '#{key}' = ANY (enabled.keys)" }
+    end.join(" UNION ")
   end
 
   def self.drop_sql(schema)

@@ -11,7 +11,9 @@ RSpec.describe "Isolated Tax RLS runtime helpers" do
       expect { TenantScope.with_tax_portal(1, 0) { } }.to raise_error(ArgumentError, /tax client ID/)
       expect { TenantScope.with_public_tax_intake(1, "not-a-uuid") { } }.to raise_error(ArgumentError, /submission UUID/)
       expect { TenantScope.as_tax_system(reason: " ", actor: "job") { } }.to raise_error(ArgumentError, /reason/)
-      expect { TenantScope.as_tax_system(reason: "Valid", actor: nil) { } }.to raise_error(ArgumentError, /actor/)
+      [ nil, "", "   " ].each do |actor|
+        expect { TenantScope.as_tax_system(reason: "Valid", actor: actor) { } }.to raise_error(ArgumentError, /actor/)
+      end
     end
 
     it "keeps the Payroll Context shape for existing callers" do
@@ -49,11 +51,18 @@ RSpec.describe "Isolated Tax RLS runtime helpers" do
     it "never unlocks on app.rls_mode alone and never reads the kill switch" do
       sql = RlsDatabase.install_tax_policy_sql("public", "tax_clients", portal: { client_column: "id", visible_column: "portal_visible" })
       expect(sql).to include('ALTER TABLE "public"."tax_clients" FORCE ROW LEVEL SECURITY')
-      expect(sql).to include("current_setting('app.rls_mode', true) = 'system' AND \"public\".app_try_tax_scope() = 'system'")
+      expect(sql).to include("current_setting('app.rls_mode', true) = 'tax_system' AND \"public\".app_try_tax_scope() = 'system'")
       expect(sql).to include('"portal_visible" = true')
       expect(sql).not_to include("rls_kill_switch")
       expect(sql).not_to include("app_current_company_id")
-      expect(sql.scan(/current_setting\('app\.rls_mode', true\) = 'system'(?! AND)/)).to be_empty
+      expect(sql).not_to include("current_setting('app.rls_mode', true) = 'system'")
+    end
+
+    it "applies the intake update condition to both USING and WITH CHECK" do
+      sql = RlsDatabase.install_tax_policy_sql("public", "tax_intake_submissions",
+        intake: { submission_column: "id", commands: %i[select update], update_condition: "status = 'pending_review'" })
+      update = sql.lines.find { |line| line.start_with?("CREATE POLICY tax_intake_update") }
+      expect(update).to match(/USING \(.*pending_review.*\) WITH CHECK \(.*pending_review.*\)/)
     end
 
     it "rejects unknown options, commands and missing columns" do

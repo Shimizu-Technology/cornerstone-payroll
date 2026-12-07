@@ -317,12 +317,12 @@ module RlsDatabase
   # Isolated Tax Practice and Website RLS (#968). Nothing below reads or
   # writes a Payroll protected table, the kill switch or Payroll's phase.
   #
-  # Tax policies never unlock on app.rls_mode = 'system' alone and never read
-  # rls_admin.rls_kill_switch. A restrictive tax_isolation policy pins every
+  # Tax policies never unlock on Payroll's app.rls_mode = 'system' and never
+  # read rls_admin.rls_kill_switch. A restrictive tax_isolation policy pins every
   # non-system row to app.current_organization_id under a Tax scope, and the
   # permissive policies grant one scope each (spec-tax-website §2):
-  # - tax_system: app.rls_mode = 'system' AND app.tax_scope = 'system'
-  #   (TenantScope.as_tax_system).
+  # - tax_system: app.rls_mode = 'tax_system' AND app.tax_scope = 'system'
+  #   (TenantScope.as_tax_system), which Payroll's own policies don't accept.
   # - tax_staff (staff: :all) or tax_staff_select (staff: :select): the
   #   organization under app.tax_scope = 'staff'.
   # - portal: { client_column:, visible_column: nil, commands: [:select] }:
@@ -331,7 +331,8 @@ module RlsDatabase
   # - intake: { submission_column:, commands: [:select, :insert],
   #   insert_condition: nil, update_condition: nil }: tax_intake_select/insert/
   #   update for the one submission; the conditions are trusted SQL fragments
-  #   added to the INSERT check and the UPDATE USING clause.
+  #   added to the INSERT check and to both UPDATE clauses, so an update can't
+  #   move a row out of its own condition.
   TAX_POLICY_NAMES = %w[
     tax_isolation tax_system tax_staff tax_staff_select tax_portal_select tax_portal_insert tax_portal_update
     tax_intake_select tax_intake_insert tax_intake_update
@@ -346,7 +347,8 @@ module RlsDatabase
   # Registered isolated tables payroll_app may only read; writes go through a
   # SECURITY DEFINER function.
   ISOLATED_SELECT_ONLY_TABLES = %w[tax_audit_logs].freeze
-  ISOLATED_RUNTIME_CACHE = Concurrent::AtomicReference.new
+  # [current_user, database config name] => [failures, expiry]
+  ISOLATED_RUNTIME_CACHE = Concurrent::Map.new
   ISOLATED_RUNTIME_TTL = 5
   ISOLATED_FUNCTION_STATUS = <<~SQL.squish.freeze
     WITH fn AS (
@@ -403,7 +405,7 @@ module RlsDatabase
     tax_scope = helper.call("app_try_tax_scope")
     organization = "organization_id = #{helper.call('app_try_organization_id')}"
     scoped = ->(scope) { "#{organization} AND #{tax_scope} = '#{scope}'" }
-    system = "current_setting('app.rls_mode', true) = 'system' AND #{tax_scope} = 'system'"
+    system = "current_setting('app.rls_mode', true) = 'tax_system' AND #{tax_scope} = 'system'"
     scopes = [ "staff", ("portal" if portal), ("intake_write" if intake) ].compact
     guard = "(#{system}) OR (#{organization} AND #{tax_scope} IN (#{scopes.map { |scope| "'#{scope}'" }.join(', ')}))"
 
@@ -427,7 +429,7 @@ module RlsDatabase
       update = [ own, intake[:update_condition] ].compact.map { |part| "(#{part})" }.join(" AND ")
       policies << [ "tax_intake_select", "SELECT", true, own, nil ] if commands.include?(:select)
       policies << [ "tax_intake_insert", "INSERT", true, nil, insert ] if commands.include?(:insert)
-      policies << [ "tax_intake_update", "UPDATE", true, update, own ] if commands.include?(:update)
+      policies << [ "tax_intake_update", "UPDATE", true, update, update ] if commands.include?(:update)
     end
     policies
   end
@@ -476,6 +478,7 @@ module RlsDatabase
              (SELECT coalesce(string_agg(p.polname::text || ':' || p.polcmd::text || ':' ||
                 CASE WHEN p.polpermissive THEN 'permissive' ELSE 'restrictive' END, ',' ORDER BY p.polname), '')
               FROM pg_policy p WHERE p.polrelid = c.oid) AS policies,
+             NOT EXISTS (SELECT FROM pg_policy p WHERE p.polrelid = c.oid AND p.polroles <> '{0}'::oid[]) AS public_roles,
              CASE WHEN c.oid IS NOT NULL THEN pg_has_role(current_user, c.relowner, 'MEMBER') END AS current_user_owns
       FROM unnest(ARRAY[#{names}]::text[]) AS t(name)
       LEFT JOIN pg_class c ON c.relname = t.name AND c.relkind IN ('r', 'p')
@@ -483,7 +486,8 @@ module RlsDatabase
       ORDER BY t.name
     SQL
       actual = row.fetch("policies").to_s.split(",").sort
-      row.merge("policies" => actual, "policy" => actual == expected_isolated_policies(row.fetch("table")))
+      policy = actual == expected_isolated_policies(row.fetch("table")) && row.fetch("public_roles") == true
+      row.merge("policies" => actual, "policy" => policy)
     end
   end
 
@@ -509,7 +513,8 @@ module RlsDatabase
     Rails.env.production? || connection.select_value("SELECT current_user = 'payroll_app'") == true
   end
 
-  def self.isolated_runtime_failures(connection, require_runtime_role: isolated_runtime_role_required?(connection))
+  def self.isolated_runtime_failures(connection, require_runtime_role: isolated_runtime_role_required?(connection),
+                                     tables: isolated_table_status(connection))
     failures = []
     if Rails.env.production? && RlsConfiguration.runtime_url.nil?
       failures << "Tax and Website require RLS_DATABASE_URL with RLS_CONTEXT_GUARD_MODE log or raise"
@@ -524,7 +529,7 @@ module RlsDatabase
       end
     end
 
-    isolated_table_status(connection).each do |row|
+    tables.each do |row|
       table = row.fetch("table")
       next failures << "#{table} is missing" unless row.fetch("installed")
 
@@ -541,40 +546,52 @@ module RlsDatabase
       failures << "#{signature} is owned by the runtime role" if require_runtime_role && status["current_user_owns"]
     end
 
+    # Like audit_logs_append_only_ready?: nobody else may write, and the
+    # runtime role, where it exists, may never write. SELECT is required only
+    # where the runtime role is, so an owner-connected test database on a
+    # cluster that already has payroll_app doesn't fail closed.
     (ISOLATED_SELECT_ONLY_TABLES & RlsTables::RLS_TAX_PROTECTED_TABLES).each do |table|
+      relation = "to_regclass(#{connection.quote(table)})"
       privileges = connection.select_one(<<~SQL)
-        SELECT has_table_privilege(r.oid, to_regclass(#{connection.quote(table)}), 'SELECT') AS can_select,
-               has_table_privilege(r.oid, to_regclass(#{connection.quote(table)}), 'INSERT,UPDATE,DELETE,TRUNCATE') AS can_write
-        FROM pg_roles r WHERE r.rolname = 'payroll_app' AND to_regclass(#{connection.quote(table)}) IS NOT NULL
+        SELECT has_table_privilege('public', #{relation}, 'INSERT,UPDATE,DELETE,TRUNCATE') AS public_can_write,
+               (SELECT has_table_privilege(r.oid, #{relation}, 'SELECT') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_select,
+               (SELECT has_table_privilege(r.oid, #{relation}, 'INSERT,UPDATE,DELETE,TRUNCATE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_write
+        WHERE #{relation} IS NOT NULL
       SQL
-      next if privileges.nil? && !require_runtime_role
-      next if privileges && privileges["can_select"] == true && privileges["can_write"] == false
+      next unless privileges
 
-      failures << "payroll_app must hold SELECT only on #{table}"
+      if privileges["public_can_write"] != false || privileges["runtime_can_write"] == true ||
+          (require_runtime_role && privileges["runtime_can_select"] != true)
+        failures << "payroll_app must hold SELECT only on #{table}"
+      end
     end
     failures
   end
 
   def self.isolated_runtime_status(connection)
-    failures = isolated_runtime_failures(connection)
+    tables = isolated_table_status(connection)
+    failures = isolated_runtime_failures(connection, tables: tables)
     {
       "ready" => failures.empty?, "failures" => failures,
       "tax_tables" => RlsTables::RLS_TAX_PROTECTED_TABLES.size, "website_tables" => RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size,
-      "tables" => isolated_table_status(connection), "functions" => isolated_function_status(connection)
+      "tables" => tables, "functions" => isolated_function_status(connection)
     }
   end
 
   # Every Tax and Website entry point calls this and fails closed (503 or
   # raise) unless it passes. The result, pass or fail, is cached for
-  # ISOLATED_RUNTIME_TTL seconds like the kill switch; errors are not cached.
+  # ISOLATED_RUNTIME_TTL seconds like the kill switch, per database role and
+  # database config, so an owner connection's result never answers for the
+  # runtime role; errors are not cached.
   def self.verify_isolated_runtime!(connection)
-    cached = ISOLATED_RUNTIME_CACHE.get
+    key = [ connection.select_value("SELECT current_user::text"), connection.pool.db_config.name ].freeze
+    cached = ISOLATED_RUNTIME_CACHE[key]
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     failures = if cached && now < cached.last
       cached.first
     else
       isolated_runtime_failures(connection).freeze.tap do |result|
-        ISOLATED_RUNTIME_CACHE.compare_and_set(cached, [ result, now + ISOLATED_RUNTIME_TTL ].freeze)
+        ISOLATED_RUNTIME_CACHE[key] = [ result, now + ISOLATED_RUNTIME_TTL ].freeze
       end
     end
     return true if failures.empty?
@@ -583,7 +600,7 @@ module RlsDatabase
   end
 
   def self.reset_isolated_runtime_cache!
-    ISOLATED_RUNTIME_CACHE.set(nil)
+    ISOLATED_RUNTIME_CACHE.clear
   end
 
   # The guard and tenant scope treat only a known bypass as a bypass, so an

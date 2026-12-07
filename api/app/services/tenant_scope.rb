@@ -76,13 +76,15 @@ class TenantScope
     enter_isolated("tax_intake", settings, &)
   end
 
-  # Sets app.rls_mode = 'system' with app.tax_scope = 'system', the only
-  # combination the Tax system policies accept; plain as_system never matches.
+  # Sets app.rls_mode = 'tax_system' with app.tax_scope = 'system', the only
+  # combination the Tax system policies accept. Plain as_system ('system')
+  # never matches them, and 'tax_system' is not Payroll's system mode, so
+  # every Payroll company-scoped table fails closed inside this scope.
   def self.as_tax_system(reason:, actor:, &)
     raise ArgumentError, "TenantScope requires a Tax system reason" if reason.blank?
-    raise ArgumentError, "TenantScope requires a Tax system actor" if actor.nil?
+    raise ArgumentError, "TenantScope requires a Tax system actor" if actor.blank?
 
-    enter_isolated("tax_system", isolated_settings(tax_scope: "system"), rls_mode: "system") do
+    enter_isolated("tax_system", isolated_settings(tax_scope: "system"), rls_mode: "tax_system") do
       PayrollTelemetry.log(:info, "tax_system_scope", reason: reason, actor_type: actor_type(actor),
         actor_id: actor.try(:id), request_id: Current.request_id)
       tax_system_audit_hook&.call(reason: reason, actor: actor)
