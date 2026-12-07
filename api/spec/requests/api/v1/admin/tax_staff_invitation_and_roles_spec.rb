@@ -79,9 +79,12 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
     ] - saved.keys).each { |key| ENV.delete(key) }
   end
 
+  include TaxStaffStepUpHelpers
+
   before do
     allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
     allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(actor)
+    supply_fresh_second_factor!
     allow(ClerkInvitationService).to receive(:new).and_return(clerk_provider)
     allow(StagingOutboundPolicy).to receive(:staging?).and_return(false)
     allow(clerk_provider).to receive(:create_invitation).and_return(

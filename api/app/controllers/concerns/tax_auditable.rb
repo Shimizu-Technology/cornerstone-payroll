@@ -83,13 +83,15 @@ module TaxAuditable
     @tax_audit_pending = [ event_category, attributes ]
   end
 
-  # Replaces any deferred entry, so the denial is recorded once.
-  def render_tax_denied(status = :forbidden, event_category: "security", reason: nil, **attributes)
+  # Replaces any deferred entry, so the denial is recorded once. code: an
+  # optional machine-readable refusal code for the client (never taxpayer
+  # data), added to the plain body.
+  def render_tax_denied(status = :forbidden, event_category: "security", reason: nil, code: nil, **attributes)
     @tax_audit_pending = nil
-    code, message = DENIALS.fetch(status)
-    record_tax_audit!(event_category, outcome: "denied", http_status: code, reason: reason, **attributes)
+    http_status, message = DENIALS.fetch(status)
+    record_tax_audit!(event_category, outcome: "denied", http_status: http_status, reason: reason, **attributes)
     response.headers["Cache-Control"] = "no-store"
-    render json: { error: message }, status: code
+    render json: { error: message, code: code }.compact, status: http_status
   end
 
   def write_pending_tax_audit(status)

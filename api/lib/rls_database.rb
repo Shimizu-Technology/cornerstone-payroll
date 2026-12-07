@@ -3,6 +3,7 @@
 require_relative "rls_tables"
 require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
 require_relative "../db/migrate/support/tax_audit_log_guards"
+require_relative "../db/migrate/support/tax_practice_access_guards"
 
 module RlsDatabase
   class InvalidRuntimeRoleError < RuntimeError; end
@@ -354,11 +355,12 @@ module RlsDatabase
   ].freeze
   POLICY_COMMANDS = { "ALL" => "*", "SELECT" => "r", "INSERT" => "a", "UPDATE" => "w", "DELETE" => "d" }.freeze
   ISOLATED_GUC_READERS = IsolatedTaxRlsRuntimeFunctions::GUC_READERS.keys.map { |name| "#{name}()" }.freeze
-  # Isolated SECURITY DEFINER function => provolatile. p2.03 through p3.05
-  # register the other six functions here.
+  # Isolated SECURITY DEFINER function => provolatile. p2.04 through p3.05
+  # register the other five functions here.
   ISOLATED_SECURITY_DEFINER_FUNCTIONS = {
     IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_SIGNATURE => "s",
-    TaxAuditLogGuards::APPEND_SIGNATURE => "v"
+    TaxAuditLogGuards::APPEND_SIGNATURE => "v",
+    TaxPracticeAccessGuards::GRANT_LOOKUP_SIGNATURE => "s"
   }.freeze
   # Append-only isolated table => [trigger function, { trigger => tgtype }].
   ISOLATED_APPEND_ONLY_TRIGGERS = {

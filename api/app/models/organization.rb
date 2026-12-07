@@ -12,6 +12,7 @@ class Organization < ApplicationRecord
   has_many :organization_entitlements, dependent: :restrict_with_error
   has_many :organization_module_switches, dependent: :restrict_with_error
   has_many :organization_config_defaults, dependent: :restrict_with_error
+  has_many :organization_compliance_clearances, dependent: :restrict_with_error
   has_many :company_entitlements, dependent: :restrict_with_error
   has_many :printer_profiles, dependent: :destroy
   has_many :user_printer_profile_selections, dependent: :destroy
@@ -42,6 +43,9 @@ class Organization < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :client_limit, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
   validate :primary_company_must_belong_to_organization
+  # A demo organization is chosen at creation and stays one (#970); the
+  # organizations_demo_immutable trigger refuses the change too.
+  validate :demo_unchanged, on: :update
 
   after_commit { TenantSubdomainRegistry.invalidate! }
 
@@ -81,6 +85,10 @@ class Organization < ApplicationRecord
     users.where.not(role: User.roles.fetch("super_admin")).find_each do |user|
       PayrollAccess::RevocationDispatcher.call(user)
     end
+  end
+
+  def demo_unchanged
+    errors.add(:demo, "is set when the organization is created and can't be changed") if will_save_change_to_demo?
   end
 
   def normalize_slug

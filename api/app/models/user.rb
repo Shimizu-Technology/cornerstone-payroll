@@ -10,7 +10,9 @@ class User < ApplicationRecord
   PRIMARY_PLATFORM_OWNER_EMAIL = "shimizutechnology@gmail.com"
 
   belongs_to :organization
-  belongs_to :company
+  # Only a standalone tax_only login has no Payroll company (#970); the
+  # users_company_required_unless_tax_only check enforces the same rule.
+  belongs_to :company, optional: true
   belongs_to :practice_company, class_name: "Company", optional: true
   belongs_to :last_active_company, class_name: "Company", optional: true
   belongs_to :last_active_pay_period, class_name: "PayPeriod", optional: true
@@ -50,6 +52,7 @@ class User < ApplicationRecord
   validates :email, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
   validates :name, presence: true
   validates :role, presence: true
+  validates :company, presence: { message: :required }, unless: :tax_only?
   validates :invitation_status, inclusion: { in: INVITATION_STATUSES }
   validates :client_access_level, inclusion: { in: CLIENT_ACCESS_LEVELS }
   # Why the login was last deactivated (M4-2). Only last_employee_link_closed

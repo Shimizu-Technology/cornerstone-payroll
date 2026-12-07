@@ -116,6 +116,10 @@ Tax Practice and Website tables (`RlsTables::RLS_TAX_PROTECTED_TABLES` and `RLS_
 
 `tax_audit_logs` is the append-only Tax audit log (#969). Staff read only their own organization's entries and `TenantScope.as_tax_system` reads all of them; entries with no organization are visible only to `as_tax_system`. `payroll_app` holds `SELECT` only, so `db/rls_runtime_role.sql` re-revokes its writes after the blanket grant, and BEFORE UPDATE OR DELETE and BEFORE TRUNCATE triggers refuse changes even if grants drift. Every write goes through the `SECURITY DEFINER` `tax_audit_log_append`, which accepts only the active Tax scope's organization (any organization before a scope, for denials) and accepts `occurred_at` and `legacy_*` fields only inside `as_tax_system`. Every `as_tax_system` entry appends an entry with its actor and reason before its block runs, and doesn't run the block if that write fails.
 
+`tax_staff_grant_lookup(user_id, organization_id)` (#970) is the `SECURITY DEFINER` read every Tax Practice request makes, uncached, before entering `TenantScope.with_tax_staff`. It returns only the one active grant (id, organization, user, Tax role and status) of an active login in that organization, and inside a tenant scope only for that scope's own organization. `payroll_app` holds `EXECUTE` (granted in the migration and in `db/rls_runtime_role.sql`), `PUBLIC` holds nothing, and `verify_isolated_runtime!` checks its attributes and grantees with the other isolated functions.
+
+`organization_compliance_clearances` (#970) is a Payroll organization table, not a Tax table: it is in `RLS_PROTECTED_TABLES` and `RLS_ORG_PROTECTED_TABLES` and gets the same organization `company_isolation` policy as `organization_module_switches`, so `rls:enforce`, `rls:disable` and `table_status` include it. Platform admins grant and revoke clearances under `system` in `Admin::Organizations::ComplianceClearancesController`, and `OrganizationModuleSwitchService` reads it under `system` for the `org.tax_practice.*` readiness check.
+
 Once any Tax or Website switch (`org.tax_practice.*`, `org.website.publishing`, `company.website.publishing`) is on in production, roll back **Payroll** RLS like this:
 
 1. Use the kill switch and, if needed, `rls:disable`, exactly as in "Instant rollback" above.
@@ -133,6 +137,7 @@ The schema audit reconciled every nullable `company_id` against the expand migra
 | `pay_component_tax_rules` | A shared reference rule available to all company scopes. The staged SELECT policy exposes shared and same-company rules. Separate INSERT, UPDATE and DELETE policies require company ownership or explicit system mode. |
 | `audit_logs` | An organization or authentication event. These records remain visible only in system mode. |
 | `finance_books`, `invoice_chat_sessions`, `invoice_recipients`, `invoices`, `work_hour_client_links` | Optional company links to organization-scoped data. These tables remain exempt and keep their organization or finance book authorization. |
+| `users` | A standalone `tax_only` login with no Payroll company (#970). `users_company_required_unless_tax_only` refuses NULL for every other role; `users` stays exempt, and a `tax_only` login has no Payroll company access. |
 
 The 26 [promoted children](../api/db/migrate/support/m3_7_child_companies.rb) no longer allow NULL. The contract migration requires `company_id` after the backfill. The global reference and framework tables in the registry carry no `company_id`. The parent-protected tables derive ownership from their declared relationships.
 
@@ -189,6 +194,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/company_module_switches_controller.rb` | `company` from the authorized route company. |
 | `api/v1/admin/companies/checklist_items_controller.rb` | `company` from the authorized route company; reads the organization's checklist defaults through the organization-scoped policy. |
 | `api/v1/admin/organizations/checklist_defaults_controller.rb` | `system` for organization close-out checklist defaults; checks the route organization against the actor and any `X-Organization-Id`. |
+| `api/v1/admin/organizations/compliance_clearances_controller.rb` | `system` for one organization's compliance clearances (`organization_compliance_clearances`) and their security audit; platform admins only. |
 | `api/v1/admin/organizations/config_defaults_controller.rb` | `system` for one organization's firm configuration defaults (`organization_config_defaults`), after an explicit own-organization or platform-admin check; saves also read inheriting companies' operating profiles and pay periods. |
 | `api/v1/admin/pay_periods/custom_checklist_items_controller.rb` | `company` via base scope. Commit, corrective paycheck and rollback write run checklist items inside their existing company scope. |
 | `api/v1/admin/departments_controller.rb` | `company` via base scope. |
@@ -313,6 +319,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/integrations/aire/worker_statements_controller.rb` | `system` for credential matching, then `company` for statements and audit. |
 | `api/v1/notification_settings_controller.rb` | `system` for authorized delivery history and organization-level audit. |
 | `api/v1/public/tenant_branding_controller.rb` | `system` for the public subdomain registry cache fill, exposing public branding only. |
+| `api/v1/tax_practice/base_controller.rb` | No Payroll scope. `exempt_tables_only` for authentication and the organization; `tax_staff_grant_lookup` and `organization_module_runtime_state` before any scope; then `TenantScope.with_tax_staff` for the action. Denials and reads go to `tax_audit_logs` only. |
 | `application_controller.rb` | `exempt_tables_only` for base identity context. `system` for invitation binding and session audit. |
 | `health/dependencies_controller.rb` | `exempt_tables_only` for database and queue health probes. |
 

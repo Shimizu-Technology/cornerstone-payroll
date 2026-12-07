@@ -51,6 +51,18 @@ module Api
         # POST /api/v1/admin/organizations
         def create
           raw_org = params.require(:organization)
+          demo = demo_organization_requested?(raw_org)
+          return if performed?
+
+          # A demo organization is chosen only here and stays one (#970).
+          if demo
+            require_direct_second_factor_verification!(
+              impersonation_error: "Exit Sign in as before creating a demo organization.",
+              enrollment_message: "Set up two-step sign-in on your own account before creating a demo organization."
+            )
+            return if performed?
+          end
+
           explicit_entitlements = explicit_initial_entitlements_requested?(raw_org)
           if explicit_entitlements
             require_direct_second_factor_verification!(
@@ -71,7 +83,8 @@ module Api
           primary_company = nil
           admin_user = nil
           ActiveRecord::Base.transaction do
-            organization = Organization.create!(permitted)
+            organization = Organization.create!(permitted.merge(demo: demo))
+            record_demo_organization_created!(organization) if demo
             primary_company = build_primary_company!(organization, primary_company_name)
             organization.update!(primary_company: primary_company)
             assigner = PlatformEntitlements::InitialAssigner.new(
@@ -110,6 +123,12 @@ module Api
         # PATCH /api/v1/admin/organizations/:id
         def update
           org_params = params.require(:organization)
+          if org_params.key?(:demo)
+            return render json: {
+              error: "Demo is set when an organization is created and can't be changed.",
+              code: "organization_demo_immutable"
+            }, status: :unprocessable_entity
+          end
           permitted = update_params
 
           updated = false
@@ -232,6 +251,33 @@ module Api
           return if @organization
 
           render json: { error: "Organization not found" }, status: :not_found
+        end
+
+        # Only an explicit true or false (boolean or string) is accepted.
+        def demo_organization_requested?(raw_org)
+          return false unless raw_org.key?(:demo)
+
+          case raw_org[:demo]
+          when true, "true" then true
+          when false, "false" then false
+          else
+            render json: { error: [ "Demo must be true or false" ] }, status: :unprocessable_entity
+            false
+          end
+        end
+
+        def record_demo_organization_created!(organization)
+          AuditLog.record!(
+            user: current_user,
+            organization_id: organization.id,
+            company_id: nil,
+            action: "organizations#demo_created",
+            record_type: "Organization",
+            record_id: organization.id,
+            subject_name: organization.name,
+            event_category: "security",
+            metadata: { "demo" => true, "slug" => organization.slug }
+          )
         end
 
         def create_params
@@ -476,6 +522,7 @@ module Api
             slug: organization.slug,
             status: organization.status,
             active: organization.status == "active",
+            demo: organization.demo?,
             client_limit: organization.client_limit,
             clients_limit: organization.client_limit,
             unlimited_clients: organization.unlimited_clients?,

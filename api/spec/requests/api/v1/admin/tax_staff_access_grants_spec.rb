@@ -19,9 +19,12 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
 
   let(:actor) { org_admin }
 
+  include TaxStaffStepUpHelpers
+
   before do
     allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
     allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(actor)
+    supply_fresh_second_factor!
   end
 
   describe "authorization" do

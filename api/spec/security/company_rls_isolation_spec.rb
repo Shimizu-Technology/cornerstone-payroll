@@ -43,7 +43,7 @@ RSpec.describe "Company RLS", :rls do
       SQL
       expect(nullable).to match_array(
         RlsTables::RLS_SHARED_READ_TABLES +
-          %w[audit_logs finance_books invoice_chat_sessions invoice_recipients invoices work_hour_client_links]
+          %w[audit_logs finance_books invoice_chat_sessions invoice_recipients invoices users work_hour_client_links]
       )
       expect(RlsEnforcement.nullable_child_companies(connection)).to be_empty
     end

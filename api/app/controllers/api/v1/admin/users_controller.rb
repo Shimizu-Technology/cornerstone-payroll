@@ -140,7 +140,7 @@ module Api
         rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
           render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
+          render_tax_staff_grant_error(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -167,6 +167,13 @@ module Api
               error: "Tax staff access grants cannot be managed while viewing as another user.",
               code: "view_as_forbidden"
             }, status: :forbidden
+          end
+          # A Tax grant change is decided before anything else is locked or
+          # written: organization or platform admins only, with a fresh second
+          # factor (#970). The grant service checks again under the locks.
+          if tax_grant_update_requested && !StaffRolePolicy.allowed?(current_user, :manage_tax_staff_access)
+            return render json: { error: StaffRolePolicy.error_message(:manage_tax_staff_access), code: "tax_staff_access_forbidden" },
+              status: :forbidden
           end
 
           if @user.id == current_user_id && role_changing
@@ -310,7 +317,7 @@ module Api
             @user.save!
             @user.association(:company_assignments).reset
             if tax_grant_update_requested
-              TaxStaffAccess::GrantService.new(actor: current_user).apply_locked_grant_update!(
+              TaxStaffAccess::GrantService.new(actor: current_user, session_claims: @clerk_token_payload).apply_locked_grant_update!(
                 grant: active_tax_grant,
                 target_user: @user,
                 tax_role: tax_grant_params.key?(:tax_role) ? tax_grant_params[:tax_role] : :unset,
@@ -347,7 +354,7 @@ module Api
         rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
           render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
+          render_tax_staff_grant_error(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end

@@ -21,6 +21,9 @@ GRANT EXECUTE ON FUNCTION organization_module_runtime_state(bigint) TO payroll_a
 -- Append-only Tax audit writer; it refuses another scope's organization and
 -- runtime-supplied timestamps or legacy ids outside the Tax system scope (#969).
 GRANT EXECUTE ON FUNCTION tax_audit_log_append(bigint, text, text, text, text, bigint, text, integer, text, text, bigint, text, text, text, text, jsonb, timestamptz, text, text, text) TO payroll_app;
+-- Tax Practice requests read one active Tax staff grant through this lookup, uncached,
+-- before entering the Tax staff scope (#970).
+GRANT EXECUTE ON FUNCTION tax_staff_grant_lookup(bigint, bigint) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.

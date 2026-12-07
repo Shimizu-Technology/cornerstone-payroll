@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_020000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_030000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -4177,6 +4177,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020000) do
     t.check_constraint "effect_count >= 0 AND effect_count <= 1", name: "operational_queue_probes_effect_count_range"
   end
 
+  create_table "organization_compliance_clearances", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "kind", null: false
+    t.bigint "granted_by_id", null: false
+    t.timestamptz "granted_at", null: false
+    t.timestamptz "revoked_at"
+    t.bigint "revoked_by_id"
+    t.text "reason", null: false
+    t.text "revoke_reason"
+    t.text "reference_note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["granted_by_id"], name: "index_organization_compliance_clearances_on_granted_by_id"
+    t.index ["organization_id", "kind", "granted_at"], name: "idx_organization_compliance_clearances_history"
+    t.index ["organization_id", "kind"], name: "idx_organization_compliance_clearances_one_active", unique: true, where: "(revoked_at IS NULL)"
+    t.index ["revoked_by_id"], name: "index_organization_compliance_clearances_on_revoked_by_id"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 2000", name: "organization_compliance_clearances_reason_check"
+    t.check_constraint "kind::text = 'tax_practice_counsel'::text", name: "organization_compliance_clearances_kind_check"
+    t.check_constraint "revoked_at IS NULL AND revoked_by_id IS NULL AND revoke_reason IS NULL OR revoked_at IS NOT NULL AND revoked_at >= granted_at AND revoked_by_id IS NOT NULL AND revoke_reason IS NOT NULL AND char_length(btrim(revoke_reason)) >= 1 AND char_length(btrim(revoke_reason)) <= 2000", name: "organization_compliance_clearances_revoke_fields"
+  end
+
   create_table "organization_config_defaults", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.date "effective_on", null: false
@@ -4254,7 +4275,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020000) do
     t.index ["turned_off_by_id"], name: "index_organization_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_organization_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'object'::text", name: "organization_module_switches_checks_object"
-    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying, 'org.tax_staff_shared_login'::character varying]::text[])", name: "organization_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying, 'org.tax_staff_shared_login'::character varying, 'org.tax_practice.workspace'::character varying, 'org.tax_practice.client_portal'::character varying, 'org.tax_practice.public_intake'::character varying]::text[])", name: "organization_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND off_reason IS NOT NULL AND char_length(btrim(off_reason)) >= 1 AND char_length(btrim(off_reason)) <= 500", name: "organization_module_switches_close_fields"
   end
 
@@ -4267,6 +4288,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020000) do
     t.string "status", default: "active", null: false
     t.boolean "tax_staff_shared_login_enabled", default: false, null: false
     t.datetime "updated_at", null: false
+    t.boolean "demo", default: false, null: false
     t.index ["primary_company_id"], name: "index_organizations_on_primary_company_id"
     t.index ["slug"], name: "index_organizations_on_slug", unique: true
     t.index ["status"], name: "index_organizations_on_status"
@@ -7376,7 +7398,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020000) do
     t.string "clerk_id"
     t.string "clerk_invitation_id"
     t.string "client_access_level", default: "manager", null: false
-    t.bigint "company_id", null: false
+    t.bigint "company_id"
     t.datetime "created_at", null: false
     t.string "email", null: false
     t.string "invitation_status", default: "accepted", null: false
@@ -7417,6 +7439,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020000) do
     t.index ["workos_id"], name: "index_users_on_workos_id", unique: true
     t.check_constraint "NOT platform_owner OR role = 5 AND active = true AND lower(email::text) = 'shimizutechnology@gmail.com'::text", name: "users_platform_owner_identity"
     t.check_constraint "client_access_level::text = ANY (ARRAY['manager'::character varying::text, 'viewer'::character varying::text])", name: "users_client_access_level_check"
+    t.check_constraint "company_id IS NOT NULL OR role = 8", name: "users_company_required_unless_tax_only"
     t.check_constraint "deactivation_reason IS NULL OR (deactivation_reason::text = ANY (ARRAY['last_employee_link_closed'::character varying::text, 'pending_sign_up_closed'::character varying::text, 'deactivated'::character varying::text]))", name: "users_deactivation_reason_check"
     t.check_constraint "invite_email_status IS NULL OR (invite_email_status::text = ANY (ARRAY['queued'::character varying::text, 'sent'::character varying::text, 'captured'::character varying::text, 'refused'::character varying::text, 'skipped'::character varying::text, 'failed'::character varying::text]))", name: "users_invite_email_status_check"
     t.check_constraint "practice_company_id IS NULL OR company_id = practice_company_id AND role = 4", name: "users_practice_scope"
@@ -8313,6 +8336,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020000) do
   add_foreign_key "non_employee_checks", "pay_periods"
   add_foreign_key "non_employee_checks", "users", column: "created_by_id"
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
+  add_foreign_key "organization_compliance_clearances", "organizations", on_delete: :restrict
+  add_foreign_key "organization_compliance_clearances", "users", column: "granted_by_id", on_delete: :restrict
+  add_foreign_key "organization_compliance_clearances", "users", column: "revoked_by_id", on_delete: :restrict
   add_foreign_key "organization_config_defaults", "organizations", on_delete: :restrict
   add_foreign_key "organization_config_defaults", "users", column: "changed_by_id", on_delete: :nullify
   add_foreign_key "organization_entitlements", "organizations", on_delete: :restrict

@@ -13,13 +13,21 @@ require "set"
 # recipients as well, which also covers stale queued jobs and retries. A
 # refused recipient is dropped silently, logged without the address and
 # audited; nothing is sent to it.
+#
+# A demo organization (organizations.demo, #970) is held to the same
+# allow-list for everything sent on its behalf, company or not:
+# organization_permit?, permit?(organization:) and scoped(organization:).
+# A refusal on a Tax surface (a channel starting with "tax_") is recorded only
+# in tax_audit_logs, never in Payroll's audit_logs.
 module DemoOutbound
   ENV_KEY = "DEMO_EMAIL_ALLOWLIST"
   SUBJECT_PREFIX = "[Demo]"
   # Reserved names (RFC 2606) never deliver, so a demo record may hold them.
   NON_DELIVERING_DOMAIN = /\.(example|test|invalid)\z/
   SCOPE_KEY = :demo_outbound_company_id
+  ORGANIZATION_SCOPE_KEY = :demo_outbound_organization_id
   CHANNEL_KEY = :demo_outbound_channel
+  TAX_CHANNEL_PREFIX = "tax_"
   # Employee app mail and sign-up steps. For a demo these go out only while
   # that demo's employee app is on, so the demo kill switch (M4-9d), which
   # turns it off, also stops every queued or retried employee notification.
@@ -52,9 +60,35 @@ module DemoOutbound
     address.nil? || allowed?(address) || address.split("@", 2).last.to_s.match?(NON_DELIVERING_DOMAIN)
   end
 
+  def demo_organization?(organization)
+    organization.is_a?(Organization) && organization.demo?
+  end
+
+  def demo_organization_for(user)
+    organization = user&.organization
+    organization if demo_organization?(organization)
+  end
+
+  def tax_channel?(channel)
+    channel.to_s.start_with?(TAX_CHANNEL_PREFIX)
+  end
+
+  # True when the recipient may be contacted on this organization's behalf:
+  # always for a live organization, only an allow-listed address for a demo.
+  # A refusal is logged and audited, and the caller must not send.
+  def organization_permit?(organization:, email:, channel:, user: nil)
+    return true unless demo_organization?(organization)
+    return true if allowed?(email)
+
+    refuse!(company: nil, organization: organization, email: email, channel: channel, user: user)
+    false
+  end
+
   # True when the recipient may be contacted for this company. A refusal is
   # logged and audited, and the caller must not send.
-  def permit?(company:, email:, channel:, user: nil)
+  def permit?(company:, email:, channel:, user: nil, organization: nil)
+    organization ||= company&.organization
+    return false unless organization_permit?(organization: organization, email: email, channel: channel, user: user)
     return true unless demo_target?(company, user)
 
     if EMPLOYEE_CHANNELS.include?(channel.to_s) && !employee_app_open?(company&.demo? ? company : demo_company_for(user))
@@ -106,21 +140,30 @@ module DemoOutbound
     company&.demo? || demo_user?(user)
   end
 
-  # Marks the code inside the block as sending for this company, so the
-  # transports filter the final recipients too. A nested scope for a non-demo
-  # company keeps an outer demo scope. With an employee channel, the
-  # transport also rechecks, right before sending, that the demo's employee
-  # app is still on (the demo kill switch may have run since enqueue).
-  def scoped(company, channel: nil)
+  # Marks the code inside the block as sending for this company (or, with
+  # organization:, for that organization), so the transports filter the final
+  # recipients too. A company in a demo organization is scoped to the
+  # organization. A nested scope for a non-demo company keeps an outer demo
+  # scope. With an employee channel, the transport also rechecks, right
+  # before sending, that the demo's employee app is still on (the demo kill
+  # switch may have run since enqueue).
+  def scoped(company, channel: nil, organization: nil)
     previous = Thread.current[SCOPE_KEY]
+    previous_organization = Thread.current[ORGANIZATION_SCOPE_KEY]
     previous_channel = Thread.current[CHANNEL_KEY]
+    organization ||= company&.organization
     if company&.demo?
       Thread.current[SCOPE_KEY] = company.id
+      Thread.current[CHANNEL_KEY] = channel&.to_s
+    end
+    if demo_organization?(organization)
+      Thread.current[ORGANIZATION_SCOPE_KEY] = organization.id
       Thread.current[CHANNEL_KEY] = channel&.to_s
     end
     yield
   ensure
     Thread.current[SCOPE_KEY] = previous
+    Thread.current[ORGANIZATION_SCOPE_KEY] = previous_organization
     Thread.current[CHANNEL_KEY] = previous_channel
   end
 
@@ -129,11 +172,17 @@ module DemoOutbound
     id && Company.find_by(id: id)
   end
 
+  def scope_organization
+    id = Thread.current[ORGANIZATION_SCOPE_KEY]
+    id && Organization.find_by(id: id)
+  end
+
   # Transport check: the payload with only allowed recipients, or nil when
   # none remain (the caller then sends nothing).
   def filter_payload(payload)
     company = scope_company
-    return payload unless company
+    organization = scope_organization
+    return payload unless company || organization
 
     filtered = payload.dup
     %i[to cc bcc].each do |key|
@@ -141,7 +190,10 @@ module DemoOutbound
       values = [ filtered.delete(key), filtered.delete(key.to_s) ].flatten.compact
       next if values.empty?
 
-      kept = filter(company: company, emails: values, channel: Thread.current[CHANNEL_KEY] || "mail_transport").uniq
+      channel = Thread.current[CHANNEL_KEY] || "mail_transport"
+      kept = Array(values).flatten.compact.select do |email|
+        permit?(company: company, organization: organization, email: email, channel: channel)
+      end.uniq
       filtered[key] = kept if kept.any?
     end
     # A demo never puts an address outside the allow-list in Reply-To.
@@ -175,12 +227,17 @@ module DemoOutbound
     false
   end
 
-  def refuse!(company:, email:, channel:, user: nil, reason: nil)
+  def refuse!(company:, email:, channel:, user: nil, reason: nil, organization: nil)
     address = normalize(email)
     domain = address&.split("@", 2)&.last
     digest = address && Digest::SHA256.hexdigest(address)
-    Rails.logger.info("[DemoOutbound] refused channel=#{channel} company_id=#{company&.id} domain=#{domain}")
-    return unless company
+    organization ||= company&.organization
+    scope = company ? "company_id=#{company.id}" : "company_id= organization_id=#{organization&.id}"
+    Rails.logger.info("[DemoOutbound] refused channel=#{channel} #{scope} domain=#{domain}")
+    if tax_channel?(channel)
+      return refuse_tax!(organization: organization, channel: channel, domain: domain, digest: digest, user: user, reason: reason)
+    end
+    return refuse_organization!(organization: organization, channel: channel, domain: domain, digest: digest, user: user) unless company
 
     actor = Current.actor || AuditActor.system_job(name)
     # Senders run in requests, jobs and system sweeps; the refusal is always
@@ -198,5 +255,45 @@ module DemoOutbound
   rescue StandardError => error
     # The refusal stands even if its audit row cannot be written.
     Rails.logger.error("[DemoOutbound] refusal audit failed: #{error.class}")
+  end
+
+  # A demo organization's refusal with no company: an organization security
+  # event, recorded in system mode.
+  def refuse_organization!(organization:, channel:, domain:, digest:, user:)
+    return unless organization
+
+    actor = Current.actor || AuditActor.system_job(name)
+    record = lambda do
+      Current.set(domain_audit_recorded: nil) do
+        AuditLog.record!(actor: actor, organization_id: organization.id, company_id: nil,
+          action: "outbound#recipient_refused", record_type: "Organization", record_id: organization.id,
+          metadata: { channel: channel, recipient_domain: domain, recipient_digest: digest, user_id: user&.id, scope: "organization" },
+          event_category: "security")
+      end
+    end
+    outside_scope(-> { TenantScope.as_system(reason: "Record a demo organization outbound refusal") { record.call } }) { record.call }
+  rescue StandardError => error
+    Rails.logger.error("[DemoOutbound] refusal audit failed: #{error.class}")
+  end
+
+  # A Tax surface's refusal goes only to tax_audit_logs, as a denied security
+  # entry, so a taxpayer's address never reaches Payroll's audit_logs. It
+  # works before or inside the sender's Tax scope (tax_audit_log_append
+  # decides what that scope may write).
+  def refuse_tax!(organization:, channel:, domain:, digest:, user:, reason:)
+    actor = user || Current.real_user || Current.user
+    TaxAuditLog.append!(
+      organization_id: organization&.id,
+      actor_type: actor.is_a?(User) ? "staff" : "system",
+      actor_user_id: (actor.id if actor.is_a?(User)),
+      actor_label: (name unless actor.is_a?(User)),
+      event_category: "security",
+      action: "outbound#recipient_refused",
+      outcome: "denied",
+      request_id: Current.request_id,
+      metadata: { channel: channel, recipient_domain: domain, recipient_digest: digest, reason: reason }.compact
+    )
+  rescue StandardError => error
+    Rails.logger.error("[DemoOutbound] Tax refusal audit failed: #{error.class}")
   end
 end

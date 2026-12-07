@@ -90,6 +90,11 @@ Rails.application.routes.draw do
       post "activity/heartbeat", to: "activity_heartbeats#create" if payroll_routes
       resource :notification_settings, only: [ :show, :update ] if payroll_routes
       get "companies", to: "companies#index" if payroll_routes
+      # Tax Practice staff APIs (#970): isolated, grant-gated, never a Payroll company scope.
+      namespace :tax_practice, format: false do
+        get :context, to: "context#show"
+        get :admin_context, to: "context#admin"
+      end if payroll_routes
 
       resources :form_500s, only: [] do
         collection do
@@ -469,6 +474,11 @@ Rails.application.routes.draw do
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
+          resources :compliance_clearances, only: [ :index, :create ], controller: "organizations/compliance_clearances" do
+            member do
+              post :revoke
+            end
+          end
         end
         get "platform/catalog", to: "platform/catalog#show"
         resources :company_assignments, only: [ :index, :create, :update, :destroy ] do
