@@ -24,6 +24,14 @@ class W2GuAggregator
 
   attr_reader :company, :year, :include_historical
 
+  # The year-keyed Social Security wage base: the tax year's AnnualTaxConfig, else the table above.
+  def self.ss_wage_base_for(year)
+    year = year.to_i
+    AnnualTaxConfig.historical_ss_wage_base(year)&.to_d || SS_WAGE_BASE_BY_YEAR.fetch(year).to_d
+  rescue KeyError
+    raise MissingWageBase, "SS wage base not configured for #{year}"
+  end
+
   def initialize(company, year, include_historical: nil)
     @company = company
     @year = year.to_i
@@ -547,9 +555,7 @@ class W2GuAggregator
   end
 
   def ss_wage_base
-    @ss_wage_base ||= AnnualTaxConfig.historical_ss_wage_base(year)&.to_d || SS_WAGE_BASE_BY_YEAR.fetch(year).to_d
-  rescue KeyError
-    raise MissingWageBase, "SS wage base not configured for #{year}"
+    @ss_wage_base ||= self.class.ss_wage_base_for(year)
   end
 
   def historical_source
