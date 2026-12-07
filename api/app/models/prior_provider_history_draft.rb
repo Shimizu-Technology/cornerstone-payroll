@@ -4,7 +4,7 @@
 # year's history never touches another year's draft.
 class PriorProviderHistoryDraft < ApplicationRecord
   MAX_BYTES = 2.megabytes
-  TAX_YEARS = 2000..2100
+  TAX_YEARS = 2000..2200
 
   class YearTaken < StandardError; end
 
@@ -27,7 +27,7 @@ class PriorProviderHistoryDraft < ApplicationRecord
   # (single-year callers), it is the payload year's draft, else the client's
   # only draft. Callers hold the client lock, so the lookup cannot race.
   def self.for_update(company_id:, payload:, tax_year: nil)
-    explicit = tax_year.presence && (parse_tax_year(tax_year) || raise(ArgumentError, "Tax year must be 2000–2100"))
+    explicit = tax_year.presence && (parse_tax_year(tax_year) || raise(ArgumentError, "Tax year must be 2000–2200"))
     payload_year = parse_tax_year(payload.is_a?(Hash) ? payload.stringify_keys["tax_year"] : nil)
     drafts = lock.where(company_id: company_id).order(:tax_year).to_a
     record = if explicit

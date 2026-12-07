@@ -3,7 +3,8 @@
 # p3.02 (#867): a staged prior-provider history draft belongs to one tax year,
 # so recording or discarding one year's history keeps another year's draft.
 # Existing rows take the tax year their payload names, or else the Guam
-# calendar year they were last saved in.
+# calendar year they were last saved in. The table is RLS-protected, so the
+# cross-tenant backfill and rollback guard run with row security off.
 class ScopePriorProviderHistoryDraftsByTaxYear < ActiveRecord::Migration[8.1]
   TABLE = :prior_provider_history_drafts
   COMPANY_INDEX = "index_prior_provider_history_drafts_on_company_id"
@@ -12,19 +13,20 @@ class ScopePriorProviderHistoryDraftsByTaxYear < ActiveRecord::Migration[8.1]
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
+    execute "SET LOCAL row_security = off"
     execute "LOCK TABLE #{TABLE} IN ACCESS EXCLUSIVE MODE"
 
     add_column TABLE, :tax_year, :integer
     execute <<~SQL.squish
       UPDATE #{TABLE}
       SET tax_year = CASE
-        WHEN payload->>'tax_year' ~ '^[0-9]{4}$' AND (payload->>'tax_year')::integer BETWEEN 2000 AND 2100
+        WHEN payload->>'tax_year' ~ '^(20[0-9]{2}|21[0-9]{2}|2200)$'
           THEN (payload->>'tax_year')::integer
         ELSE EXTRACT(YEAR FROM (updated_at AT TIME ZONE 'UTC') AT TIME ZONE 'Pacific/Guam')::integer
       END
     SQL
     change_column_null TABLE, :tax_year, false
-    add_check_constraint TABLE, "tax_year >= 2000 AND tax_year <= 2100", name: CHECK_NAME
+    add_check_constraint TABLE, "tax_year >= 2000 AND tax_year <= 2200", name: CHECK_NAME
 
     remove_index TABLE, name: COMPANY_INDEX
     add_index TABLE, %i[company_id tax_year], unique: true, name: TAX_YEAR_INDEX
@@ -32,6 +34,7 @@ class ScopePriorProviderHistoryDraftsByTaxYear < ActiveRecord::Migration[8.1]
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    execute "SET LOCAL row_security = off"
     execute "LOCK TABLE #{TABLE} IN ACCESS EXCLUSIVE MODE"
 
     multi_year = select_value(<<~SQL.squish)

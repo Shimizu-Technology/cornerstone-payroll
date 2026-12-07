@@ -904,8 +904,11 @@ class PayPeriod < ApplicationRecord
       errors.add(:base, "Record and activate replacement prior-provider history before starting live payroll; the previous history was undone")
       return
     end
+    # Converted history holds its own year and later years: activation and
+    # reversal still refuse while any run exists, so a later-year run would
+    # strand it. It never holds an earlier year.
     converted = PriorProviderHistoryOnboarding.where(company_id: company_id, status: "converted")
-    converted = converted.where(tax_year: pay_date.year) if pay_date.present?
+    converted = converted.where(tax_year: ..pay_date.year) if pay_date.present?
     if converted.exists?
       errors.add(:base, "Activate or reverse the converted prior-provider history before starting live payroll")
       return
@@ -927,16 +930,15 @@ class PayPeriod < ApplicationRecord
     return if batches.empty?
 
     bridges = batches.filter_map(&:latest_applied_historical_ytd_bridge)
-    unbridged_batch = batches.any? do |batch|
-      batch.latest_applied_historical_ytd_bridge.nil? && historical_batch_in_year?(years[batch.id], :same)
-    end
-    if company&.practice_copy? && validation_context == :payroll_calculation && unbridged_batch
+    unbridged = batches.reject(&:latest_applied_historical_ytd_bridge)
+    if company&.practice_copy? && validation_context == :payroll_calculation && unbridged.any?
       errors.add(:base, "Activate the verified historical YTD opening balances before calculating practice payroll")
       return
     end
-    live_runs = PayPeriod.where(company_id: company_id).where.not(status: "retired_history")
-    live_runs = live_runs.where(pay_date: pay_date.all_year) if pay_date.present?
-    if unbridged_batch && !live_runs.exists?
+    # Unbridged history from this year or earlier holds the client's first run.
+    # The hold stays company-wide because the bridge preview refuses once any
+    # run exists (YtdBridgePlan); a year-scoped hold could then never lift.
+    if unbridged.any? && !PayPeriod.where(company_id: company_id).where.not(status: "retired_history").exists?
       errors.add(:base, "Activate the verified historical YTD opening balances before starting live payroll processing")
       return
     end
@@ -969,7 +971,7 @@ class PayPeriod < ApplicationRecord
   def historical_batch_pay_years(batches)
     return {} if batches.empty? || pay_date.blank?
 
-    HistoricalPayPeriod.where(historical_import_batch_id: batches.map(&:id))
+    HistoricalPayPeriod.where(company_id: company_id, historical_import_batch_id: batches.map(&:id))
       .distinct.pluck(:historical_import_batch_id, Arel.sql("EXTRACT(YEAR FROM pay_date)::integer"))
       .each_with_object(Hash.new { |hash, key| hash[key] = [] }) { |(batch_id, year), years| years[batch_id] << year }
   end

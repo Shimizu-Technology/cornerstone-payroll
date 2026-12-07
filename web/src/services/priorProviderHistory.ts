@@ -195,13 +195,16 @@ export const priorProviderHistoryApi = {
     preview_digest: string,
     idempotency_key: string,
     files: File[],
-    acknowledgement: string
+    acknowledgement: string,
+    /** The saved draft being recorded, when there is one. */
+    tax_year?: number
   ) => {
     const form = new FormData();
     form.append("payload", JSON.stringify(payload));
     form.append("preview_digest", preview_digest);
     form.append("idempotency_key", idempotency_key);
     form.append("acknowledgement", acknowledgement);
+    if (tax_year !== undefined) form.append("tax_year", String(tax_year));
     files.forEach((file) => form.append("files[]", file));
     return api.postForm<{ onboarding: HistoryOnboarding }>(path, form);
   },

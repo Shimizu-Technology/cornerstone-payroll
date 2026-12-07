@@ -429,7 +429,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                   sessionStorage.setItem(requestKey, key);
                   let recorded: HistoryOnboarding;
                   try {
-                    ({ onboarding: recorded } = await priorProviderHistoryApi.convert(payload, preview.digest, key, files, RECORD_ACK));
+                    ({ onboarding: recorded } = await priorProviderHistoryApi.convert(payload, preview.digest, key, files, RECORD_ACK, draftYear));
                   } catch (err) {
                     // A 4xx means nothing was recorded under this key (or its
                     // recording was undone), so the next attempt needs a new key.

@@ -122,7 +122,7 @@ function recordablePage(): HistoryPage {
     tax_year: 2026,
     lock_version: 4,
     updated_at: "2026-11-02T01:00:00Z",
-    updated_by_name: "Benjo",
+    updated_by_name: "Alex Example",
   };
   return data;
 }
@@ -155,7 +155,7 @@ function registersPage(edit: (periods: HistoryPage["candidates"]) => void = () =
     tax_year: 2026,
     lock_version: 4,
     updated_at: "2026-11-02T01:00:00Z",
-    updated_by_name: "Benjo",
+    updated_by_name: "Alex Example",
   };
   return data;
 }
@@ -173,7 +173,7 @@ beforeEach(() => {
   context.companyId = 10;
   vi.spyOn(priorProviderHistoryApi, "get").mockResolvedValue(page());
   vi.spyOn(priorProviderHistoryApi, "saveDraft").mockImplementation(async (payload, step, lockVersion) => ({
-    draft: { payload, step, tax_year: payload.tax_year, lock_version: (lockVersion ?? -1) + 1, updated_at: "2026-11-02T02:00:00Z", updated_by_name: "Mark" },
+    draft: { payload, step, tax_year: payload.tax_year, lock_version: (lockVersion ?? -1) + 1, updated_at: "2026-11-02T02:00:00Z", updated_by_name: "Jordan Example" },
   }));
 });
 afterEach(() => {
@@ -251,7 +251,7 @@ describe("Prior-provider history", () => {
     vi.spyOn(priorProviderHistoryApi, "preview").mockResolvedValue({ ready: true, errors: [], digest: "d", totals: { gross_pay: "5800" } });
     const convert = vi.spyOn(priorProviderHistoryApi, "convert").mockResolvedValue({ onboarding: onboarding() });
     open();
-    await screen.findByText(/Saved .* by Benjo/);
+    await screen.findByText(/Saved .* by Alex Example/);
     expect(screen.getByRole("heading", { name: "4. Record" })).toBeTruthy();
     const dialog = await openRecordDialog();
     expect(within(dialog).getByText(/2 pay dates .* 4 paychecks · \$5,800.00 gross/)).toBeTruthy();
@@ -263,7 +263,7 @@ describe("Prior-provider history", () => {
     vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...page(), candidates: [], onboardings: [onboarding()] });
     fireEvent.click(record);
     await screen.findByText(/History recorded/);
-    expect(convert).toHaveBeenCalledWith(expect.objectContaining({ provider_name: "Prior Payroll Inc." }), "d", expect.any(String), expect.any(Array), "RECORD ALREADY PAID HISTORY");
+    expect(convert).toHaveBeenCalledWith(expect.objectContaining({ provider_name: "Prior Payroll Inc." }), "d", expect.any(String), expect.any(Array), "RECORD ALREADY PAID HISTORY", 2026);
   });
 
   it("keeps the request key across a lost response but never reports an undone recording as recorded", async () => {
@@ -275,7 +275,7 @@ describe("Prior-provider history", () => {
       .mockRejectedValueOnce(new ApiError(undone, 422))
       .mockResolvedValueOnce({ onboarding: { ...onboarding(), status: "reversed" } });
     open();
-    await screen.findByText(/Saved .* by Benjo/);
+    await screen.findByText(/Saved .* by Alex Example/);
     const dialog = await openRecordDialog();
     fireEvent.click(within(dialog).getByLabelText(/I checked these amounts/));
     const record = within(dialog).getByRole("button", { name: "Record history" });
@@ -328,12 +328,12 @@ describe("Prior-provider history", () => {
   });
 
   it("saves progress and explains when someone else saved newer changes", async () => {
-    vi.mocked(priorProviderHistoryApi.saveDraft).mockRejectedValueOnce(new ApiError("Benjo saved newer changes. Reload to continue from their version.", 409));
+    vi.mocked(priorProviderHistoryApi.saveDraft).mockRejectedValueOnce(new ApiError("Alex Example saved newer changes. Reload to continue from their version.", 409));
     open();
     await screen.findByText(/2 pay dates · 4 paychecks/);
     fireEvent.change(screen.getByLabelText("Previous payroll provider"), { target: { value: "ADP" } });
     fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
-    await screen.findByText(/Benjo saved newer changes/);
+    await screen.findByText(/Alex Example saved newer changes/);
     expect(screen.getByRole("button", { name: "Load the latest version" })).toBeTruthy();
   });
 
@@ -353,7 +353,7 @@ describe("Prior-provider history", () => {
     vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(registersPage());
     const discard = vi.spyOn(priorProviderHistoryApi, "discardDraft").mockResolvedValue(undefined);
     open();
-    await screen.findByText(/Saved .* by Benjo/);
+    await screen.findByText(/Saved .* by Alex Example/);
     fireEvent.change(screen.getByLabelText("Check # / payment reference — Ana Cruz"), { target: { value: "00708" } });
     fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
     await waitFor(() => expect(priorProviderHistoryApi.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ tax_year: 2026 }), 2, 4, 2026));
@@ -423,7 +423,7 @@ describe("Prior-provider history", () => {
     const stale = { ...data.candidates[0], key: "run-99", run_id: 99, start_date: "2026-08-28", end_date: "2026-09-10", pay_date: "2026-09-10" };
     data.draft = {
       payload: { tax_year: 2026, takeover_on: "2026-11-01", provider_name: "", periods: [stale], identities: {}, complete_history_confirmed: false, same_employer_confirmed: false },
-      step: 0, tax_year: 2026, lock_version: 1, updated_at: "2026-11-02T01:00:00Z", updated_by_name: "Benjo",
+      step: 0, tax_year: 2026, lock_version: 1, updated_at: "2026-11-02T01:00:00Z", updated_by_name: "Alex Example",
     };
     vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(data);
     open();
@@ -464,7 +464,7 @@ describe("Prior-provider history", () => {
         periods[1].paychecks[0].net_pay = "1200.00";
       }));
       open();
-      await screen.findByText(/Saved .* by Benjo/);
+      await screen.findByText(/Saved .* by Alex Example/);
       const panel = screen.getByRole("region", { name: /Already checked every pay date/ });
       expect(within(panel).getByText("2 pay dates need individual review first:")).toBeTruthy();
       expect(within(panel).getByRole("button", { name: "Paid Oct 7, 2026" })).toBeTruthy();
@@ -493,11 +493,11 @@ describe("Prior-provider history", () => {
               register_totals: { gross_pay: "2900.00", federal_income_tax: "200.00", social_security_tax: "179.80", medicare_tax: "42.05", deductions: "0.00", net_pay: "2478.15", employer_taxes: "221.85", employer_contributions: "0.00" },
             })),
           },
-          step: 2, tax_year: 2026, lock_version: 5, updated_at: "2026-11-02T03:00:00Z", updated_by_name: "Mark",
+          step: 2, tax_year: 2026, lock_version: 5, updated_at: "2026-11-02T03:00:00Z", updated_by_name: "Jordan Example",
         },
       }));
       open();
-      await screen.findByText(/Saved .* by Benjo/);
+      await screen.findByText(/Saved .* by Alex Example/);
       fireEvent.change(screen.getByLabelText("Register name (fills every pay date)"), { target: { value: "ADP register 2026" } });
       expect(screen.queryByText(/need individual review/)).toBeNull();
       fireEvent.click(confirmAllButton());
@@ -529,7 +529,7 @@ describe("Prior-provider history", () => {
         failures: [{ key: "run-2", pay_date: "2026-10-28", reasons: ["Pay date is not in the past"] }],
       }));
       open();
-      await screen.findByText(/Saved .* by Benjo/);
+      await screen.findByText(/Saved .* by Alex Example/);
       fireEvent.change(screen.getByLabelText("Register name (fills every pay date)"), { target: { value: "ADP register 2026" } });
       fireEvent.click(confirmAllButton());
       const dialog = await screen.findByRole("dialog");
@@ -549,7 +549,7 @@ describe("Prior-provider history", () => {
       vi.setSystemTime(new Date("2026-10-28T02:00:00Z")); // noon on Oct 28 in Guam
       vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...registersPage(), business_date: "2026-10-28" });
       open();
-      await screen.findByText(/Saved .* by Benjo/);
+      await screen.findByText(/Saved .* by Alex Example/);
       fireEvent.change(screen.getByLabelText("Register name (fills every pay date)"), { target: { value: "ADP register 2026" } });
       const panel = screen.getByRole("region", { name: /Already checked every pay date/ });
       expect(within(panel).getByRole("button", { name: "Paid Oct 28, 2026" })).toBeTruthy();
@@ -562,7 +562,7 @@ describe("Prior-provider history", () => {
       vi.setSystemTime(new Date("2026-10-28T13:59:30Z")); // 23:59:30 on Oct 28 in Guam
       vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...registersPage(), business_date: "2026-10-28" });
       open();
-      await screen.findByText(/Saved .* by Benjo/);
+      await screen.findByText(/Saved .* by Alex Example/);
       fireEvent.change(screen.getByLabelText("Register name (fills every pay date)"), { target: { value: "ADP register 2026" } });
       expect(screen.getByText("Pay date is not in the past")).toBeTruthy();
       expect(confirmAllButton().disabled).toBe(true);
@@ -577,15 +577,15 @@ describe("Prior-provider history", () => {
     it("disables Confirm all with a reason while a save conflict is unresolved", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(registersPage());
-      vi.mocked(priorProviderHistoryApi.saveDraft).mockRejectedValueOnce(new ApiError("Mark saved newer changes. Reload to continue from their version.", 409));
+      vi.mocked(priorProviderHistoryApi.saveDraft).mockRejectedValueOnce(new ApiError("Jordan Example saved newer changes. Reload to continue from their version.", 409));
       open();
-      await screen.findByText(/Saved .* by Benjo/);
+      await screen.findByText(/Saved .* by Alex Example/);
       fireEvent.change(screen.getByLabelText("Register name (fills every pay date)"), { target: { value: "ADP register 2026" } });
       fireEvent.click(screen.getByRole("button", { name: "Fill blank references" }));
       await act(async () => {
         vi.advanceTimersByTime(1500);
       });
-      await screen.findByText("Mark saved newer changes. Reload to continue from their version.");
+      await screen.findByText("Jordan Example saved newer changes. Reload to continue from their version.");
       expect(confirmAllButton().disabled).toBe(true);
       expect(screen.getByText("Someone saved newer changes. Load the latest version before confirming all.")).toBeTruthy();
     });
@@ -596,7 +596,7 @@ describe("Prior-provider history", () => {
         periods.push(...extras);
       }));
       open();
-      await screen.findByText(/Saved .* by Benjo/);
+      await screen.findByText(/Saved .* by Alex Example/);
       fireEvent.change(screen.getByLabelText("Register name (fills every pay date)"), { target: { value: "ADP register 2026" } });
       expect(screen.getByText("This history has 61 pay dates; the limit is 60. Remove the extra pay dates before confirming.")).toBeTruthy();
       expect(screen.queryByText(/need individual review/)).toBeNull();
@@ -610,7 +610,7 @@ describe("Prior-provider history", () => {
         periods[1].paychecks[0].net_pay = "1200.00";
       }));
       open();
-      await screen.findByText(/Saved .* by Benjo/);
+      await screen.findByText(/Saved .* by Alex Example/);
       const panel = screen.getByRole("region", { name: /Already checked every pay date/ });
       const links = within(panel).getAllByRole("button", { name: "Paid Oct 28, 2026" });
       expect(links.length).toBe(2);
@@ -628,7 +628,7 @@ describe("Prior-provider history", () => {
     it("keeps Confirm all disabled while an edit is waiting to autosave", async () => {
       vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(registersPage());
       open();
-      await screen.findByText(/Saved .* by Benjo/);
+      await screen.findByText(/Saved .* by Alex Example/);
       fireEvent.change(screen.getByLabelText("Register name (fills every pay date)"), { target: { value: "ADP register 2026" } });
       expect(confirmAllButton().disabled).toBe(false);
       fireEvent.click(screen.getByRole("button", { name: "Fill blank references" }));

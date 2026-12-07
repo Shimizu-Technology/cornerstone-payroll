@@ -50,10 +50,27 @@ RSpec.describe ScopePriorProviderHistoryDraftsByTaxYear do
       # (15:00 UTC on Dec 31 is already Jan 1 in Guam).
       expect(PriorProviderHistoryDraft.where(company: company).pluck(:tax_year)).to eq([ 2025 ])
       expect(PriorProviderHistoryDraft.where(company: other_company).pluck(:tax_year)).to eq([ 2027 ])
-      expect { insert_draft!(company, tax_year: 1999, payload: {}) }.to raise_error(ActiveRecord::StatementInvalid, /prior_provider_draft_tax_year/)
+      expect { insert_draft!(company, tax_year: 2201, payload: {}) }.to raise_error(ActiveRecord::StatementInvalid, /prior_provider_draft_tax_year/)
     end
     PriorProviderHistoryDraft.reset_column_information
     expect(tax_year_index).to be_present
+  end
+
+  it "falls back to the Guam save year when the payload year is outside 2000–2200" do
+    third_company = create(:company)
+    insert_draft!(company, tax_year: 2026, payload: { "tax_year" => "1999" }, updated_at: Time.utc(2026, 6, 1))
+    insert_draft!(other_company, tax_year: 2026, payload: { "tax_year" => "2300" }, updated_at: Time.utc(2026, 12, 31, 15))
+    insert_draft!(third_company, tax_year: 2026, payload: { "tax_year" => 2200 }, updated_at: Time.utc(2026, 6, 1))
+
+    in_rolled_back_savepoint do
+      migration.suppress_messages { migration.down }
+      migration.suppress_messages { migration.up }
+      PriorProviderHistoryDraft.reset_column_information
+      expect(PriorProviderHistoryDraft.where(company: company).pluck(:tax_year)).to eq([ 2026 ])
+      expect(PriorProviderHistoryDraft.where(company: other_company).pluck(:tax_year)).to eq([ 2027 ])
+      expect(PriorProviderHistoryDraft.where(company: third_company).pluck(:tax_year)).to eq([ 2200 ])
+    end
+    PriorProviderHistoryDraft.reset_column_information
   end
 
   it "rolls back an empty table" do

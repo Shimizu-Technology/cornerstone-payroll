@@ -104,7 +104,7 @@ module Api
         def discard_draft
           authorize_change!
           tax_year = params[:tax_year].presence && PriorProviderHistoryDraft.parse_tax_year(params[:tax_year])
-          raise ArgumentError, "Tax year must be 2000–2100" if params[:tax_year].present? && tax_year.nil?
+          raise ArgumentError, "Tax year must be 2000–2200" if params[:tax_year].present? && tax_year.nil?
 
           PriorProviderHistoryDraft.transaction do
             current_company.lock!
@@ -130,7 +130,7 @@ module Api
         def create
           record = PriorProviderHistory::Conversion.new(company: current_company, actor: current_user, payload: payload,
             preview_digest: params.require(:preview_digest), idempotency_key: params.require(:idempotency_key),
-            files: params[:files], acknowledgement: params[:acknowledgement]).call
+            files: params[:files], acknowledgement: params[:acknowledgement], draft_tax_year: params[:tax_year].presence).call
           render json: { onboarding: serialize(record) }, status: :created
         end
 

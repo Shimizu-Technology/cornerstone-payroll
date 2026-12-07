@@ -105,4 +105,23 @@ RSpec.describe "Prior-provider history drafts by tax year", type: :request do
     expect(drafts.pluck(:tax_year)).to eq([ 2025 ])
     expect(drafts.sole.payload).to include("provider_name" => "Earlier Provider")
   end
+
+  it "records the named draft when its takeover year changed after the last save" do
+    key = PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY
+    save(@payload.merge("tax_year" => 2025, "takeover_on" => "2025-11-01"))
+    staged = drafts.find_by!(tax_year: 2025)
+    staged.update_columns(payload: staged.payload.merge(key => [ { "register_name" => "Register attested before the year change" } ]))
+    save(@earlier.merge("tax_year" => 2024, "takeover_on" => "2024-11-01"), tax_year: 2024)
+
+    plan = PriorProviderHistory::Plan.new(company: @company, payload: @payload).call
+    post "/api/v1/admin/prior_provider_histories", params: { payload: JSON.generate(@payload), preview_digest: plan.digest,
+      idempotency_key: "year-changed-before-save", files: [ history_upload ], tax_year: 2025,
+      acknowledgement: PriorProviderHistory::Conversion::ACKNOWLEDGEMENT }
+    expect(response).to have_http_status(:created), response.body
+
+    onboarding = PriorProviderHistoryOnboarding.find(response.parsed_body.dig("onboarding", "id"))
+    expect(onboarding.tax_year).to eq(2026)
+    expect(onboarding.evidence.fetch(key).sole).to include("register_name" => "Register attested before the year change")
+    expect(drafts.pluck(:tax_year)).to eq([ 2024 ])
+  end
 end
