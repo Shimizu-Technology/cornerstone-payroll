@@ -618,15 +618,6 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
     return () => window.clearTimeout(focusTimer);
   }, [mode, open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previous;
-    };
-  }, [open]);
-
   const runCommand = (command: CommandItem) => {
     onOpenChange(false);
 
@@ -718,7 +709,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
             </div>
           </div>
 
-          <div className="max-h-[min(68vh,34rem)] overflow-y-auto p-2">
+          <div className="max-h-[min(68dvh,34rem)] overflow-y-auto p-2">
             {filteredCommands.length === 0 ? (
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>

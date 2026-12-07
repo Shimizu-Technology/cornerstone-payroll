@@ -11,7 +11,7 @@ const screenshotDir = process.env.E2E_SCREENSHOT_DIR;
 test.skip(Boolean(process.env.E2E_BASE_URL), 'Needs the local employee dev server');
 test.use({ baseURL: employeeBaseUrl, ...(screenshotDir ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 } : {}) });
 
-// The signed-in shell scrolls inside <main>; a full-page shot lets the page grow for the picture only.
+// A full-page shot keeps the fixed tab bar at the end of the picture instead of over the content.
 async function snap(page: Page, name: string, fullPage = false): Promise<void> {
   if (!screenshotDir) return;
   const grow = fullPage ? await page.addStyleTag({ content: '.emp-shell{height:auto!important}.emp-main{overflow:visible!important}.emp-shell{position:relative!important}.emp-nav{position:absolute!important}' }) : null;
