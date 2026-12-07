@@ -130,6 +130,13 @@ vi.mock('@/components/payroll/TimeTrackingImportModal', () => ({
   },
 }));
 vi.mock('@/components/payroll/AirePayrollRecordsDialog', () => ({ AirePayrollRecordsDialog: () => null }));
+vi.mock('@/components/payroll/TimecardOcrPanel', () => ({
+  TimecardOcrPanel: ({ onPayrollUpdated }: { onPayrollUpdated?: (item?: unknown) => void }) => (
+    <button type="button" onClick={() => onPayrollUpdated?.({ id: 1, employee_id: 30, employee_name: 'Ana Sample', employment_type: 'hourly', pay_rate: 16, hours_worked: 5, overtime_hours: 0 })}>
+      Apply timecard fixture
+    </button>
+  ),
+}));
 vi.mock('@/components/payroll/AirePaymentEvidenceHolds', () => ({
   AirePaymentEvidenceHolds: ({ refreshToken, onChanged }: { refreshToken: number; onChanged: () => void }) => (
     <button data-testid="source-holds-revision" data-revision={refreshToken} onClick={onChanged}>Change source hold</button>
@@ -2644,6 +2651,27 @@ describe('B-06 saved worksheet draft in the pay run', () => {
     expect(stripped).toEqual([]);
   });
 
+  it('reloads the run after an OCR timecard apply so the next autosave carries the new versions', async () => {
+    vi.clearAllMocks();
+    const draft = { payload: { employees: { '30': { bonus: 15 } }, additional_employee_ids: [] }, lock_version: 2, pending: true,
+      updated_by_name: 'Worksheet Admin', updated_at: '2026-12-07T03:00:00Z', base_calculation_fingerprint: 'fingerprint' };
+    const period = draftRun({ worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: draft });
+    renderRun(period);
+    apiMocks.get.mockResolvedValue({ pay_period: { ...period, worksheet_revision: 5, worksheet_draft: { ...draft, lock_version: 4 } } });
+    apiMocks.saveWorksheetDraft.mockImplementation(async (_id: number, body: { payload: unknown }) => ({
+      worksheet_revision: 5, worksheet_draft_enabled: true, worksheet_draft: { ...draft, payload: body.payload, lock_version: 5 },
+    }));
+
+    await bonusInput();
+    fireEvent.click(payRunButton('Apply timecard fixture'));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenCalledWith(12));
+    await waitFor(() => expect(screen.getByTestId('worksheet-draft-status').textContent).toMatch(/Saved/));
+
+    fireEvent.change(await bonusInput(), { target: { value: '40' } });
+    await waitFor(() => expect(apiMocks.saveWorksheetDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(apiMocks.saveWorksheetDraft.mock.calls[0][1]).toMatchObject({ expected_lock_version: 4, expected_worksheet_revision: 5 });
+  });
+
   it('changes nothing when payroll.firm_ops is off', async () => {
     vi.clearAllMocks();
     const user = userEvent.setup();
@@ -2653,6 +2681,9 @@ describe('B-06 saved worksheet draft in the pay run', () => {
     expect(screen.queryByTestId('worksheet-draft-bar')).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 1500));
     expect(apiMocks.saveWorksheetDraft).not.toHaveBeenCalled();
+    // An OCR timecard apply keeps its in-place update without a reload.
+    fireEvent.click(payRunButton('Apply timecard fixture'));
+    expect(apiMocks.get).not.toHaveBeenCalled();
 
     await user.click(payRunButton('Calculate Payroll'));
     await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalled());

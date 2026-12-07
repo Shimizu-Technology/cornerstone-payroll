@@ -17,8 +17,9 @@ interface Options {
   payPeriod: PayPeriod | null;
   // payroll.firm_ops is on and this run can still be edited.
   editable: boolean;
-  // A calculation or other worksheet action is in flight.
-  paused: boolean;
+  // This tab's Calculate is in flight: autosave waits, and the revision it
+  // bumps is this tab's own.
+  calculating: boolean;
   payload: PayRunWorksheetDraftPayload;
   onServerState: (state: PayRunWorksheetDraftState) => void;
 }
@@ -48,7 +49,7 @@ export function isWorksheetDraftPending(error: unknown): boolean {
 // Debounced autosave of the hours worksheet draft (B-06). Every save carries
 // the draft lock_version and run worksheet_revision this tab last saw; a 409
 // stops autosave until staff reload the saved values.
-export function useWorksheetDraft({ payPeriod, editable, paused, payload, onServerState }: Options) {
+export function useWorksheetDraft({ payPeriod, editable, calculating, payload, onServerState }: Options) {
   const enabled = Boolean(payPeriod?.worksheet_draft_enabled) && editable;
   const payloadJson = useMemo(() => stableWorksheetJson(payload), [payload]);
   const [status, setStatus] = useState<WorksheetDraftStatus>('idle');
@@ -71,8 +72,8 @@ export function useWorksheetDraft({ payPeriod, editable, paused, payload, onServ
   payPeriodIdRef.current = payPeriod?.id;
   const conflictRef = useRef(conflict);
   conflictRef.current = conflict;
-  const pausedRef = useRef(paused);
-  pausedRef.current = paused;
+  const calculatingRef = useRef(calculating);
+  calculatingRef.current = calculating;
 
   const cancelTimer = () => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -107,7 +108,7 @@ export function useWorksheetDraft({ payPeriod, editable, paused, payload, onServ
     }
     // While this tab's own calculation is in flight the new revision is its
     // own; the controller marks the reload once the worksheet is rebuilt.
-    if (changed && pausedRef.current) return;
+    if (changed && calculatingRef.current) return;
     if (changed && ownKeyRef.current !== key && lastSavedJsonRef.current !== null && lastSavedJsonRef.current !== payloadJson && enabled) {
       // Someone else changed the worksheet while this tab had unsaved edits.
       setConflict({
@@ -171,12 +172,12 @@ export function useWorksheetDraft({ payPeriod, editable, paused, payload, onServ
 
   useEffect(() => {
     cancelTimer();
-    if (!enabled || paused || conflict || reloadedRef.current || lastSavedJsonRef.current === null) return;
+    if (!enabled || calculating || conflict || reloadedRef.current || lastSavedJsonRef.current === null) return;
     if (payloadJson === lastSavedJsonRef.current) return;
     setStatus((current) => (current === 'saving' ? current : 'unsaved'));
     timerRef.current = setTimeout(() => { void save(); }, WORKSHEET_DRAFT_AUTOSAVE_MS);
     return cancelTimer;
-  }, [conflict, enabled, paused, payloadJson, save]);
+  }, [calculating, conflict, enabled, payloadJson, save]);
 
   useEffect(() => () => cancelTimer(), []);
 

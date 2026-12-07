@@ -89,6 +89,20 @@ RSpec.describe "B-06 worksheet drafts on a payroll intake apply", type: :request
     expect(pay_period.reload.worksheet_revision).to eq(1)
   end
 
+  it "does not prompt about, or clear draft edits for, an employee the apply skips as not ready" do
+    CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FIRM_OPS_KEY, turned_on_at: Time.current, turned_on_by: admin_user)
+    bob.update_columns(readiness_gate_enforced: true, payment_delivery_method: nil)
+    PayPeriodWorksheetDraft.create!(pay_period: pay_period, company: company, lock_version: 1,
+      payload: { "employees" => { bob.id.to_s => { "tips" => { "amount" => 4, "pool" => "" } } }, "additional_employee_ids" => [] })
+    import = preview!
+
+    apply!(import)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("results", "skipped").map { |row| row["employee_id"] }).to include(bob.id)
+    expect(draft.payload["employees"]).to eq(bob.id.to_s => { "tips" => { "amount" => 4, "pool" => "" } })
+    expect(pay_period.reload.worksheet_revision).to eq(1)
+  end
+
   it "clears a stale draft and bumps the revision without prompting when payroll.firm_ops is off" do
     draft!
     import = preview!

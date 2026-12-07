@@ -206,7 +206,7 @@ export function usePayRunController({
   const worksheetDraft = useWorksheetDraft({
     payPeriod,
     editable: Boolean(payPeriod && ['draft', 'calculated'].includes(payPeriod.status) && payPeriod.correction_status !== 'voided' && !savedImportReloadRequired),
-    paused: processing,
+    calculating: processing && processingAction === 'calculate',
     payload: worksheetDraftPayload,
     onServerState: applyWorksheetDraftState,
   });
@@ -916,6 +916,10 @@ export function usePayRunController({
       // After the rebuilt worksheet and payroll fields: failed rows' saved
       // tips, loans and payroll fields come back from the retained draft.
       restoreWorksheetDraft(response.pay_period);
+      // An employee added for a failed row may not have autosaved before the
+      // calculation; keep it on screen so it saves with the next autosave.
+      const failedAdditionalIds = [...calculationAdditionalIds].filter((employeeId) => failedEmployeeIds.has(String(employeeId)));
+      if (failedAdditionalIds.length) setAdditionalEmployeeIds((previous) => new Set([...previous, ...failedAdditionalIds]));
       setCalculationFailures(response.results.errors);
       if (response.results.errors.length > 0) {
         setError(`Calculated ${response.results.success.length} employees. ${response.results.errors.length} ${response.results.errors.length === 1 ? 'employee needs' : 'employees need'} attention before approval.`);
@@ -1247,6 +1251,9 @@ export function usePayRunController({
         [String(updated.employee_id)]: updatedHours,
       };
     });
+    // The apply bumped the worksheet revision and may have cleared draft
+    // hours (payroll.firm_ops); reload so autosave and Calculate stay current.
+    if (payPeriod?.worksheet_draft_enabled) void loadPayPeriod(payPeriod.id, true);
   };
 
   useEffect(() => {

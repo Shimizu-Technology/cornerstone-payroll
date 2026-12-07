@@ -453,7 +453,10 @@ module Api
               }, status: :unprocessable_entity
             end
 
-            @worksheet_drafts.preserve_through_change!(touched: worksheet_touched, expectation: worksheet_expectation)
+            # Only rows that were written; kept hours and readiness skips leave
+            # their draft edits alone.
+            applied_ids = results[:success].map { |row| row[:employee_id].to_i }
+            @worksheet_drafts.preserve_through_change!(touched: worksheet_touched.slice(*applied_ids), expectation: worksheet_expectation)
             @audit_import_record = import_record
             @audit_import_results = results
             render json: {

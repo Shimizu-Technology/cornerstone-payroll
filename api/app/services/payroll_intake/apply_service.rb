@@ -477,13 +477,16 @@ module PayrollIntake
       Employee.active.find_by(id: employee_id, company_id: company.id)
     end
 
-    # Worksheet draft fields each included row will write, by employee.
+    # Worksheet draft fields each included row will write, by employee. Rows
+    # the apply skips (excluded or not ready for payroll) are left out.
     def worksheet_touched_for(decisions, excluded_employee_ids)
+      items = pay_period.payroll_items.index_by(&:employee_id)
       decisions.each_with_object({}) do |decision, touched|
         next unless decision.included?
 
         employee = employee_for(decision.row, decision.override)
         next if employee.blank? || excluded_employee_ids.include?(employee.id)
+        next if PayrollReadinessPolicy.readiness_blocker_for(pay_period: pay_period, employee: employee, payroll_item: items[employee.id])
 
         components = decision.row.source_payload.to_h["payroll_components"]
         touched[employee.id] = PayPeriodWorksheetDrafts.intake_fields(components)

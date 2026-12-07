@@ -43,7 +43,7 @@ function Harness({ period = basePeriod, onReload = vi.fn(), onDiscarded = vi.fn(
     employees: Object.fromEntries(hours ? [ [ '30', { hours: { regular: hours, overtime: 0 } } ] ] : []), additional_employee_ids: [],
   }), [hours]);
   const onServerState = useCallback((state: PayRunWorksheetDraftState) => setPayPeriod((current) => ({ ...current, ...state })), []);
-  const draft = useWorksheetDraft({ payPeriod, editable: true, paused: false, payload, onServerState });
+  const draft = useWorksheetDraft({ payPeriod, editable: true, calculating: false, payload, onServerState });
   return <>
     <button type="button" onClick={() => setHours((current) => current + 8)}>Add hours</button>
     {draft.enabled && <WorksheetDraftBar draft={draft} busy={false} onReload={onReload}

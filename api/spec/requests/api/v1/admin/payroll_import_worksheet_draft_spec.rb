@@ -12,7 +12,8 @@ RSpec.describe "B-06 worksheet drafts on a primary payroll file import", type: :
   before do
     allow_any_instance_of(Api::V1::Admin::PayrollImportsController).to receive(:current_user).and_return(admin_user)
     allow_any_instance_of(Api::V1::Admin::PayrollImportsController).to receive(:current_company_id).and_return(company.id)
-    allow_any_instance_of(PayrollImport::ImportService).to receive(:apply!).and_return(success: [], skipped: [], errors: [])
+    allow_any_instance_of(PayrollImport::ImportService).to receive(:apply!)
+      .and_return(success: [ { employee_id: imported.id, name: imported.full_name } ], skipped: [], errors: [])
     create(:payroll_item, pay_period: pay_period, company: company, employee: imported)
   end
 
@@ -58,6 +59,20 @@ RSpec.describe "B-06 worksheet drafts on a primary payroll file import", type: :
     )
     expect(draft.lock_version).to eq(3)
     expect(pay_period.reload.worksheet_revision).to eq(1)
+  end
+
+  it "leaves a confirmed overlap in the draft when the row's saved hours were kept" do
+    CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FIRM_OPS_KEY, turned_on_at: Time.current, turned_on_by: admin_user)
+    allow_any_instance_of(PayrollImport::ImportService).to receive(:apply!).and_return(success: [], errors: [],
+      skipped: [ { employee_id: imported.id, name: imported.full_name, code: "kept_saved_hours" } ])
+    PayPeriodWorksheetDraft.create!(pay_period: pay_period, company: company, lock_version: 2,
+      payload: { "employees" => { imported.id.to_s => { "tips" => { "amount" => 9, "pool" => "" } } }, "additional_employee_ids" => [] })
+    record, row = preview!
+
+    apply(record, row, confirm_worksheet_draft_overlap: true, expected_draft_lock_version: 2, expected_worksheet_revision: 0)
+    expect(response).to have_http_status(:ok), response.body
+    expect(draft.payload["employees"]).to eq(imported.id.to_s => { "tips" => { "amount" => 9, "pool" => "" } })
+    expect(draft.lock_version).to eq(2)
   end
 
   it "also treats payroll fields as overlapping when the imported row carries payroll components" do
