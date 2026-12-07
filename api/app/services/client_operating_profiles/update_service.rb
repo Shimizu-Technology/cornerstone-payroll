@@ -64,7 +64,10 @@ module ClientOperatingProfiles
         next save_profile!(blocked, amend: true) if blocked
         next save_provenance_today!(previous) if provenance_only? && @effective_on == PayrollBusinessClock.today
 
-        dates = EffectiveDates.new(company: @company, latest: previous, changed_keys: @changes.keys, changes: @changes)
+        # Reset keys count as changes, so a lifecycle rollback riding with a
+        # reset never takes the immediate-rollback or failed-activation amend.
+        dates = EffectiveDates.new(company: @company, latest: previous, changed_keys: (@changes.keys + @reset_keys).uniq,
+          changes: @changes)
         dates.validate!(@effective_on)
         previous ||= create_baseline!
         save_profile!(previous, amend: dates.amend?(@effective_on))
@@ -96,7 +99,10 @@ module ClientOperatingProfiles
 
       @immediate_periods = @company.pay_periods.where(end_date: @effective_on..).order(:id).lock.to_a
       previous = latest || create_baseline!
-      save_profile!(previous, amend: previous.version > 1 && previous.effective_on == @effective_on, immediate: true)
+      # With no saved version before this save, compare against what payroll
+      # resolved without one, not the baseline just created.
+      save_profile!(previous, amend: previous.version > 1 && previous.effective_on == @effective_on, immediate: true,
+        resolved_before: latest)
     end
 
     # A reset or adoption (adopt fills @reset_keys) never rides the in-place
@@ -203,7 +209,7 @@ module ClientOperatingProfiles
       ClientOperatingProfile.create!(LegacyProfileBuilder.baseline_attributes_for(@company, before: @effective_on))
     end
 
-    def save_profile!(previous, amend:, immediate: false)
+    def save_profile!(previous, amend:, immediate: false, resolved_before: previous)
       before = OperatingProfileCatalog.values_for(previous, on: @effective_on)
       base = amend ? before : BaselineSplit.values(company: @company, baseline: previous, values: before, on: @effective_on)
       after = base.merge(@changes)
@@ -237,7 +243,8 @@ module ClientOperatingProfiles
         effective_on: @effective_on, ends_on: amend ? previous.ends_on : nil,
         version: amend ? previous.version : next_version, changed_by_id: @actor.id, reason: @reason.strip
       ))
-      resolved = check_resolution!(previous, candidate, amend: amend, immediate: immediate)
+      resolved = check_resolution!(previous, candidate, amend: amend, immediate: immediate, resolved_before: resolved_before)
+      before_provenance = { legacy_pinned: previous.legacy_pinned, explicit_override_keys: Array(previous.explicit_override_keys).dup }
       attributes.merge!(changed_by: @actor, reason: @reason.strip)
       profile = if amend
         previous.update!(**attributes)
@@ -257,8 +264,8 @@ module ClientOperatingProfiles
       # field. Record what it changed from the resolved values instead.
       if provenance_changed
         metadata.merge!(
-          legacy_pinned: { before: previous.legacy_pinned, after: profile.legacy_pinned },
-          explicit_override_keys: { before: previous.explicit_override_keys, after: profile.explicit_override_keys },
+          legacy_pinned: { before: before_provenance.fetch(:legacy_pinned), after: profile.legacy_pinned },
+          explicit_override_keys: { before: before_provenance.fetch(:explicit_override_keys), after: profile.explicit_override_keys },
           reset_override_keys: @reset_keys, adopt_firm_defaults: @adopt_firm_defaults == true
         )
       end
@@ -344,9 +351,9 @@ module ClientOperatingProfiles
     # - a reset or adoption effective today leaves the pay-calculation values
     #   payroll resolves unchanged on every period it would reach (every
     #   period for an amendment; calculated or later ones for a new version).
-    def check_resolution!(previous, candidate, amend:, immediate:)
+    def check_resolution!(previous, candidate, amend:, immediate:, resolved_before:)
       sources = ResolvedSettings.source_types(@company, previous, candidate)
-      before = ResolvedSettings.values(company: @company, profile: previous, source_types: sources, on: @effective_on)
+      before = ResolvedSettings.values(company: @company, profile: resolved_before, source_types: sources, on: @effective_on)
       after = ResolvedSettings.values(company: @company, profile: candidate, source_types: sources, on: @effective_on)
       changed = ResolvedSettings.changed_keys(before, after)
       if @reset_keys.any? && (unexpected = changed - @reset_keys - @changes.keys).any?
@@ -354,7 +361,7 @@ module ClientOperatingProfiles
       end
 
       check_overtime_pair!(candidate)
-      check_immediate_periods!(previous, candidate, sources, amend: amend) if immediate
+      check_immediate_periods!(previous, candidate, sources, amend: amend, resolved_before: resolved_before) if immediate
       { before: ResolvedSettings.slice(before, changed), after: ResolvedSettings.slice(after, changed), changed: changed }
     end
 
@@ -374,13 +381,13 @@ module ClientOperatingProfiles
     # An amendment also checks today and each later firm default date in the
     # version's range, so a pay value can't change in place where no period
     # exists yet.
-    def check_immediate_periods!(previous, candidate, sources, amend:)
+    def check_immediate_periods!(previous, candidate, sources, amend:, resolved_before:)
       periods = @immediate_periods.select { |period| previous.ends_on.nil? || period.end_date <= previous.ends_on }
       periods = periods.select { |period| immutable_period?(period) } unless amend
       checks = periods.map { |period| { pay_period: period } }
       checks += ([ @effective_on ] + later_firm_default_dates(previous.ends_on)).map { |date| { on: date } } if amend
       unchanged = checks.all? do |at|
-        before = ResolvedSettings.values(company: @company, profile: previous, source_types: sources, **at)
+        before = ResolvedSettings.values(company: @company, profile: resolved_before, source_types: sources, **at)
         after = ResolvedSettings.values(company: @company, profile: candidate, source_types: sources, **at)
         (ResolvedSettings.changed_keys(before, after) & PlatformConfigCatalog::PAY_CALC_KEYS).empty?
       end

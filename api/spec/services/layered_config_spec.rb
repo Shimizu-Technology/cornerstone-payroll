@@ -150,12 +150,62 @@ RSpec.describe "Layered firm configuration defaults" do
       unpinned = settings("cornerstone_workbook")
       expect(unpinned).to have_attributes(tips_default: "already_paid_out", source: "operating_profile_tips")
       expect(unpinned.provenance_label("tips.default")).to eq("Firm default")
-      expect(unpinned.provenance_label("overtime.mode")).to eq("Workbook default").or eq("Adapter/Legacy settings")
+      expect(unpinned.provenance_label("overtime.mode")).to eq("Workbook default")
 
       company.update!(payroll_intake_settings: { "cornerstone_workbook" => { "tips_default" => "paid_in_check" } })
       company_setting = settings("cornerstone_workbook")
       expect(company_setting).to have_attributes(tips_default: "paid_in_check", source: "company_intake_settings")
       expect(company_setting.provenance_label("tips.default")).to eq("Adapter/Legacy settings")
+    end
+
+    it "names the layer that actually supplied workweek alignment in both the profile and fallback branches" do
+      company.update!(pay_frequency: "semimonthly", payroll_intake_source_types: %w[cornerstone_workbook])
+      workbook = { hours_source: "intake_adapter", intake_adapter: "cornerstone_workbook" }
+      profile = create_profile!(options: { "workweek" => { "alignment" => "aligned" } }, **workbook)
+      profile.update_columns(options: profile.options.except("overtime"))
+      stored = settings("cornerstone_workbook")
+      expect(stored).to have_attributes(overtime_mode: "source_reports", workweek_alignment: "aligned")
+      expect(stored.provenance_label("overtime.mode")).to eq("Workbook default")
+      expect(stored.provenance_label("workweek.alignment")).to eq("Legacy pinned")
+
+      profile.update_columns(ends_on: today - 61, effective_on: today - 61)
+      company.update!(pay_frequency: "biweekly",
+        payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "weekly_split" } })
+      fallback = settings("cornerstone_workbook")
+      expect(fallback).to have_attributes(overtime_mode: "weekly_split", workweek_alignment: "aligned")
+      expect(fallback.provenance_label("overtime.mode")).to eq("Adapter/Legacy settings")
+      expect(fallback.provenance_label("workweek.alignment")).to eq("Platform default")
+
+      company.update!(payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "source_reports" } })
+      derived = settings("cornerstone_workbook")
+      expect(derived).to have_attributes(workweek_alignment: "warn_if_offset")
+      expect(derived.provenance_label("workweek.alignment")).to eq("Adapter/Legacy settings")
+    end
+
+    it "keeps the semimonthly workbook schedule when an adopted firm default sets no overtime mode" do
+      company.update!(pay_frequency: "semimonthly", payroll_intake_source_types: %w[cornerstone_workbook])
+      create_workbook_baseline!(before: today - 30)
+      firm_default!({ "employee_portal.former_access_years" => 5 }, effective_on: today - 90)
+
+      profile = update_profile!(adopt: true)
+      expect(profile.inherits_legacy_workbook_defaults?).to be(false)
+      start = today.day <= 15 ? today.beginning_of_month : today.change(day: 16)
+      period = create(:pay_period, company: company, start_date: start, end_date: start.day == 1 ? start + 14 : start.end_of_month,
+        pay_date: (start.day == 1 ? start + 14 : start.end_of_month) + 5)
+      resolved = PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", pay_period: period)
+      expected = PayrollIntake::EffectiveSettings.period_totals_workbook_defaults(company: company, source_type: "cornerstone_workbook",
+        pay_period: period, start_date: period.start_date)
+      expect(resolved).to have_attributes(overtime_mode: "source_reports", workweek_alignment: expected.fetch(:workweek_alignment))
+      expect(resolved.provenance_label("overtime.mode")).to eq("Workbook default")
+      expect { PayrollIntake::Adapters::CornerstoneWorkbook.new(pay_period: period, company: company).validate_overtime_setting! }
+        .not_to raise_error
+
+      # A firm overtime pair still wins over the schedule.
+      OrganizationConfigDefault.update_all(superseded_at: Time.current)
+      firm_default!({ "overtime.mode" => "daily_records", "workweek.alignment" => "aligned" }, effective_on: today - 90)
+      firm = PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", pay_period: period)
+      expect(firm).to have_attributes(overtime_mode: "daily_records", workweek_alignment: "aligned")
+      expect(firm.provenance_label("overtime.mode")).to eq("Firm default")
     end
 
     it "keeps the no-format already_paid_out filter for an unpinned manual profile" do
@@ -258,6 +308,10 @@ RSpec.describe "Layered firm configuration defaults" do
       expect(amended.id).to eq(v2.id)
       expect(company.client_operating_profiles.count).to eq(2)
       expect(audit_for(amended).metadata).to include("amended" => true, "provenance_only" => true)
+      expect(audit_for(amended).metadata.fetch("explicit_override_keys")).to eq(
+        "before" => v2.explicit_override_keys, "after" => v2.explicit_override_keys - %w[client_portal.sensitive_documents_visible]
+      )
+      expect(v2.explicit_override_keys).to include("client_portal.sensitive_documents_visible")
 
       period!(today - 3)
       expect { update_profile!(reset: %w[tips.default]) }
@@ -310,6 +364,38 @@ RSpec.describe "Layered firm configuration defaults" do
         .to raise_error(ClientOperatingProfiles::UpdateService::Invalid, /payroll already uses from today/)
       expect(v2.reload.explicit_override_keys).to include("tips.default")
       expect(company.client_operating_profiles.count).to eq(2)
+    end
+
+    it "keeps a same-day lifecycle rollback with a reset or adoption under the dated-version rules" do
+      create_profile!(ends_on: today - 1)
+      blocked = create_profile!(effective_on: today, version: 2, client_portal_enabled: true, offering: "payroll_portals",
+        lifecycle_mode_activation_failed_at: 2.days.ago,
+        options: { "client_portal" => { "employee_lifecycle_mode" => "client_managed" } })
+      firm_default!({ "tips.default" => "already_paid_out" }, effective_on: today - 90)
+      period!(today - 3, :calculated)
+      stored = blocked.reload.attributes.except("updated_at")
+      rollback = { "client_portal.employee_lifecycle_mode" => "approval_first" }
+
+      [ { reset: %w[tips.default] }, { adopt: true } ].each do |provenance|
+        expect { update_profile!(effective_on: today, changes: rollback, **provenance) }
+          .to raise_error(ClientOperatingProfiles::UpdateService::Invalid, /calculated, approved, or committed/)
+        expect(blocked.reload.attributes.except("updated_at")).to eq(stored)
+      end
+
+      expect(update_profile!(effective_on: today, changes: rollback).id).to eq(blocked.id)
+      expect(blocked.reload).to have_attributes(legacy_pinned: true)
+    end
+
+    it "compares a first-ever reset today against the company's resolution without a saved version" do
+      company.update!(payroll_intake_source_types: %w[spike_email],
+        payroll_intake_settings: { "spike_email" => { "tips_default" => "paid_in_check" } })
+      period!(today - 3, :calculated)
+      expect(settings("spike_email").tips_default).to eq("paid_in_check")
+
+      expect { update_profile!(reset: %w[employee_portal.former_access_years]) }
+        .to raise_error(ClientOperatingProfiles::UpdateService::Invalid)
+      expect(company.client_operating_profiles).to be_empty
+      expect(settings("spike_email").tips_default).to eq("paid_in_check")
     end
 
     it "requires the next draft period when a reset changes pay values on a calculated or committed period, and refuses ahead of a scheduled version" do
@@ -411,6 +497,21 @@ RSpec.describe "Layered firm configuration defaults" do
       expect(audits.count).to eq(4)
       expect(audits.order(:id).last.metadata).to include("version" => 4, "superseded_versions" => [ 3 ], "closed_version" => 2,
         "after_options" => { "employee_portal.former_access_years" => 5 })
+    end
+
+    it "re-reads the actor under the organization lock, refusing one demoted or deactivated while it waited" do
+      [ { role: "admin" }, { active: false } ].each do |change|
+        stale = User.find(actor.id)
+        service = OrganizationConfigDefaults::UpdateService.new(organization: organization, actor: stale,
+          effective_on: today.iso8601, options: { "tips.default" => "already_paid_out" }, reason: "Synthetic", expected_version: nil)
+        allow(OrganizationLock).to receive(:acquire!).and_wrap_original do |original, *args, **options|
+          User.where(id: actor.id).update_all(change)
+          original.call(*args, **options)
+        end
+        expect { service.call }.to raise_error(OrganizationConfigDefaults::UpdateService::Forbidden)
+        expect(OrganizationConfigDefault.where(organization_id: organization.id)).to be_empty
+        User.where(id: actor.id).update_all(role: "org_admin", active: true)
+      end
     end
 
     it "validates dates, reasons, options, actor and optimistic version" do

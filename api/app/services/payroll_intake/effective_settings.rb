@@ -142,17 +142,27 @@ module PayrollIntake
         required = configured_required.nil? ? @company.payroll_intake_required_sources(@source_type) : Array(configured_required).map(&:to_s)
         profile_options = features.profile.options.to_h
         resolver = features.config_resolver
+        # An unpinned version no layer gives an overtime mode keeps the
+        # period-totals workbook schedule (semimonthly and monthly need
+        # source-reported overtime) instead of the platform default.
+        layered_schedule = resolver.layered? && resolver.resolve("overtime.mode").provenance == :platform
         workbook_defaults = if features.profile.inherits_legacy_workbook_defaults?
           self.class.legacy_workbook_defaults(company: @company, start_date: @period_start || @as_of, pay_period: @pay_period)
-        elsif !resolver.layered? && profile_options.dig("overtime", "mode").blank?
+        elsif (!resolver.layered? && profile_options.dig("overtime", "mode").blank?) || layered_schedule
           period_totals_workbook_defaults
         end
+        stored_alignment = profile_options.dig("workweek", "alignment").presence unless layered_schedule
         alignment = if workbook_defaults
-          profile_options.dig("workweek", "alignment").presence || workbook_defaults.fetch(:workweek_alignment)
+          stored_alignment || workbook_defaults.fetch(:workweek_alignment)
         else
           features.workweek_alignment
         end
         pair_provenance = workbook_defaults ? :workbook : resolver.resolve("overtime.mode").provenance
+        alignment_provenance = if workbook_defaults && stored_alignment
+          resolver.resolve("workweek.alignment").provenance
+        else
+          pair_provenance
+        end
         return Result.new(
           source_type: @source_type,
           tips_default: features.tips_default,
@@ -163,7 +173,7 @@ module PayrollIntake
           provenance: {
             "tips.default" => resolver.resolve("tips.default").provenance,
             "overtime.mode" => pair_provenance,
-            "workweek.alignment" => pair_provenance
+            "workweek.alignment" => alignment_provenance
           }
         )
       end
@@ -188,8 +198,13 @@ module PayrollIntake
         [ descriptor&.overtime_mode, descriptor_provenance ],
         [ OperatingProfileCatalog.default_for("overtime.mode"), :platform ]
       )
-      alignment = per_source["workweek_alignment"].presence ||
-        self.class.default_workweek_alignment(overtime)
+      alignment, alignment_provenance = first_layer(
+        [ per_source["workweek_alignment"].presence, :adapter ],
+        # Source-reported overtime implies warn-if-offset; any other mode takes
+        # the platform default alignment.
+        [ ("warn_if_offset" if overtime.to_s == "source_reports"), overtime_provenance ],
+        [ OperatingProfileCatalog.default_for("workweek.alignment"), :platform ]
+      )
       has_company_override = per_source.slice("tips_default", "overtime_mode", "workweek_alignment").values.any?(&:present?)
       profile_tips = per_source["tips_default"].blank? && saved_tips.present?
 
@@ -203,7 +218,7 @@ module PayrollIntake
         provenance: {
           "tips.default" => tips_provenance,
           "overtime.mode" => overtime_provenance,
-          "workweek.alignment" => per_source["workweek_alignment"].present? ? :adapter : overtime_provenance
+          "workweek.alignment" => alignment_provenance
         }
       )
     end

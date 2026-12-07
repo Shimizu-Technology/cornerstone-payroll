@@ -17,9 +17,11 @@ module ClientOperatingProfiles
     }.freeze
 
     # { "features" => { key => value }, "<source_type>" => { key => value } }
+    # profile nil: the company had no saved version (the legacy profile).
     def self.values(company:, profile:, source_types:, on: nil, pay_period: nil)
       date = (on || pay_period.end_date).to_date
-      features = CompanyFeatures.new(company: company, profile: profile, as_of: date)
+      features = CompanyFeatures.new(company: company, as_of: date,
+        profile: profile || LegacyProfileBuilder.build(company, effective_on: date))
       portal_keys = PlatformConfigCatalog::SETTING_KEYS - PlatformConfigCatalog::PAY_CALC_KEYS
       result = { "features" => portal_keys.index_with { |key| features.option(key) } }
       source_types.each do |source_type|

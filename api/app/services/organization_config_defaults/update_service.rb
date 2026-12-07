@@ -72,6 +72,8 @@ module OrganizationConfigDefaults
 
       OrganizationConfigDefault.transaction do
         organization = OrganizationLock.acquire!(@organization.id, mode: "FOR NO KEY UPDATE")
+        # A role change or deactivation committed while this waited counts.
+        @actor = User.uncached { User.find_by(id: @actor&.id) }
         raise Forbidden, StaffRolePolicy.error_message(:manage_organization_modules) unless allowed?(organization)
 
         rows = organization.organization_config_defaults.current.order(:id).lock.to_a

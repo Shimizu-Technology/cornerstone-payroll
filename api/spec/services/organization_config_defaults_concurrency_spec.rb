@@ -185,7 +185,6 @@ RSpec.describe "Firm default saves against concurrent payroll writers", :postgre
     end
   end
 
-
   def build_calculated_period(company:, department:, start_date:, end_date:, pay_date:, status: "calculated")
     employee = create(:employee,
       company: company,

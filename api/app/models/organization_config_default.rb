@@ -16,8 +16,9 @@ class OrganizationConfigDefault < ApplicationRecord
   belongs_to :organization
   belongs_to :changed_by, class_name: "User", optional: true
 
-  # Set by the company transfer's internal timeline copy, which carries past
-  # effective ranges intact. Never set from a request.
+  # Set only by the company transfer's internal timeline copy (p1.12's
+  # OrganizationCompanyTransfer), which carries past effective ranges intact.
+  # Never set from a request.
   attribute :allow_historical_effective_on, :boolean, default: false
 
   before_validation :normalize_options
