@@ -65,6 +65,10 @@ export function NoticePanel({ notice }: { notice: WorkerNotice }): ReactElement 
  * The frame every question screen shares (4.9, 4.19 to 4.21, 4.22): the words in the
  * information column, the answers in band Q, and band B at the bottom. Answers never sit
  * where the tap that opened the screen landed.
+ *
+ * The chained long-break check (right after "Yes, still working") puts its two answers in one
+ * row where no first answer was: the lower slot on tablets, lifted above the first row on
+ * phones (4.22).
  */
 export function QuestionFrame({
   screen,
@@ -72,19 +76,23 @@ export function QuestionFrame({
   answers,
   bottom,
   chained = false,
+  tiles = false,
 }: {
   screen: string;
   info: ReactNode;
   answers: ReactNode;
   bottom: ReactNode;
-  /** The long-break check right after the stale check (W3 styles its one-row layout). */
+  /** The long-break check right after the stale check. */
   chained?: boolean;
+  /** Band Q holds the break tiles rather than answer buttons (4.8). */
+  tiles?: boolean;
 }): ReactElement {
+  const answersClass = ['k-answers', chained ? 'k-chained' : '', tiles ? 'k-answers-tiles' : ''].filter(Boolean).join(' ');
   return (
-    <main className="k-body k-wk k-wk-q" data-kiosk-screen={screen}>
+    <main className={`k-body k-wk k-wk-q${chained ? ' k-wk-chained' : ''}`} data-kiosk-screen={screen}>
       <section className="k-info" data-kiosk-zone="info">{info}</section>
       <section className="k-act" aria-label={t('region.answers')} data-kiosk-zone="action">
-        <div className={`k-answers${chained ? ' k-chained' : ''}`} data-band="Q" data-chained={chained ? '' : undefined}>
+        <div className={answersClass} data-band="Q" data-chained={chained ? '' : undefined}>
           {answers}
         </div>
         {bottom}

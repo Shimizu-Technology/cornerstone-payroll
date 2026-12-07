@@ -9,9 +9,11 @@ module Api
         # A missing lookup key (kiosk spec 6.2) is an outage, not a server error.
         rescue_from Timekeeping::KioskLookupKey::KeyUnavailable, with: :render_kiosk_unavailable
 
+        # Every response is no-store, including the ones that carry raw PINs.
         before_action :set_no_store_headers!
         # Listing, revocation and unlocks stay available while the switch is paused.
-        before_action :require_module_enabled!, only: %i[create configure_worker_credential]
+        before_action :require_module_enabled!,
+          only: %i[create configure_worker_credential update_settings assign_worker_pin assign_all_worker_pins]
         before_action :require_switch_history!,
           only: %i[index revoke disable_worker_credential unlock unlock_all unlock_worker_credential]
 
@@ -62,6 +64,38 @@ module Api
             authorize: write_authorizer
           )
           render json: { credential: credential }
+        end
+
+        def update_settings
+          skip_default_audit_log!
+          input = request.request_parameters
+          render json: service.update_settings!(
+            company: current_company,
+            identification_mode: input["identification_mode"],
+            break_types: input["break_types"],
+            authorize: write_authorizer
+          )
+        end
+
+        # The PIN is shown once, on the slip; only a reset makes a new one.
+        def assign_worker_pin
+          skip_default_audit_log!
+          render json: service.assign_worker_pin!(
+            company: current_company,
+            employee_id: params[:employee_id],
+            authorize: write_authorizer
+          )
+        end
+
+        def assign_all_worker_pins
+          skip_default_audit_log!
+          input = request.request_parameters
+          render json: service.assign_all_worker_pins!(
+            company: current_company,
+            rotate_valid: input["rotate_valid"],
+            confirm: input["confirm"],
+            authorize: write_authorizer
+          )
         end
 
         def disable_worker_credential

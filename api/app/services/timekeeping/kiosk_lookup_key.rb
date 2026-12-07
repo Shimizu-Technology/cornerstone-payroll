@@ -46,8 +46,8 @@ module Timekeeping
     # Versions sign-in needs right now: the current one as soon as any company
     # turns the kiosk on (before its first device), plus every version a lock
     # event was counted under in the last 24 hours, which an unlock still needs
-    # after the switch is paused or every device is revoked. B2 adds the
-    # versions active PIN-only credentials reference.
+    # after the switch is paused or every device is revoked, plus every
+    # version an active credential's PIN lookup digest uses.
     def required_versions(now: Time.current)
       TenantScope.as_system(reason: "Check kiosk lookup key versions for production readiness") do
         module_enabled = CompanyModuleSwitch.open.where(key: Timekeeping::Kiosk::SWITCH_KEY).exists?
@@ -55,9 +55,13 @@ module Timekeeping
           .where.not(code_digest_key_version: nil)
           .distinct
           .pluck(:code_digest_key_version)
-        next [] unless module_enabled || recent.any?
+        pins = TimekeepingKioskWorkerCredential.active
+          .where.not(pin_lookup_key_version: nil)
+          .distinct
+          .pluck(:pin_lookup_key_version)
+        next [] unless module_enabled || recent.any? || pins.any?
 
-        ([ CURRENT_VERSION ] + recent).uniq.sort
+        ([ CURRENT_VERSION ] + recent + pins).uniq.sort
       end
     end
   end

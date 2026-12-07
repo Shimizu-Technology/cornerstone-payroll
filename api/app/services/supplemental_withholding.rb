@@ -657,8 +657,6 @@ class SupplementalWithholding
     # A same-day payment that already counted this one never counts back.
     prior = prior.reject { |item| payroll_item.id && Array(self.class.snapshot_for(item)&.dig("aggregate", "prior_payroll_item_ids")).include?(payroll_item.id) }
     # Corrective paychecks on those payments add their wage and withholding
-    # differences.
-    # Corrective paychecks on those payments add their wage and withholding
     # differences, and the latest one says how much is mandatory now.
     prior_corrections = correction_totals(prior.map(&:id))
     prior_wages = 0.to_d
