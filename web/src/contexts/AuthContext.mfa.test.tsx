@@ -175,8 +175,8 @@ it('shows short setup steps, keeps them while account settings are open, then ve
   expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
   expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
     'Tap Set up now, then add your mobile number.',
-    'Save your backup codes somewhere other than your phone.',
-    'Close the window. We’ll take you to the last step.',
+    'Copy or print your backup codes, and keep them somewhere safe.',
+    'Tap Finish and close the window, and we’ll text you one last code.',
   ]);
   expect(screen.getByText(/ask your Cornerstone administrator/i)).toBeTruthy();
   expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Set up now', troubleLink]);

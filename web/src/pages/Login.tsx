@@ -219,8 +219,8 @@ function MfaEnrollmentPrompt() {
 
       <ol className="list-decimal space-y-2 pl-5 text-base leading-7 text-neutral-800">
         <li>Tap Set up now, then add your mobile number.</li>
-        <li>Save your backup codes somewhere other than your phone.</li>
-        <li>Close the window. We&rsquo;ll take you to the last step.</li>
+        <li>Copy or print your backup codes, and keep them somewhere safe.</li>
+        <li>Tap Finish and close the window, and we&rsquo;ll text you one last code.</li>
       </ol>
 
       {authProblem?.signOutFailed && (

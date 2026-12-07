@@ -295,8 +295,8 @@ function SetUpTwoStepScreen({ onRetry, onSignOut, auto }: { onRetry: () => void;
     </>}>
       <p className="emp-lead">You'll get a text code when you sign in.</p>
       <p className="text-neutral-700">Tap Set up now and add your mobile number.</p>
-      <p className="text-neutral-700">Save your backup codes somewhere other than your phone.</p>
-      <p className="text-neutral-700">When you're done, tap Done, and we'll take you to the last step.</p>
+      <p className="text-neutral-700">Copy or print your backup codes, and keep them somewhere safe.</p>
+      <p className="text-neutral-700">When you're done, tap Done, and we'll text you one last code.</p>
       <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
     </FullScreenState>
   );
