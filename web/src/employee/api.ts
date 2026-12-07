@@ -15,6 +15,7 @@ import {
   type TimeOnlyEntry, type TimeOnlyState, type WorkspaceDestinations,
 } from './time-only-contracts';
 import { parseWorkLinesState, parseWorkLog, type SavedWorkLog, type WorkLinesState } from './work-lines-contracts';
+import { parseWorkSummary, type WorkSummaryState } from './work-summary-contracts';
 import type { WorkLineInput } from '@/lib/work-lines';
 import {
   parseWorkerScheduleState,
@@ -460,6 +461,23 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     return data;
   }
 
+  /** The pay-period work summary path, with the chosen period (or none for the current one). */
+  function summaryPath(path: string, period: string | null): string {
+    return period ? `${path}?${new URLSearchParams({ period }).toString()}` : path;
+  }
+
+  async function summary(path: string, options: RequestOptions): Promise<WorkSummaryState> {
+    const parsed = parseWorkSummary(await request<unknown>(path, options));
+    if (!parsed) throw new EmployeeApiError('server');
+    return parsed;
+  }
+
+  /** A work summary CSV or PDF, held only in memory as a Blob. */
+  async function summaryFile(path: string, format: WorkSummaryFormat, options: RequestOptions): Promise<Blob> {
+    const response = await send(employeeUrl(base, path), options, format === 'csv' ? 'text/csv' : 'application/pdf');
+    return response.blob();
+  }
+
   /** A PDF, held only in memory as a Blob. */
   async function pdf(path: string, linkId: string): Promise<Blob> {
     const response = await send(employeeUrl(base, path), { linkId }, 'application/pdf');
@@ -621,6 +639,20 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       const parsed = parseWorkLog(record(await readJson<unknown>(response))?.work_log);
       if (!parsed) throw new EmployeeApiError('server');
       return { workLog: parsed, replayed: response.headers.get('X-Idempotent-Replay') === 'true' };
+    },
+    /** The worker's own hours for a pay period by client, category and task (p2.04). */
+    workSummary(linkId: string, period: string | null, signal?: AbortSignal): Promise<WorkSummaryState> {
+      return summary(summaryPath('/employee/work_summary', period), { linkId, signal });
+    },
+    workSummaryFile(linkId: string, period: string, format: WorkSummaryFormat): Promise<Blob> {
+      return summaryFile(summaryPath(`/employee/work_summary/${format}`, period), format, { linkId });
+    },
+    /** A time-only contributor's own entries on this grant for a pay period (p2.04). */
+    timeOnlySummary(grantId: string, period: string | null, signal?: AbortSignal): Promise<WorkSummaryState> {
+      return summary(summaryPath('/employee/time_only/summary', period), { timeOnlyGrantId: grantId, signal });
+    },
+    timeOnlySummaryFile(grantId: string, period: string, format: WorkSummaryFormat): Promise<Blob> {
+      return summaryFile(summaryPath(`/employee/time_only/summary/${format}`, period), format, { timeOnlyGrantId: grantId });
     },
     async clockStatus(linkId: string, signal?: AbortSignal): Promise<PhoneClockState> {
       const parsed = parseClockState(await request<unknown>('/employee/clock', { linkId, signal }));
@@ -907,6 +939,8 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 }
 
 export type EmployeeApi = ReturnType<typeof createEmployeeApi>;
+
+export type WorkSummaryFormat = 'csv' | 'pdf';
 
 /** What the signed-in shell shows when it can't open the employee's pay. */
 export type EmployeeProblem = 'unavailable' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';

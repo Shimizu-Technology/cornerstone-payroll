@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import {
   ArrowLeft,
+  ChartColumn,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -37,6 +38,7 @@ import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { WORK_LINES_PATH } from './work-lines';
+import { WORK_SUMMARY_PATH } from './work-summary';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
 
 interface PendingClockAttempt {
@@ -1932,6 +1934,16 @@ export function ClockScreen(): ReactElement {
           <Link to={WORK_LINES_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
             <ClipboardList aria-hidden="true" className="size-4" />
             Log my day or split a session
+          </Link>
+        </Card>
+      )}
+
+      {clock.state.status === 'ready' && (
+        <Card title="Work summary">
+          <p className="text-sm text-neutral-700">See your hours for a pay period by client and task, and download them as CSV or PDF.</p>
+          <Link to={WORK_SUMMARY_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
+            <ChartColumn aria-hidden="true" className="size-4" />
+            View work summary
           </Link>
         </Card>
       )}
