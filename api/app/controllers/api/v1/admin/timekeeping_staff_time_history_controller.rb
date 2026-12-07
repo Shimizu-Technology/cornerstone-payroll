@@ -21,29 +21,26 @@ module Api
         end
 
         def entry
-          payload = presenter.entry(params[:source_entry_id].to_i)
+          payload = (id = Timekeeping::StaffTimeHistory.positive_id(params[:source_entry_id])) && presenter.entry(id)
           return render json: { code: "entry_not_found", error: "That Tax entry isn't in the imported history." }, status: :not_found unless payload
 
           render json: payload
         end
 
+        # The audit rows for the four writes below are recorded by the services,
+        # inside the same locks and transaction as the change.
         def create_import
           import = importer.start!(manifest: params.require(:manifest))
-          record_audit!("timekeeping_staff_time_history#create_import", import, export_id: import.export_id, chunk_count: import.chunk_count)
           render json: { import: presenter.import_json(import) }, status: :created
         end
 
         def apply_chunk
           result = importer.apply_chunk!(import_id: params[:import_id], index: params[:index], chunk: params.require(:chunk))
-          # A repeated chunk is recorded too, as not applied.
-          record_audit!("timekeeping_staff_time_history#apply_chunk", result.import,
-                        export_id: result.import.export_id, chunk: params[:index].to_i + 1, applied: result.applied, completed: result.completed)
           render json: { import: presenter.import_json(result.import), applied: result.applied, completed: result.completed }
         end
 
         def stop_import
           import = importer.stop!(import_id: params[:import_id], reason: params[:reason])
-          record_audit!("timekeeping_staff_time_history#stop_import", import, export_id: import.export_id, chunk: import.next_chunk)
           render json: { import: presenter.import_json(import) }
         end
 
@@ -51,7 +48,6 @@ module Api
           item = Timekeeping::StaffTimeHistory::Disposition.new(company: current_company, actor: current_user, authorize: authorize_write)
                                                            .record!(item_id: params[:item_id], disposition: params[:disposition].to_s,
                                                                     reason: params[:reason])
-          record_audit!("timekeeping_staff_time_history#dispose_item", item, kind: item.kind, disposition: item.disposition)
           render json: { item: presenter.item_json(item) }
         end
 
@@ -97,14 +93,6 @@ module Api
 
         def render_history_error(error)
           render json: { code: error.code, error: error.message, details: error.details }, status: error.status
-        end
-
-        def record_audit!(action, record, **metadata)
-          AuditLog.record!(
-            user: current_user, company_id: current_company.id, organization_id: current_company.organization_id,
-            action: action, record_type: record.class.name, record_id: record.id,
-            metadata: { source: Timekeeping::StaffTimeHistory::SOURCE }.merge(metadata), event_category: "configuration"
-          )
         end
       end
     end

@@ -8,7 +8,8 @@
 # evidence of what Tax recorded: rows are only ever added. A later correction
 # arrives as a new revision next to the earlier one. Imports and
 # reconciliation items keep their identity and are never deleted; only their
-# progress, counts and disposition change.
+# progress, counts and disposition change. Once an import has finished or been
+# stopped, and once an item has been resolved, the row is frozen as decided.
 module TimekeepingStaffTimeHistoryGuards
   EVIDENCE_TABLES = %w[
     timekeeping_history_entry_revisions
@@ -49,9 +50,11 @@ module TimekeepingStaffTimeHistoryGuards
             USING ERRCODE = 'check_violation';
         END IF;
 
-        IF (NEW.id, NEW.company_id, NEW.source_instance, NEW.export_id, NEW.manifest_checksum, NEW.manifest, NEW.chunk_count, NEW.created_at)
+        IF (NEW.id, NEW.company_id, NEW.source_instance, NEW.export_id, NEW.manifest_checksum, NEW.manifest, NEW.chunk_count,
+            NEW.range_start, NEW.range_end, NEW.started_by_user_id, NEW.created_at)
            IS DISTINCT FROM
-           (OLD.id, OLD.company_id, OLD.source_instance, OLD.export_id, OLD.manifest_checksum, OLD.manifest, OLD.chunk_count, OLD.created_at) THEN
+           (OLD.id, OLD.company_id, OLD.source_instance, OLD.export_id, OLD.manifest_checksum, OLD.manifest, OLD.chunk_count,
+            OLD.range_start, OLD.range_end, OLD.started_by_user_id, OLD.created_at) THEN
           RAISE EXCEPTION 'Staff time history import identity is immutable'
             USING ERRCODE = 'check_violation';
         END IF;
@@ -63,6 +66,11 @@ module TimekeepingStaffTimeHistoryGuards
 
         IF NEW.next_chunk < OLD.next_chunk THEN
           RAISE EXCEPTION 'Staff time history import cursor only moves forward'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF OLD.status <> 'in_progress' THEN
+          RAISE EXCEPTION 'A finished or stopped staff time history import is frozen and cannot be changed'
             USING ERRCODE = 'check_violation';
         END IF;
 
@@ -92,6 +100,14 @@ module TimekeepingStaffTimeHistoryGuards
            IS DISTINCT FROM
            (OLD.id, OLD.company_id, OLD.source_instance, OLD.kind, OLD.subject_key, OLD.first_import_id, OLD.created_at) THEN
           RAISE EXCEPTION 'Staff time reconciliation item identity is immutable'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF OLD.status = 'resolved' AND
+           (NEW.status, NEW.disposition, NEW.disposition_reason, NEW.disposed_by_user_id, NEW.disposed_at, NEW.source_entry_id, NEW.detail)
+           IS DISTINCT FROM
+           (OLD.status, OLD.disposition, OLD.disposition_reason, OLD.disposed_by_user_id, OLD.disposed_at, OLD.source_entry_id, OLD.detail) THEN
+          RAISE EXCEPTION 'A resolved staff time reconciliation item keeps its decision and the detail it was decided on'
             USING ERRCODE = 'check_violation';
         END IF;
 

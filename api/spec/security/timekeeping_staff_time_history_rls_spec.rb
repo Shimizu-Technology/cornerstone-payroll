@@ -60,6 +60,9 @@ RSpec.describe "Timekeeping staff time history RLS isolation", :rls, type: :mode
         "UPDATE timekeeping_history_imports SET manifest = '{}' WHERE id = #{import_a.id}" => /identity is immutable/,
         "UPDATE timekeeping_history_imports SET next_chunk = 0 WHERE id = #{import_a.id}" => /only moves forward/,
         "UPDATE timekeeping_history_imports SET status = 'in_progress', completed_at = NULL WHERE id = #{import_a.id}" => /cannot be reopened/,
+        "UPDATE timekeeping_history_imports SET failed_attempts = 3 WHERE id = #{import_a.id}" => /frozen/,
+        "UPDATE timekeeping_history_imports SET range_end = '2027-01-01' WHERE id = #{import_a.id}" => /identity is immutable/,
+        "UPDATE timekeeping_history_imports SET started_by_user_id = #{admin_b.id} WHERE id = #{import_a.id}" => /identity is immutable/,
         "DELETE FROM timekeeping_history_reconciliation_items WHERE id = #{item_id}" => /cannot be deleted/,
         "UPDATE timekeeping_history_reconciliation_items SET subject_key = 'x' WHERE id = #{item_id}" => /identity is immutable/
       }

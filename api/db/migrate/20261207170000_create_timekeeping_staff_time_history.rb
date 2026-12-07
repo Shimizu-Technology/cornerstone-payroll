@@ -153,6 +153,12 @@ class CreateTimekeepingStaffTimeHistory < ActiveRecord::Migration[8.1]
       t.check_constraint "source_revision >= 0", name: :tk_history_revisions_revision_check
       t.check_constraint "jsonb_typeof(allocations) = 'array'", name: :tk_history_revisions_allocations_check
       t.check_constraint "(period_type IS NULL) = (period_start IS NULL)", name: :tk_history_revisions_period_check
+      # Tax ids are positive bigints.
+      t.check_constraint "source_entry_id > 0 AND (tax_user_id IS NULL OR tax_user_id > 0) AND " \
+                         "(client_source_id IS NULL OR client_source_id > 0) AND (category_source_id IS NULL OR category_source_id > 0) AND " \
+                         "(task_source_id IS NULL OR task_source_id > 0) AND (tax_return_id IS NULL OR tax_return_id > 0)",
+        name: :tk_history_revisions_ids_check
+      t.check_constraint "break_minutes IS NULL OR break_minutes >= 0", name: :tk_history_revisions_break_check
     end
     add_import_foreign_key :timekeeping_history_entry_revisions
   end
@@ -186,6 +192,8 @@ class CreateTimekeepingStaffTimeHistory < ActiveRecord::Migration[8.1]
       t.index %i[import_id company_id], name: :idx_tk_history_exports_import
       t.check_constraint "snapshot_checksum ~ '^[0-9a-f]{64}$'", name: :tk_history_exports_checksum_check
       t.check_constraint "end_date >= start_date", name: :tk_history_exports_range_check
+      t.check_constraint "char_length(public_id) BETWEEN 1 AND 193", name: :tk_history_exports_public_id_check
+      t.check_constraint "0 < ALL(entry_ids)", name: :tk_history_exports_entry_ids_check
     end
     add_import_foreign_key :timekeeping_history_exports
   end
@@ -208,6 +216,8 @@ class CreateTimekeepingStaffTimeHistory < ActiveRecord::Migration[8.1]
       t.index %i[import_id company_id], name: :idx_tk_history_references_import
       t.check_constraint "kind IN ('tax_return', 'operation_task')", name: :tk_history_references_kind_check
       t.check_constraint "kind <> 'operation_task' OR client_source_id IS NOT NULL", name: :tk_history_references_task_client_check
+      t.check_constraint "source_ref_id > 0 AND source_entry_id > 0 AND (client_source_id IS NULL OR client_source_id > 0)",
+        name: :tk_history_references_ids_check
     end
     add_import_foreign_key :timekeeping_history_practice_references
   end
@@ -236,6 +246,7 @@ class CreateTimekeepingStaffTimeHistory < ActiveRecord::Migration[8.1]
       t.index %i[company_id source_entry_id], name: :idx_tk_history_items_entry
       t.check_constraint "status IN ('open', 'cleared', 'resolved')", name: :tk_history_items_status_check
       t.check_constraint "char_length(subject_key) BETWEEN 1 AND 200", name: :tk_history_items_subject_check
+      t.check_constraint "source_entry_id IS NULL OR source_entry_id > 0", name: :tk_history_items_entry_check
       t.check_constraint "(status = 'resolved') = (disposition IS NOT NULL) AND " \
                          "(disposition IS NULL) = (disposed_by_user_id IS NULL) AND (disposition IS NULL) = (disposed_at IS NULL) AND " \
                          "(disposition IS NULL OR char_length(btrim(disposition_reason)) BETWEEN 1 AND 500)",

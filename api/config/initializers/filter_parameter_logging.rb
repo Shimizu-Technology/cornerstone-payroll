@@ -182,6 +182,9 @@ Rails.application.config.filter_parameters += [
   :passw, :email, :secret, :token, :ticket, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
   :invite_nonce, :code, :state, :birth, :upload, :tin_fingerprint, :tin_encrypted, :review_notes, :w4_original_location, :w4_entries, :typed_name, :launch_grant, /\Afiles?\z/i,
   /\Anote\z/,
+  # Tax staff time history imports send a whole export manifest and chunks of
+  # up to 2,000 entries (hours, work dates, client ids and descriptions).
+  /\A(?:chunk|manifest)\z/i,
   :before_values, :after_values, :delta_values, :baseline_adjustments, :suffix,
   /\Avalues\z|(?:\A|\.)baseline_adjustments?(?:\.\d+)*\.values\z/i,
   SENSITIVE_EXACT_PARAM_PATTERN,

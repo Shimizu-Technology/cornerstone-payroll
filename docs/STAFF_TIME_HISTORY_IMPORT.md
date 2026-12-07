@@ -58,6 +58,47 @@ SHA-256 (lowercase hex) of the chunk as compact JSON with every object's keys
 sorted, recursively. Payroll refuses a chunk whose checksum isn't the
 manifest's, and an export id whose manifest changed.
 
+The bytes that are hashed are fixed, so Tax has to produce them the same way:
+
+- Compact JSON with no spaces (`{"a":1,"b":[1,2]}`), keys sorted by their
+  string value, arrays kept in order.
+- Text is UTF-8 and is **not** escaped: `é`, `会計` and emoji are written as
+  themselves, never as `\uXXXX`, and `/` is written as `/`. Control
+  characters and `"` and `\` use the standard JSON escapes.
+- `false` and `null` are different values and hash differently; so are an
+  absent key and a `null` one.
+- Numbers use the shortest form that reads back to the same value: `2.5`,
+  `0.1`, and a whole number written as a float keeps its `.0` (`1.0`, not
+  `1`). Send hours as plain decimals; exponent forms (`1e+20`) are written
+  differently by different JSON libraries and must not appear.
+- `NaN` and `Infinity` are not valid and are refused.
+
+`StaffTimeHistory.checksum` in Payroll is the reference; its spec pins a
+literal SHA-256 (computed independently in Python with
+`json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`)
+for a value covering all of the above.
+
+### Limits
+
+A chunk that breaks one of these is refused whole with `invalid_chunk`,
+naming the entry (for example *Time entry 7 in chunk 3 is incomplete (hours
+can't be more than 100 hours)*), and nothing from it is saved:
+
+- Every Tax id (`id`, `user_id`, `client_id`, `category_id`, `task_id`,
+  `tax_return_id`, split ids, reference ids, an export's `entry_ids`) is a
+  positive whole number up to 9,223,372,036,854,775,807, sent as a number.
+- `hours` is a finite number from 0 to 100 (a split's from above 0 to 100);
+  `work_version` and `break_minutes` are whole numbers from 0.
+- An export's `public_id` is at most 193 characters and its `end_date` isn't
+  before its `start_date`.
+- A period is kept only when both `period_type` and a valid `period_start`
+  arrive; the raw row is kept either way.
+- The manifest's `by_approval_status` is `{ "state": count }` with
+  non-negative whole counts, and each of its `users` has a positive id.
+
+Request ids (`import_id`, `item_id`, an entry id) are plain decimal numbers;
+anything else, or an id that isn't in this company's history, answers 404.
+
 ## How Payroll applies it
 
 1. **Start.** The manifest is stored with its checksum. Starting the same
@@ -116,5 +157,27 @@ it, and its practice references. A reference opens the Tax return
 
 Every history write takes, in order: Organization (`FOR SHARE`, through
 `OrganizationLock.acquire!`), Company (`FOR SHARE`), the Phone clock switch,
-then the company's latest history import (`FOR UPDATE`). The last lock
-serializes imports, chunks and dispositions for the company.
+the practice-company check and the operator's access re-check, the company's
+history advisory lock
+(`pg_advisory_xact_lock(hashtextextended('staff-time-history:<company>:cornerstone_tax', 0))`),
+then the company's latest history import (`FOR UPDATE`). The advisory lock
+serializes imports, chunks and dispositions for the company, including the
+company's first import, which has no row to lock yet; everything under the
+locks reads uncached so a waiter sees what the holder committed. Each write's
+audit row (`create_import`, `apply_chunk`, `stop_import`, `dispose_item`,
+with the reason for a stop or a decision) is written inside the same
+transaction as the change.
+
+A failure while writing a chunk is recorded on the import (so **Resume** can
+say what happened); a refusal, an access change or a lock timeout is not.
+
+## What can't change afterwards
+
+- An import that has completed or been stopped is frozen: the database
+  refuses any update to it, and its manifest, range and who started it never
+  change.
+- A resolved item keeps its decision and the detail it was decided on. A
+  later import that finds more of the same problem doesn't rewrite it; the
+  database refuses the change too.
+- A held correction someone accepted becomes the revision that counts, so a
+  later change to that entry is held against it, not against the original.

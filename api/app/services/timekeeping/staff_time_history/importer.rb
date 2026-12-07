@@ -24,71 +24,79 @@ module Timekeeping
       # Returns the import for this export, creating it the first time. The
       # same manifest again returns the same import, so a retried start is safe.
       def start!(manifest:)
+        Current.prevent_view_as_side_effects!
         StaffTimeHistory.require_available!(company)
         manifest = validate_manifest!(manifest)
         manifest_checksum = StaffTimeHistory.checksum(manifest)
 
         StaffTimeHistory.with_history_locks(company, authorize: authorize) do |locked_company, latest|
-          existing = TimekeepingHistoryImport.find_by(company_id: locked_company.id, source_instance: SOURCE, export_id: manifest["export_id"])
-          if existing
-            next existing if existing.manifest_checksum == manifest_checksum
-
-            raise ConflictError.new("export_changed",
-              "Payroll already has export #{manifest['export_id']} with different contents. Ask Tax for a new export instead of changing this one.")
-          end
-          if latest&.in_progress?
-            raise ConflictError.new("import_in_progress",
-              "Export #{latest.export_id} hasn't finished importing. Resume it, or stop it before starting another.",
-              details: { import_id: latest.id, export_id: latest.export_id })
-          end
-
-          TimekeepingHistoryImport.create!(
-            company: locked_company, source_instance: SOURCE, export_id: manifest["export_id"], manifest: manifest,
-            manifest_checksum: manifest_checksum, range_start: Date.iso8601(manifest.dig("range", "start")),
-            range_end: Date.iso8601(manifest.dig("range", "end")), chunk_count: manifest["chunk_count"], started_by_user: actor
-          )
+          import = existing_import(locked_company, latest, manifest, manifest_checksum) ||
+            create_import!(locked_company, manifest, manifest_checksum)
+          StaffTimeHistory.audit!(actor: actor, company: locked_company, action: "timekeeping_staff_time_history#create_import",
+                                  record: import, export_id: import.export_id, chunk_count: import.chunk_count)
+          import
         end
       end
 
       # Ends an unfinished import so a new export can start (for example when
       # Tax has to regenerate a damaged export). Chunks it applied stay staged.
       def stop!(import_id:, reason:)
+        Current.prevent_view_as_side_effects!
         StaffTimeHistory.require_available!(company)
-        reason = reason.to_s.strip
+        reason = StaffTimeHistory.reason_text(reason)
         raise ValidationError.new("reason_required", "Say why, in a few words.") if reason.empty?
         raise ValidationError.new("reason_too_long", "Keep the reason under 500 characters.") if reason.length > 500
 
-        StaffTimeHistory.with_history_locks(company, authorize: authorize) do |_locked_company, latest|
-          raise ConflictError.new("import_not_in_progress", "Only an unfinished import can be stopped.") unless latest&.id == import_id.to_i && latest.in_progress?
+        id = StaffTimeHistory.positive_id(import_id)
+        StaffTimeHistory.with_history_locks(company, authorize: authorize) do |locked_company, latest|
+          raise import_not_found unless id && TimekeepingHistoryImport.exists?(id: id, company_id: locked_company.id)
+          raise ConflictError.new("import_not_in_progress", "Only an unfinished import can be stopped.") unless latest&.id == id && latest.in_progress?
 
           latest.update!(status: "stopped", stopped_at: Time.current, stopped_by_user: actor, stop_reason: reason)
+          StaffTimeHistory.audit!(actor: actor, company: locked_company, action: "timekeeping_staff_time_history#stop_import",
+                                  record: latest, export_id: latest.export_id, chunk: latest.next_chunk, reason: reason)
           latest
         end
       end
 
       def apply_chunk!(import_id:, index:, chunk:)
+        Current.prevent_view_as_side_effects!
         StaffTimeHistory.require_available!(company)
-        index = Integer(index, exception: false)
-        raise ValidationError.new("invalid_chunk", "Chunk number is missing.") if index.nil? || index.negative?
+        id = StaffTimeHistory.positive_id(import_id)
+        raise import_not_found unless id
+
+        index = StaffTimeHistory.chunk_index(index)
+        raise ValidationError.new("invalid_chunk", "Chunk number is missing.") if index.nil?
 
         chunk = validate_chunk!(chunk)
         chunk_checksum = StaffTimeHistory.checksum(chunk)
+        applying = false
         begin
-          StaffTimeHistory.with_history_locks(company, authorize: authorize) do |locked_company, latest|
-            import = TimekeepingHistoryImport.find_by(id: import_id, company_id: locked_company.id)
-            raise ValidationError.new("import_not_found", "That import wasn't found.") unless import
+          StaffTimeHistory.with_history_locks(company, authorize: authorize) do |locked_company, _latest|
+            # The latest import is already locked, and it is the only one that can be in progress.
+            import = TimekeepingHistoryImport.lock.find_by(id: id, company_id: locked_company.id)
+            raise import_not_found unless import
 
-            # Only the latest import can be in progress, and its row is locked.
-            import = latest if latest&.id == import.id
-            next acknowledge!(import, index, chunk_checksum) if import.chunk_applied?(index)
-
-            check_chunk!(import, index, chunk, chunk_checksum)
-            apply!(locked_company, import, index, chunk, chunk_checksum)
+            result =
+              if import.chunk_applied?(index)
+                acknowledge!(import, index, chunk_checksum)
+              else
+                check_chunk!(import, index, chunk, chunk_checksum)
+                applying = true
+                applied = apply!(locked_company, import, index, chunk, chunk_checksum)
+                applying = false
+                applied
+              end
+            # A repeated chunk is recorded too, as not applied.
+            StaffTimeHistory.audit!(actor: actor, company: locked_company, action: "timekeeping_staff_time_history#apply_chunk",
+                                    record: result.import, export_id: result.import.export_id, chunk: index + 1,
+                                    applied: result.applied, completed: result.completed)
+            result
           end
-        rescue ConflictError, ValidationError, PracticeChoices::NotPracticeCompany, ModuleSwitch::Off
-          raise
         rescue StandardError => error
-          record_failure!(import_id, error)
+          # Only a failure while writing the chunk counts against the import:
+          # refusals, access changes and lock timeouts happen before or around it.
+          record_failure!(id, error) if applying && recordable_failure?(error)
           raise
         end
       end
@@ -96,6 +104,50 @@ module Timekeeping
       private
 
       attr_reader :company, :actor, :authorize
+
+      def import_not_found
+        NotFoundError.new("import_not_found", "That import wasn't found.")
+      end
+
+      # The import this manifest already started, or nil when a new one can
+      # start. Raises when the same export changed or another is unfinished.
+      def existing_import(locked_company, latest, manifest, manifest_checksum)
+        existing = TimekeepingHistoryImport.find_by(company_id: locked_company.id, source_instance: SOURCE, export_id: manifest["export_id"])
+        if existing
+          return existing if existing.manifest_checksum == manifest_checksum
+
+          raise ConflictError.new("export_changed",
+            "Payroll already has export #{manifest['export_id']} with different contents. Ask Tax for a new export instead of changing this one.")
+        end
+        return unless latest&.in_progress?
+
+        raise ConflictError.new("import_in_progress",
+          "Export #{latest.export_id} hasn't finished importing. Resume it, or stop it before starting another.",
+          details: { import_id: latest.id, export_id: latest.export_id })
+      end
+
+      # Under the history advisory lock nothing else can start an import, so a
+      # unique violation means another path won; answer as if it had been seen
+      # first rather than failing with a database error.
+      def create_import!(locked_company, manifest, manifest_checksum)
+        TimekeepingHistoryImport.transaction(requires_new: true) do
+          TimekeepingHistoryImport.create!(
+            company: locked_company, source_instance: SOURCE, export_id: manifest["export_id"], manifest: manifest,
+            manifest_checksum: manifest_checksum, range_start: Date.iso8601(manifest.dig("range", "start")),
+            range_end: Date.iso8601(manifest.dig("range", "end")), chunk_count: manifest["chunk_count"], started_by_user: actor
+          )
+        end
+      rescue ActiveRecord::RecordNotUnique
+        latest = TimekeepingHistoryImport.where(company_id: locked_company.id, source_instance: SOURCE).order(id: :desc).lock.first
+        existing_import(locked_company, latest, manifest, manifest_checksum) || raise
+      end
+
+      def recordable_failure?(error)
+        !error.is_a?(Error) &&
+          !error.is_a?(ActiveRecord::ReadOnlyError) &&
+          !error.is_a?(ActiveRecord::LockWaitTimeout) && !error.is_a?(ActiveRecord::Deadlocked) &&
+          !error.is_a?(ActiveRecord::SerializationFailure)
+      end
 
       def acknowledge!(import, index, chunk_checksum)
         return Result.new(import: import, applied: false, completed: import.completed?) if import.applied_chunks[index.to_s] == chunk_checksum
@@ -172,17 +224,30 @@ module Timekeeping
         invalid.call("schema version") unless manifest["schema_version"].to_s.start_with?(SCHEMA_MAJOR)
         invalid.call("source") unless manifest["source"] == SOURCE
         invalid.call("export id") unless manifest["export_id"].is_a?(String) && manifest["export_id"].match?(EXPORT_ID)
-        invalid.call("date range") unless iso_date?(manifest.dig("range", "start")) && iso_date?(manifest.dig("range", "end")) &&
-          manifest.dig("range", "end") >= manifest.dig("range", "start")
+        start_date = parse_date(manifest.dig("range", "start"))
+        end_date = parse_date(manifest.dig("range", "end"))
+        invalid.call("date range") unless start_date && end_date && end_date >= start_date
         count = manifest["chunk_count"]
         invalid.call("chunk count") unless count.is_a?(Integer) && count.between?(1, 10_000)
         sums = manifest["chunk_checksums"]
         invalid.call("chunk checksums") unless sums.is_a?(Array) && sums.length == count && sums.all? { |sum| sum.is_a?(String) && sum.match?(CHECKSUM) }
         expected = manifest["expected"]
         invalid.call("expected counts") unless expected.is_a?(Hash) && EXPECTED_KEYS.all? { |key| expected[key].is_a?(Integer) && expected[key] >= 0 }
-        invalid.call("users") unless manifest["users"].nil? ||
-          (manifest["users"].is_a?(Array) && manifest["users"].all? { |user| user.is_a?(Hash) && user["id"].is_a?(Integer) })
+        invalid.call("expected review states") unless valid_approval_counts?(expected["by_approval_status"])
+        invalid.call("users") unless manifest["users"].nil? || (manifest["users"].is_a?(Array) && manifest["users"].all? { |user| valid_user?(user) })
         manifest
+      end
+
+      # nil, or { "approved" => 3, ... }: the state names are what the page shows.
+      def valid_approval_counts?(counts)
+        counts.nil? || (counts.is_a?(Hash) && counts.all? do |state, number|
+          state.is_a?(String) && state.length.between?(1, 64) && number.is_a?(Integer) && number >= 0
+        end)
+      end
+
+      def valid_user?(user)
+        user.is_a?(Hash) && user["id"].is_a?(Integer) && StaffTimeHistory.positive_id(user["id"]) &&
+          [ user["role"], user["email"] ].all? { |value| value.nil? || value.is_a?(String) }
       end
 
       def validate_chunk!(raw)
@@ -198,10 +263,10 @@ module Timekeeping
         chunk
       end
 
-      def iso_date?(value)
-        value.is_a?(String) && Date.iso8601(value)
+      def parse_date(value)
+        value.is_a?(String) ? Date.iso8601(value) : nil
       rescue Date::Error
-        false
+        nil
       end
     end
   end

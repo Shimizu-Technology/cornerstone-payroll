@@ -159,4 +159,88 @@ RSpec.describe "Timekeeping staff time history", type: :request do
     expect(response).to have_http_status(:not_found)
     expect(response.parsed_body["code"]).to eq("module_switched_off")
   end
+
+  it "answers an unknown or malformed id with not found instead of a validation error or a server error" do
+    start_import
+    import_id = response.parsed_body.dig("import", "id")
+    base = "/api/v1/admin/timekeeping_staff_time_history"
+
+    [ "1abc", "0", "-3", "99999999999999999999", "123456" ].each do |bad|
+      post "#{base}/imports/#{bad}/chunks", params: { index: 0, chunk: chunks[0] }, as: :json, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:not_found), "chunk #{bad}"
+      expect(response.parsed_body["code"]).to eq("import_not_found")
+
+      post "#{base}/imports/#{bad}/stop", params: { reason: "Wrong file" }, as: :json, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:not_found), "stop #{bad}"
+
+      post "#{base}/items/#{bad}/disposition", params: { disposition: "exclude", reason: "x" }, as: :json, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:not_found), "item #{bad}"
+      expect(response.parsed_body["code"]).to eq("item_not_found")
+
+      get "#{base}/entries/#{bad}", headers: headers_for(org_admin)
+      expect(response).to have_http_status(:not_found), "entry #{bad}"
+      expect(response.parsed_body["code"]).to eq("entry_not_found")
+    end
+
+    [ "1abc", "-1", "0x1" ].each do |bad|
+      post "#{base}/imports/#{import_id}/chunks", params: { index: bad, chunk: chunks[0] }, as: :json, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:unprocessable_entity), "index #{bad}"
+      expect(response.parsed_body["code"]).to eq("invalid_chunk")
+    end
+    expect(TenantScope.with_company(company.id) { TimekeepingHistoryImport.sole }).to have_attributes(status: "in_progress", next_chunk: 0, failed_attempts: 0)
+  end
+
+  it "refuses a chunk with a bad value by naming the entry, without a server error or a failed attempt" do
+    bad_chunks = [ history_chunk("req-bad", 0, entries: [ history_entry(1), history_entry(2, "hours" => 500) ]) ]
+    bad_manifest, = history_export(bad_chunks, export_id: "req-bad")
+    post "/api/v1/admin/timekeeping_staff_time_history/imports", params: { manifest: bad_manifest }, as: :json, headers: headers_for(org_admin)
+    import_id = response.parsed_body.dig("import", "id")
+
+    send_chunk(import_id, 0, bad_chunks[0])
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to include("code" => "invalid_chunk")
+    expect(response.parsed_body["error"]).to match(/Time entry 2 in chunk 1 is incomplete \(hours can't be more than 100 hours\)/)
+    expect(TenantScope.with_company(company.id) { TimekeepingHistoryImport.sole }).to have_attributes(failed_attempts: 0, next_chunk: 0)
+  end
+
+  it "treats a stop or decision reason that isn't text as missing, and records the reason in the audit row" do
+    start_import
+    import_id = response.parsed_body.dig("import", "id")
+    base = "/api/v1/admin/timekeeping_staff_time_history/imports/#{import_id}/stop"
+
+    post base, params: { reason: { note: "why" } }, as: :json, headers: headers_for(org_admin)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("reason_required")
+    post base, params: { reason: [ "why" ] }, as: :json, headers: headers_for(org_admin)
+    expect(response.parsed_body["code"]).to eq("reason_required")
+
+    post base, params: { reason: "Wrong file" }, as: :json, headers: headers_for(org_admin)
+    expect(response).to have_http_status(:ok)
+    expect(AuditLog.find_by!(action: "timekeeping_staff_time_history#stop_import").metadata).to include("reason" => "Wrong file", "export_id" => "req-1")
+
+    import_history!(company, org_admin, *history_export([ history_chunk("req-3", 0, entries: [ history_entry(5, "client_id" => 77) ]) ], export_id: "req-3"))
+    item = TenantScope.with_company(company.id) { TimekeepingHistoryReconciliationItem.find_by!(kind: "unmapped_client") }
+    post "/api/v1/admin/timekeeping_staff_time_history/items/#{item.id}/disposition",
+         params: { disposition: "exclude", reason: "Closed client" }, as: :json, headers: headers_for(org_admin)
+    expect(AuditLog.find_by!(action: "timekeeping_staff_time_history#dispose_item").metadata)
+      .to include("kind" => "unmapped_client", "disposition" => "exclude", "reason" => "Closed client")
+
+    post "/api/v1/admin/timekeeping_staff_time_history/items/#{item.id}/disposition",
+         params: { disposition: "exclude", reason: "Again" }, as: :json, headers: headers_for(org_admin)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("item_not_open")
+  end
+
+  it "keeps an export's manifest and chunks out of the request log" do
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    logged = filter.filter(
+      "manifest" => { "export_id" => "req-1", "users" => [ { "id" => 1, "email" => "ana@demo-history.example" } ] },
+      "chunk" => { "entries" => [ { "id" => 1, "hours" => 2.5, "description" => "Bank reconciliation" } ] },
+      "wrapped" => { "chunk" => { "entries" => [ { "id" => 2 } ] } },
+      "index" => 3, "import_id" => "5", "chunk_count" => 4
+    )
+
+    expect(logged).to include("manifest" => "[FILTERED]", "chunk" => "[FILTERED]", "index" => 3, "import_id" => "5", "chunk_count" => 4)
+    expect(logged["wrapped"]).to eq("chunk" => "[FILTERED]")
+  end
 end

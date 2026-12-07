@@ -35,7 +35,7 @@ module Timekeeping
                                                    .order(:source_revision, :id).to_a
         return nil if revisions.empty?
 
-        current_id = StaffTimeHistory.current_revisions(company).where(source_entry_id: source_entry_id).pick(:id)
+        current_id = StaffTimeHistory.current_revisions(company, source_entry_id: source_entry_id).pick(:id)
         exports = TimekeepingHistoryExport.where(company_id: company.id, source_instance: SOURCE)
                                           .where("? = ANY(entry_ids)", source_entry_id).order(:public_id, :id)
         {

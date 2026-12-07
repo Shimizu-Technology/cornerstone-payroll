@@ -9,17 +9,24 @@ module Timekeeping
     # a disposition that changes which revision counts). It records an item for
     # every relationship that doesn't line up, clears derived items whose
     # problem has gone away, and reopens a cleared one that comes back. A
-    # resolved item keeps its disposition. summary is the read-only report.
+    # resolved item keeps its disposition and the detail it was decided on.
+    # summary is the read-only report.
     class Reconciliation
+      MISSING_ENTRY_KINDS = %w[orphan_reference export_entry_missing].freeze
+
       def self.record_item!(company:, import:, kind:, subject_key:, source_entry_id:, detail:)
         item = TimekeepingHistoryReconciliationItem.lock.find_or_initialize_by(
           company_id: company.id, source_instance: SOURCE, kind: kind, subject_key: subject_key
         )
         item.first_import_id ||= import.id
         item.last_import_id = import.id
-        item.source_entry_id = source_entry_id
-        item.detail = detail
-        item.status = "open" if item.new_record? || item.status == "cleared"
+        # A decided item keeps the detail the decision was made on, whatever a
+        # later import finds; the database refuses to change it.
+        unless item.status == "resolved"
+          item.source_entry_id = source_entry_id
+          item.detail = detail
+          item.status = "open" if item.new_record? || item.status == "cleared"
+        end
         item.save!
         item
       end
@@ -31,16 +38,19 @@ module Timekeeping
       # Returns the reconciliation summary stored on the import. include_counts
       # compares the import with its manifest, which only means something once
       # every chunk has arrived.
-      def refresh!(import:, include_counts: true)
-        found = derived_problems
+      # include_missing looks for references and exports whose entries never
+      # arrived, which also only means something once the whole export is in.
+      def refresh!(import:, include_counts: true, include_missing: true)
+        found = derived_problems(include_missing: include_missing)
         found.concat(count_problems(import)) if include_counts
         found.each do |problem|
           self.class.record_item!(company: company, import: import, **problem)
         end
 
         found_keys = found.map { |problem| [ problem[:kind], problem[:subject_key] ] }.to_set
-        TimekeepingHistoryReconciliationItem.where(company_id: company.id, source_instance: SOURCE, status: "open",
-                                                   kind: TimekeepingHistoryReconciliationItem::DERIVED_KINDS)
+        evaluated_kinds = TimekeepingHistoryReconciliationItem::DERIVED_KINDS
+        evaluated_kinds -= MISSING_ENTRY_KINDS unless include_missing
+        TimekeepingHistoryReconciliationItem.where(company_id: company.id, source_instance: SOURCE, status: "open", kind: evaluated_kinds)
                                             .order(:id).lock.each do |item|
           item.update!(status: "cleared", last_import_id: import.id) unless found_keys.include?([ item.kind, item.subject_key ])
         end
@@ -86,13 +96,15 @@ module Timekeeping
       end
 
       def by_worker(current)
-        rows = current.group(:tax_user_id).pluck(:tax_user_id, Arel.sql("MAX(staff_role)"), Arel.sql("COUNT(*)"), Arel.sql("SUM(recorded_minutes)"))
+        rows = current.group(:tax_user_id).pluck(:tax_user_id, Arel.sql("(ARRAY_AGG(staff_role ORDER BY id DESC))[1]"), Arel.sql("COUNT(*)"),
+                                                 Arel.sql("SUM(recorded_minutes)"))
         links = staff_links
         employees = Employee.where(id: links.values.filter_map(&:employee_id)).index_by(&:id)
-        rows.map do |tax_user_id, role, entries, minutes|
+        rows.map do |tax_user_id, revision_role, entries, minutes|
           link = links[tax_user_id]
           {
-            "tax_user_id" => tax_user_id, "email" => user_emails[tax_user_id], "role" => role, "entries" => entries, "minutes" => minutes.to_i,
+            "tax_user_id" => tax_user_id, "email" => user_emails[tax_user_id], "role" => user_roles[tax_user_id] || revision_role,
+            "entries" => entries, "minutes" => minutes.to_i,
             "mapping" => link && { "disposition" => link.disposition, "employee_name" => employees[link.employee_id]&.full_name }
           }
         end.sort_by { |row| [ row["mapping"] ? 1 : 0, row["email"].to_s, row["tax_user_id"].to_i ] }
@@ -124,24 +136,27 @@ module Timekeeping
         }
       end
 
-      def derived_problems
+      def derived_problems(include_missing: true)
         current = StaffTimeHistory.current_revisions(company)
-        staff_problems(current) + choice_problems(current) + entry_problems(current) + reference_problems + export_problems
+        problems = staff_problems(current) + choice_problems(current) + entry_problems(current)
+        include_missing ? problems + reference_problems + export_problems : problems
       end
 
       def staff_problems(current)
         links = staff_links
         rows = current.group(:tax_user_id).pluck(:tax_user_id, Arel.sql("COUNT(*)"), Arel.sql("SUM(recorded_minutes)"),
-                                                 Arel.sql("BOOL_OR(staff_role = 'client')"))
-        rows.flat_map do |tax_user_id, entries, minutes, now_client|
+                                                 Arel.sql("(ARRAY_AGG(staff_role ORDER BY id DESC))[1]"))
+        rows.flat_map do |tax_user_id, entries, minutes, revision_role|
           detail = { "tax_user_id" => tax_user_id, "email" => user_emails[tax_user_id], "entries" => entries, "minutes" => minutes.to_i }
           problems = []
           unless tax_user_id && links[tax_user_id]
             problems << { kind: "unmapped_staff", subject_key: "tax_user:#{tax_user_id || 'none'}", source_entry_id: nil, detail: detail }
           end
           # Tax's current hours feed picks people by today's role, so later
-          # refreshes would miss this person's earlier time.
-          if now_client
+          # refreshes would miss this person's earlier time. The role comes from
+          # the newest manifest that lists them, so a role change shows even
+          # when none of their entries changed.
+          if (user_roles[tax_user_id] || revision_role) == "client"
             problems << { kind: "staff_role_changed", subject_key: "tax_user:#{tax_user_id}", source_entry_id: nil, detail: detail.merge("role" => "client") }
           end
           problems
@@ -243,8 +258,21 @@ module Timekeeping
 
       # Emails from the most recent manifest that listed each Tax user.
       def user_emails
-        @user_emails ||= TimekeepingHistoryImport.where(company_id: company.id, source_instance: SOURCE).order(:id).each_with_object({}) do |import, emails|
-          Array(import.manifest["users"]).each { |user| emails[user["id"]] = user["email"] if user["email"].present? }
+        @user_emails ||= latest_manifest_users.transform_values { |user| user["email"] }.compact_blank
+      end
+
+      # Roles from the most recent manifest that listed each Tax user.
+      def user_roles
+        @user_roles ||= latest_manifest_users.transform_values { |user| user["role"] }.compact_blank
+      end
+
+      # Each Tax user as the newest manifest listing them described them.
+      def latest_manifest_users
+        @latest_manifest_users ||= TimekeepingHistoryImport.where(company_id: company.id, source_instance: SOURCE).order(:id).each_with_object({}) do |import, users|
+          Array(import.manifest["users"]).each do |user|
+            known = users[user["id"]] || {}
+            users[user["id"]] = known.merge(user.slice("email", "role").compact_blank)
+          end
         end
       end
     end

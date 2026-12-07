@@ -9,6 +9,7 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { safeExternalUrl } from '@/lib/safe-url';
 import { ApiError } from '@/services/api';
 import {
   timekeepingStaffTimeHistoryApi as historyApi,
@@ -55,6 +56,20 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
+function errorCode(err: unknown): string | undefined {
+  return err instanceof ApiError ? (err.data as { code?: string } | undefined)?.code : undefined;
+}
+
+/**
+ * A lost connection or a server error may pass on its own, so the same file
+ * can be chosen again to resume. A refusal (a damaged chunk, a stopped export,
+ * a changed manifest) won't: choosing the file again would be refused the same way.
+ */
+function canResume(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return true;
+  return err.status >= 500 || err.status === 408 || err.status === 429 || errorCode(err) === 'chunk_out_of_order';
+}
+
 function describeItem(item: HistoryItem): string {
   const detail = item.detail as Record<string, string | number | number[] | null | undefined>;
   switch (item.kind) {
@@ -92,7 +107,13 @@ function statusBadge(item: HistoryItem) {
   return <Badge variant="default">Decided</Badge>;
 }
 
-function DispositionForm({ item, labels, onSaved }: { item: HistoryItem; labels: Record<string, string>; onSaved: (item: HistoryItem) => void }) {
+function DispositionForm({ item, labels, onSaved, onStale }: {
+  item: HistoryItem;
+  labels: Record<string, string>;
+  onSaved: (item: HistoryItem) => void;
+  /** Someone else already decided this item: the parent reloads and shows their decision. */
+  onStale: () => void;
+}) {
   const [disposition, setDisposition] = useState(item.allowed_dispositions[0] ?? '');
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
@@ -105,7 +126,11 @@ function DispositionForm({ item, labels, onSaved }: { item: HistoryItem; labels:
     try {
       onSaved((await historyApi.disposeItem(item.id, disposition, reason)).item);
     } catch (err) {
-      setError(errorMessage(err, 'Could not save the decision.'));
+      if (err instanceof ApiError && err.status === 409 && errorCode(err) === 'item_not_open') {
+        onStale();
+      } else {
+        setError(errorMessage(err, 'Could not save the decision.'));
+      }
     } finally {
       setSaving(false);
     }
@@ -123,28 +148,29 @@ function DispositionForm({ item, labels, onSaved }: { item: HistoryItem; labels:
         <label htmlFor={reasonId} className={FIELD_LABEL}>Why</label>
         <Textarea id={reasonId} rows={1} value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} />
       </div>
-      <Button className="w-24" onClick={() => void save()} disabled={saving || !reason.trim()}>
+      <Button type="button" className="w-24" onClick={() => void save()} disabled={saving || !reason.trim()}>
         {saving ? 'Saving…' : 'Save'}
       </Button>
       {/* Space for the error is kept so the button never moves when one appears. */}
-      <p role={error ? 'alert' : undefined} className="min-h-5 text-sm text-red-700 sm:col-span-3">{error}</p>
+      <p role={error ? 'alert' : undefined} aria-live="polite" className="min-h-5 break-words text-sm text-red-700 sm:col-span-3">{error}</p>
     </div>
   );
 }
 
-function ItemRow({ item, labels, onOpenEntry, onSaved }: {
+function ItemRow({ item, labels, onOpenEntry, onSaved, onStale }: {
   item: HistoryItem;
   labels: Record<string, string>;
   /** Omitted inside the entry itself. */
   onOpenEntry?: (id: number) => void;
   onSaved: (item: HistoryItem) => void;
+  onStale: () => void;
 }) {
   return (
     <li className="py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="font-medium">{KIND_LABELS[item.kind] ?? item.kind}</p>
-          <p className="text-sm text-neutral-600">{describeItem(item)}</p>
+          <p className="break-words font-medium">{KIND_LABELS[item.kind] ?? item.kind}</p>
+          <p className="break-words text-sm text-neutral-600">{describeItem(item)}</p>
           {item.source_entry_id !== null && onOpenEntry && (
             <button type="button" className="mt-1 text-sm font-medium text-primary-700 underline" onClick={() => onOpenEntry(item.source_entry_id!)}>
               Open Tax entry {item.source_entry_id}
@@ -154,11 +180,11 @@ function ItemRow({ item, labels, onOpenEntry, onSaved }: {
         {statusBadge(item)}
       </div>
       {item.status === 'resolved' && (
-        <p className="mt-2 text-sm text-neutral-700">
+        <p className="mt-2 break-words text-sm text-neutral-700">
           {labels[item.disposition ?? ''] ?? item.disposition} · “{item.disposition_reason}” · {item.disposed_by}, {formatWhen(item.disposed_at)}
         </p>
       )}
-      {item.status === 'open' && <DispositionForm item={item} labels={labels} onSaved={onSaved} />}
+      {item.status === 'open' && <DispositionForm item={item} labels={labels} onSaved={onSaved} onStale={onStale} />}
     </li>
   );
 }
@@ -171,13 +197,17 @@ function EntryPanel({ entryId, labels, onBack, onItemSaved }: {
 }) {
   const [entry, setEntry] = useState<HistoryEntry | null>(null);
   const [error, setError] = useState('');
+  // Only the newest request may fill the panel; an older, slower one is dropped.
+  const requestSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setError('');
     try {
-      setEntry(await historyApi.getEntry(entryId));
+      const fresh = await historyApi.getEntry(entryId);
+      if (seq === requestSeq.current) setEntry(fresh);
     } catch (err) {
-      setError(errorMessage(err, 'Could not load this Tax entry.'));
+      if (seq === requestSeq.current) setError(errorMessage(err, 'Could not load this Tax entry.'));
     }
   }, [entryId]);
 
@@ -189,13 +219,13 @@ function EntryPanel({ entryId, labels, onBack, onItemSaved }: {
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle>Tax entry {entryId}</CardTitle>
-        <Button variant="outline" onClick={onBack}>
+        <Button type="button" variant="outline" onClick={onBack}>
           <ArrowLeft aria-hidden="true" className="mr-2 size-4" />
           Back to items
         </Button>
       </CardHeader>
       <CardContent className="space-y-5 text-sm">
-        {error && <Alert tone="error">{error}</Alert>}
+        <div aria-live="polite">{error && <Alert tone="error">{error}</Alert>}</div>
         {!entry && !error && <p className="text-muted-foreground">Loading…</p>}
         {entry && (
           <>
@@ -235,10 +265,11 @@ function EntryPanel({ entryId, labels, onBack, onItemSaved }: {
                 <ul className="space-y-1">
                   {entry.practice_references.map((reference) => {
                     const name = reference.label ?? (reference.kind === 'tax_return' ? `Tax return ${reference.source_ref_id}` : `Operations task ${reference.source_ref_id}`);
+                    const practiceUrl = safeExternalUrl(reference.practice_url);
                     return (
-                      <li key={reference.id}>
-                        {reference.practice_url ? (
-                          <a className="inline-flex items-center gap-1 font-medium text-primary-700 underline" href={reference.practice_url} target="_blank" rel="noreferrer">
+                      <li key={reference.id} className="break-words">
+                        {practiceUrl ? (
+                          <a className="inline-flex items-center gap-1 font-medium text-primary-700 underline" href={practiceUrl} target="_blank" rel="noopener noreferrer">
                             {name}
                             <ExternalLink aria-hidden="true" className="size-3.5" />
                             <span className="sr-only">(opens Cornerstone Tax)</span>
@@ -274,7 +305,8 @@ function EntryPanel({ entryId, labels, onBack, onItemSaved }: {
                 <h3 className="mb-2 font-semibold">Questions about this entry</h3>
                 <ul className="divide-y">
                   {entry.items.map((item) => (
-                    <ItemRow key={item.id} item={item} labels={labels} onSaved={() => { void load(); onItemSaved(); }} />
+                    <ItemRow key={item.id} item={item} labels={labels} onSaved={() => { void load(); onItemSaved(); }}
+                      onStale={() => { void load(); onItemSaved(); }} />
                   ))}
                 </ul>
               </section>
@@ -301,7 +333,7 @@ export default function TimekeepingStaffTimeHistory() {
   const [searchParams, setSearchParams] = useSearchParams();
   const filter = (FILTERS.find((option) => option.value === searchParams.get('status'))?.value ?? 'open') as HistoryItemFilter;
   const entryParam = Number(searchParams.get('entry'));
-  const entryId = Number.isInteger(entryParam) && entryParam > 0 ? entryParam : null;
+  const entryId = Number.isSafeInteger(entryParam) && entryParam > 0 ? entryParam : null;
 
   const [workspace, setWorkspace] = useState<HistoryWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
@@ -310,20 +342,29 @@ export default function TimekeepingStaffTimeHistory() {
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState('');
   const [importError, setImportError] = useState('');
+  // Said in the page's own words when what was on screen had already changed (another person's decision).
+  const [notice, setNotice] = useState('');
   // A different export was chosen while one is unfinished: offer to stop that one.
   const [blocked, setBlocked] = useState<{ file: File; importId: string; exportId: string } | null>(null);
   const [stopReason, setStopReason] = useState('');
   const [stopping, setStopping] = useState(false);
   const stopReasonId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
+  // Only the newest request may fill the page: a slow answer for an earlier
+  // filter must not replace the list for the current one.
+  const requestSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError('');
     try {
-      setWorkspace(await historyApi.getWorkspace(filter));
+      const fresh = await historyApi.getWorkspace(filter);
+      if (seq !== requestSeq.current) return;
+      setWorkspace(fresh);
       setUnavailable(null);
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       if (err instanceof ApiError && err.status === 404) {
         setUnavailable((err.data as { code?: string } | undefined)?.code === 'practice_company_only'
           ? "Tax time history is only available to the organization's practice company."
@@ -332,7 +373,7 @@ export default function TimekeepingStaffTimeHistory() {
         setError(errorMessage(err, 'Could not load Tax time history.'));
       }
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, [filter]);
 
@@ -358,6 +399,10 @@ export default function TimekeepingStaffTimeHistory() {
       const total = current.chunk_count;
       if (current.status === 'completed') {
         setProgress(`Export ${current.export_id} was already imported. Nothing changed.`);
+      } else if (current.status === 'stopped') {
+        // A stopped export can't be resumed; the chunk loop would only be refused.
+        setProgress('');
+        setImportError(`Export ${current.export_id} was stopped${current.stop_reason ? ` (${current.stop_reason})` : ''} and can't be resumed. Ask Tax for a new export and import that file instead.`);
       } else {
         if (current.next_chunk > 0) setProgress(`Resuming export ${current.export_id} at chunk ${current.next_chunk + 1} of ${total}…`);
         for (let index = current.next_chunk; index < total; index += 1) {
@@ -375,7 +420,7 @@ export default function TimekeepingStaffTimeHistory() {
         setProgress('');
       } else {
         setImportError(errorMessage(err, 'The import stopped.'));
-        setProgress(reached);
+        setProgress(canResume(err) ? reached : '');
       }
       void load();
     } finally {
@@ -405,13 +450,21 @@ export default function TimekeepingStaffTimeHistory() {
   // doesn't jump under the pointer; only the counts are refreshed.
   async function onItemSaved(saved: HistoryItem) {
     const replace = (items: HistoryItem[]) => items.map((item) => (item.id === saved.id ? saved : item));
+    setNotice('');
     setWorkspace((current) => current && { ...current, items: replace(current.items) });
+    const seq = requestSeq.current;
     try {
       const fresh = await historyApi.getWorkspace(filter);
-      setWorkspace((current) => current && { ...fresh, items: replace(current.items) });
+      if (seq === requestSeq.current) setWorkspace((current) => current && { ...fresh, items: replace(current.items) });
     } catch {
       // The decision is saved; the counts catch up on the next load.
     }
+  }
+
+  // Someone else decided this item first: show the list as it is now, with their decision.
+  async function onItemStale() {
+    await load();
+    setNotice("Someone else already decided that item. The list now shows what's current, including their decision.");
   }
 
   if (loading && !workspace && !unavailable) return <div className="p-6 text-sm text-muted-foreground">Loading Tax time history…</div>;
@@ -443,18 +496,15 @@ export default function TimekeepingStaffTimeHistory() {
         </p>
       </div>
 
-      {error && <Alert tone="error">{error}</Alert>}
+      <div aria-live="polite" className="space-y-3 empty:hidden">
+        {error && <Alert tone="error">{error}</Alert>}
+        {notice && <Alert tone="info">{notice}</Alert>}
+      </div>
 
       <Card>
         <CardHeader><CardTitle>Import a Tax export</CardTitle></CardHeader>
         <CardContent className="space-y-3 text-sm">
           <p className="text-neutral-600">Choose the staff time history file exported from Cornerstone Tax. If an import stops, choose the same file again and it picks up where it left off.</p>
-          {unfinished && (
-            <Alert tone="warning">
-              Export {unfinished.export_id} stopped at chunk {unfinished.next_chunk + 1} of {unfinished.chunk_count}
-              {unfinished.last_error_message ? `: ${unfinished.last_error_message}` : '.'} Choose the same file to resume.
-            </Alert>
-          )}
           <div className="flex flex-wrap items-center gap-3">
             <input
               ref={fileInput}
@@ -467,13 +517,22 @@ export default function TimekeepingStaffTimeHistory() {
                 if (file) void importFile(file);
               }}
             />
-            <Button className="w-44" disabled={importing} onClick={() => fileInput.current?.click()}>
+            <Button type="button" className="w-44" disabled={importing} onClick={() => fileInput.current?.click()}>
               <Upload aria-hidden="true" className="mr-2 size-4" />
               {importing ? 'Importing…' : 'Choose export file'}
             </Button>
-            <p aria-live="polite" className="min-h-5 text-neutral-700">{progress}</p>
+            <p aria-live="polite" className="min-h-5 break-words text-neutral-700">{progress}</p>
           </div>
-          {importError && <Alert tone="error">{importError}</Alert>}
+          {/* Everything that appears after a tap goes below the controls that were tapped, so they never move. */}
+          <div aria-live="polite" className="space-y-3 empty:hidden">
+            {unfinished && (
+              <Alert tone="warning">
+                Export {unfinished.export_id} stopped at chunk {unfinished.next_chunk + 1} of {unfinished.chunk_count}
+                {unfinished.last_error_message ? `: ${unfinished.last_error_message}` : '.'} Choose the same file to resume.
+              </Alert>
+            )}
+            {importError && !blocked && <Alert tone="error">{importError}</Alert>}
+          </div>
           {blocked && (
             <Alert tone="warning" className="space-y-2">
               <p>
@@ -485,9 +544,11 @@ export default function TimekeepingStaffTimeHistory() {
                   <label htmlFor={stopReasonId} className={FIELD_LABEL}>Why stop it</label>
                   <Textarea id={stopReasonId} rows={1} value={stopReason} maxLength={500} onChange={(event) => setStopReason(event.target.value)} />
                 </div>
-                <Button variant="outline" className="w-60" disabled={stopping || !stopReason.trim()} onClick={() => void stopAndImport()}>
+                <Button type="button" variant="outline" className="w-60" disabled={stopping || !stopReason.trim()} onClick={() => void stopAndImport()}>
                   {stopping ? 'Stopping…' : 'Stop it and import this file'}
                 </Button>
+                {/* Space for the error is kept so the button never moves when one appears. */}
+                <p aria-live="polite" className="min-h-5 break-words text-sm text-danger-800 sm:col-span-2">{importError}</p>
               </div>
             </Alert>
           )}
@@ -504,7 +565,7 @@ export default function TimekeepingStaffTimeHistory() {
               </TableHeader>
               <TableBody>
                 {workspace.imports.map((item) => (
-                  <TableRow key={item.id}>
+                  <TableRow key={item.id} className="bg-white">
                     <TableCell stickyLeft className="font-medium">{item.export_id}</TableCell>
                     <TableCell>{item.range_start} to {item.range_end}</TableCell>
                     <TableCell>{item.next_chunk} of {item.chunk_count}</TableCell>
@@ -523,7 +584,7 @@ export default function TimekeepingStaffTimeHistory() {
       </Card>
 
       {entryId !== null ? (
-        <EntryPanel entryId={entryId} labels={labels} onBack={() => updateParams({ entry: null })} onItemSaved={() => void load()} />
+        <EntryPanel key={entryId} entryId={entryId} labels={labels} onBack={() => updateParams({ entry: null })} onItemSaved={() => void load()} />
       ) : (
         <>
           <Card>
@@ -558,7 +619,7 @@ export default function TimekeepingStaffTimeHistory() {
                   </TableHeader>
                   <TableBody>
                     {summary.by_worker.map((row) => (
-                      <TableRow key={String(row.tax_user_id)}>
+                      <TableRow key={String(row.tax_user_id)} className="bg-white">
                         <TableCell stickyLeft>{row.email ?? (row.tax_user_id ? `Tax user ${row.tax_user_id}` : 'No staff member')}</TableCell>
                         <TableCell>{row.role ?? '—'}</TableCell>
                         <TableCell>
@@ -585,6 +646,7 @@ export default function TimekeepingStaffTimeHistory() {
                   return (
                     <Button
                       key={option.value}
+                      type="button"
                       variant={filter === option.value ? 'default' : 'outline'}
                       aria-pressed={filter === option.value}
                       className="shrink-0"
@@ -600,7 +662,8 @@ export default function TimekeepingStaffTimeHistory() {
               ) : (
                 <ul className="divide-y">
                   {workspace.items.map((item) => (
-                    <ItemRow key={item.id} item={item} labels={labels} onOpenEntry={(id) => updateParams({ entry: String(id) })} onSaved={(saved) => void onItemSaved(saved)} />
+                    <ItemRow key={item.id} item={item} labels={labels} onOpenEntry={(id) => updateParams({ entry: String(id) })} onSaved={(saved) => void onItemSaved(saved)}
+                      onStale={() => void onItemStale()} />
                   ))}
                 </ul>
               )}

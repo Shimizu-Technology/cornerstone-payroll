@@ -240,4 +240,141 @@ describe('TimekeepingStaffTimeHistory', () => {
 
     expect(await screen.findByText("Tax time history is only available to the organization's practice company.")).toBeTruthy();
   });
+
+  it('puts what appears after a tap below the controls that were tapped', async () => {
+    vi.spyOn(historyApi, 'getWorkspace')
+      .mockResolvedValueOnce(workspace({ imports: [] }))
+      .mockResolvedValue(workspace({ imports: [importRow({ id: '9', export_id: 'tax-hist-2', status: 'in_progress', chunk_count: 3, next_chunk: 1, last_error_message: 'The chunk stopped before it finished.' })] }));
+    vi.spyOn(historyApi, 'startImport').mockResolvedValue({ import: importRow({ id: '9', export_id: 'tax-hist-2', status: 'in_progress', chunk_count: 3, next_chunk: 0 }) });
+    vi.spyOn(historyApi, 'applyChunk').mockRejectedValue(new ApiError('Network down', 503));
+    const { container } = renderPage();
+
+    await screen.findByRole('heading', { name: 'Tax time history' });
+    const choose = screen.getByRole('button', { name: 'Choose export file' });
+    await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, exportFile());
+
+    const stoppedAlert = await screen.findByText(/Export tax-hist-2 stopped at chunk 2 of 3/);
+    expect(screen.getByRole('button', { name: 'Choose export file' })).toBe(choose);
+    expect(await screen.findByText('Network down')).toBeTruthy();
+    // Both messages follow the button in the page, so neither pushes it down.
+    expect(choose.compareDocumentPosition(stoppedAlert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(choose.compareDocumentPosition(screen.getByText('Network down')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows a refused stop in a slot under the button that was already there', async () => {
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace({ imports: [] }));
+    vi.spyOn(historyApi, 'startImport')
+      .mockRejectedValueOnce(new ApiError("Export tax-hist-1 hasn't finished importing.", 409, undefined, { code: 'import_in_progress', details: { import_id: 5, export_id: 'tax-hist-1' } }));
+    vi.spyOn(historyApi, 'stopImport').mockRejectedValue(new ApiError('Only an unfinished import can be stopped.', 409, undefined, { code: 'import_not_in_progress' }));
+    const { container } = renderPage();
+
+    await screen.findByRole('heading', { name: 'Tax time history' });
+    await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, exportFile(1));
+    const stopButton = await screen.findByRole('button', { name: 'Stop it and import this file' });
+    const slot = stopButton.parentElement!.querySelector('p.min-h-5')!;
+    expect(slot.textContent).toBe('');
+    await userEvent.type(screen.getByLabelText('Why stop it'), 'Wrong file');
+    await userEvent.click(stopButton);
+
+    await waitFor(() => expect(slot.textContent).toBe('Only an unfinished import can be stopped.'));
+    expect(screen.getByRole('button', { name: 'Stop it and import this file' })).toBe(stopButton);
+    expect(stopButton.parentElement!.querySelector('p.min-h-5')).toBe(slot);
+    expect(slot.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('explains a stopped export instead of trying its chunks, and only offers to resume after a failure that can pass', async () => {
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace({ imports: [] }));
+    vi.spyOn(historyApi, 'startImport')
+      .mockResolvedValueOnce({ import: importRow({ id: '5', export_id: 'tax-hist-2', status: 'stopped', chunk_count: 3, next_chunk: 1, stop_reason: 'Damaged export' }) })
+      .mockResolvedValueOnce({ import: importRow({ id: '6', export_id: 'tax-hist-2', status: 'in_progress', chunk_count: 3, next_chunk: 0 }) });
+    const apply = vi.spyOn(historyApi, 'applyChunk')
+      .mockRejectedValue(new ApiError("Chunk 1 doesn't match the export's checksum.", 422, undefined, { code: 'chunk_checksum_mismatch' }));
+    const { container } = renderPage();
+    await screen.findByRole('heading', { name: 'Tax time history' });
+    const input = () => container.querySelector('input[type="file"]') as HTMLInputElement;
+
+    await userEvent.upload(input(), exportFile());
+    expect(await screen.findByText(/Export tax-hist-2 was stopped \(Damaged export\) and can't be resumed/)).toBeTruthy();
+    expect(apply).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Choose the same file again to resume/)).toBeNull();
+
+    await userEvent.upload(input(), exportFile());
+    expect(await screen.findByText("Chunk 1 doesn't match the export's checksum.")).toBeTruthy();
+    expect(screen.queryByText(/Choose the same file again to resume/)).toBeNull();
+  });
+
+  it('reloads the list with the other person\'s decision when an item was already settled', async () => {
+    const settled: HistoryItem = { ...unmappedClient, status: 'resolved', disposition: 'exclude', disposition_reason: 'Closed client', disposed_by: 'Dafne', disposed_at: '2026-12-07T01:00:00Z' };
+    const get = vi.spyOn(historyApi, 'getWorkspace')
+      .mockResolvedValueOnce(workspace())
+      .mockResolvedValue(workspace({ items: [settled, heldCorrection] }));
+    vi.spyOn(historyApi, 'disposeItem').mockRejectedValue(new ApiError('Someone already settled this item.', 409, undefined, { code: 'item_not_open' }));
+    renderPage();
+
+    const row = (await screen.findByText("Client isn't in Payroll's copy of Tax's clients")).closest('li')!;
+    await userEvent.type(within(row).getByLabelText('Why'), 'Closed client');
+    await userEvent.click(within(row).getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText(/Leave out of reconciliation · “Closed client” · Dafne/)).toBeTruthy();
+    expect(screen.getByText(/Someone else already decided that item/)).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the newest filter\'s list when an older request answers last', async () => {
+    const resolve: Array<(value: HistoryWorkspace) => void> = [];
+    const get = vi.spyOn(historyApi, 'getWorkspace').mockImplementation((status) =>
+      status === 'open' ? Promise.resolve(workspace()) : new Promise<HistoryWorkspace>((done) => resolve.push(done)));
+    renderPage();
+    await screen.findByRole('heading', { name: 'Tax time history' });
+
+    await userEvent.click(screen.getByRole('button', { name: /^Decided/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'All' }));
+    await waitFor(() => expect(get).toHaveBeenLastCalledWith('all'));
+    resolve[1](workspace({ items: [heldCorrection], items_total: 1 }));
+    await screen.findByText('Change to locked or exported time without an authorized correction');
+    resolve[0](workspace({ items: [unmappedClient], items_total: 1 }));
+
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('?status=all'));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.queryByText("Client isn't in Payroll's copy of Tax's clients")).toBeNull();
+    expect(screen.getByText('Change to locked or exported time without an authorized correction')).toBeTruthy();
+  });
+
+  it('shows the entry that was asked for, not an earlier one that answers late', async () => {
+    const second: HistoryEntry = { ...entry, source_entry_id: 2, revisions: [{ ...entry.revisions[0], id: '20', recorded_minutes: 90 }], practice_references: [], exports: [], items: [] };
+    const secondItem: HistoryItem = { ...heldCorrection, id: '13', source_entry_id: 2 };
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace({ items: [heldCorrection, secondItem] }));
+    let finishFirst: (value: HistoryEntry) => void = () => undefined;
+    vi.spyOn(historyApi, 'getEntry').mockImplementation((id) => (id === 1 ? new Promise<HistoryEntry>((done) => { finishFirst = done; }) : Promise.resolve(second)));
+    renderPage('/companies/7/timekeeping-staff-time-history?entry=1');
+
+    expect(await screen.findByRole('heading', { name: 'Tax entry 1' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Back to items' }));
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Open Tax entry 2' }))[0]);
+    expect(await screen.findByRole('heading', { name: 'Tax entry 2' })).toBeTruthy();
+    await screen.findByText(/1\.50 h/);
+
+    finishFirst(entry);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.getByRole('heading', { name: 'Tax entry 2' })).toBeTruthy();
+    expect(screen.queryByText(/2\.50 h/)).toBeNull();
+  });
+
+  it('opens a practice record only through a safe https link, in a new tab that keeps the page private', async () => {
+    const unsafe: HistoryEntry = {
+      ...entry,
+      practice_references: [
+        { ...entry.practice_references[0], id: '3', practice_url: 'https://tax.example.com/admin/returns/700' },
+        { id: '4', kind: 'operation_task', source_ref_id: 5, client_source_id: 2, label: 'Operations task 5', status: null, practice_path: '/admin/clients/2', practice_url: 'javascript:alert(1)' },
+      ],
+    };
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace());
+    vi.spyOn(historyApi, 'getEntry').mockResolvedValue(unsafe);
+    renderPage('/companies/7/timekeeping-staff-time-history?entry=1');
+
+    const link = await screen.findByRole('link', { name: /2025 1040 · Alpha Co/ });
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(screen.queryByRole('link', { name: /Operations task 5/ })).toBeNull();
+    expect(screen.getByText(/Operations task 5/).textContent).toContain('/admin/clients/2');
+  });
 });
