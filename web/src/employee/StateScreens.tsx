@@ -303,7 +303,7 @@ function SetUpTwoStepScreen({ onRetry, onSignOut, auto }: { onRetry: () => void;
       <TroubleLink onSignOut={onSignOut} />
     </>}>
       <p className="emp-lead">This first time, we'll text you two codes. After that, it's one code each time you sign in.</p>
-      <p className="text-neutral-700">Tap Set up now and add your mobile number. Enter the first code we text you. It confirms the phone is yours.</p>
+      <p className="text-neutral-700">Tap Set up now and add your mobile number. Enter the first code we text you to confirm it's yours.</p>
       <p className="text-neutral-700">Copy or print your backup codes, and keep them somewhere safe.</p>
       <p className="text-neutral-700">When you're done, tap Done. Enter the second code we text you to finish signing in.</p>
       <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>

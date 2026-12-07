@@ -141,7 +141,7 @@ function MfaVerifyStep({ requireEnrollment = false }: { requireEnrollment?: bool
     <div className="mb-6 space-y-4 rounded-2xl border border-neutral-200 bg-neutral-50/60 p-4 sm:p-5">
       <h2 className="text-xl font-semibold text-neutral-900">One more step to keep payroll secure.</h2>
       <p role="status" className="text-base leading-7 text-neutral-800">
-        {notice ? verifyNoticeText[notice] : requireEnrollment ? 'Last step: enter the second code we just texted you.' : 'Tap Verify now to finish signing in.'}
+        {notice ? verifyNoticeText[notice] : requireEnrollment ? 'Last step: enter the second code we text you.' : 'Tap Verify now to finish signing in.'}
       </p>
 
       {authProblem?.signOutFailed && (
@@ -220,7 +220,7 @@ function MfaEnrollmentPrompt() {
       </div>
 
       <ol className="list-decimal space-y-2 pl-5 text-base leading-7 text-neutral-800">
-        <li>Tap Set up now and add your mobile number. Enter the first code we text you. It confirms the phone is yours.</li>
+        <li>Tap Set up now and add your mobile number. Enter the first code we text you to confirm it’s yours.</li>
         <li>Copy or print your backup codes, and keep them somewhere safe.</li>
         <li>Tap Finish and close the window. Enter the second code we text you to finish signing in.</li>
       </ol>
