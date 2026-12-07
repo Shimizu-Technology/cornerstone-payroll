@@ -266,11 +266,15 @@ module Api
         ModuleSwitch.enabled_company_ids(live_companies, HrTaskSources::KEY).to_set
       end
 
+      # Display hint for client Team Access and the staff Client Inbox Payroll Run
+      # Board tab; each endpoint re-checks access and the switch itself.
       def firm_ops_enabled_company_ids(companies)
-        eligible = companies.reject(&:practice_copy?)
-        return Set.new if eligible.empty?
+        return Set.new unless current_user.client? || (!Current.view_as_grant && StaffRolePolicy.allowed?(current_user, :payroll_operations))
 
-        ModuleSwitch.enabled_company_ids(eligible, ModuleSwitch::FIRM_OPS_KEY).to_set
+        operating = companies.select(&:operating?)
+        return Set.new if operating.empty?
+
+        ModuleSwitch.enabled_company_ids(operating, ModuleSwitch::FIRM_OPS_KEY).to_set
       end
     end
   end
