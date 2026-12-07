@@ -74,7 +74,7 @@ RSpec.describe "Layered firm configuration defaults" do
       expect(features).to have_attributes(tips_default: "already_paid_out", former_access_years: 3)
       resolution = features.config_resolver.resolve("tips.default")
       expect(resolution).to have_attributes(value: "already_paid_out", provenance: :legacy_pinned)
-      expect(resolution.label).to eq("Legacy pinned")
+      expect(resolution.label).to eq("Pinned to client")
     end
 
     it "resolves an unpinned version through override, firm, plan and platform layers" do
@@ -143,7 +143,7 @@ RSpec.describe "Layered firm configuration defaults" do
       firm_default!({ "tips.default" => "already_paid_out" }, effective_on: today - 90)
       pinned = settings("cornerstone_workbook", on: today - 40)
       expect(pinned).to have_attributes(tips_default: "paid_in_check", source: "operating_profile_tips")
-      expect(pinned.provenance_label("tips.default")).to eq("Legacy pinned")
+      expect(pinned.provenance_label("tips.default")).to eq("Pinned to client")
 
       create_profile!(effective_on: today - 30, version: 2, legacy_pinned: false, options: { "tips" => { "default" => "paid_in_check" } },
         **spike)
@@ -166,7 +166,7 @@ RSpec.describe "Layered firm configuration defaults" do
       stored = settings("cornerstone_workbook")
       expect(stored).to have_attributes(overtime_mode: "source_reports", workweek_alignment: "aligned")
       expect(stored.provenance_label("overtime.mode")).to eq("Workbook default")
-      expect(stored.provenance_label("workweek.alignment")).to eq("Legacy pinned")
+      expect(stored.provenance_label("workweek.alignment")).to eq("Pinned to client")
 
       profile.update_columns(ends_on: today - 61, effective_on: today - 61)
       company.update!(pay_frequency: "biweekly",

@@ -109,13 +109,13 @@ export function OrganizationPackage() {
       {header}
       <div className="mx-auto max-w-6xl min-w-0 space-y-5 p-4 sm:p-6 lg:p-8">
         {lock && <OrganizationLockNotice lock={lock} />}
-        {/* Scrolls sideways on its own when the tabs don't fit, never the page (UI-01). */}
+        {/* Two columns on a phone, one wrapping row from sm up: every tab stays in view and the page never scrolls sideways (UI-01). */}
         <div role="tablist" aria-label="Organization settings" onKeyDown={moveTab}
-          className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
+          className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
           {ORGANIZATION_TABS.map((item) => (
             <button key={item.id} type="button" role="tab" id={`organization-tab-${item.id}`} aria-selected={tab.id === item.id}
               aria-controls={`organization-panel-${item.id}`} tabIndex={tab.id === item.id ? 0 : -1} onClick={() => selectTab(item.id)}
-              className={cn('min-h-11 flex-none rounded-full border px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10',
+              className={cn('min-h-11 min-w-0 rounded-2xl border px-3 py-1.5 text-center text-sm font-medium leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10 sm:flex-none sm:rounded-full sm:px-4',
                 tab.id === item.id ? 'border-primary-300 bg-primary-50 text-primary-900' : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:text-neutral-950')}>
               {item.label}
             </button>

@@ -47,7 +47,7 @@ export const PROVENANCE_LABELS: Record<ProvenanceKey, string> = {
   plan: 'Plan default',
   firm: 'Firm default',
   client: 'Client override',
-  legacy_pinned: 'Legacy pinned',
+  legacy_pinned: 'Pinned to client',
 };
 
 const PROVENANCE_HELP: Record<ProvenanceKey, string> = {
@@ -72,4 +72,9 @@ export const PROVENANCE_VARIANT: Record<ProvenanceKey, 'default' | 'info' | 'war
 
 export function provenanceHelp(key: ProvenanceKey): string {
   return PROVENANCE_HELP[key] ?? '';
+}
+
+/** Where a setting's value comes from, in this app's words rather than the API's label. */
+export function provenanceLabel(setting: { provenance: string; provenance_key: ProvenanceKey }): string {
+  return PROVENANCE_LABELS[setting.provenance_key] ?? setting.provenance;
 }

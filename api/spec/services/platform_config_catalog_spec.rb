@@ -69,7 +69,7 @@ RSpec.describe PlatformConfigCatalog do
     expect(described_class::PLAN_DEFAULTS.values).to all(be_empty)
     json = described_class.as_json_catalog
     expect(json.fetch(:provenance_labels)).to eq([
-      "Platform default", "Workbook default", "Adapter/Legacy settings", "Plan default", "Firm default", "Client override", "Legacy pinned"
+      "Platform default", "Workbook default", "Adapter/Legacy settings", "Plan default", "Firm default", "Client override", "Pinned to client"
     ])
     expect(json.to_json).not_to match(/price|\$\d/i)
   end
