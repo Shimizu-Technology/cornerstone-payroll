@@ -329,7 +329,9 @@ RSpec.describe ErrorAlertSubscriber do
         a_string_including("StandardError in app/jobs/post_employee_pay_stubs_job.rb:perform"),
         a_string_including("StandardError in app/models/audit_log.rb:record!")
       )
-      expect(sent.map { |payload| payload[:text] }.join).not_to include(":26", ":57")
+      # The location drops line numbers. Match the file:line pairs, not bare
+      # ":26"/":57", which a timestamp in the alert can contain.
+      expect(sent.map { |payload| payload[:text] }.join).not_to include("post_employee_pay_stubs_job.rb:26", "audit_log.rb:57")
     end
   end
 
