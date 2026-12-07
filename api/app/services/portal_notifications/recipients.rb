@@ -215,7 +215,7 @@ module PortalNotifications
         end
 
         return subject.is_a?(Company) && subject.id == event.company_id if event.event_type == "admin_override"
-        if event.event_type == "credential_expiry_reminder_staff"
+        if event.event_type.in?(%w[credential_expiry_reminder_staff timekeeping_kiosk_paused])
           return subject.is_a?(Company) && subject.id == event.company_id
         end
         if event.event_type == "credential_expiry_reminder_client"
@@ -484,6 +484,9 @@ module PortalNotifications
             CompanyStaffAccess.active_staff_for_company?(user_id: user.id, company: company, capability: :payroll_operations)
           elsif event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due w4_renewal_staff w4_lapsed_staff w9_submitted])
             StaffRolePolicy.allowed?(user, :payroll_operations, company: company)
+          elsif event.event_type == "timekeeping_kiosk_paused"
+            # The staff who can unlock kiosks (StaffRolePolicy, timekeeping_kiosks).
+            StaffRolePolicy.allowed?(user, :manage_client_administration, company: company)
           else
             !event.category.in?(%w[employee_changes employee_verifications]) ||
               StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company)

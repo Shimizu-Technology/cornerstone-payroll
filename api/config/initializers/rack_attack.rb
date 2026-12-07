@@ -296,6 +296,27 @@ class Rack::Attack
     throttle_ip(request) if KIOSK_PATH.match?(throttle_path(request))
   end
 
+  # Kiosk sign-in (spec 8.9), on top of kiosk/ip. The device key is a digest
+  # of the paired device token, so the throttle store never holds the token.
+  KIOSK_SESSIONS_PATH = %r{\A/api/v1/kiosk/sessions/?\z}
+
+  def self.kiosk_sign_in?(request)
+    request.post? && KIOSK_SESSIONS_PATH.match?(throttle_path(request))
+  end
+
+  def self.kiosk_device_digest(request)
+    token = request.get_header("HTTP_X_KIOSK_DEVICE_TOKEN").to_s.strip
+    "kiosk-device:#{Digest::SHA256.hexdigest(token)}" if token.present?
+  end
+
+  throttle("kiosk/sessions/device", limit: 12, period: 1.minute) do |request|
+    kiosk_device_digest(request) if kiosk_sign_in?(request)
+  end
+
+  throttle("kiosk/sessions/ip", limit: 30, period: 1.minute) do |request|
+    throttle_ip(request) if kiosk_sign_in?(request)
+  end
+
   # Public dependency probe: throttle per IP so an external caller cannot force
   # repeated database/cache checks (especially on the smaller employee pool).
   # Keep /up completely untouched for load-balancer liveness checks.
