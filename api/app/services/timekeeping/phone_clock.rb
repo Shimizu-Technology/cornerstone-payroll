@@ -3313,7 +3313,7 @@ module Timekeeping
 
     def normalize_exception_type!(raw)
       value = raw.is_a?(String) ? raw.strip : ""
-      unless TimekeepingShiftException::EXCEPTION_TYPES.include?(value)
+      unless %w[meal_waiver split_shift_emergency].include?(value)
         raise ValidationError.new("invalid_exception_type", "Choose a valid exception type: meal_waiver or split_shift_emergency.")
       end
 
@@ -3652,7 +3652,10 @@ module Timekeeping
       punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
       choice_row = work_choice == :load ? shift.work_choice_record : work_choice
       break_rows = breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }
-      own_exception_rows = exceptions || shift.shift_exceptions.sort_by { |row| [ row.recorded_at, row.id ] }
+      own_exception_rows = exceptions || begin
+        scope = shift.association(:shift_exceptions).loaded? ? shift.shift_exceptions : shift.shift_exceptions.includes(:actor_user, :kiosk_device)
+        scope.sort_by { |row| [ row.recorded_at, row.id ] }
+      end
       recovery_rows = recoveries || shift.recovery_events.sort_by { |row| [ row.occurred_at, row.id ] }
       totals = PolicyEvaluator.break_totals(break_rows)
       active_break = break_rows.find(&:active?)
@@ -3876,6 +3879,7 @@ module Timekeeping
         raise ConflictError.new("overlapping_break", "This break overlaps an existing break on this shift.")
       elsif message.include?("idx_timekeeping_shift_exceptions_meal_waiver_unique") ||
           message.include?("idx_timekeeping_shift_exceptions_meal_waiver_v2_unique") ||
+          message.include?("idx_timekeeping_shift_exceptions_long_break_unique") ||
           message.include?("idx_timekeeping_shift_exceptions_split_unique") ||
           message.include?("idx_timekeeping_shift_exceptions_split_worker_unique") ||
           message.include?("idx_timekeeping_shift_exceptions_split_attestation_v2_unique")

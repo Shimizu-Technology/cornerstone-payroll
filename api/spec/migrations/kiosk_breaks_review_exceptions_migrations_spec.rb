@@ -107,6 +107,27 @@ RSpec.describe "Kiosk breaks and review exception migrations" do
         expect(connection.column_exists?(:timekeeping_breaks, :kiosk_device_id)).to be(true)
       end
     end
+
+    it "turns row security off for its checks, so an owner under the policy fails closed" do
+      ApplicationRecord.with_connection do |connection|
+        insert_unchecked!(connection, :timekeeping_breaks, base_break)
+        force_rls!(connection, "timekeeping_breaks")
+        role = "kiosk_breaks_owner_#{SecureRandom.hex(4)}"
+        connection.execute("CREATE ROLE #{role} NOLOGIN NOSUPERUSER NOBYPASSRLS")
+        connection.execute("ALTER TABLE timekeeping_breaks OWNER TO #{role}")
+        guarded = TimekeepingKioskGuards::KIOSK_TABLES + TimekeepingKioskGuards::KIOSK_EVIDENCE_TABLES
+        connection.execute("GRANT SELECT, UPDATE ON #{guarded.join(', ')} TO #{role}")
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            connection.execute("SET LOCAL app.current_company_id = '999999999'")
+            connection.execute("SET LOCAL ROLE #{role}")
+            expect(connection.select_value("SELECT count(*) FROM timekeeping_breaks")).to eq(0)
+            migrate(described_class.new, :down)
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+        expect(connection.column_exists?(:timekeeping_breaks, :kiosk_device_id)).to be(true)
+      end
+    end
   end
 
   describe ValidateKioskBreakConstraints do
@@ -312,6 +333,41 @@ RSpec.describe "Kiosk breaks and review exception migrations" do
           described_class.new.down
           expect(index_names(connection, :timekeeping_shift_exceptions)).to include("idx_timekeeping_shift_exceptions_meal_waiver_unique")
           expect(index_names(connection, :timekeeping_shift_exceptions) & new_indexes).to be_empty
+        end
+      end
+
+      it "turns row security off in down, so a non-superuser owner under forced RLS fails closed" do
+        with_scratch_schema(table_sql) do |connection, schema|
+          described_class.new.up
+          connection.execute(<<~SQL)
+            INSERT INTO timekeeping_shift_exceptions (id, company_id, shift_id, exception_type, work_date, authority_kind,
+              capture_channel, metadata)
+            VALUES (1, 1, 1, 'long_break_review', '2026-12-08', 'worker_report', 'phone', '{"break_id":"1"}')
+          SQL
+          connection.execute("ALTER TABLE timekeeping_shift_exceptions ENABLE ROW LEVEL SECURITY")
+          connection.execute("ALTER TABLE timekeeping_shift_exceptions FORCE ROW LEVEL SECURITY")
+          connection.execute(<<~SQL)
+            CREATE POLICY scratch_company_isolation ON timekeeping_shift_exceptions
+            USING (company_id = NULLIF(current_setting('app.current_company_id', true), '')::bigint)
+          SQL
+          role = "m7b_owner_#{SecureRandom.hex(4)}"
+          connection.execute("CREATE ROLE #{role} NOLOGIN NOSUPERUSER NOBYPASSRLS")
+          begin
+            connection.execute("GRANT USAGE, CREATE ON SCHEMA #{schema} TO #{role}")
+            connection.execute("ALTER TABLE timekeeping_shift_exceptions OWNER TO #{role}")
+            connection.execute("SET app.current_company_id = '999999999'")
+            connection.execute("SET ROLE #{role}")
+            expect(connection.select_value("SELECT count(*) FROM timekeeping_shift_exceptions")).to eq(0)
+            expect { described_class.new.down }.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+            expect(connection.transaction_open?).to be(false)
+            expect(index_names(connection, :timekeeping_shift_exceptions)).to include(*new_indexes)
+          ensure
+            connection.execute("RESET ROLE")
+            connection.execute("RESET app.current_company_id")
+            connection.execute("ALTER TABLE timekeeping_shift_exceptions OWNER TO CURRENT_USER")
+            connection.execute("REVOKE ALL ON SCHEMA #{schema} FROM #{role}")
+            connection.execute("DROP ROLE #{role}")
+          end
         end
       end
     end
