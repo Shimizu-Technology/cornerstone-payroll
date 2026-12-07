@@ -435,6 +435,8 @@ Rails.application.routes.draw do
         resources :companies, only: [ :index, :show, :create, :update ] do
           resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
+          resource :entitlements, only: [ :show, :update ], controller: "companies/entitlements"
+          resource :checklist_items, only: [ :show, :update ], controller: "companies/checklist_items"
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
             post :activate_lifecycle_mode, on: :member
@@ -465,7 +467,13 @@ Rails.application.routes.draw do
           member do
             post "admin_users", to: "organizations#create_admin_user"
           end
+          resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
+          resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
+          resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
+          resources :module_switches, only: [ :index, :update ], param: :key,
+            constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
         end
+        get "platform/catalog", to: "platform/catalog#show"
         resources :company_assignments, only: [ :index, :create, :update, :destroy ] do
           collection do
             put :bulk_update
@@ -486,6 +494,7 @@ Rails.application.routes.draw do
         end
         resources :tax_staff_access_grants, only: [ :index, :create, :update ] do
           collection do
+            post :invite
             patch :settings, action: :update_settings
           end
           member do
@@ -864,6 +873,7 @@ Rails.application.routes.draw do
             post "settlement_cases/:settlement_case_id/route", action: :route_settlement_case, as: :settlement_case_route
           end
           resources :payroll_liabilities, only: [ :index ]
+          resources :custom_checklist_items, only: [ :index, :update ], controller: "pay_periods/custom_checklist_items"
           member do
             get :client_review
             post :record_client_approval

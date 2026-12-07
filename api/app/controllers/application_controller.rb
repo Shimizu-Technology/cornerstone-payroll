@@ -4,11 +4,14 @@ class ApplicationController < ActionController::API
   rescue_from StagingOutboundPolicy::Blocked do |error|
     render json: { error: error.message, staging: true }, status: :service_unavailable
   end
-  rescue_from ModuleSwitch::OrganizationChanged do
+  rescue_from ModuleSwitch::OrganizationChanged, PayPeriod::OrganizationChanged do
     render json: {
       error: "This company's organization changed while your request was being processed. Refresh and retry.",
       code: "organization_changed"
     }, status: :conflict
+  end
+  rescue_from PlatformEntitlements::ModuleNotEntitled do |error|
+    render json: error.as_json, status: :forbidden
   end
   E2E_USER_EMAIL_HEADER = "X-E2E-User-Email"
 
@@ -107,8 +110,8 @@ class ApplicationController < ActionController::API
                         .find_by(email: request.headers[E2E_USER_EMAIL_HEADER].to_s.downcase)
         candidate if candidate&.payroll_access_allowed?
       else
-        preferred = User.includes(:organization).where(role: %w[super_admin admin org_admin]).find(&:payroll_access_allowed?)
-        preferred || User.includes(:organization).find(&:payroll_access_allowed?)
+        preferred = User.includes(:organization).where(role: %w[super_admin admin org_admin]).order(:id).find(&:payroll_access_allowed?)
+        preferred || User.includes(:organization).order(:id).find(&:payroll_access_allowed?)
       end
     end
   end
@@ -141,7 +144,7 @@ class ApplicationController < ActionController::API
   end
 
   def finance_request?
-    controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense", "api/v1/admin/finance_")
+    controller_path.start_with?(*PlatformEntitlements::FirmOperations::FINANCE_CONTROLLER_PREFIXES)
   end
 
   def current_organization_id

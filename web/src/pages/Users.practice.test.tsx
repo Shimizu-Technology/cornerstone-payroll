@@ -18,6 +18,7 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock('@/services/api', () => ({
   usersApi: apiMocks.users,
+  taxStaffAccessGrantsApi: { update: vi.fn() },
   companiesApi: apiMocks.companies,
   companyAssignmentsApi: { list: vi.fn(), updateClientManagement: vi.fn() },
   auditLogsApi: { list: vi.fn() },

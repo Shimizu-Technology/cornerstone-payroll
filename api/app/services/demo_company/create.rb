@@ -2,7 +2,8 @@
 
 module DemoCompany
   # Provisions an empty, permanent demo company. Seeding its employees and
-  # payroll is a separate step; this only creates the company shape.
+  # payroll is a separate step; this only creates the company shape. Inside
+  # an enforced organization it also assigns the demo plan (Entitlements).
   class Create
     FIXTURE_KEY_PATTERN = Company::DEMO_FIXTURE_KEY_PATTERN
     PAY_FREQUENCIES = %w[biweekly weekly semimonthly monthly].freeze
@@ -24,7 +25,7 @@ module DemoCompany
       raise ArgumentError, "Choose a supported pay frequency" unless PAY_FREQUENCIES.include?(pay_frequency)
 
       Company.transaction do
-        organization.lock!
+        OrganizationLock.acquire!(organization, mode: "FOR UPDATE")
         if Company.demo.where(organization_id: organization.id).where("test_workspace_manifest ->> 'demo_fixture_key' = ?", fixture_key).exists?
           raise ArgumentError, "A demo company with this fixture key already exists"
         end
@@ -63,6 +64,7 @@ module DemoCompany
           subject_name: company.name,
           metadata: {}
         )
+        Entitlements.ensure!(company, actor: actor)
         company
       end
     end

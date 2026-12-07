@@ -649,6 +649,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.datetime "lifecycle_mode_activation_failed_at"
     t.jsonb "lifecycle_mode_activation_blockers", default: {}, null: false
     t.string "intake_rules_format", default: "inherit"
+    t.boolean "legacy_pinned", default: true, null: false
+    t.jsonb "explicit_override_keys", default: [], null: false
     t.index ["changed_by_id"], name: "index_client_operating_profiles_on_changed_by_id"
     t.index ["company_id", "effective_on"], name: "idx_client_operating_profiles_company_effective_on", unique: true
     t.index ["company_id", "version"], name: "idx_client_operating_profiles_company_version", unique: true
@@ -657,6 +659,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "client_operating_profiles_dates_check"
     t.check_constraint "hours_source::text = 'intake_adapter'::text AND intake_adapter IS NOT NULL OR hours_source::text <> 'intake_adapter'::text AND intake_adapter IS NULL", name: "client_operating_profiles_intake_adapter_shape_check"
     t.check_constraint "hours_source::text = ANY (ARRAY['connected_app'::character varying::text, 'intake_adapter'::character varying::text, 'manual'::character varying::text, 'salaried_only'::character varying::text])", name: "client_operating_profiles_hours_source_check"
+    t.check_constraint "jsonb_typeof(explicit_override_keys) = 'array'::text", name: "client_operating_profiles_explicit_override_keys_array_check"
     t.check_constraint "jsonb_typeof(options) = 'object'::text", name: "client_operating_profiles_options_object_check"
     t.check_constraint "offering::text = ANY (ARRAY['payroll_service'::character varying::text, 'payroll_portals'::character varying::text, 'workforce_suite'::character varying::text])", name: "client_operating_profiles_offering_check"
     t.check_constraint "version >= 1", name: "client_operating_profiles_version_check"
@@ -800,10 +803,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.string "payroll_intake_primary_portal_source"
     t.string "primary_hours_source"
     t.string "legacy_run_hours_source"
+    t.string "brand_logo_scan_status", default: "not_scanned", null: false
     t.index "lower((subdomain_slug)::text)", name: "index_live_and_demo_companies_on_lower_subdomain_slug", unique: true, where: "((subdomain_slug IS NOT NULL) AND (((payroll_environment)::text = 'live'::text) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)))"
     t.index "lower((subdomain_slug)::text)", name: "index_live_companies_on_lower_subdomain_slug", unique: true, where: "(((payroll_environment)::text = 'live'::text) AND (subdomain_slug IS NOT NULL))"
     t.index "organization_id, ((test_workspace_manifest ->> 'demo_fixture_key'::text))", name: "index_demo_companies_on_organization_fixture_key", unique: true, where: "(((demo = true) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)) AND (COALESCE((test_workspace_manifest ->> 'demo_fixture_key'::text), ''::text) <> ''::text))"
     t.index ["active_printer_profile_id"], name: "index_companies_on_active_printer_profile_id"
+    t.index ["brand_logo_scan_status", "updated_at"], name: "idx_companies_pending_scans", where: "((brand_logo_scan_status)::text = 'pending'::text)"
     t.index ["created_by_id"], name: "index_companies_on_created_by_id"
     t.index ["ein"], name: "index_live_companies_on_ein", unique: true, where: "(((payroll_environment)::text = 'live'::text) AND (NOT demo))"
     t.index ["employee_intake_enabled_by_id"], name: "index_companies_on_employee_intake_enabled_by_id"
@@ -819,6 +824,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.check_constraint "NOT demo OR NOT test_workspace_manifest ? 'demo_fixture_key'::text OR COALESCE(test_workspace_manifest ->> 'demo_fixture_key'::text, ''::text) ~ '^[a-z0-9][a-z0-9-]{2,62}$'::text", name: "companies_demo_fixture_key_format"
     t.check_constraint "NOT demo OR payroll_environment::text = 'live'::text", name: "companies_demo_requires_live_payroll"
     t.check_constraint "NOT demo OR test_workspace_expires_at IS NULL AND test_workspace_archived_at IS NULL AND test_workspace_sealed_at IS NULL", name: "companies_demo_no_test_workspace_lifecycle"
+    t.check_constraint "brand_logo_scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "companies_brand_logo_scan_status_check"
     t.check_constraint "migration_rehearsal_status IS NULL OR (migration_rehearsal_status::text = ANY (ARRAY['pending'::character varying::text, 'ready'::character varying::text, 'failed'::character varying::text]))", name: "companies_migration_rehearsal_status_check"
     t.check_constraint "payroll_environment::text = 'live'::text AND migration_source_company_id IS NULL AND migration_source_batch_id IS NULL AND migration_rehearsal_status IS NULL AND test_workspace_purpose IS NULL OR payroll_environment::text = 'migration_rehearsal'::text AND COALESCE(test_workspace_purpose, ''::character varying)::text = 'demo'::text AND migration_source_company_id IS NULL AND migration_source_batch_id IS NULL AND migration_rehearsal_status IS NOT NULL AND test_workspace_expires_at IS NULL AND test_workspace_archived_at IS NULL AND test_workspace_sealed_at IS NULL AND COALESCE(test_workspace_manifest ->> 'demo_fixture_key'::text, ''::text) ~ '^[a-z0-9][a-z0-9-]{2,62}$'::text OR payroll_environment::text = 'migration_rehearsal'::text AND COALESCE(test_workspace_purpose, ''::character varying)::text <> 'demo'::text AND migration_source_company_id IS NOT NULL AND migration_rehearsal_status IS NOT NULL AND test_workspace_purpose IS NOT NULL AND (test_workspace_purpose::text <> 'migration_rehearsal'::text OR migration_source_batch_id IS NOT NULL)", name: "companies_test_workspace_shape_check"
     t.check_constraint "payroll_environment::text = ANY (ARRAY['live'::character varying::text, 'migration_rehearsal'::character varying::text])", name: "companies_payroll_environment_check"
@@ -843,6 +849,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.index ["user_id"], name: "index_company_assignments_on_user_id"
     t.check_constraint "NOT client_management OR workspace_access_level IS NULL AND granted_by_id IS NOT NULL", name: "company_assignments_client_management_live_shape"
     t.check_constraint "workspace_access_level IS NULL OR (workspace_access_level::text = ANY (ARRAY['operator'::character varying::text, 'reviewer'::character varying::text, 'workspace_admin'::character varying::text]))", name: "company_assignments_workspace_access_level_check"
+  end
+
+  create_table "company_checklist_item_overrides", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "organization_id", null: false
+    t.string "item_key", null: false
+    t.string "source", null: false
+    t.string "label"
+    t.string "category"
+    t.boolean "enabled", default: true, null: false
+    t.string "auto_check_signal"
+    t.boolean "proof_required"
+    t.integer "due_offset_days_from_payday"
+    t.bigint "default_assignee_id"
+    t.integer "position", default: 0, null: false
+    t.bigint "updated_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "item_key" ], name: "idx_company_checklist_item_overrides_key", unique: true
+    t.index [ "default_assignee_id" ], name: "index_company_checklist_item_overrides_on_default_assignee_id"
+    t.index [ "organization_id" ], name: "index_company_checklist_item_overrides_on_organization_id"
+    t.index [ "updated_by_id" ], name: "index_company_checklist_item_overrides_on_updated_by_id"
+    t.check_constraint "(source::text = 'company_custom'::text) = (item_key::text ~~ 'company\\_%'::text)", name: "company_checklist_item_overrides_key_namespace_check"
+    t.check_constraint "auto_check_signal IS NULL OR (auto_check_signal::text = ANY (ARRAY['none'::character varying, 'eftps_recorded'::character varying, 'guam_withholding_recorded'::character varying]::text[]))", name: "company_checklist_item_overrides_signal_check"
+    t.check_constraint "due_offset_days_from_payday IS NULL OR due_offset_days_from_payday >= '-7'::integer AND due_offset_days_from_payday <= 14", name: "company_checklist_item_overrides_due_offset_check"
+    t.check_constraint "item_key::text ~ '^[a-z][a-z0-9_]{0,63}$'::text", name: "company_checklist_item_overrides_item_key_check"
+    t.check_constraint "source::text <> 'company_custom'::text OR label IS NOT NULL AND category IS NOT NULL", name: "company_checklist_item_overrides_custom_fields_check"
+    t.check_constraint "source::text = ANY (ARRAY['firm_override'::character varying, 'company_custom'::character varying]::text[])", name: "company_checklist_item_overrides_source_check"
   end
 
   create_table "company_credential_types", force: :cascade do |t|
@@ -871,6 +905,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.check_constraint "length(btrim(name::text)) > 0", name: "company_credential_types_name_present"
     t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying::text, 'cornerstone'::character varying::text])", name: "company_credential_types_owner_party"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "company_credential_types_status"
+  end
+
+  create_table "company_entitlements", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "organization_id", null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.datetime "superseded_at"
+    t.integer "version", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.string "plan_key", null: false
+    t.jsonb "addon_module_keys", default: [], null: false
+    t.string "payer_type", default: "firm", null: false
+    t.string "enforcement_mode", default: "advisory", null: false
+    t.jsonb "limits", default: {}, null: false
+    t.bigint "changed_by_id"
+    t.string "reason", limit: 500, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["changed_by_id"], name: "index_company_entitlements_on_changed_by_id"
+    t.index ["company_id", "version"], name: "idx_company_entitlements_company_version", unique: true
+    t.index ["company_id"], name: "idx_company_entitlements_one_current", unique: true, where: "(superseded_at IS NULL)"
+    t.index ["organization_id"], name: "index_company_entitlements_on_organization_id"
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 500", name: "company_entitlements_reason_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "company_entitlements_ends_on_check"
+    t.check_constraint "enforcement_mode::text = ANY (ARRAY['advisory'::character varying, 'enforced'::character varying]::text[])", name: "company_entitlements_enforcement_mode_check"
+    t.check_constraint "jsonb_typeof(addon_module_keys) = 'array'::text", name: "company_entitlements_addon_keys_array"
+    t.check_constraint "jsonb_typeof(limits) = 'object'::text", name: "company_entitlements_limits_object"
+    t.check_constraint "payer_type::text = ANY (ARRAY['firm'::character varying, 'client'::character varying]::text[])", name: "company_entitlements_payer_type_check"
+    t.check_constraint "plan_key::text = ANY (ARRAY['base'::character varying, 'portals_hr'::character varying, 'workforce_suite'::character varying]::text[])", name: "company_entitlements_plan_key_check"
+    t.check_constraint "version > 0", name: "company_entitlements_version_check"
   end
 
   create_table "company_help_contacts", force: :cascade do |t|
@@ -2002,6 +2067,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.check_constraint "tax_year >= 2000 AND tax_year <= 2200", name: "retirement_year_input_year"
   end
 
+  create_table "employee_signed_form_upload_scans", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_signed_form_upload_id", null: false
+    t.string "scan_status", default: "pending", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id" ], name: "index_employee_signed_form_upload_scans_on_company_id"
+    t.index [ "employee_signed_form_upload_id" ], name: "idx_signed_form_upload_scans_upload", unique: true
+    t.index [ "scan_status", "updated_at" ], name: "idx_signed_form_upload_scans_status_updated"
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "signed_form_upload_scans_scan_status_check"
+  end
+
   create_table "employee_signed_form_uploads", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "employee_id", null: false
@@ -2700,10 +2777,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.string "sha256", null: false
     t.string "storage_key", null: false
     t.datetime "updated_at", null: false
+    t.string "scan_status", default: "not_scanned", null: false
     t.index ["created_by_id"], name: "index_expense_artifacts_on_created_by_id"
     t.index ["expense_id"], name: "index_expense_artifacts_on_expense_id"
     t.index ["organization_id"], name: "index_expense_artifacts_on_organization_id"
+    t.index ["scan_status", "updated_at"], name: "idx_expense_artifacts_pending_scans", where: "((scan_status)::text = 'pending'::text)"
     t.index ["storage_key"], name: "index_expense_artifacts_on_storage_key", unique: true
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "expense_artifacts_scan_status_check"
   end
 
   create_table "expense_payments", force: :cascade do |t|
@@ -3281,12 +3361,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.string "verification_error"
     t.string "verification_status", default: "verified", null: false
     t.datetime "verified_at"
+    t.string "scan_status", default: "not_scanned", null: false
     t.index ["company_id"], name: "index_historical_import_source_files_on_company_id"
     t.index ["historical_import_batch_id", "position"], name: "idx_historical_source_files_batch_position", unique: true
     t.index ["historical_import_batch_id"], name: "idx_on_historical_import_batch_id_77cd828a3a"
+    t.index ["scan_status", "updated_at"], name: "idx_historical_import_source_files_pending_scans", where: "((scan_status)::text = 'pending'::text)"
     t.index ["storage_key"], name: "index_historical_import_source_files_on_storage_key", unique: true
     t.index ["uploaded_by_id"], name: "index_historical_import_source_files_on_uploaded_by_id"
     t.check_constraint "byte_size > 0", name: "historical_source_files_positive_size"
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "historical_import_source_files_scan_status_check"
     t.check_constraint "verification_status::text = ANY (ARRAY['verified'::character varying::text, 'failed'::character varying::text])", name: "historical_source_files_verification_status"
   end
 
@@ -3598,16 +3681,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.boolean "show_service_period", default: true, null: false
     t.boolean "show_item_column", default: true, null: false
     t.boolean "show_how_to_pay", default: true, null: false
+    t.string "logo_scan_status", default: "not_scanned", null: false
     t.index ["finance_book_id", "is_default"], name: "index_invoice_billing_profiles_one_default_per_book", unique: true, where: "(is_default = true)"
     t.index ["finance_book_id", "name"], name: "index_invoice_billing_profiles_on_finance_book_id_and_name", unique: true
     t.index ["finance_book_id"], name: "index_invoice_billing_profiles_on_finance_book_id"
     t.index ["id", "finance_book_id"], name: "index_invoice_billing_profiles_on_id_and_finance_book_id", unique: true
+    t.index ["logo_scan_status", "updated_at"], name: "idx_invoice_billing_profiles_pending_scans", where: "((logo_scan_status)::text = 'pending'::text)"
     t.index ["logo_storage_key"], name: "index_invoice_billing_profiles_on_logo_storage_key", unique: true
     t.index ["organization_id"], name: "index_invoice_billing_profiles_on_organization_id"
     t.check_constraint "(numbering_style::text = ANY (ARRAY['yearly'::character varying::text, 'continuing'::character varying::text])) AND next_invoice_number > 0", name: "invoice_numbering_valid"
     t.check_constraint "accent_color IS NULL OR accent_color::text ~ '^#[0-9A-F]{6}$'::text", name: "invoice_billing_profile_accent_color_valid"
     t.check_constraint "invoice_number_width IS NULL OR invoice_number_width >= 1 AND invoice_number_width <= 12", name: "invoice_billing_profile_number_width_valid"
     t.check_constraint "invoice_theme::text = ANY (ARRAY['classic'::character varying::text, 'modern'::character varying::text, 'professional'::character varying::text, 'banner'::character varying::text])", name: "invoice_billing_profile_theme_valid"
+    t.check_constraint "logo_scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "invoice_billing_profiles_logo_scan_status_check"
     t.check_constraint "logo_size::text = ANY (ARRAY['small'::character varying::text, 'medium'::character varying::text, 'large'::character varying::text])", name: "invoice_billing_profile_logo_size_valid"
   end
 
@@ -3621,9 +3707,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.integer "preview_version"
     t.string "role", null: false
     t.datetime "updated_at", null: false
+    t.string "scan_status", default: "not_scanned", null: false
     t.index ["invoice_chat_session_id", "created_at"], name: "idx_invoice_chat_messages_on_session_created"
     t.index ["invoice_chat_session_id"], name: "index_invoice_chat_messages_on_invoice_chat_session_id"
+    t.index ["scan_status", "updated_at"], name: "idx_invoice_chat_messages_pending_scans", where: "((scan_status)::text = 'pending'::text)"
     t.check_constraint "role::text = ANY (ARRAY['user'::character varying::text, 'assistant'::character varying::text])", name: "check_invoice_chat_messages_role"
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "invoice_chat_messages_scan_status_check"
   end
 
   create_table "invoice_chat_sessions", force: :cascade do |t|
@@ -4088,6 +4177,87 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.check_constraint "effect_count >= 0 AND effect_count <= 1", name: "operational_queue_probes_effect_count_range"
   end
 
+  create_table "organization_config_defaults", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.datetime "superseded_at"
+    t.integer "version", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.jsonb "options", default: {}, null: false
+    t.bigint "changed_by_id"
+    t.string "reason", limit: 500, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["changed_by_id"], name: "index_organization_config_defaults_on_changed_by_id"
+    t.index ["organization_id", "effective_on"], name: "idx_organization_config_defaults_timeline"
+    t.index ["organization_id", "version"], name: "idx_organization_config_defaults_org_version", unique: true
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 500", name: "organization_config_defaults_reason_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "organization_config_defaults_ends_on_check"
+    t.check_constraint "jsonb_typeof(options) = 'object'::text", name: "organization_config_defaults_options_object"
+    t.check_constraint "version > 0", name: "organization_config_defaults_version_check"
+    t.exclusion_constraint "organization_id WITH =, daterange(effective_on, ends_on, '[]'::text) WITH &&", where: "superseded_at IS NULL", using: :gist, name: "organization_config_defaults_no_overlap"
+  end
+
+  create_table "organization_entitlements", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.datetime "superseded_at"
+    t.integer "version", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.string "enforcement_mode", default: "advisory", null: false
+    t.jsonb "enabled_module_keys", default: [], null: false
+    t.jsonb "limits", default: {}, null: false
+    t.date "seasonal_seats_active_until"
+    t.bigint "changed_by_id"
+    t.string "reason", limit: 500, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["changed_by_id"], name: "index_organization_entitlements_on_changed_by_id"
+    t.index ["organization_id", "version"], name: "idx_organization_entitlements_org_version", unique: true
+    t.index ["organization_id"], name: "idx_organization_entitlements_one_current", unique: true, where: "(superseded_at IS NULL)"
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 500", name: "organization_entitlements_reason_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "organization_entitlements_ends_on_check"
+    t.check_constraint "enforcement_mode::text = ANY (ARRAY['advisory'::character varying, 'enforced'::character varying]::text[])", name: "organization_entitlements_enforcement_mode_check"
+    t.check_constraint "jsonb_typeof(enabled_module_keys) = 'array'::text", name: "organization_entitlements_module_keys_array"
+    t.check_constraint "jsonb_typeof(limits) = 'object'::text", name: "organization_entitlements_limits_object"
+    t.check_constraint "version > 0", name: "organization_entitlements_version_check"
+  end
+
+  create_table "organization_fulfillment_step_defaults", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.jsonb "core_step_defaults", default: {}, null: false
+    t.jsonb "custom_item_templates", default: [], null: false
+    t.bigint "updated_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_id" ], name: "idx_organization_fulfillment_step_defaults_org", unique: true
+    t.index [ "updated_by_id" ], name: "index_organization_fulfillment_step_defaults_on_updated_by_id"
+    t.check_constraint "jsonb_typeof(core_step_defaults) = 'object'::text", name: "organization_fulfillment_step_defaults_core_object"
+    t.check_constraint "jsonb_typeof(custom_item_templates) = 'array'::text", name: "organization_fulfillment_step_defaults_templates_array"
+  end
+
+  create_table "organization_module_switches", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "key", null: false
+    t.datetime "turned_on_at", null: false
+    t.bigint "turned_on_by_id"
+    t.datetime "turned_off_at"
+    t.bigint "turned_off_by_id"
+    t.text "off_reason"
+    t.jsonb "checks", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "key", "turned_on_at"], name: "idx_organization_module_switches_history"
+    t.index ["organization_id", "key"], name: "idx_organization_module_switches_open", unique: true, where: "(turned_off_at IS NULL)"
+    t.index ["turned_off_by_id"], name: "index_organization_module_switches_on_turned_off_by_id"
+    t.index ["turned_on_by_id"], name: "index_organization_module_switches_on_turned_on_by_id"
+    t.check_constraint "jsonb_typeof(checks) = 'object'::text", name: "organization_module_switches_checks_object"
+    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying, 'org.tax_staff_shared_login'::character varying]::text[])", name: "organization_module_switches_key_check"
+    t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND off_reason IS NOT NULL AND char_length(btrim(off_reason)) >= 1 AND char_length(btrim(off_reason)) <= 500", name: "organization_module_switches_close_fields"
+  end
+
   create_table "organizations", force: :cascade do |t|
     t.integer "client_limit", default: 3
     t.datetime "created_at", null: false
@@ -4154,6 +4324,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.index ["pay_period_id", "action_type"], name: "idx_ppce_pay_period_action"
     t.index ["pay_period_id"], name: "index_pay_period_correction_events_on_pay_period_id"
     t.index ["resulting_pay_period_id"], name: "index_pay_period_correction_events_on_resulting_pay_period_id"
+  end
+
+  create_table "pay_period_custom_checklist_items", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.string "item_key", null: false
+    t.string "label", null: false
+    t.string "category", null: false
+    t.string "auto_check_signal", default: "none", null: false
+    t.bigint "assignee_id"
+    t.date "due_on"
+    t.boolean "proof_required", default: false, null: false
+    t.string "status", default: "pending", null: false
+    t.datetime "completed_at"
+    t.bigint "completed_by_id"
+    t.string "completed_by_name"
+    t.text "proof_notes"
+    t.integer "position", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "assignee_id" ], name: "index_pay_period_custom_checklist_items_on_assignee_id"
+    t.index [ "company_id" ], name: "index_pay_period_custom_checklist_items_on_company_id"
+    t.index [ "completed_by_id" ], name: "index_pay_period_custom_checklist_items_on_completed_by_id"
+    t.index [ "pay_period_id", "item_key" ], name: "idx_pay_period_custom_checklist_items_key", unique: true
+    t.check_constraint "auto_check_signal::text = ANY (ARRAY['none'::character varying, 'eftps_recorded'::character varying, 'guam_withholding_recorded'::character varying]::text[])", name: "pay_period_custom_checklist_items_signal_check"
+    t.check_constraint "status::text <> 'completed'::text OR completed_at IS NOT NULL AND completed_by_name IS NOT NULL", name: "pay_period_custom_checklist_items_completed_fields_check"
+    t.check_constraint "status::text = 'completed'::text OR completed_at IS NULL AND completed_by_id IS NULL AND completed_by_name IS NULL", name: "pay_period_custom_checklist_items_completion_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'completed'::character varying, 'cancelled'::character varying]::text[])", name: "pay_period_custom_checklist_items_status_check"
   end
 
   create_table "pay_period_excluded_employees", force: :cascade do |t|
@@ -4619,13 +4817,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.string "verification_status", default: "legacy_unverified", null: false
     t.datetime "verified_at"
     t.bigint "company_id", null: false
+    t.string "scan_status", default: "not_scanned", null: false
     t.index ["company_id", "payroll_intake_session_id"], name: "idx_on_company_id_payroll_intake_session_id_bb029a98a5"
     t.index ["payroll_intake_session_id", "document_type"], name: "idx_payroll_intake_documents_session_type"
     t.index ["payroll_intake_session_id", "position"], name: "idx_payroll_intake_documents_session_position", unique: true
     t.index ["payroll_intake_session_id"], name: "idx_payroll_intake_documents_session"
     t.index ["payroll_submission_document_id"], name: "idx_intake_document_portal_source"
+    t.index ["scan_status", "updated_at"], name: "idx_payroll_intake_documents_pending_scans", where: "((scan_status)::text = 'pending'::text)"
     t.index ["storage_reference"], name: "idx_payroll_intake_documents_storage_reference", unique: true, where: "(storage_reference IS NOT NULL)"
     t.check_constraint "\"position\" >= 0", name: "payroll_intake_documents_position_nonnegative"
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "payroll_intake_documents_scan_status_check"
     t.check_constraint "source_role::text ~ '^[a-z][a-z0-9_]{0,63}$'::text", name: "payroll_intake_documents_source_role"
     t.check_constraint "verification_status::text <> 'verified'::text OR byte_size > 0 AND sha256::text ~ '^[0-9a-f]{64}$'::text AND verified_at IS NOT NULL", name: "payroll_intake_documents_verified_fingerprint"
     t.check_constraint "verification_status::text = ANY (ARRAY['verified'::character varying::text, 'failed'::character varying::text, 'legacy_unverified'::character varying::text])", name: "payroll_intake_documents_verification_status"
@@ -6371,12 +6572,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.datetime "reviewed_at"
     t.string "reviewed_by_name"
     t.datetime "updated_at", null: false
+    t.string "scan_status", default: "not_scanned", null: false
     t.index ["applied_employee_id"], name: "index_timecards_on_applied_employee_id"
     t.index ["applied_payroll_item_id"], name: "index_timecards_on_applied_payroll_item_id"
     t.index ["company_id", "image_hash"], name: "index_timecards_on_company_id_and_image_hash", unique: true, where: "(image_hash IS NOT NULL)"
     t.index ["company_id"], name: "index_timecards_on_company_id"
     t.index ["id", "company_id"], name: "index_timecards_on_id_and_company_id", unique: true
     t.index ["pay_period_id"], name: "index_timecards_on_pay_period_id"
+    t.index ["scan_status", "updated_at"], name: "idx_timecards_pending_scans", where: "((scan_status)::text = 'pending'::text)"
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "timecards_scan_status_check"
   end
 
   create_table "timekeeping_breaks", force: :cascade do |t|
@@ -7738,9 +7942,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
   add_foreign_key "company_assignments", "companies"
   add_foreign_key "company_assignments", "users"
   add_foreign_key "company_assignments", "users", column: "granted_by_id"
+  add_foreign_key "company_checklist_item_overrides", "companies", on_delete: :restrict
+  add_foreign_key "company_checklist_item_overrides", "organizations", on_delete: :restrict
+  add_foreign_key "company_checklist_item_overrides", "users", column: "default_assignee_id", on_delete: :nullify
+  add_foreign_key "company_checklist_item_overrides", "users", column: "updated_by_id", on_delete: :nullify
   add_foreign_key "company_credential_types", "companies", on_delete: :restrict
   add_foreign_key "company_credential_types", "users", column: "archived_by_id", on_delete: :restrict
   add_foreign_key "company_credential_types", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "company_entitlements", "companies", on_delete: :restrict
+  add_foreign_key "company_entitlements", "organizations", on_delete: :restrict
+  add_foreign_key "company_entitlements", "users", column: "changed_by_id", on_delete: :nullify
   add_foreign_key "company_help_contacts", "companies", on_delete: :cascade
   add_foreign_key "company_hr_task_options", "companies", on_delete: :restrict
   add_foreign_key "company_job_roles", "companies", on_delete: :cascade
@@ -7896,6 +8107,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
   add_foreign_key "employee_retirement_year_inputs", "companies"
   add_foreign_key "employee_retirement_year_inputs", "employees"
   add_foreign_key "employee_retirement_year_inputs", "users", column: "created_by_id"
+  add_foreign_key "employee_signed_form_upload_scans", "companies", on_delete: :restrict
+  add_foreign_key "employee_signed_form_upload_scans", "employee_signed_form_uploads", column: ["employee_signed_form_upload_id", "company_id"], primary_key: ["id", "company_id"], on_delete: :restrict
   add_foreign_key "employee_signed_form_uploads", "companies", on_delete: :restrict
   add_foreign_key "employee_signed_form_uploads", "employee_change_requests", column: ["employee_change_request_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_signed_form_uploads_request", on_delete: :restrict
   add_foreign_key "employee_signed_form_uploads", "employee_i9_records", column: ["employee_i9_record_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], on_delete: :restrict
@@ -8186,6 +8399,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
   add_foreign_key "non_employee_checks", "pay_periods"
   add_foreign_key "non_employee_checks", "users", column: "created_by_id"
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
+  add_foreign_key "organization_config_defaults", "organizations", on_delete: :restrict
+  add_foreign_key "organization_config_defaults", "users", column: "changed_by_id", on_delete: :nullify
+  add_foreign_key "organization_entitlements", "organizations", on_delete: :restrict
+  add_foreign_key "organization_entitlements", "users", column: "changed_by_id", on_delete: :nullify
+  add_foreign_key "organization_fulfillment_step_defaults", "organizations", on_delete: :restrict
+  add_foreign_key "organization_fulfillment_step_defaults", "users", column: "updated_by_id", on_delete: :nullify
+  add_foreign_key "organization_module_switches", "organizations", on_delete: :restrict
+  add_foreign_key "organization_module_switches", "users", column: "turned_off_by_id", on_delete: :nullify
+  add_foreign_key "organization_module_switches", "users", column: "turned_on_by_id", on_delete: :nullify
   add_foreign_key "organizations", "companies", column: "primary_company_id"
   add_foreign_key "pay_component_tax_rules", "companies", on_delete: :restrict
   add_foreign_key "pay_component_tax_rules", "users", column: "approved_by_id", on_delete: :nullify
@@ -8193,6 +8415,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
   add_foreign_key "pay_period_correction_events", "pay_periods", column: "resulting_pay_period_id", on_delete: :nullify
   add_foreign_key "pay_period_correction_events", "pay_periods", on_delete: :restrict
   add_foreign_key "pay_period_correction_events", "users", column: "actor_id", on_delete: :nullify
+  add_foreign_key "pay_period_custom_checklist_items", "companies", on_delete: :restrict
+  add_foreign_key "pay_period_custom_checklist_items", "pay_periods", on_delete: :restrict
+  add_foreign_key "pay_period_custom_checklist_items", "users", column: "assignee_id", on_delete: :nullify
+  add_foreign_key "pay_period_custom_checklist_items", "users", column: "completed_by_id", on_delete: :nullify
   add_foreign_key "pay_period_excluded_employees", "employees"
   add_foreign_key "pay_period_excluded_employees", "pay_periods"
   add_foreign_key "pay_period_excluded_employees", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pay_period_excluded_employees_company_parent"

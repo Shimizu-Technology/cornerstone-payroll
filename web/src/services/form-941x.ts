@@ -177,6 +177,8 @@ export interface Form941xAmendmentFilingRecord {
   confirmation_number: string;
   submitted_at: string | null;
   resolved_at: string | null;
+  proof_document_id?: number | null;
+  proof_filename?: string | null;
 }
 
 export interface Form941xMefRejectionMetadata {
@@ -200,6 +202,8 @@ export interface Form941xSubmissionAttempt {
   supersedes_filing_record_id: number | null;
   mef_processing_rejection_confirmed: boolean;
   mef_rejection: Form941xMefRejectionMetadata | null;
+  proof_document_id?: number | null;
+  proof_filename?: string | null;
 }
 
 export interface Form941xAbandonedUnfiledEligibility {

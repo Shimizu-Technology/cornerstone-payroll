@@ -456,6 +456,15 @@ RSpec.describe "Staff module switches", type: :request do
       legacy_headers = { "X-Company-Id" => legacy_demo.id.to_s }
       actor.reload
 
+      # Status reports the legacy demo as not ready rather than ready to turn on.
+      legacy_status = lambda do
+        get legacy_path, headers: legacy_headers
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
+      end
+      expect(legacy_status.call).to include("on" => false, "combined_status" => "entitled_off_readiness_pending",
+        "activation_blocker" => ModuleSwitch::NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR)
+
       expect do
         patch legacy_path, params: { key: key, on: true, expected_id: nil }, headers: legacy_headers, as: :json
       end.not_to change(CompanyModuleSwitch.where(company: legacy_demo), :count)
@@ -464,6 +473,7 @@ RSpec.describe "Staff module switches", type: :request do
 
       # An already-open activation on a legacy-shape demo can still be turned off via PATCH.
       existing = CompanyModuleSwitch.create!(company: legacy_demo, key: key, turned_on_at: Time.current, turned_on_by: actor)
+      expect(legacy_status.call).to include("on" => true, "combined_status" => "active")
       patch legacy_path,
         params: { key: key, on: false, expected_id: existing.id, reason: "Close pre-existing activation" },
         headers: legacy_headers,

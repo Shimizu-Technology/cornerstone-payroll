@@ -17,6 +17,7 @@ class ClientOperatingProfile < ApplicationRecord
   validates :hours_source, inclusion: { in: HOURS_SOURCES }
   validates :client_portal_enabled, inclusion: { in: [ true, false ] }
   validates :employee_portal_enabled, inclusion: { in: [ true, false ] }
+  validates :legacy_pinned, inclusion: { in: [ true, false ] }
 
   validate :ends_on_not_before_effective_on
   validate :intake_adapter_matches_hours_source
@@ -24,6 +25,7 @@ class ClientOperatingProfile < ApplicationRecord
   validate :options_valid_against_catalog
   validate :locked_switches_off
   validate :lifecycle_mode_activation_blockers_must_be_hash
+  validate :explicit_override_keys_must_name_settings
 
   after_commit { TenantSubdomainRegistry.invalidate! }
 
@@ -69,6 +71,12 @@ class ClientOperatingProfile < ApplicationRecord
       reason == ClientOperatingProfiles::LegacyProfileBuilder::BACKFILL_REASON
   end
 
+  # A version derived from this one keeps its provenance: whether it stays
+  # pinned to its legacy resolution, and the settings it explicitly overrides.
+  def carried_provenance
+    { legacy_pinned: legacy_pinned, explicit_override_keys: Array(explicit_override_keys).dup }
+  end
+
   def serialize_payload(on: effective_on)
     {
       id: id,
@@ -84,6 +92,8 @@ class ClientOperatingProfile < ApplicationRecord
       client_portal_enabled: client_portal_enabled,
       employee_portal_enabled: employee_portal_enabled,
       options: resolved_options(on: on),
+      legacy_pinned: legacy_pinned,
+      explicit_override_keys: Array(explicit_override_keys),
       changed_by_id: changed_by_id,
       reason: reason,
       confirmed_at: confirmed_at&.utc&.iso8601,
@@ -106,6 +116,7 @@ class ClientOperatingProfile < ApplicationRecord
       self.options = options.deep_stringify_keys
     end
     self.lifecycle_mode_activation_blockers = {} if lifecycle_mode_activation_blockers.nil?
+    self.explicit_override_keys = [] if explicit_override_keys.nil?
   end
 
   def ends_on_not_before_effective_on
@@ -166,6 +177,14 @@ class ClientOperatingProfile < ApplicationRecord
     return if lifecycle_mode_activation_blockers.is_a?(Hash)
 
     errors.add(:lifecycle_mode_activation_blockers, "must be a JSON object")
+  end
+
+  def explicit_override_keys_must_name_settings
+    keys = explicit_override_keys
+    return if keys.is_a?(Array) && keys.uniq.size == keys.size &&
+      keys.all? { |key| key.is_a?(String) && OperatingProfileCatalog.find(key) }
+
+    errors.add(:explicit_override_keys, "must list distinct operating profile settings")
   end
 
   def options_valid_against_catalog

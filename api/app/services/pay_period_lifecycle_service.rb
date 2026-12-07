@@ -163,6 +163,7 @@ class PayPeriodLifecycleService
         created_receipt = create_commit_receipt! if @open_module_switches&.key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
         create_fit_tax_deposit_check!(committed_items) if pay_period.company.auto_create_fit_check?
         record_correction_commit! if pay_period.correction_run?
+        CloseoutChecklists::RunGenerator.generate!(pay_period: pay_period, company: @locked_company, actor: actor)
         recorded_acknowledgements = record_aire_processing_acknowledgements
         acknowledgement_ids[:batch].concat(recorded_acknowledgements[:batch])
         acknowledgement_ids[:entries].concat(recorded_acknowledgements[:entries])
@@ -287,7 +288,11 @@ class PayPeriodLifecycleService
   end
 
   def with_financial_pay_period_lock
-    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+    ModuleSwitch.with_open_locks(
+      pay_period.company,
+      ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+      organization_lock: "FOR SHARE"
+    ) do |locked|
       @locked_company = locked.fetch(:company)
       @open_module_switches = locked.fetch(:activations)
       pay_period.lock!

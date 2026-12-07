@@ -87,6 +87,30 @@ module Api
             return render json: { error: "Only admins can create companies" }, status: :forbidden
           end
 
+          requested_entitlements = requested_company_entitlement_params
+          elevated_entitlements = elevated_company_entitlement_requested?(requested_entitlements)
+          if elevated_entitlements
+            unless StaffRolePolicy.allowed?(current_user, :manage_platform)
+              return render json: {
+                error: "Only platform administrators can assign non-base plans, paid add-ons, or custom entitlements.",
+                code: "platform_admin_required"
+              }, status: :forbidden
+            end
+
+            require_direct_second_factor_verification!(
+              impersonation_error: "Exit Sign in as before assigning custom company entitlements.",
+              enrollment_message: "Set up two-step sign-in on your own account before assigning custom company entitlements."
+            )
+            return if performed?
+          end
+
+          if requested_entitlements[:entitlements_invalid]
+            return render json: { error: "Entitlements must be an object" }, status: :unprocessable_entity
+          end
+          if requested_entitlements[:limits_invalid]
+            return render json: { error: "Limits must be an object" }, status: :unprocessable_entity
+          end
+
           company = Company.new(company_params)
           company.organization = current_user.organization unless current_user.super_admin? && company.organization.present?
 
@@ -100,11 +124,18 @@ module Api
             return render json: { errors: company.errors.full_messages }, status: :unprocessable_entity
           end
 
-          company.organization.save_company_within_client_limit!(company)
+          company.organization.save_company_within_client_limit!(company) do |locked_org, saved_company|
+            assign_initial_company_entitlements!(
+              locked_org: locked_org,
+              company: saved_company,
+              requested: requested_entitlements,
+              elevated: elevated_entitlements
+            )
+          end
           @created_company_for_audit = company
           render json: { company: company_payload(company, detailed: true) }, status: :created
         rescue ActiveRecord::RecordInvalid => e
-          render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
+          render_company_record_invalid(e)
         rescue ActiveRecord::RecordNotUnique => e
           render_company_uniqueness_error(e)
         end
@@ -292,7 +323,18 @@ module Api
             return render json: { error: "No permitted client fields were provided" }, status: :unprocessable_entity
           end
 
-          company.with_lock(requires_new: true) do
+          requesting_activation = submitted_company.key?(:active) &&
+            ActiveModel::Type::Boolean.new.cast(submitted_company[:active]) == true
+
+          ApplicationRecord.transaction(requires_new: true) do
+            locked_organization = if requesting_activation
+              OrganizationLock.acquire!(company.organization_id, mode: "FOR NO KEY UPDATE")
+            end
+            company = Company.lock("FOR UPDATE").find(company.id)
+            if locked_organization && company.organization_id != locked_organization.id
+              raise CompanyWriteAccessChanged
+            end
+
             revalidate_current_company_write_access!(company: company,
               capability: full_management ? :manage_client_administration : nil)
             update_params = full_company_management?(company) ? company_params : staff_company_params
@@ -303,6 +345,15 @@ module Api
             before_updated_at = company.updated_at
             normalize_company_check_layout_config!(update_params, company)
             company.assign_attributes(update_params)
+            if company.live_payroll? && !company.active_in_database && company.active?
+              raise "OrganizationLock must be acquired before locking Company for activation" if locked_organization.nil?
+
+              if locked_organization.client_limit.present? &&
+                  PlatformEntitlements::Capacity.active_live_payroll_client_count(locked_organization) >= locked_organization.client_limit
+                company.errors.add(:base, Organization::CLIENT_LIMIT_REACHED_MESSAGE)
+                raise ActiveRecord::RecordInvalid, company
+              end
+            end
             disabling_approval = company.client_payroll_approval_required_in_database && !company.client_payroll_approval_required?
             if disabling_approval
               revalidate_current_company_write_access!(company: company, capability: :override_client_approval)
@@ -340,7 +391,7 @@ module Api
           end
           render json: { company: company_payload(company, detailed: true) }
         rescue ActiveRecord::RecordInvalid => e
-          render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
+          render_company_record_invalid(e)
         rescue InvalidPayrollFileFormats => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordNotUnique => e
@@ -369,6 +420,119 @@ module Api
 
         def rls_system_reason
           "Company administration spans authorized source and target companies"
+        end
+
+        def render_company_record_invalid(error)
+          messages = error.record.errors.full_messages
+          if messages.include?(Organization::CLIENT_LIMIT_REACHED_MESSAGE)
+            render json: {
+              error: Organization::CLIENT_LIMIT_REACHED_MESSAGE,
+              errors: messages,
+              code: "client_limit_reached"
+            }, status: :unprocessable_entity
+          else
+            render json: { errors: messages }, status: :unprocessable_entity
+          end
+        end
+
+        def requested_company_entitlement_params
+          raw_company = params[:company].is_a?(ActionController::Parameters) ? params[:company] : ActionController::Parameters.new
+          raw_nested = if raw_company.key?(:entitlements)
+            raw_company[:entitlements]
+          elsif params.key?(:entitlements)
+            params[:entitlements]
+          end
+          entitlements_invalid = !(raw_nested.nil? || raw_nested.is_a?(ActionController::Parameters) || raw_nested.is_a?(Hash))
+          nested = if raw_nested.is_a?(ActionController::Parameters)
+            raw_nested
+          elsif raw_nested.is_a?(Hash)
+            ActionController::Parameters.new(raw_nested)
+          else
+            ActionController::Parameters.new
+          end
+
+          addon_present = nested.key?(:addon_module_keys) || raw_company.key?(:addon_module_keys) || params.key?(:addon_module_keys)
+          raw_addons = if nested.key?(:addon_module_keys)
+            nested[:addon_module_keys]
+          elsif raw_company.key?(:addon_module_keys)
+            raw_company[:addon_module_keys]
+          else
+            params[:addon_module_keys]
+          end
+          addon_module_keys = if raw_addons.nil?
+            []
+          elsif raw_addons.is_a?(Array)
+            raw_addons.compact_blank.map(&:to_s)
+          else
+            raw_addons
+          end
+
+          limits_present = nested.key?(:limits) || raw_company.key?(:limits)
+          raw_limits = nested.key?(:limits) ? nested[:limits] : raw_company[:limits]
+          limits_invalid = !(raw_limits.nil? || raw_limits.is_a?(ActionController::Parameters) || raw_limits.is_a?(Hash))
+          limits = if raw_limits.is_a?(ActionController::Parameters)
+            raw_limits.to_unsafe_h.stringify_keys.transform_values { |value| coerce_integer_limit(value) }
+          elsif raw_limits.is_a?(Hash)
+            raw_limits.stringify_keys.transform_values { |value| coerce_integer_limit(value) }
+          else
+            raw_limits
+          end
+
+          {
+            entitlements_invalid: entitlements_invalid,
+            plan_key: (nested[:plan_key].presence || raw_company[:plan_key].presence || params[:plan_key].presence)&.to_s,
+            addon_module_keys_present: addon_present,
+            addon_module_keys: addon_module_keys,
+            payer_type: (nested[:payer_type].presence || raw_company[:payer_type].presence || params[:payer_type].presence)&.to_s,
+            enforcement_mode: (nested[:enforcement_mode].presence || raw_company[:enforcement_mode].presence || params[:enforcement_mode].presence)&.to_s,
+            limits_present: limits_present,
+            limits_invalid: limits_invalid,
+            limits: limits,
+            reason: (nested[:reason] || raw_company[:entitlement_reason] || raw_company[:reason] || params[:entitlement_reason] || params[:reason]).to_s.strip.presence
+          }
+        end
+
+        def elevated_company_entitlement_requested?(requested)
+          non_base_plan = requested[:plan_key].present? && requested[:plan_key] != PlatformPlanCatalog::DEFAULT_PLAN_KEY
+          has_addons = requested[:addon_module_keys_present] &&
+            (requested[:addon_module_keys].is_a?(Array) ? requested[:addon_module_keys].any? : requested[:addon_module_keys].present?)
+          custom_enforcement = requested[:enforcement_mode].present?
+          custom_payer = requested[:payer_type].present? && requested[:payer_type] != "firm"
+          custom_limits = requested[:limits_present] && requested[:limits].present?
+
+          non_base_plan || has_addons || custom_enforcement || custom_payer || custom_limits
+        end
+
+        def assign_initial_company_entitlements!(locked_org:, company:, requested:, elevated:)
+          return if company.practice_copy?
+
+          org_view = PlatformEntitlements.for_organization(locked_org)
+          return unless org_view.enforced? || elevated
+
+          default_mode = org_view.enforced? ? PlatformEntitlements::ENFORCED : PlatformEntitlements::ADVISORY
+          plan_key = elevated ? (requested[:plan_key].presence || PlatformPlanCatalog::DEFAULT_PLAN_KEY) : PlatformPlanCatalog::DEFAULT_PLAN_KEY
+          addon_module_keys = elevated ? requested[:addon_module_keys] : []
+          payer_type = elevated ? (requested[:payer_type].presence || "firm") : "firm"
+          enforcement_mode = elevated ? (requested[:enforcement_mode].presence || default_mode) : default_mode
+          limits = elevated ? (requested[:limits] || {}) : {}
+          reason = elevated ? (requested[:reason].presence || "Initial company provisioning") : "Initial company provisioning"
+
+          PlatformEntitlements::InitialAssigner.new(actor: current_user, reason: reason).assign_company!(
+            company: company,
+            plan_key: plan_key,
+            enforcement_mode: enforcement_mode,
+            addon_module_keys: addon_module_keys,
+            payer_type: payer_type,
+            limits: limits
+          )
+        end
+
+        def coerce_integer_limit(value)
+          return nil if value.nil? || value == ""
+          return value if value.is_a?(Integer)
+          return value.strip.to_i if value.is_a?(String) && value.strip.match?(/\A-?\d+\z/)
+
+          value
         end
 
         def render_company_uniqueness_error(error)

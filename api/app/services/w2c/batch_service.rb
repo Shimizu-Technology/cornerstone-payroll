@@ -575,6 +575,14 @@ module W2c
         action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).find_each do |log|
         ids << log.metadata["new_document_id"] << log.metadata["previous_document_id"]
       end
+      filing_record_ids = [ batch.ssa_filing_record_id, batch.drt_filing_record_id ].compact
+      if filing_record_ids.any?
+        ids.concat(
+          PayrollFilingEvent.where(company_id: batch.company_id, payroll_filing_record_id: filing_record_ids)
+            .where.not(evidence_document_id: nil)
+            .pluck(:evidence_document_id)
+        )
+      end
       ids.compact.map(&:to_i).uniq
     end
 

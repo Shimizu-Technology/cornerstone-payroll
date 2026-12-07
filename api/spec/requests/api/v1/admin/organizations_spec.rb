@@ -283,6 +283,34 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       expect(client_user.reload.accessible_company_ids).to eq([ payroll_company.id ])
     end
 
+    it "blocks transferring a company whose operating profiles inherit firm defaults, but not a legacy-pinned one (p1.11)" do
+      base = ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(payroll_company, effective_on: Date.new(2026, 1, 1))
+      pinned = ClientOperatingProfile.create!(base.merge(version: 1))
+      blocker = "Company has operating profiles inheriting firm defaults; transfer is blocked until firm-default timeline copy is enabled"
+      transfer = { company_id: payroll_company.id, billing_profile_id: profile.id, source_organization_id: platform_org.id,
+        name: "Shimizu Technology LLC", slug: "shimizu-technology", issuer_legal_name: "Shimizu Technology LLC" }
+
+      expect(OrganizationCompanyTransfer.new(company: payroll_company, billing_profile: profile).preview.fetch(:blockers))
+        .not_to include(blocker)
+
+      pinned.update_columns(legacy_pinned: false)
+      get "/api/v1/admin/organizations/company_transfer_preview",
+          params: { company_id: payroll_company.id, billing_profile_id: profile.id }
+      expect(response.parsed_body.dig("transfer", "blockers")).to include(blocker)
+      expect do
+        OrganizationCompanyTransfer.new(company: payroll_company, billing_profile: profile)
+          .transfer!(name: "Shimizu Technology LLC", slug: "shimizu-technology", expected_source_organization_id: platform_org.id,
+            actor: super_admin, issuer_legal_name: "Shimizu Technology LLC")
+      end.to raise_error(OrganizationCompanyTransfer::Conflict, /inheriting firm defaults/)
+      post "/api/v1/admin/organizations/transfer_company", params: { transfer: transfer }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(payroll_company.reload.organization_id).to eq(platform_org.id)
+
+      pinned.update_columns(legacy_pinned: true)
+      post "/api/v1/admin/organizations/transfer_company", params: { transfer: transfer }
+      expect(response).to have_http_status(:created), response.body
+    end
+
     it "refuses a stale source or a company that is the source primary" do
       post "/api/v1/admin/organizations/transfer_company", params: { transfer: {
         company_id: payroll_company.id, billing_profile_id: profile.id,
@@ -444,6 +472,63 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
 
       expect(response).to have_http_status(:ok)
       expect(platform_org.reload.client_limit).to eq(6)
+    end
+
+    it "allows renaming an entitlement-managed org with unchanged client_limit and refuses changes to client_limit or unlimited_clients" do
+      PlatformEntitlements::InitialAssigner.new(actor: super_admin, reason: "Assign org entitlements")
+        .assign_organization!(organization: platform_org, enforcement_mode: "enforced", limits: { client_limit: 10 })
+
+      # Unchanged client_limit + unlimited_clients: false (as Organizations page sends on every save) -> 200
+      patch "/api/v1/admin/organizations/#{platform_org.id}",
+        params: { organization: { name: "Renamed Platform Org", client_limit: 10, unlimited_clients: false } },
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(platform_org.reload).to have_attributes(name: "Renamed Platform Org", client_limit: 10)
+
+      # Attempting to change finite client_limit, send malformed limit, or flip to unlimited -> 422
+      [
+        { name: "Blocked", client_limit: 15, unlimited_clients: false },
+        { name: "Blocked", client_limit: "not-a-number", unlimited_clients: false },
+        { name: "Blocked", client_limit: nil, unlimited_clients: true },
+        { name: "Blocked", unlimited_clients: true }
+      ].each do |payload|
+        patch "/api/v1/admin/organizations/#{platform_org.id}",
+          params: { organization: payload },
+          as: :json
+        expect(response).to have_http_status(:unprocessable_entity), payload.inspect
+        expect(response.parsed_body).to include("code" => "client_limit_managed_by_entitlements")
+        expect(platform_org.reload).to have_attributes(name: "Renamed Platform Org", client_limit: 10)
+      end
+    end
+
+    it "allows renaming an entitlement-managed unlimited org with unchanged unlimited_clients and refuses changing to a finite limit" do
+      PlatformEntitlements::InitialAssigner.new(actor: super_admin, reason: "Assign unlimited org entitlements")
+        .assign_organization!(organization: platform_org, enforcement_mode: "enforced", limits: { client_limit: nil })
+
+      patch "/api/v1/admin/organizations/#{platform_org.id}",
+        params: { organization: { name: "Unlimited Org Renamed", client_limit: nil, unlimited_clients: true } },
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(platform_org.reload).to have_attributes(name: "Unlimited Org Renamed", client_limit: nil)
+
+      patch "/api/v1/admin/organizations/#{platform_org.id}",
+        params: { organization: { name: "Unlimited Org Renamed Again", unlimited_clients: true } },
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(platform_org.reload).to have_attributes(name: "Unlimited Org Renamed Again", client_limit: nil)
+
+      [
+        { name: "Blocked", client_limit: 5, unlimited_clients: false },
+        { name: "Blocked", client_limit: 5 },
+        { name: "Blocked", unlimited_clients: false }
+      ].each do |payload|
+        patch "/api/v1/admin/organizations/#{platform_org.id}",
+          params: { organization: payload },
+          as: :json
+        expect(response).to have_http_status(:unprocessable_entity), payload.inspect
+        expect(response.parsed_body).to include("code" => "client_limit_managed_by_entitlements")
+        expect(platform_org.reload).to have_attributes(name: "Unlimited Org Renamed Again", client_limit: nil)
+      end
     end
   end
 

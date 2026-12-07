@@ -3,6 +3,9 @@
 class PayPeriod < ApplicationRecord
   include TracksRecordCreation
 
+  # The company moved to another organization while with_financial_lock waited.
+  class OrganizationChanged < StandardError; end
+
   belongs_to :created_by, class_name: "User", optional: true
 
   # Retired: tax_sync_status, tax_sync_attempts, tax_sync_last_error,
@@ -453,12 +456,21 @@ class PayPeriod < ApplicationRecord
     pay_date.present? && PriorProviderHistoryOnboarding.unresolved_reversed_for(company_id, tax_year: pay_date.year).exists?
   end
 
-  # Financial writers lock Company before PayPeriod so compensation changes
-  # cannot race payroll reads or writes. Acquire the two locks in this order.
+  # Financial writers lock Organization (FOR SHARE), then Company, then
+  # PayPeriod, so entitlement writers (Organization FOR NO KEY UPDATE) and
+  # compensation changes cannot race payroll reads or writes. Callers must not
+  # already hold a Company lock (unless Organization FOR SHARE or stronger is
+  # already held) or a weaker Organization lock.
   # FOR NO KEY UPDATE also lets foreign-key checks from source previews finish.
   def with_financial_lock(lock: true, **transaction_options)
     self.class.transaction(**transaction_options) do
-      Company.lock(lock).find(company_id)
+      organization_id = Company.where(id: company_id).pick(:organization_id)
+      OrganizationLock.acquire!(organization_id, mode: "FOR SHARE")
+      locked_company = Company.lock(lock).find(company_id)
+      if locked_company.organization_id != organization_id
+        raise OrganizationChanged,
+          "Company ##{company_id} organization changed from #{organization_id} to #{locked_company.organization_id} while acquiring locks"
+      end
       lock!(lock)
       yield
     end

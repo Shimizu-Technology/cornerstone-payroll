@@ -221,11 +221,18 @@ class PayrollFilingRecord < ApplicationRecord
   end
 
   def display_name
+    if amendment?
+      return "Form 941-X" if filing_type == "federal_941"
+      if filing_type == "w2_gu_w3_ss"
+        return agency == "drt" ? "Form W-2cGU (Guam DRT)" : "Form W-2c / W-3c (SSA)"
+      end
+    end
+
     {
       "form_500_payment" => "Form 500 deposit",
       "w1" => "Guam W-1",
       "swica" => "SWICA / SW-2",
-      "federal_941" => "Federal Form 941 with Schedule B",
+      "federal_941" => "Federal Form 941",
       "w2_gu_w3_ss" => "W-2GU / W-3SS wage submission",
       "form_1099_nec" => "1099-NEC / 1096 information return"
     }.fetch(filing_type)
@@ -334,7 +341,7 @@ class PayrollFilingRecord < ApplicationRecord
       elsif new_record? || will_save_change_to_external_original_document_id?
         if external_original_document.archived?
           errors.add(:external_original_document, "must be active and unarchived")
-        elsif external_original_document.scan_status.in?(ClientDocumentScanner::BLOCKED_STATUSES)
+        elsif !ClientDocumentScanner.usable_status?(external_original_document.scan_status)
           errors.add(:external_original_document, "is blocked by safety scan status")
         end
       end

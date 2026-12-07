@@ -173,6 +173,10 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/{admin,client}/employee_credentials_controller.rb` | Selected company from the authorized company header. |
 | `SeedHrTasksJob`, `RepairHrTasksJob`, `SendCredentialExpiryRemindersJob`, `DeactivateEmployeeCredentialsForTerminationJob` | Company ID from the queued source. Nightly repair and credential reminders discover active switches in system scope, then visit each in company scope. |
 | `api/v1/admin/company_module_switches_controller.rb` | `company` from the authorized route company. |
+| `api/v1/admin/companies/checklist_items_controller.rb` | `company` from the authorized route company; reads the organization's checklist defaults through the organization-scoped policy. |
+| `api/v1/admin/organizations/checklist_defaults_controller.rb` | `system` for organization close-out checklist defaults; checks the route organization against the actor and any `X-Organization-Id`. |
+| `api/v1/admin/organizations/config_defaults_controller.rb` | `system` for one organization's firm configuration defaults (`organization_config_defaults`), after an explicit own-organization or platform-admin check; saves also read inheriting companies' operating profiles and pay periods. |
+| `api/v1/admin/pay_periods/custom_checklist_items_controller.rb` | `company` via base scope. Commit, corrective paycheck and rollback write run checklist items inside their existing company scope. |
 | `api/v1/admin/departments_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_bulk_imports_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_change_requests_controller.rb` | `company` via base scope. |
@@ -330,9 +334,9 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `expire_practice_portal_access_job.rb` | `system` for batch, clone or dispatch work. |
 | `generate_client_document_preview_job.rb` | `system` for the queued ID, existing `company` when called inline in a tenant scope. |
 | `historical_client_bootstrap_dispatch_job.rb` | `system` for batch, clone or dispatch work. |
-| `invoice_recurrence_dispatch_job.rb` | `exempt_tables_only`. |
-| `invoice_send_dispatch_job.rb` | `exempt_tables_only`. |
-| `invoice_send_job.rb` | `exempt_tables_only`. |
+| `invoice_recurrence_dispatch_job.rb` | `system` to read Firm Operations entitlements (`organization_entitlements`); skips organizations enforced without `org.firm_ops`. |
+| `invoice_send_dispatch_job.rb` | `system` to read Firm Operations entitlements (`organization_entitlements`); skips organizations enforced without `org.firm_ops`. |
+| `invoice_send_job.rb` | `system` to read Firm Operations entitlements (`organization_entitlements`); skips organizations enforced without `org.firm_ops`. |
 | `seed_w4_hire_task_job.rb` | `company` from the source company and pinned Digital W-4 activation. |
 | `remind_w4_exempt_renewals_job.rb` | `system` to discover open Digital W-4 activations, then `company` for candidates and notification writes. |
 | `delete_expired_w4_drafts_job.rb` | `system` for the expiry cutoff. |
@@ -349,8 +353,8 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `send_payroll_reminders_job.rb` | `system` for batch, clone or dispatch work. |
 | `send_user_invite_email_job.rb` | `exempt_tables_only`. |
 | `sync_effective_compensation_job.rb` | `system` for batch, clone or dispatch work. |
-| `tax_work_hours_import_job.rb` | `exempt_tables_only`. |
-| `tax_work_hours_nightly_refresh_job.rb` | `exempt_tables_only`. |
+| `tax_work_hours_import_job.rb` | `system` to read Firm Operations entitlements (`organization_entitlements`); skips organizations enforced without `org.firm_ops`. |
+| `tax_work_hours_nightly_refresh_job.rb` | `system` to read Firm Operations entitlements (`organization_entitlements`); skips organizations enforced without `org.firm_ops`. |
 | `test_workspace/clone_job.rb` | `system` for batch, clone or dispatch work. |
 | `time_tracking_correction_receipt_job.rb` | `system` for the queued ID, existing `company` when called inline in a tenant scope. |
 | `training_replay/clone_job.rb` | `system` for batch, clone or dispatch work. |
@@ -368,9 +372,9 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `lapse_expired_w4_exemptions` | `LapseExpiredW4ExemptionsJob` | `system` for switch discovery, then `company` per active company |
 | `send_payroll_reminders` | `SendPayrollRemindersJob` | `system` |
 | `send_credential_expiry_reminders` | `SendCredentialExpiryRemindersJob` | `system` for switch discovery, then `company` per active company |
-| `refresh_tax_work_hours` | `TaxWorkHoursNightlyRefreshJob` | `exempt_tables_only` |
-| `create_recurring_invoice_drafts` | `InvoiceRecurrenceDispatchJob` | `exempt_tables_only` |
-| `dispatch_scheduled_invoice_emails` | `InvoiceSendDispatchJob` | `exempt_tables_only` |
+| `refresh_tax_work_hours` | `TaxWorkHoursNightlyRefreshJob` | `system` |
+| `create_recurring_invoice_drafts` | `InvoiceRecurrenceDispatchJob` | `system` |
+| `dispatch_scheduled_invoice_emails` | `InvoiceSendDispatchJob` | `system` |
 | `dispatch_aire_payroll_acknowledgements` | `AirePayrollAcknowledgementDispatchJob` | `system` |
 | `dispatch_aire_payroll_calendar_sync` | `AirePayrollCalendarDispatchJob` | `system` |
 | `dispatch_historical_client_bootstraps` | `HistoricalClientBootstrapDispatchJob` | `system` |

@@ -20,6 +20,9 @@ module Api
         before_action :authenticate_token!
         before_action :require_explicit_scope!
         include CompanyRlsScoped
+        include FirmOperationsWriteGuard
+        before_action :require_draft_write!, only: %i[create_invoice update_invoice]
+        before_action :enforce_firm_ops_entitlement!
 
         def context
           render_scoped(book: @book.as_json(only: %i[id organization_id company_id name legal_name kind active]),
@@ -65,8 +68,6 @@ module Api
         end
 
         def create_invoice
-          return unless require_draft_write!
-
           attributes, items = draft_input
           raise ArgumentError, "Choose an invoice recipient" if attributes[:invoice_recipient_id].blank?
           raise ArgumentError, "Choose a billing profile" if attributes[:invoice_billing_profile_id].blank?
@@ -101,8 +102,6 @@ module Api
         end
 
         def update_invoice
-          return unless require_draft_write!
-
           invoice = invoice_scope.find(params[:id])
           attributes, items = draft_input
           validate_party!(InvoiceRecipient, attributes[:invoice_recipient_id], "Invoice recipient", current_id: invoice.invoice_recipient_id) if attributes[:invoice_recipient_id].present?
@@ -151,6 +150,10 @@ module Api
 
         def rls_system_reason
           "Finance book token can write organization-scoped audit events"
+        end
+
+        def firm_ops_organization
+          @token.organization
         end
 
         def require_draft_write!
