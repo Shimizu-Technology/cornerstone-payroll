@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { useBrand } from '../contexts';
 import { t } from './i18n';
 import { Icon } from './icons';
+import { useTapGuardHandle } from './tapGuard';
 
 export type FrameVariant = 'company' | 'worker' | 'generic';
 
@@ -31,6 +32,8 @@ export function Frame({
   children: ReactNode;
 }): ReactElement {
   const brand = useBrand();
+  // The forward lock's fill and the ready ring are drawn from this (tokens.css, 4.22 §3).
+  const { phase } = useTapGuardHandle();
   const company = companyName?.trim() || '';
   const showWorker = variant === 'worker' && typeof onNotMe === 'function';
   const generic = variant === 'generic' || !company;
@@ -38,7 +41,7 @@ export function Frame({
   const logo = !generic && !brand.isFallback && brand.logoUrl ? brand.logoUrl : null;
 
   return (
-    <div className="kiosk" data-kiosk-frame={variant}>
+    <div className="kiosk" data-kiosk-frame={variant} data-guard-phase={phase}>
       <header className={`k-hdr${showWorker ? ' k-has-btn' : ''}`}>
         {generic ? (
           <>

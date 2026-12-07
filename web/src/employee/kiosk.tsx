@@ -1,14 +1,29 @@
-import { useState, type ReactElement } from 'react';
-import { KIOSK_DEVICE_TOKEN_STORAGE_KEY, type KioskClockActionResponse } from './kiosk-api';
+import type { ReactElement, ReactNode } from 'react';
+import { KIOSK_DEVICE_TOKEN_STORAGE_KEY, type KioskBreakType } from './kiosk-api';
+import { CheckScreen } from './kiosk/CheckScreen';
+import { CountdownScreen } from './kiosk/CountdownScreen';
+import type { IdleBanners } from './kiosk/delivery';
 import { Frame } from './kiosk/Frame';
 import { formatClock, t } from './kiosk/i18n';
 import { IdleScreen } from './kiosk/IdleScreen';
+import { Panel } from './kiosk/Panel';
+import { BottomRow, ExitButton, QuestionFrame } from './kiosk/parts';
+import { useHeadingFocus } from './kiosk/view';
+import { SaveFailedScreen } from './kiosk/SaveFailedScreen';
+import { SavingScreen } from './kiosk/SavingScreen';
 import { SetupReadyScreen } from './kiosk/SetupReadyScreen';
 import { SetupScreen } from './kiosk/SetupScreen';
+import { ShortShiftScreen } from './kiosk/ShortShiftScreen';
+import type { KioskState, WorkerState } from './kiosk/state';
+import { StillHereDialog } from './kiosk/StillHereDialog';
 import { StopScreen } from './kiosk/StopScreen';
-import type { KioskState, WorkerNotice } from './kiosk/state';
-import { useMonotonicTick } from './kiosk/timers';
-import { useKioskController, type KioskController } from './kiosk/useKioskController';
+import { SuccessScreen } from './kiosk/SuccessScreen';
+import { TapGuardContext, useTapGuard } from './kiosk/tapGuard';
+import { monotonicNow, useMonotonicTick } from './kiosk/timers';
+import { UnconfirmedScreen } from './kiosk/UnconfirmedScreen';
+import { breakTypesFor, leavingOffered, sessionServerNow, useKioskController, type KioskController } from './kiosk/useKioskController';
+import { successContent } from './kiosk/view';
+import { WorkerScreen } from './kiosk/WorkerScreen';
 import './kiosk/tokens.css';
 
 // The device token is the only value this tablet keeps in browser storage.
@@ -33,13 +48,81 @@ function writeStoredDeviceToken(token: string | null): void {
   }
 }
 
+function stillHereOpen(state: KioskState): boolean {
+  return (state.kind === 'worker' || state.kind === 'saveFailed') && state.stillHere !== null;
+}
+
 export function KioskScreen(): ReactElement {
   const controller = useKioskController({ readToken: readStoredDeviceToken, persistToken: writeStoredDeviceToken });
   const { model } = controller;
+  // The forward lock and the landing guard restart on every screen change, page change, and
+  // when Still here opens or closes (4.22).
+  const guard = useTapGuard(`${model.screenSeq}:${stillHereOpen(model.state) ? 'dialog' : ''}`);
+  return (
+    <TapGuardContext.Provider value={guard}>
+      <KioskBody controller={controller} />
+    </TapGuardContext.Provider>
+  );
+}
+
+function tickFor(state: KioskState): number | null {
+  switch (state.kind) {
+    case 'idle':
+      return state.wait !== null ? 250 : 1_000;
+    case 'checking':
+    case 'worker':
+      return stillHereOpen(state) ? 250 : 1_000;
+    case 'stop':
+    case 'countdown':
+    case 'saving':
+    case 'saveFailed':
+    case 'unconfirmed':
+    case 'success':
+      return 250;
+    default:
+      return null;
+  }
+}
+
+/** The idle banners (4.2): couldn't save, then still sending or saved. They name no one. */
+function idleBanner(banners: IdleBanners, timeZone: string): ReactNode {
+  const time = (ms: number | null) => (ms !== null ? formatClock(ms, timeZone) : '');
+  const panels: ReactNode[] = [];
+  if (banners.fail) {
+    panels.push(<Panel key="fail" tone="err" role="status" size="small" title={t('idle.failBanner', { time: time(banners.fail.atServerMs) })} />);
+  }
+  if (banners.sending) {
+    panels.push(
+      <Panel
+        key="sending"
+        tone="info"
+        role="status"
+        size="small"
+        icon="refresh"
+        title={t('idle.sendingBanner', { action: t(`act.${banners.sending.kind}`), time: time(banners.sending.atServerMs) })}
+      />,
+    );
+  } else if (banners.saved) {
+    panels.push(
+      <Panel
+        key="saved"
+        tone="ok"
+        role="status"
+        size="small"
+        title={t('idle.savedBanner', { action: t(`act.${banners.saved.kind}`), time: time(banners.saved.atServerMs) })}
+      />,
+    );
+  }
+  return panels.length > 0 ? <div className="k-banners" data-kiosk-banners="">{panels}</div> : null;
+}
+
+function KioskBody({ controller }: { controller: KioskController }): ReactElement {
+  const { model } = controller;
   const { state, config } = model;
-  const ticking = state.kind === 'idle' || state.kind === 'checking' || state.kind === 'stop';
-  const fast = (state.kind === 'idle' && state.wait !== null) || state.kind === 'stop';
-  const now = useMonotonicTick(fast ? 250 : 1_000, ticking);
+  const interval = tickFor(state);
+  // The tick only re-renders; times are read fresh, so a screen that just changed never shows a stale second.
+  useMonotonicTick(interval ?? 1_000, interval !== null);
+  const now = monotonicNow();
   const device = config.device;
   // Never fall back to the tablet's wall clock (7.1): if no server time is
   // known yet, StopScreen omits the untrusted clock time.
@@ -128,6 +211,7 @@ export function KioskScreen(): ReactElement {
             serverNow={serverNow}
             timeZone={config.timezone}
             renewBy={config.renewBy}
+            banner={idleBanner(controller.banners, config.timezone)}
             focusSeq={model.screenSeq}
             onDigit={controller.digit}
             onDelete={controller.deleteDigit}
@@ -139,156 +223,232 @@ export function KioskScreen(): ReactElement {
       );
 
     case 'worker':
-    case 'success':
-      return <LegacyWorkerScreen key={state.session?.token ?? 'none'} state={state} controller={controller} />;
+      return <WorkerViews state={state} controller={controller} now={now} />;
+
+    case 'countdown':
+      return (
+        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name}>
+          <CountdownScreen
+            pending={state.pending}
+            session={state.session}
+            commitAt={state.commitAt}
+            now={now}
+            serverNow={sessionServerNow(state.session, config.serverClock, now)}
+            siteName={device?.site_name ?? state.session.data.site.name}
+            timeZone={config.timezone}
+            focusSeq={model.screenSeq}
+            onCancel={controller.cancelCountdown}
+            onNow={controller.commitNow}
+          />
+        </Frame>
+      );
+
+    case 'saving':
+      return (
+        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name}>
+          <SavingScreen kind={state.pending.kind} attemptAt={state.attemptAt} now={now} focusSeq={model.screenSeq} />
+        </Frame>
+      );
+
+    case 'saveFailed':
+      return (
+        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name}>
+          <SaveFailedScreen
+            pending={state.pending}
+            inFlight={state.inFlight}
+            nextAt={state.nextAt}
+            now={now}
+            timeZone={config.timezone}
+            focusSeq={model.screenSeq}
+            onRetry={controller.retryNow}
+            onExit={controller.failedExit}
+          />
+          {state.stillHere ? (
+            <StillHereDialog
+              until={state.stillHere.until}
+              now={now}
+              limit={state.stillHere.limit}
+              context="failed"
+              actionWord={t(`act.${state.pending.kind}`)}
+              onYes={controller.stillHereYes}
+              onExit={controller.stillHereExit}
+            />
+          ) : null}
+        </Frame>
+      );
+
+    case 'unconfirmed':
+      return (
+        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name}>
+          <UnconfirmedScreen
+            pending={state.pending}
+            clearsAt={state.clearsAt}
+            now={now}
+            timeZone={config.timezone}
+            focusSeq={model.screenSeq}
+            onExit={controller.unconfirmedExit}
+          />
+        </Frame>
+      );
+
+    case 'success': {
+      const session = state.session ?? state.nextSession;
+      const name = session?.data.worker.display_name ?? '';
+      return (
+        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name}>
+          <SuccessScreen
+            content={successContent(state.result, state.pending, name, device?.site_name ?? '', config.timezone)}
+            clearsAt={state.clearsAt}
+            bumpUntil={state.bumpUntil}
+            newShift={state.nextSession !== null}
+            now={now}
+            focusSeq={model.screenSeq}
+            onDone={controller.done}
+            onNewShift={controller.newShift}
+          />
+        </Frame>
+      );
+    }
 
     default:
-      // countdown, saving, saveFailed and unconfirmed arrive with W2.
-      return <LegacyWorkerScreen key="none" state={state} controller={controller} />;
+      return <main className="k-body" data-kiosk-screen="pending" />;
   }
 }
 
-// ---------------------------------------------------------------------------
-// Bridge until W2 (worker screen, countdown, delivery) replaces it. It keeps
-// today's clock-in/out working on the new reducer and controller; error text
-// comes from strings.en.ts, never from the server.
-// ---------------------------------------------------------------------------
-
-function noticeText(notice: WorkerNotice): string {
-  const title = t(notice.titleKey, notice.titleParams);
-  return notice.bodyKey ? `${title} ${t(notice.bodyKey, notice.bodyParams)}` : title;
-}
-
-function LegacyWorkerScreen({ state, controller }: { state: KioskState; controller: KioskController }): ReactElement {
-  const device = controller.model.config.device;
-  const session = state.kind === 'worker' || state.kind === 'success' ? state.session : null;
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(
-    () => session?.data.worker.allowed_work_categories[0]?.id ?? '',
-  );
-  if (!session) {
-    return <main className="k-body" data-kiosk-screen="pending" />;
+/** Every worker view, with This isn't me in the header and Still here over it (4.1, 4.13). */
+function WorkerViews({ state, controller, now }: { state: WorkerState; controller: KioskController; now: number }): ReactElement {
+  const { model } = controller;
+  const { config } = model;
+  const device = config.device;
+  const serverNow = sessionServerNow(state.session, config.serverClock, now);
+  const focusSeq = model.screenSeq;
+  let view: ReactElement;
+  switch (state.view) {
+    case 'shiftCheck':
+    case 'breakCheck':
+      view = (
+        <CheckScreen
+          state={state}
+          serverNow={serverNow}
+          timeZone={config.timezone}
+          focusSeq={focusSeq}
+          onAnswer={controller.answerCheck}
+          onExit={controller.exit}
+        />
+      );
+      break;
+    case 'shortCheck':
+      view = (
+        <ShortShiftScreen
+          state={state}
+          serverNow={serverNow}
+          focusSeq={focusSeq}
+          onAnyway={controller.clockOutAnyway}
+          onBack={controller.back}
+          onExit={controller.exit}
+        />
+      );
+      break;
+    case 'breakType':
+      view = <BreakTypeStep types={breakTypesFor(state.session.data.worker, config.breakTypes)} focusSeq={focusSeq} controller={controller} />;
+      break;
+    case 'mealQuestion':
+      view = <MealQuestionStep over30={state.over30} focusSeq={focusSeq} controller={controller} />;
+      break;
+    default:
+      view = (
+        <WorkerScreen
+          state={state}
+          serverNow={serverNow}
+          timeZone={config.timezone}
+          breakTypes={breakTypesFor(state.session.data.worker, config.breakTypes)}
+          leaving={leavingOffered(state.session.data.worker)}
+          focusSeq={focusSeq}
+          onClockIn={controller.clockIn}
+          onClockOut={controller.clockOut}
+          onStartBreak={controller.startBreak}
+          onEndBreak={controller.endBreak}
+          onLeaving={controller.reportLeaving}
+          onPage={controller.page}
+          onExit={controller.exit}
+        />
+      );
   }
-  const worker = session.data.worker;
-  const busy = state.kind === 'worker' && state.busy;
-  const retryPending = state.kind === 'worker' && state.retryPending;
-  const notice = state.kind === 'worker' ? state.notice : null;
-  const confirmation = state.kind === 'success' ? state.result as KioskClockActionResponse : null;
-  const canClockIn = worker.status === 'clocked_out';
-  const canClockOut = worker.status === 'working';
-  const onBreak = worker.status === 'on_break';
-
   return (
-    <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center p-6">
-      <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-              {device?.company_name} · {device?.site_name}
-            </p>
-            <h1 className="mt-1 text-2xl font-bold text-slate-900">{worker.display_name}</h1>
-          </div>
-          <button
-            type="button"
-            onClick={controller.notMe}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700"
-          >
-            Clear screen
+    <Frame variant="worker" companyName={device?.company_name} siteName={device?.site_name} onNotMe={controller.notMe}>
+      {view}
+      {state.stillHere ? (
+        <StillHereDialog
+          until={state.stillHere.until}
+          now={now}
+          limit={state.stillHere.limit}
+          context={state.view === 'mealQuestion' ? 'meal' : 'default'}
+          onYes={controller.stillHereYes}
+          onExit={controller.stillHereExit}
+        />
+      ) : null}
+    </Frame>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Interim break steps, so no W2 flow dead-ends. PR W3 replaces both with
+// BreakTypeScreen and MealQuestionScreen (pay words on the tiles, the meal
+// question's not-ended line and over-30 eyebrow, phone side-by-side answers).
+// They already use the band-Q frame, so the landing map holds meanwhile.
+// ---------------------------------------------------------------------------
+
+function BreakTypeStep({ types, focusSeq, controller }: { types: KioskBreakType[]; focusSeq: number; controller: KioskController }): ReactElement {
+  const headingRef = useHeadingFocus(focusSeq);
+  return (
+    <QuestionFrame
+      screen="breakType"
+      info={<h1 ref={headingRef} tabIndex={-1} className="k-q-title">{t('break.whichTitle')}</h1>}
+      answers={types.map((type) => (
+        <button key={type} type="button" className="k-btn k-answer" data-lock="fwd" data-kiosk-answer={type} onClick={() => controller.chooseBreakType(type)}>
+          {t(`type.${type}`)}
+        </button>
+      ))}
+      bottom={(
+        <BottomRow
+          left={<button type="button" className="k-btn k-btn-exit k-btn-small" onClick={controller.back}>{t('common.back')}</button>}
+          right={<ExitButton onClick={controller.exit} />}
+        />
+      )}
+    />
+  );
+}
+
+function MealQuestionStep({ over30, focusSeq, controller }: { over30: boolean; focusSeq: number; controller: KioskController }): ReactElement {
+  const headingRef = useHeadingFocus(focusSeq);
+  return (
+    <QuestionFrame
+      screen="mealQuestion"
+      info={(
+        <>
+          <p className="k-not-ended" role="status">{t('meal.notEnded')}</p>
+          {over30 ? <p className="k-eyebrow k-eyebrow-alert" role="alert">{t('meal.over30')}</p> : null}
+          <h1 ref={headingRef} tabIndex={-1} className="k-q-title">{t('meal.question')}</h1>
+          <p className="k-pay-line">{t('meal.payLine')}</p>
+          <p className="k-q-help">{t('meal.help')}</p>
+        </>
+      )}
+      answers={(
+        <>
+          <button type="button" className="k-btn k-answer" data-lock="fwd" data-kiosk-answer="no-work" onClick={() => controller.answerMeal(true)}>
+            {t('meal.no')}
           </button>
-        </div>
-
-        {notice && (
-          <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-            {noticeText(notice)}
-          </div>
-        )}
-
-        {confirmation ? (
-          <div role="status" className="mt-5 space-y-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
-            <p className="text-lg font-semibold text-emerald-900">
-              {confirmation.action === 'clock_in' ? 'Clocked in' : 'Clocked out'} at{' '}
-              {formatClock(Date.parse(confirmation.punch.occurred_at), confirmation.timezone)}
-            </p>
-            <p className="text-sm text-emerald-800">
-              Site: {confirmation.site.name}. This screen will clear automatically for the next worker.
-            </p>
-            <button
-              type="button"
-              onClick={controller.done}
-              className="w-full rounded-lg bg-emerald-700 px-4 py-3 text-base font-semibold text-white"
-            >
-              Done — Clear screen
-            </button>
-          </div>
-        ) : (
-          <div className="mt-5 space-y-5">
-            <div className="rounded-lg bg-slate-50 p-4">
-              <p className="text-lg font-semibold text-slate-900">
-                {canClockIn ? t('status.out') : onBreak ? t(worker.active_break?.break_type === 'paid_rest' ? 'status.rest' : 'status.meal') : t('status.in')}
-              </p>
-              {worker.active_shift && (
-                <p className="mt-1 text-sm text-slate-600">
-                  Shift started at {formatClock(Date.parse(worker.active_shift.clocked_in_at), worker.active_shift.timezone)}
-                </p>
-              )}
-            </div>
-
-            {canClockIn && worker.allowed_work_categories.length > 0 && (
-              <div>
-                <label htmlFor="kiosk-work-category" className="block text-sm font-medium text-slate-700">
-                  Work category
-                </label>
-                <select
-                  id="kiosk-work-category"
-                  value={selectedCategoryId}
-                  disabled={busy || retryPending}
-                  onChange={(e) => setSelectedCategoryId(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-base"
-                >
-                  <option value="">No category selected</option>
-                  {worker.allowed_work_categories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>{cat.name}</option>
-                  ))}
-                </select>
-                {retryPending && (
-                  <p className="mt-1 text-xs text-slate-600">
-                    Trying again sends the same clock-in you already submitted.
-                  </p>
-                )}
-              </div>
-            )}
-
-            <div className="flex flex-col gap-3">
-              {canClockIn && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => controller.punch('clock_in', { workCategoryId: selectedCategoryId || null })}
-                  className="w-full rounded-lg bg-emerald-700 px-4 py-4 text-lg font-semibold text-white disabled:opacity-50"
-                >
-                  {busy ? t('saving.t.clock_in') : t('actions.clockIn')}
-                </button>
-              )}
-              {canClockOut && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => controller.punch('clock_out', { workCategoryId: null })}
-                  className="w-full rounded-lg bg-slate-900 px-4 py-4 text-lg font-semibold text-white disabled:opacity-50"
-                >
-                  {busy ? t('saving.t.clock_out') : t('actions.clockOut')}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={controller.exit}
-                className="w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700"
-              >
-                {t('common.cancel')}
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
-    </main>
+          <button type="button" className="k-btn k-answer" data-lock="fwd" data-kiosk-answer="some-work" onClick={() => controller.answerMeal(false)}>
+            {t('meal.yes')}
+          </button>
+        </>
+      )}
+      bottom={(
+        <BottomRow
+          left={<button type="button" className="k-btn k-btn-exit k-btn-small" onClick={controller.back}>{t('common.back')}</button>}
+          right={<ExitButton onClick={controller.exit} />}
+        />
+      )}
+    />
   );
 }

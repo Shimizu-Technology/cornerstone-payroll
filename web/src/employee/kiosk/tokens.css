@@ -26,6 +26,9 @@
   --k-fs-clock: 44px; --k-fs-title: 26px; --k-fs-btn: 20px; --k-fs-digit: 28px;
   --k-fs-body: 18px; --k-fs-meta: 16px;
   --k-radius: 14px;
+  --k-tile-h: 72px; --k-tile-gap: 12px; --k-fs-time: 44px; --k-fs-count: 64px;
+  /* The landing map's band offsets (4.22): A's floor, Q's floor and lift, A's lift above B on phones. */
+  --k-a-top: 242px; --k-q-top: 305px; --k-q-lift: 86px; --k-a-lift: 92px;
 
   height: 100vh;
   height: 100dvh;
@@ -52,15 +55,27 @@
     --k-fs-clock: 72px; --k-fs-title: 34px; --k-fs-btn: 24px; --k-fs-digit: 32px;
     --k-fs-body: 21px; --k-fs-meta: 18px;
     --k-radius: 18px;
+    --k-tile-h: 88px; --k-tile-gap: 16px; --k-fs-time: 64px; --k-fs-count: 88px;
+    --k-a-top: 300px; --k-q-lift: 110px;
   }
+}
+@media (min-width: 900px) and (orientation: landscape) {
+  .kiosk { --k-q-lift: 72px; }
 }
 /* Short landscape (1024×672): the tablet floors */
 @media (min-width: 600px) and (max-height: 760px) {
-  .kiosk { --k-key-h: 72px; --k-key-gap: 12px; --k-btn-h: 72px; --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px; }
+  .kiosk { --k-key-h: 72px; --k-key-gap: 12px; --k-btn-h: 72px; --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px; --k-tile-h: 72px; --k-fs-time: 52px; --k-fs-count: 72px; }
+}
+@media (min-width: 900px) and (orientation: landscape) and (max-height: 760px) {
+  .kiosk { --k-q-lift: 52px; }
 }
 /* Short phones (375×667, or iOS Safari with toolbars shown) */
 @media (max-width: 599px) and (max-height: 740px) {
-  .kiosk { --k-key-h: 58px; --k-key-gap: 10px; --k-btn-h: 64px; --k-btn2-h: 56px; --k-fs-clock: 36px; --k-fs-title: 24px; }
+  .kiosk {
+    --k-key-h: 58px; --k-key-gap: 10px; --k-btn-h: 64px; --k-btn2-h: 56px; --k-fs-clock: 36px; --k-fs-title: 24px;
+    --k-tile-h: 64px; --k-fs-time: 40px; --k-fs-count: 56px;
+    --k-a-top: 174px; --k-q-top: 200px; --k-q-lift: 74px; --k-a-lift: 78px;
+  }
 }
 
 .kiosk *, .kiosk *::before, .kiosk *::after { box-sizing: border-box; }
@@ -305,6 +320,228 @@
 .k-mgr-act summary { color: var(--k-ink); }
 .k-ready-start { margin-top: 8px; }
 
+/* ===== Tap safety (4.22): the forward lock's fill, the ready ring, pressed, dropped and slid-off cues =====
+   Feedback never moves or resizes the tapped control (UI-07): opacity, filter, outline and shadows only. */
+.kiosk [data-lock="fwd"] { transition: opacity .15s ease-out, background-color .1s; }
+.kiosk[data-guard-phase="locked"] [data-lock="fwd"]:not(:disabled) { opacity: .55; }
+.kiosk[data-guard-phase="locked"] [data-lock="fwd"]:not(:disabled)::before {
+  content: ""; position: absolute; left: 6px; right: 6px; bottom: 4px; height: 5px; border-radius: 3px;
+  background: currentColor; opacity: .55; transform-origin: left; animation: k-lockfill 1s linear forwards; pointer-events: none;
+}
+@keyframes k-lockfill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.kiosk[data-guard-phase="ready"] [data-lock="fwd"]:not(:disabled) { box-shadow: 0 0 0 4px rgba(47, 127, 247, .5); }
+.kiosk .k-pressed:not(:disabled) { filter: brightness(.9); box-shadow: inset 0 3px 0 rgba(15, 23, 42, .25); }
+.kiosk .k-absorbed { opacity: .3 !important; }
+.kiosk .k-echoed { opacity: .6 !important; }
+.kiosk .k-slid { outline: 3px dashed var(--k-err-line) !important; outline-offset: 2px; }
+
+/* ===== Punch buttons, answers and exits ===== */
+.k-btn-in { background: var(--k-in); color: #fff; }
+.k-btn-out { background: var(--k-out); color: #fff; }
+.k-btn-brk { background: var(--k-brk-ink); color: #fff; }
+.k-btn-in:active:not(:disabled) { background: #00422f; }
+.k-btn-out:active:not(:disabled) { background: #083a66; }
+.k-btn-line.k-tall { min-height: var(--k-btn-h); }
+.k-btn-col { display: flex; flex-direction: column; align-items: flex-start; text-align: left; min-width: 0; }
+.k-sub { display: block; font: 600 var(--k-fs-meta)/1.25 var(--k-body); opacity: .95; }
+/* Exit is quieter than a punch button on purpose, still large and labeled (4.6). */
+.k-btn-exit { background: var(--k-slate-tint); color: var(--k-ink); border-color: transparent; min-height: var(--k-min-h); font-size: var(--k-fs-meta); }
+.k-btn-exit:active:not(:disabled) { background: #cbd5e1; }
+.k-btn-exit .k-sub { font-weight: 500; color: var(--k-ink-2); }
+.k-btn-exit .k-btn-col { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+.k-answer { background: var(--k-surface); color: var(--k-ink); border-color: var(--k-ink); min-height: var(--k-btn-h); }
+.k-answer:active:not(:disabled) { background: var(--k-slate-tint); }
+
+/* ===== Worker screens (4.5 to 4.7) and the landing map (4.22) =====
+   Band A holds the actions, band Q the answers on question screens, band B the bottom row. Exit and Done
+   in band B land on idle's disabled Continue; answers in band Q sit clear of band A and of idle's Continue. */
+.k-act { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: var(--k-key-gap); }
+.k-wk > .k-info { flex: none; }
+.k-wk > .k-act { flex: 1; justify-content: flex-start; }
+.k-band-a { display: flex; flex-direction: column; gap: var(--k-pri-gap); }
+.k-row-b { margin-top: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-top: 16px; border-top: 2px solid var(--k-line); }
+.k-slot-l { grid-column: 1; min-width: 0; display: flex; }
+.k-slot-r { grid-column: 2; min-width: 0; display: flex; }
+.k-slot-full { grid-column: 1 / -1; min-width: 0; display: flex; }
+.k-row-b .k-btn { width: 100%; }
+.k-answers { display: flex; flex-direction: column; gap: var(--k-pri-gap); }
+.k-wk-q .k-answers { margin-top: auto; }
+.k-wk-q .k-row-b { margin-top: var(--k-q-lift); }
+.k-notice { margin-top: 16px; }
+.k-notice-act { margin-top: 4px; }
+/* Phones only: the gap that lifts band A above band B for working and on-break workers (4.22). */
+.k-a-lift { display: none; }
+@media (min-width: 900px) and (orientation: landscape) {
+  .k-wk { display: grid; grid-template-columns: 44fr 56fr; grid-template-rows: minmax(0, 1fr); gap: 40px; align-items: stretch; }
+  .k-wk > .k-info { justify-content: center; min-height: 0; overflow: hidden; }
+  .k-wk-actions > .k-info { justify-content: flex-start; }
+}
+@media (max-width: 899px), (orientation: portrait) {
+  .k-wk { justify-content: flex-start; }
+  .k-wk-actions > .k-info, .k-res > .k-info { min-height: var(--k-a-top); }
+}
+@media (min-width: 600px) and (max-width: 899px), (min-width: 600px) and (orientation: portrait) {
+  .k-wk > .k-act { margin-top: 24px; }
+}
+/* Phones: working and on-break actions sit just above band B; answers sit right under the question,
+   side by side; job tiles start below the countdown's "now". */
+@media (max-width: 599px) {
+  .k-wk-busy > .k-info { min-height: 0; }
+  /* An auto margin, not flex-end: when a long notice leaves no room, band A moves down (the short-phone
+     safety scroll takes it) instead of overflowing up under the notice. */
+  .k-wk-busy .k-band-a { margin-top: auto; }
+  /* The spacer adds one more flex gap, so it takes that gap off the lift. */
+  .k-wk-busy .k-a-lift { display: block; flex: 0 1 calc(var(--k-a-lift) - var(--k-key-gap)); min-height: 0; }
+  .k-wk-busy .k-row-b { margin-top: 0; }
+  .k-wk-q > .k-info { min-height: var(--k-q-top); }
+  .k-wk-q .k-answers { margin-top: 0; flex-direction: row; }
+  .k-wk-q .k-row-b { margin-top: auto; }
+  .k-wk-q .k-answers > .k-btn { flex: 1 1 0; min-width: 0; min-height: 56px; padding-left: 10px; padding-right: 10px; }
+  /* Half-width exits keep a two-line label, so band B stays the height of idle's Continue. */
+  .k-row-b .k-btn-exit { padding: 6px 8px; gap: 8px; }
+  .k-row-b .k-btn-exit .k-btn-col { flex-direction: column; align-items: flex-start; }
+}
+.k-hi { margin: 0; font: 800 var(--k-fs-title)/1.15 var(--k-display); overflow-wrap: anywhere; }
+.k-status { display: inline-flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 18px; border-radius: 999px; font: 700 var(--k-fs-btn)/1.2 var(--k-display); align-self: flex-start; }
+.k-status svg.k-i { width: 1.2em; height: 1.2em; }
+.k-st-out { background: var(--k-slate-tint); color: var(--k-ink-2); }
+.k-st-in { background: var(--k-in-tint); color: var(--k-in); }
+.k-st-brk { background: var(--k-brk-tint); color: var(--k-brk-ink); }
+.k-detail { margin: 10px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-body); font-variant-numeric: tabular-nums; }
+.k-section-h { margin: 0 0 4px; font: 800 var(--k-fs-btn)/1.2 var(--k-display); }
+.k-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--k-tile-gap); padding: 2px; }
+@media (max-width: 599px) { .k-tiles { grid-template-columns: 1fr; } }
+.k-tile {
+  position: relative; min-height: var(--k-tile-h); border-radius: var(--k-radius); padding: 10px 18px; display: flex; align-items: center; gap: 14px;
+  text-align: left; font: 700 var(--k-fs-btn)/1.2 var(--k-display); border: 2px solid transparent; overflow-wrap: anywhere; min-width: 0;
+}
+.k-tile::after { content: ""; position: absolute; inset: -4px; }
+.k-tile .k-t-sub { display: block; font: 600 var(--k-fs-meta)/1.25 var(--k-body); }
+.k-tile-in { background: var(--k-in); color: #fff; }
+.k-tile-in:active { background: #00422f; }
+/* An empty slot on a short last page is an invisible tile with the same insides, so the page keeps
+   its height to the pixel and the pager and Exit stay put (4.7, UI-07). */
+.k-tile-fill { visibility: hidden; }
+.k-pager-wrap { display: flex; flex-direction: column; gap: 4px; }
+.k-pager { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: stretch; }
+.k-pager .k-btn { width: 100%; height: 100%; }
+.k-pg-label { display: grid; text-align: left; }
+.k-pg-label > * { grid-area: 1 / 1; }
+.k-pg-size { visibility: hidden; }
+@media (max-width: 599px) { .k-pager .k-btn { padding: 6px 8px; gap: 6px; } }
+.k-pg { margin: 0; text-align: center; font-size: var(--k-fs-meta); color: var(--k-ink-2); white-space: nowrap; }
+
+/* Question screens (4.19 to 4.21): the question is the headline; the fact comes first. */
+.k-q-title { margin: 0; font: 800 var(--k-fs-title)/1.2 var(--k-display); overflow-wrap: anywhere; }
+.k-q-help { margin: 12px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-meta); }
+.k-q-body { margin: 12px 0 0; color: var(--k-ink-2); }
+.k-eyebrow { margin: 0 0 8px; font: 700 var(--k-fs-meta)/1.3 var(--k-body); color: var(--k-ink-2); display: flex; gap: 8px; align-items: center; }
+.k-eyebrow-alert { color: var(--k-brk-ink); background: var(--k-brk-tint); border-left: 4px solid var(--k-brk-line); padding: 6px 10px; border-radius: 6px; }
+.k-check-fact { margin: 0 0 10px; font: 700 var(--k-fs-btn)/1.3 var(--k-display); color: var(--k-ink); overflow-wrap: anywhere; }
+.k-pay-line { margin: 10px 0 0; font: 700 var(--k-fs-body)/1.35 var(--k-body); color: var(--k-ink); overflow-wrap: anywhere; }
+.k-not-ended { margin: 0 0 12px; font: 700 var(--k-fs-body)/1.3 var(--k-body); color: var(--k-brk-ink); background: var(--k-brk-tint); border-left: 5px solid var(--k-brk-line); padding: 8px 12px; border-radius: 8px; }
+
+/* ===== Countdown (4.10): the safe zone holds Cancel and "now"; the ring takes the action zone ===== */
+.k-tint-in { --k-cd-tint: var(--k-in-tint); --k-cd: var(--k-in); }
+.k-tint-out { --k-cd-tint: var(--k-out-tint); --k-cd: var(--k-out); }
+.k-tint-brk { --k-cd-tint: var(--k-brk-tint); --k-cd: var(--k-brk-ink); }
+.k-body.k-cd-body { background: var(--k-cd-tint); }
+.k-cd { flex: 1; display: flex; flex-direction: column; gap: 20px; min-height: min-content; }
+.k-cd-safe { display: flex; flex-direction: column; gap: var(--k-pri-gap); }
+.k-cd-safe .k-s-title { margin: 0; text-align: left; }
+.k-cd-safe .k-s-detail { margin: 0; text-align: left; color: var(--k-ink); }
+.k-cd-btns { display: flex; flex-direction: column; gap: var(--k-pri-gap); }
+.k-cd-zone { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.k-cd-ring { position: relative; width: calc(var(--k-fs-count) * 1.9); height: calc(var(--k-fs-count) * 1.9); flex: none; background: var(--k-surface); border-radius: 50%; }
+.k-cd-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.k-cd-ring circle { fill: none; stroke-width: 9; }
+.k-cd-ring .k-trk { stroke: var(--k-slate-tint); }
+.k-cd-ring .k-prog { stroke: var(--k-cd); stroke-linecap: round; transition: stroke-dashoffset .25s linear; }
+.k-cd-num { position: absolute; inset: 0; display: grid; place-items: center; font: 800 var(--k-fs-count)/1 var(--k-display); font-variant-numeric: tabular-nums; }
+.k-cd-hint { margin: 8px 0 0; font: 700 var(--k-fs-body)/1.3 var(--k-body); }
+/* The walk-away line is the rule that matters most here: body size, bold, ink (CU2-N6). */
+.k-cd-walk { margin: 10px 0 0; font: 700 var(--k-fs-body)/1.35 var(--k-body); color: var(--k-ink); max-width: 560px; }
+.k-cd-walkfail { margin: 4px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-meta); max-width: 560px; }
+.k-cd-note { width: 100%; max-width: 560px; margin-top: 14px; }
+.k-cd-detail-zone { display: none; }
+@media (min-width: 900px) and (orientation: landscape) {
+  .k-cd { display: grid; grid-template-columns: 44fr 56fr; gap: 40px; align-items: center; }
+  .k-cd-safe { justify-content: center; }
+}
+/* Phones: Cancel on top and "now" under it, 24 px apart, so a gloved edge tap can't cross (CU3-S2). */
+@media (max-width: 599px) {
+  .k-cd { gap: 12px; }
+  .k-cd-safe { gap: 12px; }
+  .k-cd-btns { gap: 24px; }
+  .k-cd-btns > .k-btn { padding: 8px 14px; gap: 10px; }
+  .k-cd-safe .k-s-title { font-size: 24px; }
+}
+/* Short phones: "what will be saved" moves under the ring, and the pair is 56 px each (4.10). */
+@media (max-width: 599px) and (max-height: 740px) {
+  .k-cd-detail-top { display: none; }
+  .k-cd-detail-zone { display: block; margin-top: 6px; }
+  .k-cd .k-cd-btns > .k-btn, .k-cd .k-cd-btns > .k-btn.k-tall { min-height: 56px; padding-top: 4px; padding-bottom: 4px; font-size: 18px; }
+  .k-cd .k-cd-safe { gap: 8px; }
+  .k-cd-safe .k-cd-btns { margin-top: 4px; }
+}
+@media (max-height: 760px) and (min-width: 600px) { .k-cd { gap: 12px; } }
+
+/* ===== Saving, success, "we don't know" and the final card (4.11, 4.12, 4.15) ===== */
+.k-spin-big { font-size: 56px; border-width: 6px; }
+.k-res > .k-act { gap: 8px; }
+.k-res-card { justify-content: center; }
+.k-res-card .k-card { max-width: none; margin: 0; }
+.k-card-p { margin: 0; }
+.k-res-info { align-items: flex-start; text-align: left; }
+@media (max-width: 899px), (orientation: portrait) { .k-res-info { align-items: center; text-align: center; } }
+@media (min-width: 900px) and (orientation: landscape) { .k-res > .k-info { justify-content: center; } }
+@media (min-width: 600px) and (max-height: 760px) {
+  .k-res-card .k-card { padding: 16px 20px; gap: 8px; }
+  .k-res-card .k-big-icon { width: 48px; height: 48px; }
+}
+.k-ok-ring { width: 96px; height: 96px; border-radius: 50%; display: grid; place-items: center; color: #fff; flex: none; animation: k-pop .3s cubic-bezier(.23, 1, .32, 1); }
+.k-ok-ring svg.k-i { width: 54px; height: 54px; stroke-width: 3; }
+@keyframes k-pop { from { transform: scale(.9); opacity: .4; } to { transform: scale(1); opacity: 1; } }
+.k-bg-in { background: var(--k-in); } .k-bg-out { background: var(--k-out); } .k-bg-brk { background: var(--k-brk-ink); }
+.k-c-in { color: var(--k-in); } .k-c-out { color: var(--k-out); } .k-c-brk { color: var(--k-brk-ink); }
+.k-s-title { margin: 16px 0 0; font: 800 var(--k-fs-title)/1.15 var(--k-display); overflow-wrap: anywhere; }
+.k-s-time { margin: 6px 0 0; font: 800 var(--k-fs-time)/1 var(--k-display); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+/* "Saved" is visible, not screen-reader only (CU3-N1). */
+.k-s-saved { display: inline-flex; align-items: center; gap: 6px; margin: 10px 0 0; padding: 2px 12px; border-radius: 999px; background: var(--k-surface); border: 2px solid currentColor; font: 700 var(--k-fs-meta)/1.3 var(--k-body); }
+.k-s-saved svg.k-i { width: 1em; height: 1em; stroke-width: 3; }
+.k-s-sub { margin: 10px 0 0; font: 700 var(--k-fs-btn)/1.25 var(--k-display); overflow-wrap: anywhere; }
+.k-s-detail { margin: 8px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-body); overflow-wrap: anywhere; min-height: 1.4em; }
+.k-bar { width: 100%; height: 10px; background: var(--k-slate-tint); border-radius: 99px; overflow: hidden; flex: none; }
+.k-bar > i { display: block; height: 100%; background: var(--k-ink-2); border-radius: 99px; transition: width .25s linear; }
+.k-bar.k-bump > i { background: var(--k-focus); }
+.k-bar-label { margin: 0; font-size: var(--k-fs-meta); color: var(--k-ink-2); font-variant-numeric: tabular-nums; min-height: 1.4em; }
+.k-fix-later { margin: 4px 0 0; font-size: var(--k-fs-meta); color: var(--k-ink-2); }
+@media (max-height: 760px) and (min-width: 600px) { .k-s-title { margin-top: 8px; } .k-ok-ring { width: 72px; height: 72px; } .k-ok-ring svg.k-i { width: 42px; height: 42px; } }
+@media (max-width: 599px) { .k-ok-ring { width: 68px; height: 68px; } .k-ok-ring svg.k-i { width: 40px; height: 40px; } }
+@media (max-width: 599px) and (max-height: 740px) { .k-ok-ring { width: 56px; height: 56px; } .k-ok-ring svg.k-i { width: 32px; height: 32px; } .k-s-title { margin-top: 8px; } }
+
+/* Idle banners (4.2): small, no name, in the information column. */
+.k-banners { display: flex; flex-direction: column; gap: 8px; }
+
+/* ===== Still here (4.13): a dialog in the information column on landscape tablets, a bottom sheet
+   on portrait tablets and phones (4.22). ===== */
+.k-scrim { position: fixed; inset: 0; background: rgba(15, 23, 42, .55); display: grid; place-items: center; padding: var(--k-pad); z-index: 20; overflow-y: auto; animation: k-fade .15s; }
+.k-dialog { background: var(--k-surface); border-radius: 22px; padding: clamp(20px, 4vw, 36px); width: 100%; max-width: 600px; text-align: center; box-shadow: 0 20px 60px rgba(0, 0, 0, .3); display: flex; flex-direction: column; }
+.k-dialog .k-btn + .k-btn { margin-top: var(--k-pri-gap); }
+.k-dialog .k-dialog-exit { min-height: 72px; }
+.k-count { font: 800 var(--k-fs-count)/1 var(--k-display); font-variant-numeric: tabular-nums; margin: 12px 0 0; }
+.k-count-unit { margin: 2px 0 12px; font-weight: 700; color: var(--k-ink-2); }
+.k-warn-line { font-weight: 700; color: var(--k-brk-ink); }
+@media (min-width: 900px) and (orientation: landscape) {
+  .k-scrim { place-items: center start; padding-left: var(--k-pad); }
+  .k-dialog { width: calc((100vw - 2 * var(--k-pad) - 40px) * .44); max-width: none; }
+}
+@media (max-width: 899px), (orientation: portrait) {
+  .k-scrim { align-items: end; padding-bottom: max(var(--k-pad), env(safe-area-inset-bottom)); }
+  .k-dialog { border-radius: 22px 22px 18px 18px; }
+  .k-dialog .k-count { margin-top: 4px; }
+}
+
 /* ===== Booting ===== */
 .k-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; text-align: center; }
 .k-center .k-spin { font-size: 40px; }
@@ -313,4 +550,6 @@
 /* Reduced motion: every change is an instant swap and nothing shakes (5, "Motion"; UI-06). */
 @media (prefers-reduced-motion: reduce) {
   .kiosk *, .kiosk *::before, .kiosk *::after { animation: none !important; transition: none !important; }
+  /* The lock's fill is hidden; the ready ring stays as a plain state change (4.22 §3). */
+  .kiosk[data-guard-phase="locked"] [data-lock="fwd"]::before { display: none; }
 }

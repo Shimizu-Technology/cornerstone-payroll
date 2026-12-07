@@ -56,7 +56,7 @@ export function OrganizationPackage() {
   }, [companyLoading, organizationId, setParams]);
 
   const header = <Header title="Organization Package & Firm Defaults" organizationWide contextLabel="Organization" contextValue={companyLoading ? undefined : organizationName}
-    description="The firm’s modules, limits, managed companies and organization switches." />;
+    description="The firm’s modules, limits, managed companies, organization switches, firm defaults and close-out checklists." />;
 
   // Until the client list loads, the selected organization and any demo or practice lock aren't known yet.
   if (companyLoading) return <>{header}<WorkspaceLoader label="Loading organization workspace" /></>;

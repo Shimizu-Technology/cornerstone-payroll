@@ -68,6 +68,17 @@ export function durationShort(totalSeconds: number): string {
   return h ? t('dur.hm', { h, m }) : t('dur.m', { m });
 }
 
+/** "26 hours 3 minutes", "1 hour 1 minute": the check's fact is written in words (4.19, 4.20; CU2-B2). */
+export function durationWords(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const hours = h === 1 ? t('dur.word.hour') : t('dur.word.hours', { n: h });
+  const minutes = m === 1 ? t('dur.word.minute') : t('dur.word.minutes', { n: m });
+  if (h === 0) return minutes;
+  return m === 0 ? hours : `${hours} ${minutes}`;
+}
+
 function formatIn(ms: number, timeZone: string, options: Intl.DateTimeFormatOptions): string {
   try {
     return new Intl.DateTimeFormat('en-US', { timeZone, ...options }).format(new Date(ms));
@@ -84,6 +95,16 @@ export function formatClock(ms: number, timeZone: string): string {
 /** "Sunday, December 6": the month is always spelled out (4.2). */
 export function formatLongDate(ms: number, timeZone: string): string {
   return formatIn(ms, timeZone, { weekday: 'long', month: 'long', day: 'numeric' });
+}
+
+/** "Monday", for an earlier day's start (4.5, 4.20). */
+export function formatWeekday(ms: number, timeZone: string): string {
+  return formatIn(ms, timeZone, { weekday: 'long' });
+}
+
+/** The site's calendar date, "2026-12-07", to tell whether a start was on an earlier day. */
+export function siteDateKey(ms: number, timeZone: string): string {
+  return formatIn(ms, timeZone, { year: 'numeric', month: '2-digit', day: '2-digit' });
 }
 
 /** "January 5", for the renewal notices. */
