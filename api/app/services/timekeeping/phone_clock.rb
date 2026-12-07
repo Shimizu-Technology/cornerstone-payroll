@@ -177,7 +177,7 @@ module Timekeeping
           recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
           snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
             .eager_load(:punches)
-            .preload(:breaks, shift_exceptions: :actor_user, recovery_events: :actor_user,
+            .preload(:breaks, shift_exceptions: %i[actor_user kiosk_device], recovery_events: :actor_user,
               work_choice_record: %i[site work_category schedule review_group])
             .to_a
           related_context = load_related_shifts_for_batch(company.id, subject, snapshot, now)
@@ -754,11 +754,20 @@ module Timekeeping
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
+        # A break over its limit saves paid, with a review (kiosk spec 8.11).
+        rule = LongBreakRule.apply(
+          break_type: brk.break_type,
+          started_at: brk.started_at,
+          ended_at: occurred_at,
+          requested_relief: requested_relief,
+          worker_answer: nil,
+          break_id: brk.id
+        )
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: brk.break_type,
           started_at: brk.started_at,
           ended_at: occurred_at,
-          fully_relieved: requested_relief
+          fully_relieved: rule[:fully_relieved]
         )
 
         brk.update!(
@@ -769,8 +778,20 @@ module Timekeeping
           fully_relieved: comp[:fully_relieved],
           paid: comp[:paid],
           qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
-          end_action_key: key
+          end_action_key: key,
+          end_capture_channel: "phone"
         )
+        reviews = []
+        if rule[:long]
+          reviews << LongBreakRule.record_review!(
+            brk: brk,
+            exception: rule[:exception],
+            recorded_at: occurred_at,
+            client_action_key: derived_child_action_key(key, "long_break_review"),
+            channel: { capture_channel: "phone", actor_user: fresh_user, employee_account_link: fresh_link }
+          )
+          shift.association(:shift_exceptions).reset
+        end
 
         completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
         totals = PolicyEvaluator.break_totals(completed_breaks)
@@ -788,7 +809,8 @@ module Timekeeping
           "status" => shift.status,
           "timezone" => shift.timezone,
           "break" => serialize_break(brk),
-          "shift" => serialize_shift(shift, related_shifts: related, now: occurred_at)
+          "shift" => serialize_shift(shift, related_shifts: related, now: occurred_at),
+          "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
         }
 
         record_non_punch_action!(
@@ -811,6 +833,7 @@ module Timekeeping
             fully_relieved: comp[:fully_relieved],
             paid: comp[:paid],
             qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
+            review_exception_ids: reviews.map(&:id),
             work_date: brk.end_work_date.iso8601,
             timezone: brk.timezone
           }
@@ -1515,13 +1538,26 @@ module Timekeeping
       in_calendar = resolve_calendar(locked_company.id, clocked_in_at)
       out_calendar = resolve_calendar(locked_company.id, clocked_out_at)
 
+      # The long-break rule runs once per listed break, before the totals, so
+      # a listed break over its limit is paid in everything validated below
+      # (kiosk spec 8.11) [R4-SF1].
+      break_rules = parsed_breaks.map do |item|
+        LongBreakRule.apply(
+          break_type: item[:break_type],
+          started_at: item[:started_at],
+          ended_at: item[:ended_at],
+          requested_relief: item[:fully_relieved],
+          worker_answer: nil
+        )
+      end
+
       # Pre-compute break totals and validate exception eligibility before writing.
-      simulated_breaks = parsed_breaks.map do |item|
+      simulated_breaks = parsed_breaks.each_with_index.map do |item, index|
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: item[:break_type],
           started_at: item[:started_at],
           ended_at: item[:ended_at],
-          fully_relieved: item[:fully_relieved]
+          fully_relieved: break_rules[index][:fully_relieved]
         )
         TimekeepingBreak.new(
           break_type: item[:break_type],
@@ -1637,6 +1673,7 @@ module Timekeeping
         metadata: { "recovery_source" => source, "reason" => reason }
       )
 
+      reviews = []
       created_breaks = parsed_breaks.each_with_index.map do |item, index|
         b_in_cal = resolve_calendar(locked_company.id, item[:started_at])
         b_out_cal = resolve_calendar(locked_company.id, item[:ended_at])
@@ -1644,9 +1681,9 @@ module Timekeeping
           break_type: item[:break_type],
           started_at: item[:started_at],
           ended_at: item[:ended_at],
-          fully_relieved: item[:fully_relieved]
+          fully_relieved: break_rules[index][:fully_relieved]
         )
-        TimekeepingBreak.create!(
+        created = TimekeepingBreak.create!(
           company: locked_company,
           clock_subject: subject,
           employee: fresh_employee,
@@ -1670,8 +1707,19 @@ module Timekeeping
           notes: item[:notes],
           start_action_key: derived_child_action_key(action_key, "bs#{index}"),
           end_action_key: derived_child_action_key(action_key, "be#{index}"),
+          end_capture_channel: "manual_recovery",
           metadata: { "recovery_source" => source }
         )
+        if break_rules[index][:long]
+          reviews << LongBreakRule.record_review!(
+            brk: created,
+            exception: break_rules[index][:exception],
+            recorded_at: now,
+            client_action_key: derived_child_action_key(action_key, "lbr#{index}"),
+            channel: { capture_channel: "manual_recovery", actor_user: fresh_user, employee_account_link: fresh_link }
+          )
+        end
+        created
       end
 
       shift.association(:breaks).target = created_breaks
@@ -1763,7 +1811,8 @@ module Timekeeping
           breaks: created_breaks,
           related_shifts: related_with_new,
           now: now
-        )
+        ),
+        "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
       }
 
       record_non_punch_action!(
@@ -1848,6 +1897,7 @@ module Timekeeping
       active_break = shift.breaks.where(company_id: locked_company.id).active.lock("FOR UPDATE").first
       completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
       active_break_comp = nil
+      active_break_rule = nil
 
       if shift.on_break? || active_break
         unless active_break
@@ -1961,11 +2011,20 @@ module Timekeeping
           )
         end
 
+        # Measured to the worker's stated end (kiosk spec 8.11).
+        active_break_rule = LongBreakRule.apply(
+          break_type: active_break.break_type,
+          started_at: active_break.started_at,
+          ended_at: active_break_ended_at,
+          requested_relief: active_break_fully_relieved,
+          worker_answer: nil,
+          break_id: active_break.id
+        )
         active_break_comp = TimekeepingBreak.evaluate_compensation(
           break_type: active_break.break_type,
           started_at: active_break.started_at,
           ended_at: active_break_ended_at,
-          fully_relieved: active_break_fully_relieved
+          fully_relieved: active_break_rule[:fully_relieved]
         )
       elsif active_break_id.present? || active_break_ended_at.present? || !active_break_fully_relieved.nil?
         return record_rejected_outcome!(
@@ -2114,7 +2173,18 @@ module Timekeeping
           fully_relieved: active_break_comp[:fully_relieved],
           paid: active_break_comp[:paid],
           qualifying_unpaid_meal: active_break_comp[:qualifying_unpaid_meal],
-          end_action_key: derived_child_action_key(action_key, "active_break_end")
+          end_action_key: derived_child_action_key(action_key, "active_break_end"),
+          end_capture_channel: "manual_recovery"
+        )
+      end
+      reviews = []
+      if active_break_rule&.dig(:long)
+        reviews << LongBreakRule.record_review!(
+          brk: active_break,
+          exception: active_break_rule[:exception],
+          recorded_at: now,
+          client_action_key: derived_child_action_key(action_key, "long_break_review"),
+          channel: { capture_channel: "manual_recovery", actor_user: fresh_user, employee_account_link: fresh_link }
         )
       end
 
@@ -2241,7 +2311,8 @@ module Timekeeping
         "status" => shift.status,
         "timezone" => shift.timezone,
         "recovery" => serialize_recovery(recovery_event),
-        "shift" => serialize_shift(shift, related_shifts: related_with_shift, now: now)
+        "shift" => serialize_shift(shift, related_shifts: related_with_shift, now: now),
+        "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
       }
 
       record_non_punch_action!(
@@ -2935,7 +3006,7 @@ module Timekeeping
               accessible_related_ids << real_related_shift.id if real_related_shift
 
               shift.association(:shift_exceptions).reset
-              refreshed_exceptions = shift.shift_exceptions.where(company_id: locked_company.id).includes(:actor_user).to_a
+              refreshed_exceptions = shift.shift_exceptions.where(company_id: locked_company.id).includes(:actor_user, :kiosk_device).to_a
               refreshed_effective_shift = Timekeeping::ShiftReview.effective_shift_proxy_for(
                 shift,
                 breaks: shift_breaks,
@@ -3105,7 +3176,7 @@ module Timekeeping
           window_end,
           window_start
         )
-        .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
+        .includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] }, :corrections, :work_choice_record)
         .to_a
 
       rows.reject! { |row| row.id == shift.id }
@@ -3122,7 +3193,7 @@ module Timekeeping
       scope = subject.shifts.where(company_id: company_id)
         .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
       scope = scope.where.not(id: exclude_shift_id) if exclude_shift_id
-      scope.includes(:breaks, { shift_exceptions: :actor_user }).to_a
+      scope.includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] }).to_a
     end
 
     def load_related_shifts_for_batch(company_id, subject, snapshot, now)
@@ -3142,7 +3213,7 @@ module Timekeeping
       extra = subject.shifts.where(company_id: company_id)
         .where.not(id: snapshot_ids)
         .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
-        .includes(:breaks, { shift_exceptions: :actor_user })
+        .includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] })
         .to_a
 
       snapshot + extra
@@ -3244,7 +3315,7 @@ module Timekeeping
 
     def normalize_exception_type!(raw)
       value = raw.is_a?(String) ? raw.strip : ""
-      unless TimekeepingShiftException::EXCEPTION_TYPES.include?(value)
+      unless %w[meal_waiver split_shift_emergency].include?(value)
         raise ValidationError.new("invalid_exception_type", "Choose a valid exception type: meal_waiver or split_shift_emergency.")
       end
 
@@ -3583,7 +3654,10 @@ module Timekeeping
       punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
       choice_row = work_choice == :load ? shift.work_choice_record : work_choice
       break_rows = breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }
-      own_exception_rows = exceptions || shift.shift_exceptions.sort_by { |row| [ row.recorded_at, row.id ] }
+      own_exception_rows = exceptions || begin
+        scope = shift.association(:shift_exceptions).loaded? ? shift.shift_exceptions : shift.shift_exceptions.includes(:actor_user, :kiosk_device)
+        scope.sort_by { |row| [ row.recorded_at, row.id ] }
+      end
       recovery_rows = recoveries || shift.recovery_events.sort_by { |row| [ row.occurred_at, row.id ] }
       totals = PolicyEvaluator.break_totals(break_rows)
       active_break = break_rows.find(&:active?)
@@ -3666,7 +3740,11 @@ module Timekeeping
     end
 
     def serialize_exception(exc, policy_summary:, all_exceptions:, exceeding_pairs:)
-      if exc.exception_type == "meal_waiver"
+      if exc.review?
+        # A review exception is a record for the manager, never an authorization.
+        effective_eligible = false
+        authorization_status = "not_applicable"
+      elsif exc.exception_type == "meal_waiver"
         date_state = policy_summary.dig("workday_meal_waivers", exc.work_date.iso8601)
         if date_state.nil?
           effective_eligible = false
@@ -3712,7 +3790,8 @@ module Timekeeping
         "extraordinary_emergency" => exc.extraordinary_emergency?,
         "reason" => exc.reason,
         "evidence_summary" => exc.evidence_summary,
-        "actor_name" => actor_display_name(exc.actor_user),
+        "actor_name" => actor_display_name(exc.actor_user, kiosk_device: exc.kiosk_device),
+        "actor_label" => exc.actor_label,
         "authorization_status" => authorization_status,
         "effective_eligible" => effective_eligible,
         "metadata" => exc.metadata
@@ -3734,7 +3813,8 @@ module Timekeeping
       }
     end
 
-    def actor_display_name(user)
+    def actor_display_name(user, kiosk_device: nil)
+      return TimekeepingShiftException.kiosk_label(kiosk_device) if user.nil? && kiosk_device
       return "Recorded user" unless user
 
       user.name.presence || user.email.presence || "User ##{user.id}"
@@ -3800,6 +3880,8 @@ module Timekeeping
       elsif message.include?("timekeeping_breaks_no_overlapping_intervals")
         raise ConflictError.new("overlapping_break", "This break overlaps an existing break on this shift.")
       elsif message.include?("idx_timekeeping_shift_exceptions_meal_waiver_unique") ||
+          message.include?("idx_timekeeping_shift_exceptions_meal_waiver_v2_unique") ||
+          message.include?("idx_timekeeping_shift_exceptions_long_break_unique") ||
           message.include?("idx_timekeeping_shift_exceptions_split_unique") ||
           message.include?("idx_timekeeping_shift_exceptions_split_worker_unique") ||
           message.include?("idx_timekeeping_shift_exceptions_split_attestation_v2_unique")

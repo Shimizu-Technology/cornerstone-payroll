@@ -100,6 +100,46 @@ module Api
           end
         end
 
+        def start_break
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            result = service.start_break!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              action_key: extract_action_key!,
+              break_type: input["break_type"],
+              shift_id: input["shift_id"]
+            )
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
+        # Ends a break; with clock_out: true it also clocks out in the same
+        # save (spec 8.6).
+        def end_break
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            result = service.end_break!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              action_key: extract_action_key!,
+              shift_id: input["shift_id"],
+              break_id: input["break_id"],
+              fully_relieved: input["fully_relieved"],
+              clock_out: input["clock_out"],
+              break_check: input["break_check"],
+              shift_check: input["shift_check"]
+            )
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
         private
 
         def service
