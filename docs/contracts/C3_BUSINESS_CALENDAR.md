@@ -94,3 +94,14 @@ BusinessCalendar.add_business_days(date, n, jurisdiction:)
 - `BusinessCalendar::UnknownJurisdictionError < BusinessCalendar::Error` — jurisdiction not in `JURISDICTIONS`.
 - `ArgumentError` — `date` is not a plain `Date` (rejects `DateTime`, `Time`, `String`, `nil`; convert timestamps with `PayrollBusinessClock.date_for(time)` first), `year` is not an `Integer`, or `n` is not an `Integer`.
 - **Consistent validation order across all methods:** input types (`ArgumentError`) are checked first, then `jurisdiction:` (`UnknownJurisdictionError`), then supported year (`UnsupportedYearError`). For example, passing both an unknown jurisdiction and an unsupported year raises `UnknownJurisdictionError` consistently across `holidays_for`, `holiday_on`, `holiday?`, `business_day?`, and `add_business_days`.
+
+## Paydays: `BankingCalendar` and `PaydayRule` (not a C3 jurisdiction)
+
+Paydays use bank closures, not the government calendars above, so they live in their own service and leave C3's jurisdictions and fail-closed years unchanged.
+
+- **Implementation:** `api/app/services/banking_calendar.rb` (bank closure days) and `api/app/services/payday_rule.rb` (what happens to a payday on a closed day). Specs: `api/spec/services/banking_calendar_spec.rb`, `api/spec/services/payday_rule_spec.rb`.
+- **Federal Reserve weekend rule:** a Saturday holiday leaves the Friday before **open**; a Sunday holiday closes the Monday after (frbservices.org holiday schedules). `:federal` (OPM) closes that Friday, so it is never used for paydays. Examples open for the Federal Reserve: Fri Jul 3, 2026; Fri Jun 18, 2027; Fri Dec 24, 2027; Fri Dec 31, 2027.
+- **Calendars (company setting `payday.calendar`):** `fed_and_guam` (default) adds Guam legal holidays under 1 GCA § 1000(a)–(b), including Guam's observed Friday for a Saturday holiday; `fed_only` uses Federal Reserve holidays alone.
+- **Years:** computed by rule for `BankingCalendar::SUPPORTED_YEARS` (2025–2045). Outside them, lookups raise `BusinessCalendar::UnsupportedYearError`, and `PaydayRule` reports `calendar_unavailable` instead of reading the day as open. The rule-based Guam list matches the hand-checked `:guam` tables for 2026–2027 (spec).
+- **Not included:** ad hoc holidays (a Governor's proclamation under 1 GCA § 1000(c), such as Inauguration Day on Mon Jan 4, 2027). Staff check those by hand.
+- **Rule (company setting `payday.non_business_day_rule`, firm-defaultable):** `keep_in_calendar_year` (platform default), `previous_business_day`, `next_business_day`, `no_shift`. A company that never chose one reads as `no_shift` until staff set it or the company adopts firm defaults. Forward shifts stay within 7 days of the period end (22 GCA § 3201) or an approved payday exception; backward shifts stay after the period end, two days for AIRE and after a before-payday time lock. Anything else, and any change of calendar year, needs staff confirmation, which is audited (`pay_date_confirmed`).

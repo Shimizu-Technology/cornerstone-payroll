@@ -13,6 +13,7 @@ const apiMocks = vi.hoisted(() => ({
   payrollHistoryList: vi.fn(),
   companyGet: vi.fn(),
   payScheduleGet: vi.fn(),
+  paydayProposal: vi.fn((): Promise<unknown> => Promise.resolve({ payday_decision: null })),
   payPeriodCreate: vi.fn(),
   payPeriodUpdate: vi.fn(),
   payPeriodDelete: vi.fn(),
@@ -37,7 +38,7 @@ vi.mock('@/services/api', () => ({
   taxYearReadinessApi: { get: () => Promise.resolve({ verified_years: [2026], warnings: [] }) },
   companiesApi: { get: apiMocks.companyGet },
   payrollHistoryApi: { list: apiMocks.payrollHistoryList },
-  payScheduleSettingsApi: { get: apiMocks.payScheduleGet },
+  payScheduleSettingsApi: { get: apiMocks.payScheduleGet, paydayProposal: apiMocks.paydayProposal },
   payPeriodsApi: {
     create: apiMocks.payPeriodCreate,
     update: apiMocks.payPeriodUpdate,
@@ -305,7 +306,54 @@ describe('fixed semimonthly paydays', () => {
     await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe(payday));
     expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe(start);
     expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe(end);
-    expect(screen.getByText(/including weekends and holidays/)).toBeTruthy();
+    expect(screen.getByText(/scheduled paydays are the 15th and month end/)).toBeTruthy();
+  });
+});
+
+describe('payday rule', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("offers Spike's proposed Dec 31 payday, explains it, and sends the year-change confirmation", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T12:00:00+10:00'));
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({ pay_schedule_settings: { pay_schedule: {
+      confirmation_status: 'confirmed', frequency: 'biweekly', period_rule: 'biweekly', period_anchor_date: '2026-12-13',
+      pay_date_rule: 'days_after_period_end', pay_date_offset_days: 6,
+    } } });
+    apiMocks.paydayProposal.mockResolvedValue({
+      payday_decision: {
+        scheduled_on: '2027-01-01', pay_on: '2026-12-31', status: 'needs_decision', rule: 'keep_in_calendar_year',
+        rule_label: 'Previous business day, keeping the pay count in the calendar year', calendar: 'fed_and_guam',
+        closure: "New Year's Day", reason: "Fri Jan 1, 2027 is New Year's Day, a bank holiday. The next business day is past the 7-day limit.",
+        year_change: true, requires_confirmation: true, previous_on: '2026-12-31', next_on: '2027-01-04',
+        limit_on: '2027-01-02', floor_on: '2026-12-27', period_end: '2026-12-26',
+      },
+      pay_count: { year: 2026, count: 27, expected_count: 26, flags: [{
+        code: 'extra_payday', year: 2026, count: 27, expected: 26, message: '2026 has 27 biweekly pay dates instead of 26.',
+        salary_choice: 'Salaried pay is not changed automatically.',
+      }] },
+    });
+    apiMocks.payPeriodCreate.mockResolvedValue({ pay_period: { id: 99 } });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-12-31'));
+    expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-12-13', '2026-12-26');
+    const notice = await screen.findByRole('status', { name: 'Payday rule' });
+    expect(within(notice).getByText(/New Year's Day/)).toBeTruthy();
+    expect(within(notice).getByText(/2026 has 27 biweekly pay dates/)).toBeTruthy();
+
+    const form = screen.getByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
+    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    expect(await screen.findByText(/Confirm the pay date under Pay Date/)).toBeTruthy();
+    expect(apiMocks.payPeriodCreate).not.toHaveBeenCalled();
+
+    fireEvent.click(within(notice).getByRole('checkbox', { name: /These wages count in 2026/ }));
+    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(expect.objectContaining({ pay_date: '2026-12-31' }), true));
   });
 });
 

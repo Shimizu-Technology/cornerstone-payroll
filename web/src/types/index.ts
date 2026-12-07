@@ -1605,6 +1605,10 @@ export interface UnverifiedEmployeeChange {
 }
 
 export interface PayPeriod {
+  // The schedule's nominal payday and why the payday rule moved it, when
+  // staff created or edited the period after the rule existed.
+  scheduled_pay_date?: string | null;
+  pay_date_shift_reason?: string | null;
   hours_sources?: import('@/services/hours-source-choice').HoursSources | null;
   native_hours_preview_available?: boolean;
   rollback_review_required?: boolean;

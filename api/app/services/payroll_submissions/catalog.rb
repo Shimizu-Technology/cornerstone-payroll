@@ -70,7 +70,7 @@ module PayrollSubmissions
         return if target.ends_on && end_date > target.ends_on
         if start_date >= target.effective_on
           return Entry.new(start_date: start_date, end_date: end_date,
-            pay_date: target.scheduled_pay_date_for(end_date), schedule: target, source: "schedule")
+            pay_date: PaydayRule.proposed_pay_date(target, end_date), schedule: target, source: "schedule")
         end
 
         reference = end_date.next_day
@@ -214,7 +214,7 @@ module PayrollSubmissions
         next if pay_period.nil? && target.payday_exception_expired_for?(end_date)
 
         Entry.new(start_date: start_date, end_date: end_date, schedule: target, source: "schedule", pay_period: pay_period,
-          pay_date: pay_period&.pay_date || target.scheduled_pay_date_for(end_date))
+          pay_date: pay_period&.pay_date || PaydayRule.proposed_pay_date(target, end_date))
       end
     end
 

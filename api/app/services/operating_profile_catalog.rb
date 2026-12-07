@@ -487,6 +487,40 @@ class OperatingProfileCatalog
       requires: [ "employee_portal_enabled" ].freeze
     ),
     Entry.new(
+      id: PaydayRule::RULE_SETTING,
+      label: "If payday falls on a weekend or bank holiday",
+      section: "payday",
+      storage: :option,
+      type: "enum",
+      default: PaydayRule::DEFAULT_RULE,
+      allowed: PaydayRule::RULES,
+      capability: :manage_client_configuration,
+      what: "Moves a scheduled payday that falls on a weekend or bank holiday. keep_in_calendar_year pays the business day before, " \
+        "unless that moves the payday into the prior calendar year; then it pays the business day after if that is still within " \
+        "7 days of the period end (22 GCA § 3201), and otherwise asks staff to confirm the year change. A payday never changes " \
+        "calendar year without staff confirming it.",
+      example: "keep_in_calendar_year (recommended default, Dec 7, 2026); no_shift keeps the scheduled date, as before this setting.",
+      effect: "Sets the pay date proposed for new pay periods and payday edits. Existing pay periods keep their stored pay dates. " \
+        "A company that never chose a rule keeps scheduled dates (no_shift) until staff choose one or it adopts firm defaults.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: PaydayRule::CALENDAR_SETTING,
+      label: "Bank closure calendar for paydays",
+      section: "payday",
+      storage: :option,
+      type: "enum",
+      default: BankingCalendar::DEFAULT_CALENDAR,
+      allowed: BankingCalendar::CALENDARS,
+      capability: :manage_client_configuration,
+      what: "Which days count as bank closures for paydays. fed_and_guam closes on Federal Reserve holidays and Guam legal holidays " \
+        "(Liberation Day, All Souls' Day, Our Lady of Camarin Day, Guam History and CHamoru Heritage Day, and Guam's observed " \
+        "Fridays). fed_only closes on Federal Reserve holidays only; the Federal Reserve is open the Friday before a Saturday holiday.",
+      example: "fed_and_guam (default) unless the client's bank posts deposits on Guam-only holidays.",
+      effect: "Decides which scheduled paydays the payday rule moves.",
+      requires: [].freeze
+    ),
+    Entry.new(
       id: "year_end.kind_of_employer",
       label: "Year-end kind of employer (W-3SS / EFW2)",
       section: "year_end",
@@ -586,6 +620,12 @@ class OperatingProfileCatalog
     )
   ].freeze
 
+  # Settings whose behavior before they existed differs from the platform
+  # default. A profile version that never stored one reads as this value, so
+  # live clients keep their scheduled paydays until staff choose a rule (or
+  # the company adopts firm defaults). Saving that value leaves it unset.
+  UNSET_VALUES = { PaydayRule::RULE_SETTING => "no_shift" }.freeze
+
   BY_ID = ENTRIES.index_by(&:id).freeze
   COLUMN_ENTRIES = ENTRIES.select(&:column?).freeze
   OPTION_ENTRIES = ENTRIES.select(&:option?).freeze
@@ -659,6 +699,7 @@ class OperatingProfileCatalog
       OPTION_ENTRIES.each do |entry|
         # Leave the opt-in absent from existing and legacy profiles while it is off.
         next if entry.id == BOX12_PROPOSALS_OPTION
+        next if UNSET_VALUES.key?(entry.id)
 
         write_nested_value(result, entry.path, deep_dup_value(entry.default))
       end
@@ -667,11 +708,15 @@ class OperatingProfileCatalog
 
     def resolve_options(raw_options)
       resolved = default_options
-      return resolved unless raw_options.is_a?(Hash)
+      raw_options = {} unless raw_options.is_a?(Hash)
 
       OPTION_ENTRIES.each do |entry|
         found, value = fetch_nested_value(raw_options, entry.path)
-        write_nested_value(resolved, entry.path, deep_dup_value(value)) if found
+        if found
+          write_nested_value(resolved, entry.path, deep_dup_value(value))
+        elsif UNSET_VALUES.key?(entry.id)
+          write_nested_value(resolved, entry.path, UNSET_VALUES.fetch(entry.id))
+        end
       end
       resolved
     end
@@ -682,7 +727,7 @@ class OperatingProfileCatalog
         found, value = fetch_nested_value(raw_options, entry.path)
         return deep_dup_value(value) if found
       end
-      deep_dup_value(entry.default)
+      deep_dup_value(UNSET_VALUES.fetch(entry.id) { entry.default })
     end
 
     def values_for(profile, on: profile.effective_on)
@@ -698,6 +743,7 @@ class OperatingProfileCatalog
       OPTION_ENTRIES.each do |entry|
         value = values.fetch(entry.id)
         next if entry.id == BOX12_PROPOSALS_OPTION && value == false
+        next if UNSET_VALUES.key?(entry.id) && value == UNSET_VALUES.fetch(entry.id)
 
         write_nested_value(options, entry.path, value)
       end

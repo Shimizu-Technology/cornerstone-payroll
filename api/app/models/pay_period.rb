@@ -971,8 +971,8 @@ class PayPeriod < ApplicationRecord
     unless first_half || second_half
       errors.add(:base, "The fixed semimonthly schedule requires periods of the 1st–15th or 16th–month end")
     end
-    unless pay_date == schedule.scheduled_pay_date_for(end_date)
-      errors.add(:pay_date, "must be the scheduled month-end or following 15th; weekends and holidays do not shift it")
+    unless PaydayRule.pay_date_follows_schedule?(schedule, end_date, pay_date, pay_period: self)
+      errors.add(:pay_date, "must be the scheduled month-end or following 15th, or the date the company's payday rule moves it to")
     end
   end
 

@@ -26,6 +26,7 @@ import { readSettingValue as readValue, settingEdited } from '@/lib/operating-pr
 const sectionLabels: Record<string, string> = {
   core: 'Payroll setup',
   intake: 'Payroll intake',
+  payday: 'Paydays',
   client_portal: 'Client portal',
   year_end: 'Year-end filing',
   employee_portal: 'Employee portal',
@@ -44,6 +45,16 @@ const settingValueLabels: Record<string, Record<string, string>> = {
     manual: 'Manual entry',
     connected_app: 'Connected time tracking (AIRE)',
     salaried_only: 'Salaried only',
+  },
+  'payday.non_business_day_rule': {
+    keep_in_calendar_year: 'Previous business day, keeping the pay count in the calendar year (recommended)',
+    previous_business_day: 'Previous business day',
+    next_business_day: 'Next business day, within 7 days of the period end',
+    no_shift: 'Keep the scheduled date',
+  },
+  'payday.calendar': {
+    fed_and_guam: 'Federal Reserve and Guam holidays',
+    fed_only: 'Federal Reserve holidays only',
   },
   [LIFECYCLE_MODE_KEY]: {
     approval_first: 'Cornerstone approves first',

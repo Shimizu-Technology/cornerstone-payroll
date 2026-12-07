@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_020000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -4438,6 +4438,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.boolean "client_approval_retained", default: false, null: false
     t.boolean "rollback_review_required", default: false, null: false
     t.string "primary_hours_source"
+    t.date "scheduled_pay_date"
+    t.text "pay_date_shift_reason"
     t.index ["calculated_by_id"], name: "index_pay_periods_on_calculated_by_id"
     t.index ["committed_by_id"], name: "index_pay_periods_on_committed_by_id"
     t.index ["company_id", "end_date"], name: "index_pay_periods_on_company_id_and_end_date"

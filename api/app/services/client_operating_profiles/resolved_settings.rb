@@ -22,8 +22,8 @@ module ClientOperatingProfiles
       date = (on || pay_period.end_date).to_date
       features = CompanyFeatures.new(company: company, as_of: date,
         profile: profile || LegacyProfileBuilder.build(company, effective_on: date))
-      portal_keys = PlatformConfigCatalog::SETTING_KEYS - PlatformConfigCatalog::PAY_CALC_KEYS
-      result = { "features" => portal_keys.index_with { |key| features.option(key) } }
+      feature_keys = PlatformConfigCatalog::SETTING_KEYS - PlatformConfigCatalog::PAY_CALC_KEYS
+      result = { "features" => feature_keys.index_with { |key| features.option(key) } }
       source_types.each do |source_type|
         settings = PayrollIntake::EffectiveSettings.for(company: company, source_type: source_type, pay_period: pay_period,
           on: date, preloaded_profile: profile)
