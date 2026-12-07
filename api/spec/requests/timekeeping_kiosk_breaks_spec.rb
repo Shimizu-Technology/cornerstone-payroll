@@ -785,8 +785,9 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
         "capture_channel" => "kiosk")
     end
 
-    it "labels 20 kiosk exceptions with one device query" do
-      kiosk_long_break!
+    it "labels 20 kiosk exceptions through ShiftReview with one device query" do
+      reviewer = reviewer!
+      review = kiosk_long_break!
       in_company do
         template = TimekeepingShiftException.sole
         19.times do |i|
@@ -797,13 +798,35 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
       subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
         queries << payload[:sql] if payload[:sql].include?("timekeeping_kiosk_devices")
       end
-      labels = in_company do
-        TimekeepingShiftException.where(company_id: company.id).includes(:actor_user, :kiosk_device).map(&:actor_label)
-      end
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{review.shift_id}", headers: reviewer_headers(reviewer)
       ActiveSupport::Notifications.unsubscribe(subscriber)
+      expect(response).to have_http_status(:ok), response.body
+      labels = response.parsed_body.dig("shift", "exceptions").map { |exc| exc.fetch("actor_label") }
       expect(labels.size).to eq(20)
       expect(labels.uniq).to eq([ "Kiosk (Counter Tablet)" ])
-      expect(queries.size).to eq(1)
+      # 1 preloaded device query for shift detail + 1 for the policy-window shift load (never N+1 across 20 exceptions).
+      expect(queries.size).to be <= 2
+    end
+
+    it "does not let a client force a short meal paid via forgot_break_end" do
+      clock_in_at("2026-12-08 07:00")
+      break_id = start_break_at("2026-12-08 11:00")
+
+      end_break_at("2026-12-08 11:45", break_check: "forgot_break_end", expect_status: :unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("meal_relief_required")
+      expect(break_row(break_id)).to be_active
+
+      end_break_at("2026-12-08 11:45", break_check: "forgot_break_end", fully_relieved: true)
+      expect(break_row(break_id)).to have_attributes(paid: false, qualifying_unpaid_meal: true, fully_relieved: true)
+      expect(reviews).to be_empty
+    end
+
+    it "refuses internal review exception types on phone exception endpoints" do
+      %w[long_break_review stale_shift_review late_delivery_review].each do |type|
+        expect do
+          Timekeeping::PhoneClock.allocate.send(:normalize_exception_type!, type)
+        end.to raise_error(Timekeeping::PhoneClock::ValidationError) { |err| expect(err.code).to eq("invalid_exception_type") }
+      end
     end
   end
 end

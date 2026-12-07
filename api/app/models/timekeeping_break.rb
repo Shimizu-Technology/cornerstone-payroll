@@ -154,6 +154,7 @@ class TimekeepingBreak < ApplicationRecord
       errors.add(:end_work_date, "must be blank while break is active") if end_work_date.present?
       errors.add(:duration_seconds, "must be blank while break is active") unless duration_seconds.nil?
       errors.add(:end_action_key, "must be blank while break is active") if end_action_key.present?
+      errors.add(:end_capture_channel, "must be blank while break is active") if end_capture_channel.present?
       errors.add(:qualifying_unpaid_meal, "must be false while break is active") if qualifying_unpaid_meal?
       errors.add(:fully_relieved, "cannot be true while break is active") if fully_relieved == true
     elsif completed?

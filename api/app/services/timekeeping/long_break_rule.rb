@@ -24,13 +24,14 @@ module Timekeeping
     end
 
     # Call before TimekeepingBreak.evaluate_compensation and pass it the
-    # returned fully_relieved. "No, I forgot to end it" always goes to the
-    # manager: the recorded end is the report time, not the real one.
+    # returned fully_relieved. Only breaks strictly over their unrounded limit
+    # trigger the long-break pay override, so a client cannot force a short
+    # break paid via break_check (spec 8.11).
     def apply(break_type:, started_at:, ended_at:, requested_relief:, worker_answer:, break_id: nil)
       answer = worker_answer.presence || "none"
       raise ArgumentError, "Unknown long-break answer: #{answer}" unless WORKER_ANSWERS.include?(answer)
 
-      unless answer == "forgot_break_end" || long?(break_type: break_type, started_at: started_at, ended_at: ended_at)
+      unless long?(break_type: break_type, started_at: started_at, ended_at: ended_at)
         return { long: false, fully_relieved: requested_relief, exception: nil }
       end
 
@@ -75,8 +76,8 @@ module Timekeeping
         work_date: brk.start_work_date,
         workweek_started_on: brk.workweek_started_on,
         timezone: brk.timezone,
-        reason: "The break was longer than its limit, so it stays paid until a manager checks it.",
-        evidence_summary: evidence_summary(exception),
+        reason: review_reason(exception),
+        evidence_summary: evidence_summary(exception, brk: brk),
         client_action_key: client_action_key,
         metadata: {
           "break_id" => brk.id.to_s,
@@ -90,9 +91,26 @@ module Timekeeping
       )
     end
 
-    def evidence_summary(exception)
+    def review_reason(exception)
+      answer_note =
+        case exception[:worker_answer]
+        when "still_on_break" then " Worker's answer: still on break."
+        when "forgot_break_end" then " Worker's answer: forgot to end break."
+        else ""
+        end
+      "The break was longer than its limit, so it stays paid until a manager checks it.#{answer_note}"
+    end
+
+    def evidence_summary(exception, brk: nil)
       type = exception[:break_type].tr("_", " ")
-      "#{type.capitalize} open #{duration_words(exception[:open_seconds])}; " \
+      interval =
+        if brk&.started_at && brk&.ended_at
+          tz = ActiveSupport::TimeZone[brk.timezone] || ActiveSupport::TimeZone["Pacific/Guam"]
+          " from #{brk.started_at.in_time_zone(tz).strftime('%-I:%M %p')} to #{brk.ended_at.in_time_zone(tz).strftime('%-I:%M %p')}"
+        else
+          ""
+        end
+      "#{type.capitalize} open #{duration_words(exception[:open_seconds])}#{interval}; " \
         "limit #{duration_words(exception[:threshold_seconds])}. Worker answer: #{exception[:worker_answer].tr('_', ' ')}."
     end
 
