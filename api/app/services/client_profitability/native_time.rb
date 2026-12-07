@@ -4,10 +4,14 @@ module ClientProfitability
   # Payroll's own practice time for a report period (p2.07), shaped like Tax
   # feed rows so the report can bucket, cost and total both the same way:
   #
-  # - work lines in force (split clock sessions and Log my day), with their
-  #   client, category, task and service period. A day log counts as approved
-  #   once reviewed; a split session follows its shift review. A denied or
-  #   needs-correction shift review keeps its lines out of every total.
+  # - work lines in force (split clock sessions, clock sessions never split,
+  #   and Log my day), with their client, category, task and service period.
+  #   A day log counts as approved once reviewed; a clock session follows the
+  #   shift review in force (a decision made before a later correction or
+  #   evidence change no longer counts, so the session is pending again). A
+  #   denied or needs-correction review keeps the session out of every total,
+  #   and so does a split whose session was corrected to a different length
+  #   (hold_reason "split_total_changed").
   # - time-only contributions, which carry no client and no pay.
   #
   # Each row's tax_user_id is the person key the report groups by: the Tax
@@ -16,7 +20,7 @@ module ClientProfitability
   class NativeTime
     Row = Struct.new(:tax_user_id, :source, :work_date, :hours, :approval_state, :unassigned, :tax_client_id, :client_name,
                      :system_kind, :category, :task, :period_type, :period_start, :period_label, :email, :employee_id, :user_id,
-                     :work_log_id, :revision_number, :review_status, keyword_init: true) do
+                     :work_log_id, :revision_number, :review_status, :shift_id, :hold_reason, keyword_init: true) do
       def pending?
         approval_state == "pending"
       end
@@ -42,15 +46,32 @@ module ClientProfitability
       @rows ||= work_line_rows + time_only_rows
     end
 
-    # Work logs in the period whose current lines replaced an earlier
-    # revision: corrections that reached these totals, with who can trace them.
-    def corrections
-      rows.select { |row| row.source == "work_line" && row.revision_number.to_i > 1 }
-          .uniq(&:work_log_id)
-          .map do |row|
-            { work_log_id: row.work_log_id, revision_number: row.revision_number, work_date: row.work_date.iso8601,
-              name: @employee_names[row.employee_id] }
-          end
+    # What changed the work that reached these totals, with who and why:
+    # work logs whose current lines replaced an earlier revision, and clock
+    # sessions a manager corrected. Pass the rows the report counted so work
+    # left out of every total (before a switch date, not approved) isn't listed.
+    def corrections(counted = rows)
+      work = counted.select { |row| row.source == "work_line" }
+      revised = work.select { |row| row.revision_number.to_i > 1 }.uniq(&:work_log_id)
+      revisions = TimekeepingWorkLogRevision.where(company_id: @company.id, work_log_id: revised.map(&:work_log_id)).includes(:author_user)
+                                            .index_by { |revision| [ revision.work_log_id, revision.revision_number ] }
+      lines = revised.map do |row|
+        revision = revisions[[ row.work_log_id, row.revision_number ]]
+        { kind: "work_lines", work_log_id: row.work_log_id, shift_id: row.shift_id, revision_number: row.revision_number,
+          work_date: row.work_date.iso8601, name: @employee_names&.dig(row.employee_id), reason: revision&.reason,
+          actor: actor_name(revision&.author_user), recorded_at: revision&.created_at&.iso8601 }
+      end
+      shift_ids = work.filter_map(&:shift_id).uniq
+      clock = TimekeepingShiftCorrection.where(company_id: @company.id, shift_id: shift_ids).latest_first.includes(:actor_user)
+                                        .to_a.uniq(&:shift_id)
+      shifts = work.select(&:shift_id).index_by(&:shift_id)
+      sessions = clock.map do |correction|
+        row = shifts[correction.shift_id]
+        { kind: "clock_session", work_log_id: row.work_log_id, shift_id: correction.shift_id, revision_number: correction.revision_number,
+          work_date: row.work_date.iso8601, name: @employee_names&.dig(row.employee_id), reason: correction.reason,
+          actor: actor_name(correction.actor_user), recorded_at: correction.recorded_at&.iso8601 }
+      end
+      lines + sessions
     end
 
     def self.period_label(period_type, period_start)
@@ -75,7 +96,7 @@ module ClientProfitability
           source: "work_line",
           work_date: line[:work_date],
           hours: BigDecimal(line[:minutes]) / 60,
-          approval_state: COUNTED_REVIEW_STATES[line[:review_status]],
+          approval_state: line[:hold] ? nil : COUNTED_REVIEW_STATES[line[:review_status]],
           review_status: line[:review_status],
           unassigned: line[:client_source_id].nil?,
           tax_client_id: line[:client_source_id],
@@ -88,9 +109,15 @@ module ClientProfitability
           period_label: self.class.period_label(line[:period_type], line[:period_start]),
           employee_id: line[:employee_id],
           work_log_id: line[:work_log_id],
-          revision_number: line[:revision_number]
+          revision_number: line[:revision_number],
+          shift_id: line[:shift_id],
+          hold_reason: line[:hold]
         )
       end
+    end
+
+    def actor_name(user)
+      user && (user.name.presence || user.email)
     end
 
     # Time-only entries need no review: the firm's grant is the permission,

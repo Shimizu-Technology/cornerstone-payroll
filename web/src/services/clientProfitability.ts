@@ -204,7 +204,7 @@ export interface SwitchDate {
 }
 
 export interface UnresolvedItem {
-  reason: 'tax_after_switch' | 'payroll_before_switch' | 'review_not_approved';
+  reason: 'tax_after_switch' | 'payroll_before_switch' | 'review_not_approved' | 'split_total_changed';
   label: string;
   person_key: string;
   name: string;
@@ -221,7 +221,18 @@ export interface TimeSources {
   sources: SourceHours[];
   unresolved: { hours: string; items: UnresolvedItem[] };
   corrections: {
-    payroll: Array<{ work_log_id: number; revision_number: number; work_date: string; name: string | null }>;
+    /** Corrections to Payroll time that reached the totals, with who made them and why. */
+    payroll: Array<{
+      kind?: 'work_lines' | 'clock_session';
+      work_log_id: number | null;
+      shift_id?: number | null;
+      revision_number: number;
+      work_date: string;
+      name: string | null;
+      reason?: string | null;
+      actor?: string | null;
+      recorded_at?: string | null;
+    }>;
     payroll_count: number;
     tax_refresh: {
       import_id: number;

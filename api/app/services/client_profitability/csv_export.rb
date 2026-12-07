@@ -11,10 +11,11 @@ module ClientProfitability
       "work_period" => "Work period (each paycheck spread over the days it covers)"
     }.freeze
     HEADERS = [ "Section", "Client", "Person", "Hours", "Pending hours", "Cost", "Overhead share in cost", "Fees",
-                "Tax prep fees", "Other fees", "Margin", "Margin %", "Fees per hour" ].freeze
+                "Tax prep fees", "Other fees", "Margin", "Margin %", "Fees per hour", "Dates" ].freeze
     # A cell a spreadsheet could read as a formula, even behind leading
-    # spaces or control characters.
-    FORMULA = /\A[\s\x00-\x1f]*[=+\-@\t\r]/
+    # whitespace (including no-break and Unicode spaces), control characters
+    # (C0, DEL, C1) or invisible format characters (zero-width space, BOM).
+    FORMULA = /\A[[:space:]\p{Cc}\p{Cf}]*[=+\-@\t\r]/
     COVERAGE_LABELS = {
       "confirmed_legacy" => "Tax hours (confirmed)", "transition" => "Changing over", "native" => "Payroll time", "missing" => "Tax hours not refreshed"
     }.freeze

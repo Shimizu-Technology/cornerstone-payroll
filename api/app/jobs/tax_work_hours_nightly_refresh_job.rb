@@ -20,7 +20,7 @@ class TaxWorkHoursNightlyRefreshJob < ApplicationJob
 
     blocked = PlatformEntitlements::FirmOperations.blocked_organization_ids
     ClientProfitabilitySetting.where.not(practice_company_id: nil).where.not(organization_id: blocked)
-                              .includes(:organization).find_each do |setting|
+                              .includes(:organization, :practice_company).find_each do |setting|
       range_start = today.prev_month.beginning_of_month
       range_end = TaxWorkHours::LegacyRange.end_for(setting.organization, range_end: today, settings: setting)
       next if range_end < range_start

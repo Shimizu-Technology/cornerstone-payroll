@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { clientProfitabilityApi, type SwitchDate, type SwitchDatesData } from '@/services/clientProfitability';
 import { formatDate, formatDateTime } from './format';
@@ -10,14 +10,20 @@ function subjectValue(kind: SwitchDate['subject_kind'], id?: number | null): str
   return kind === 'company' ? 'company' : `${kind}:${id}`;
 }
 
+function todayIso(): string {
+  return new Date().toLocaleDateString('en-CA');
+}
+
 /**
  * Native-time switch dates (p2.07): from which day Payroll's own time counts
  * instead of Tax's hours, for everyone or one person. Renders nothing until
- * the practice company uses Payroll's own time.
+ * the practice company uses Payroll's own time. practiceCompanyId reloads it
+ * when Setup changes the practice company.
  */
-export function SwitchDatesPanel({ onChanged }: { onChanged: () => void }) {
+export function SwitchDatesPanel({ onChanged, practiceCompanyId = null }: { onChanged: () => void; practiceCompanyId?: number | null }) {
   const [data, setData] = useState<SwitchDatesData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [subject, setSubject] = useState('company');
   const [effectiveOn, setEffectiveOn] = useState('');
   const [reason, setReason] = useState('');
@@ -28,19 +34,43 @@ export function SwitchDatesPanel({ onChanged }: { onChanged: () => void }) {
   const reasonId = useId();
   const retireId = useId();
 
-  const load = useCallback(() => {
-    void clientProfitabilityApi.switchDates().then(setData)
-      .catch((loadError: unknown) => setError(loadError instanceof Error ? loadError.message : 'Couldn’t load switch dates.'));
-  }, []);
-  useEffect(load, [load]);
+  // A response for a practice company that was since changed is dropped.
+  useEffect(() => {
+    let current = true;
+    setData(null);
+    setError(null);
+    setRetiring(null);
+    setConfirming(false);
+    clientProfitabilityApi.switchDates().then((next) => { if (current) setData(next); })
+      .catch((loadError: unknown) => {
+        if (current) setError(loadError instanceof Error ? loadError.message : 'Couldn’t load switch dates.');
+      });
+    return () => { current = false; };
+  }, [practiceCompanyId]);
 
+  if (error && !data) return <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">{error}</p>;
   if (!data?.available) return null;
 
   const active = data.boundaries.filter((boundary) => boundary.status === 'active');
   const retired = data.boundaries.filter((boundary) => boundary.status === 'retired');
 
+  const [chosenKind] = subject.split(':');
+  const movesHours = chosenKind === 'company' || (effectiveOn !== '' && effectiveOn < todayIso());
+  const whoLabel = chosenKind === 'company' ? 'everyone without their own date' : 'this person';
+
+  // A past date, or one for everyone, can move hours Tax already counted into
+  // "Not counted", so it asks once more before saving.
+  function requestSave() {
+    if (movesHours && !confirming) {
+      setConfirming(true);
+      return;
+    }
+    void save();
+  }
+
   async function save() {
     const [kind, id] = subject.split(':');
+    setConfirming(false);
     setSaving(true);
     setError(null);
     try {
@@ -84,7 +114,7 @@ export function SwitchDatesPanel({ onChanged }: { onChanged: () => void }) {
           From each date, hours count from the Payroll clock and Log my day instead of Tax. Before it, Tax’s hours count. A person’s own date
           overrides the company-wide one. Tax refreshes never save hours on or after a person’s date.
         </p>
-        {!data.phone_clock_on && <p className="mt-2 text-sm text-amber-900">The Phone clock is off for {data.practice_company?.name}, so dates can’t change.</p>}
+        {!data.phone_clock_on && <p className="mt-2 text-sm text-amber-900">The Phone clock is off for {data.practice_company?.name}, so new dates can’t be set. An active date can still be retired.</p>}
       </div>
 
       {active.length === 0
@@ -95,7 +125,7 @@ export function SwitchDatesPanel({ onChanged }: { onChanged: () => void }) {
               <li key={boundary.id} className="rounded-xl border border-neutral-200 p-3 text-sm">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span><strong className="text-neutral-900">{boundary.name ?? 'Everyone else'}</strong> · from {formatDate(boundary.effective_on)}</span>
-                  <Button variant="outline" className="min-h-11" onClick={() => { setRetiring(boundary.id); setRetireReason(''); }} disabled={saving || !data.phone_clock_on}>
+                  <Button variant="outline" className="min-h-11" onClick={() => { setRetiring(boundary.id); setRetireReason(''); }} disabled={saving}>
                     Retire
                   </Button>
                 </div>
@@ -117,7 +147,7 @@ export function SwitchDatesPanel({ onChanged }: { onChanged: () => void }) {
 
       {data.phone_clock_on && (
         <div className="grid gap-3 lg:grid-cols-3">
-          <SelectField label="Who" value={subject} onChange={(event) => setSubject(event.target.value)}>
+          <SelectField label="Who" value={subject} onChange={(event) => { setSubject(event.target.value); setConfirming(false); }}>
             <option value="company">Everyone without their own date</option>
             {data.subjects?.tax_users.map((person) => (
               <option key={person.tax_user_id} value={subjectValue('tax_user', person.tax_user_id)}>{person.name}</option>
@@ -128,14 +158,25 @@ export function SwitchDatesPanel({ onChanged }: { onChanged: () => void }) {
           </SelectField>
           <div>
             <label htmlFor={dateId} className="block text-sm font-medium text-neutral-700">First day on Payroll time</label>
-            <input id={dateId} type="date" className={`${FIELD} mt-1.5`} value={effectiveOn} onChange={(event) => setEffectiveOn(event.target.value)} />
+            <input id={dateId} type="date" className={`${FIELD} mt-1.5`} value={effectiveOn} onChange={(event) => { setEffectiveOn(event.target.value); setConfirming(false); }} />
           </div>
           <div>
             <label htmlFor={reasonId} className="block text-sm font-medium text-neutral-700">Reason</label>
             <input id={reasonId} className={`${FIELD} mt-1.5`} value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} />
           </div>
-          <div className="lg:col-span-3">
-            <Button className="min-h-11" onClick={() => void save()} loading={saving} disabled={effectiveOn === '' || reason.trim() === ''}>Save switch date</Button>
+          <div className="space-y-2 lg:col-span-3">
+            {confirming && (
+              <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-950">
+                From {formatDate(effectiveOn)}, Tax hours for {whoLabel} stop counting and move to “Not counted” until Payroll time covers those days.
+                {effectiveOn < todayIso() && ' This date is in the past, so hours already reported may change.'}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button className="min-h-11" onClick={requestSave} loading={saving} disabled={effectiveOn === '' || reason.trim() === ''}>
+                {confirming ? 'Confirm and save switch date' : 'Save switch date'}
+              </Button>
+              {confirming && <Button variant="outline" className="min-h-11" onClick={() => setConfirming(false)}>Cancel</Button>}
+            </div>
           </div>
         </div>
       )}

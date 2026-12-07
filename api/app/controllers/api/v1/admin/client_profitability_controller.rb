@@ -187,8 +187,10 @@ module Api
 
           boundaries = TimekeepingTimeAuthorityBoundary.where(company_id: company.id).includes(:set_by_user, :retired_by_user)
                                                        .order(status: :asc, effective_on: :desc, id: :desc)
+          # Only people the practice company's switch dates can be about: its own employees, and those not on payroll.
           staff = WorkHourStaffLink.active.where(organization_id: current_organization.id).includes(:employee).order(:tax_user_id).to_a
-          tax_names = staff.to_h { |link| [ link.tax_user_id, link.employee&.full_name || link.email.presence || "Tax user ##{link.tax_user_id}" ] }
+                                   .select { |link| link.disposition == "no_payroll" || link.employee&.company_id == company.id }
+          tax_names = staff.to_h { |link| [ link.tax_user_id, link.employee&.full_name || link.email.presence || "Tax staff ID #{link.tax_user_id}" ] }
           grants = TimekeepingTimeOnlyGrant.where(company_id: company.id).includes(:user).order(:id).to_a
           user_names = grants.to_h { |grant| [ grant.user_id, grant.user&.name.presence || grant.user&.email || "User ##{grant.user_id}" ] }
           {
@@ -198,7 +200,7 @@ module Api
             company_switch_date: authority.company_date&.iso8601,
             legacy_through: authority.legacy_through&.iso8601,
             boundaries: boundaries.map do |boundary|
-              name = boundary.subject_kind == "tax_user" ? tax_names[boundary.tax_user_id] || "Tax user ##{boundary.tax_user_id}" : user_names[boundary.user_id]
+              name = boundary.subject_kind == "tax_user" ? tax_names[boundary.tax_user_id] || "Tax staff ID #{boundary.tax_user_id}" : user_names[boundary.user_id]
               boundary.as_json_for_report.merge(name: boundary.subject_kind == "company" ? "Everyone else" : name)
             end,
             subjects: {
@@ -301,12 +303,17 @@ module Api
               service_names: service_names(book)
             },
             imports: imports.map(&:as_status_json),
-            has_hours: WorkHourRow.exists?(organization_id: current_organization.id),
+            # Once the practice company uses Payroll's own time, its hours open the report even with Tax disconnected.
+            has_hours: WorkHourRow.exists?(organization_id: current_organization.id) || native_time_in_use?,
             needs_linking: {
               clients: queue[:clients].count { |client| client[:link].nil? && !client[:handled_automatically] },
               staff: queue[:staff].count { |person| person[:link].nil? }
             }
           }
+        end
+
+        def native_time_in_use?
+          ClientProfitability::TimeAuthority.for_organization(current_organization, settings: settings)&.active? || false
         end
 
         # Saved services from the book's senders plus product/service names

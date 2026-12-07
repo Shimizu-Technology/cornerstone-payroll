@@ -36,7 +36,8 @@ module ClientProfitability
     UNRESOLVED_REASONS = {
       "tax_after_switch" => "Tax hours dated on or after this person's switch to Payroll time",
       "payroll_before_switch" => "Payroll hours dated before this person's switch to Payroll time",
-      "review_not_approved" => "Payroll hours whose clock session review was denied or needs correction"
+      "review_not_approved" => "Payroll hours whose clock session review was denied or needs correction",
+      "split_total_changed" => "Payroll clock sessions whose worked time changed after they were split"
     }.freeze
 
     attr_reader :period
@@ -378,8 +379,12 @@ module ClientProfitability
       link = @staff_links[tax_user_id]
       return link.employee.full_name if link&.employee
 
-      email = @rows.find { |row| row.tax_user_id == tax_user_id }&.email
-      email.presence || "Tax user ##{tax_user_id}"
+      email = row_emails[tax_user_id]
+      email.presence || (transition? ? "Tax staff ID #{tax_user_id}" : "Tax user ##{tax_user_id}")
+    end
+
+    def row_emails
+      @row_emails ||= @rows.each_with_object({}) { |row, emails| emails[row.tax_user_id] = row.email unless emails.key?(row.tax_user_id) }
     end
 
     def present(line)
@@ -475,23 +480,28 @@ module ClientProfitability
     def coverage
       imports = WorkHourImport.succeeded.where(organization_id: @organization.id)
                               .where("range_start <= ? AND range_end >= ?", @period.end_date, @period.start_date)
-                              .pluck(:range_start, :range_end, :finished_at)
+                              .order(:finished_at, :id).pluck(:range_start, :range_end, :finished_at, :reconciliation)
       covered = Set.new
-      imports.each do |first, last, _finished_at|
+      imports.each do |first, last, _finished_at, reconciliation|
         ([ first, @period.start_date ].max..[ last, @period.end_date ].min).each { |date| covered << date }
+        # Each import is applied in order, so a later one that saved those dates covers them again.
+        uncover_held_dates!(covered, reconciliation) if transition?
       end
       covered_month = ->(month) { (month..month.end_of_month).all? { |date| covered.include?(date) } }
       missing = @period.months.reject { |month| covered_month.call(month) }
       months = nil
       if transition?
         months = @period.months.map { |month| [ month, @authority.classify_month(month, covered: covered_month.call(month)) ] }
-        # A month entirely on Payroll's own time needs nothing from Tax.
-        missing = months.filter_map { |month, classification| month if classification == "missing" }
+        # A month entirely on Payroll's own time needs nothing from Tax. A
+        # month changing over needs Tax's feed for the part still on Tax.
+        missing = months.filter_map do |month, classification|
+          month if classification == "missing" || (classification == "transition" && !legacy_dates_covered?(month, covered))
+        end
       end
       result = {
         missing_months: missing.map { |month| month.strftime("%Y-%m") },
         missing_month_labels: missing.map { |month| month.strftime("%B %Y") },
-        last_refreshed_at: imports.filter_map(&:last).max&.iso8601,
+        last_refreshed_at: imports.filter_map { |import| import[2] }.max&.iso8601,
         pending_hours: hours_string(@counted_rows.select(&:pending?).sum(ZERO) { |row| row.hours.to_d })
       }
       return result unless months
@@ -499,6 +509,28 @@ module ClientProfitability
       result.merge(months: months.map do |month, classification|
         { month: month.strftime("%Y-%m"), label: month.strftime("%B %Y"), classification: classification }
       end)
+    end
+
+    # Whether Tax's feed covers every date of the month that is still on Tax:
+    # up to the last switch date while there is a company-wide one, else the
+    # whole month; never dates that haven't happened.
+    def legacy_dates_covered?(month, covered)
+      last = [ month.end_of_month, @authority.legacy_through, PayrollBusinessClock.today ].compact.min
+      (month..last).all? { |date| covered.include?(date) }
+    end
+
+    # A refresh holds back rows dated on or after a person's switch date, so
+    # dates it held for someone who is not (or no longer) switched have no Tax
+    # row saved: they are not covered by that refresh.
+    def uncover_held_dates!(covered, reconciliation)
+      Array(reconciliation.is_a?(Hash) ? reconciliation["held_after_switch"] : nil).each do |entry|
+        from = Date.iso8601(entry["from"].to_s)
+        through = Date.iso8601(entry["through"].to_s)
+        switch_date = @authority.date_for_tax_user(entry["tax_user_id"])
+        (from..through).each { |date| covered.delete(date) unless @authority.native_on?(switch_date, date) }
+      rescue Date::Error
+        next
+      end
     end
 
     # Payroll's own time is in use for the practice company (p2.07).
@@ -535,7 +567,7 @@ module ClientProfitability
         if !@authority.native_on?(switch_date, row.work_date)
           unresolved << [ row, "payroll_before_switch" ]
         elsif row.approval_state.nil?
-          unresolved << [ row, "review_not_approved" ]
+          unresolved << [ row, row.hold_reason || "review_not_approved" ]
         else
           counted << row
         end
@@ -661,9 +693,15 @@ module ClientProfitability
                        hours: hours_string(item[:hours]), from: item[:from].iso8601, through: item[:through].iso8601)
           end
         },
-        corrections: { payroll: @native.corrections.first(50), payroll_count: @native.corrections.length, tax_refresh: tax_refresh_trace },
+        corrections: { payroll: payroll_corrections.first(50), payroll_count: payroll_corrections.length, tax_refresh: tax_refresh_trace },
         history: history_summary
       }
+    end
+
+    # Corrections to Payroll time that reached the totals; work left out of
+    # every total isn't listed.
+    def payroll_corrections
+      @payroll_corrections ||= @native.corrections(@counted_rows.grep(NativeTime::Row))
     end
 
     # What the latest bounded Tax refresh covering the period replaced, kept
@@ -690,13 +728,17 @@ module ClientProfitability
     # by month, for dates still on Tax: denied entries and held corrections
     # are left out, as the feed leaves them out.
     def history_summary
-      return nil unless TimekeepingHistoryImport.exists?(company_id: @practice_company.id)
+      return nil unless TimekeepingHistoryEntryRevision.exists?(company_id: @practice_company.id)
 
       history = Hash.new(ZERO)
       Timekeeping::StaffTimeHistory.current_revisions(@practice_company).where(work_date: @period.range)
                                    .where("approval_status IS NULL OR approval_status <> 'denied'")
+                                   # An entry still running has no time yet; the feed leaves it out too.
+                                   .where("NOT (clock_in_at IS NOT NULL AND clock_out_at IS NULL) AND COALESCE(entry_status, '') <> 'open'")
                                    .pluck(:tax_user_id, :work_date, :recorded_minutes).each do |tax_user_id, work_date, minutes|
-        next if tax_user_id && @authority.native_on?(@authority.date_for_tax_user(tax_user_id), work_date)
+        # Time with no Tax user can only follow the company-wide date.
+        switch_date = tax_user_id ? @authority.date_for_tax_user(tax_user_id) : @authority.company_date
+        next if @authority.native_on?(switch_date, work_date)
 
         history[work_date.beginning_of_month] += BigDecimal(minutes) / 60
       end

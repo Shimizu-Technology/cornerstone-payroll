@@ -9,6 +9,9 @@ module ClientProfitability
   # while it saves) -> Company (FOR SHARE) -> Phone clock switch. A refresh
   # already fetching when a date is set waits here and then reads the date
   # before it writes, so it can't save Tax rows into the new native interval.
+  #
+  # Setting a date needs the Phone clock on. Retiring one does not: turning
+  # the clock off to roll back must still let the dates be taken back.
   class SwitchDates
     SWITCH_KEY = TimeAuthority::SWITCH_KEY
     EARLIEST = Date.new(2020, 1, 1)
@@ -37,12 +40,12 @@ module ClientProfitability
 
       date = parse_date!(effective_on)
       reason = reason_text!(reason)
-      with_locks do |company|
+      with_locks(require_phone_clock: true) do |company|
         subject = subject_attributes!(company, subject_kind, tax_user_id, user_id)
         existing = TimekeepingTimeAuthorityBoundary.active.where(company_id: company.id, **subject).lock.first
         if existing&.effective_on == date
-          raise Error.new("unchanged", "That person already switches to Payroll time on #{date.strftime('%B %-d, %Y')}.",
-            status: :conflict)
+          who = subject_kind == "company" ? "Everyone else already switches" : "That person already switches"
+          raise Error.new("unchanged", "#{who} to Payroll time on #{date.strftime('%B %-d, %Y')}.", status: :conflict)
         end
 
         retire_row!(existing, "Replaced by a new switch date: #{reason}") if existing
@@ -56,7 +59,7 @@ module ClientProfitability
 
     def retire!(boundary_id:, reason:)
       reason = reason_text!(reason)
-      with_locks do |company|
+      with_locks(require_phone_clock: false) do |company|
         boundary = TimekeepingTimeAuthorityBoundary.active.lock.find_by(id: boundary_id, company_id: company.id)
         raise Error.new("not_found", "That switch date is no longer active.", status: :not_found) unless boundary
 
@@ -68,23 +71,37 @@ module ClientProfitability
 
     private
 
-    def with_locks
+    def with_locks(require_phone_clock:)
       Current.prevent_view_as_side_effects!
       TimekeepingTimeAuthorityBoundary.transaction do
         ActiveRecord::Base.uncached do
           organization = OrganizationLock.acquire!(@organization.id, mode: WorkHourImport::ORGANIZATION_LOCK)
-          company = @settings.reload.effective_practice_company
-          raise Error.new("no_practice_company", "Choose the client that runs Cornerstone's own staff payroll first.") unless company
+          company = practice_company(organization)
+          raise no_practice_company unless company
 
-          locked = Company.lock("FOR SHARE").find(company.id)
-          raise Error.new("no_practice_company", "Choose the client that runs Cornerstone's own staff payroll first.") unless
-            locked.organization_id == organization.id && locked.active?
+          locked = Company.lock("FOR SHARE").find_by(id: company.id)
+          raise no_practice_company unless locked && locked.organization_id == organization.id && locked.active?
+          # With the company held, it can't turn into a demo or practice copy; ask again whether it still counts as live.
+          raise no_practice_company unless practice_company(organization)&.id == locked.id
 
-          ModuleSwitch.with_open!(locked, SWITCH_KEY) { yield locked }
+          if require_phone_clock
+            ModuleSwitch.with_open!(locked, SWITCH_KEY) { yield locked }
+          else
+            yield locked
+          end
         end
       end
     rescue ModuleSwitch::Off
       raise Error.new("phone_clock_off", "Turn on the Phone clock for #{@settings.effective_practice_company&.name || 'the practice company'} first.")
+    end
+
+    # Read fresh: a settings row that was never saved has no practice company.
+    def practice_company(organization)
+      ClientProfitabilitySetting.find_by(organization_id: organization.id)&.effective_practice_company
+    end
+
+    def no_practice_company
+      Error.new("no_practice_company", "Choose the client that runs Cornerstone's own staff payroll first.")
     end
 
     def subject_attributes!(company, subject_kind, tax_user_id, user_id)
@@ -94,16 +111,25 @@ module ClientProfitability
       when "tax_user"
         id = positive_id(tax_user_id)
         raise Error.new("invalid_subject", "Choose a Tax user.") unless id
+        raise Error.new("invalid_subject", "Choose a Tax user from this firm's staff list.") unless known_tax_user?(company, id)
 
         { subject_kind: "tax_user", tax_user_id: id, user_id: nil }
       else
         id = positive_id(user_id)
-        unless id && TimekeepingTimeOnlyGrant.exists?(company_id: company.id, user_id: id)
+        unless id && TimekeepingTimeOnlyGrant.active.exists?(company_id: company.id, user_id: id)
           raise Error.new("invalid_subject", "Choose someone the firm has allowed to record time only.")
         end
 
         { subject_kind: "time_only_user", tax_user_id: nil, user_id: id }
       end
+    end
+
+    # A Tax user the firm already knows: linked to one of the practice
+    # company's employees or marked not on payroll, or with hours in the feed.
+    def known_tax_user?(company, tax_user_id)
+      links = WorkHourStaffLink.active.where(organization_id: company.organization_id, tax_user_id: tax_user_id).includes(:employee)
+      links.any? { |link| link.disposition == "no_payroll" || link.employee&.company_id == company.id } ||
+        WorkHourRow.exists?(organization_id: company.organization_id, tax_user_id: tax_user_id)
     end
 
     def retire_row!(boundary, reason)

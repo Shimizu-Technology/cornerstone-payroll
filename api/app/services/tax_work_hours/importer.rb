@@ -95,7 +95,7 @@ module TaxWorkHours
         # was set still can't write Tax rows into Payroll's own time.
         authority = ActiveRecord::Base.uncached { ClientProfitability::TimeAuthority.for_organization(organization) }
         reconciliation = {}
-        if authority&.active?
+        if authority&.native_time?
           bounded = BoundedReplace.new(import: @import, authority: authority, payloads: payloads, rows: rows)
           rows = bounded.apply!
           reconciliation = bounded.reconciliation

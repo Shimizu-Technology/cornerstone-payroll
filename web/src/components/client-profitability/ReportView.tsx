@@ -237,19 +237,26 @@ const REASONS: Record<string, string> = {
   no_hours: 'No hours logged in Tax for this period.',
   unlinked_adjustments: 'Corrections to imported paychecks whose employee isn’t linked.',
 };
+// Once Payroll’s own time counts too, hours may come from either place.
+const REASONS_ACROSS_TIME_CHANGE: Record<string, string> = {
+  ...REASONS,
+  not_linked: 'Not linked to a Tax user or a Payroll time record, so their pay can’t be matched to hours.',
+  no_hours: 'No hours counted for this period, from Tax or from Payroll.',
+};
 
 function HowCalculated({ report }: { report: ProfitabilityReport }) {
+  const where = report.time_sources ? 'in Tax or on the Payroll clock' : 'in Cornerstone Tax';
   return (
     <details className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-6">
       <summary className="flex min-h-11 cursor-pointer items-center text-base font-semibold text-neutral-950">How this is calculated</summary>
       <div className="mt-3 space-y-3 text-sm leading-6 text-neutral-700">
         <p><strong>Fees</strong> are issued invoices (not drafts or voids) linked to each client, by service month, without reimbursements. Discounts are spread across the lines. Payments and credits don’t change them.</p>
         {report.cost_basis.basis === 'work_period' ? (
-          <p><strong>Cost</strong> counts pay by <strong>work period</strong> (Setup → Count pay by): each paycheck{report.practice_company ? ` from ${report.practice_company.name}` : ''} is spread evenly over the days of its pay period, and only the days in these months count. A check paid December 2 for November 16–30 counts in November. It includes gross pay, non-taxable pay, the employer’s Social Security and Medicare, employer contributions such as retirement match, and imported QuickBooks paychecks. That’s why it can differ from the Annual Payroll Summary, which counts each paycheck in the month it was paid. Each person’s share is split across the clients they logged hours to in Cornerstone Tax, in proportion to their approved hours. Imported paychecks that aren’t linked to an employee are left out of the totals and listed on their own.</p>
+          <p><strong>Cost</strong> counts pay by <strong>work period</strong> (Setup → Count pay by): each paycheck{report.practice_company ? ` from ${report.practice_company.name}` : ''} is spread evenly over the days of its pay period, and only the days in these months count. A check paid December 2 for November 16–30 counts in November. It includes gross pay, non-taxable pay, the employer’s Social Security and Medicare, employer contributions such as retirement match, and imported QuickBooks paychecks. That’s why it can differ from the Annual Payroll Summary, which counts each paycheck in the month it was paid. Each person’s share is split across the clients they logged hours to {where}, in proportion to their approved hours. Imported paychecks that aren’t linked to an employee are left out of the totals and listed on their own.</p>
         ) : (
-          <p><strong>Cost</strong> counts pay by <strong>pay date</strong>, the same “total payroll cost” the Annual Payroll Summary shows for{report.practice_company ? ` ${report.practice_company.name}` : ' the staff payroll client'} and these pay dates: gross pay, non-taxable pay, the employer’s Social Security and Medicare, and employer contributions such as retirement match, including imported QuickBooks paychecks. Each person’s share is split across the clients they logged hours to in Cornerstone Tax, in proportion to their approved hours. Imported paychecks that aren’t linked to an employee are left out of the totals, as in that summary, and listed on their own. To count pay in the months the work was done instead, change Setup → Count pay by.</p>
+          <p><strong>Cost</strong> counts pay by <strong>pay date</strong>, the same “total payroll cost” the Annual Payroll Summary shows for{report.practice_company ? ` ${report.practice_company.name}` : ' the staff payroll client'} and these pay dates: gross pay, non-taxable pay, the employer’s Social Security and Medicare, and employer contributions such as retirement match, including imported QuickBooks paychecks. Each person’s share is split across the clients they logged hours to {where}, in proportion to their approved hours. Imported paychecks that aren’t linked to an employee are left out of the totals, as in that summary, and listed on their own. To count pay in the months the work was done instead, change Setup → Count pay by.</p>
         )}
-        <p><strong>Pending hours</strong> (not yet approved in Tax) are shown but only get cost when “Count pending hours” is on. <strong>Internal / overhead</strong> is time on Cornerstone’s own work; it gets its share of cost and stays on its own line unless you spread it across clients by hours.</p>
+        <p><strong>Pending hours</strong> (not yet approved{report.time_sources ? '' : ' in Tax'}) are shown but only get cost when “Count pending hours” is on. <strong>Internal / overhead</strong> is time on Cornerstone’s own work; it gets its share of cost and stays on its own line unless you spread it across clients by hours.</p>
         <p><strong>Margin</strong> is fees minus cost. <strong>Fees per hour</strong> is fees divided by hours, so time on a client with no fees shows $0.00.{' '}
           {report.cost_basis.basis === 'work_period'
             ? 'Pay and hours are both matched by the days worked, so each month carries the pay for its own work, even when the paycheck came later.'
@@ -367,7 +374,7 @@ export function ReportView({ reloadKey, onGoTo, defaults = BUILT_IN_DEFAULTS }: 
         <PeriodPicker value={period} initialMode={defaults.period} onChange={setPeriod} />
         <div className="grid gap-3 lg:grid-cols-2">
           <Toggle checked={costPending} onChange={setCostPending} label="Count pending hours in cost"
-            help="Hours still waiting for approval in Tax also get a share of staff pay." />
+            help={`Hours still waiting for approval${report?.time_sources ? '' : ' in Tax'} also get a share of staff pay.`} />
           <Toggle checked={spreadOverhead} onChange={setSpreadOverhead} label="Spread internal / overhead time across clients"
             help="Moves the cost of Cornerstone’s own time onto clients, in proportion to their hours." />
         </div>
@@ -391,7 +398,9 @@ export function ReportView({ reloadKey, onGoTo, defaults = BUILT_IN_DEFAULTS }: 
             )}
             {report.coverage.missing_month_labels.length > 0 && (
               <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-                Hours for {report.coverage.missing_month_labels.join(', ')} haven’t been pulled from Tax yet. <button type="button" className="min-h-11 font-semibold underline" onClick={() => onGoTo('setup')}>Refresh hours</button>
+                {report.time_sources
+                  ? `The Tax part of ${report.coverage.missing_month_labels.join(', ')} hasn’t been refreshed yet (the days before the switch date). `
+                  : `Hours for ${report.coverage.missing_month_labels.join(', ')} haven’t been pulled from Tax yet. `}<button type="button" className="min-h-11 font-semibold underline" onClick={() => onGoTo('setup')}>Refresh hours</button>
               </p>
             )}
             {(notLinked > 0 || staffNotLinked > 0) && (
@@ -441,7 +450,7 @@ export function ReportView({ reloadKey, onGoTo, defaults = BUILT_IN_DEFAULTS }: 
                 <ul className="space-y-2">
                   {report.unallocated_costs.map((entry) => (
                     <li key={`${entry.employee_id ?? 'unlinked'}-${entry.reason}`} className="flex flex-wrap items-baseline justify-between gap-2 rounded-xl border border-neutral-200 bg-white p-3 text-sm">
-                      <span><strong className="text-neutral-900">{entry.name}</strong><span className="block text-neutral-600">{REASONS[entry.reason]}</span></span>
+                      <span><strong className="text-neutral-900">{entry.name}</strong><span className="block text-neutral-600">{(report.time_sources ? REASONS_ACROSS_TIME_CHANGE : REASONS)[entry.reason]}</span></span>
                       <span className="tabular-nums text-neutral-900">{money(entry.cost)} pay not matched to hours</span>
                     </li>
                   ))}

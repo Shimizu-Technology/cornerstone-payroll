@@ -9,13 +9,17 @@ module ClientProfitability
   # - A person with their own switch date (a Tax user, or a time-only
   #   contributor) is native from that date.
   # - Everyone else is native from the company-wide switch date, if one is set.
-  # - An employee with several Tax identities is native once all of them are.
+  # - An employee with several Tax identities is native once all of them are:
+  #   date_for_tax_user answers with that person-level date, so Tax rows and
+  #   Payroll time always hand over on the same day.
   # - With no date, Tax stays the authority.
   #
   # Nothing here applies until the practice company uses Payroll's clock:
   # active? is false while the Phone clock switch is off and no switch date,
-  # native time or imported staff time exists, and then the report and every
-  # refresh behave exactly as before.
+  # native time or imported staff time entry exists, and then the report and every
+  # refresh behave exactly as before. native_time? is the same without the
+  # imported staff time: a Tax refresh changes how it saves only for that,
+  # since history imported before the cutover says nothing about Tax's feed.
   class TimeAuthority
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
 
@@ -33,20 +37,36 @@ module ClientProfitability
       @company_date = @boundaries.find { |boundary| boundary.subject_kind == "company" }&.effective_on
       @tax_user_dates = @boundaries.select { |boundary| boundary.subject_kind == "tax_user" }.to_h { |b| [ b.tax_user_id, b.effective_on ] }
       @time_only_dates = @boundaries.select { |boundary| boundary.subject_kind == "time_only_user" }.to_h { |b| [ b.user_id, b.effective_on ] }
+      @tax_users_by_employee = linked_tax_users(company)
+      @employee_by_tax_user = @tax_users_by_employee.flat_map { |employee_id, ids| ids.map { |id| [ id, employee_id ] } }.to_h
+    end
+
+    # Payroll's own time is in use: the Phone clock is on, or a switch date,
+    # work line, clock session or time-only entry exists.
+    def native_time?
+      return @native_time unless @native_time.nil?
+
+      @native_time = boundaries.any? || ModuleSwitch.on?(company, SWITCH_KEY) ||
+        TimekeepingWorkLog.exists?(company_id: company.id) || TimekeepingTimeOnlyEntry.exists?(company_id: company.id) ||
+        TimekeepingShift.exists?(company_id: company.id)
     end
 
     def active?
       return @active unless @active.nil?
 
-      @active = boundaries.any? || ModuleSwitch.on?(company, SWITCH_KEY) ||
-        TimekeepingWorkLog.exists?(company_id: company.id) || TimekeepingTimeOnlyEntry.exists?(company_id: company.id) ||
-        TimekeepingHistoryImport.exists?(company_id: company.id)
+      @active = native_time? || TimekeepingHistoryEntryRevision.exists?(company_id: company.id)
     end
 
     attr_reader :company_date
 
+    # The date a Tax user's hours stop counting: their own, else the
+    # company-wide one; for an employee with several Tax identities, the date
+    # all of them have reached (see date_for_employee).
     def date_for_tax_user(tax_user_id)
-      @tax_user_dates.fetch(tax_user_id, @company_date)
+      employee_id = @employee_by_tax_user[tax_user_id]
+      return own_date_for_tax_user(tax_user_id) unless employee_id
+
+      date_for_employee(@tax_users_by_employee.fetch(employee_id))
     end
 
     def date_for_time_only_user(user_id)
@@ -58,7 +78,7 @@ module ClientProfitability
     def date_for_employee(tax_user_ids)
       return @company_date if tax_user_ids.empty?
 
-      dates = tax_user_ids.map { |tax_user_id| date_for_tax_user(tax_user_id) }
+      dates = tax_user_ids.map { |tax_user_id| own_date_for_tax_user(tax_user_id) }
       dates.include?(nil) ? nil : dates.max
     end
 
@@ -107,6 +127,20 @@ module ClientProfitability
       when "tax_user" then boundary.tax_user_id
       when "time_only_user" then "time_only:#{boundary.user_id}"
       end
+    end
+
+    private
+
+    def own_date_for_tax_user(tax_user_id)
+      @tax_user_dates.fetch(tax_user_id, @company_date)
+    end
+
+    # { employee_id => [tax_user_id, ...] } from active links to this
+    # company's employees.
+    def linked_tax_users(company)
+      WorkHourStaffLink.active.where(organization_id: company.organization_id, disposition: "employee")
+                       .joins(:employee).where(employees: { company_id: company.id })
+                       .pluck(:employee_id, :tax_user_id).group_by(&:first).transform_values { |pairs| pairs.map(&:last).sort }
     end
   end
 end

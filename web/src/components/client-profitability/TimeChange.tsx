@@ -21,7 +21,7 @@ function Tallies({ title, help, entries }: { title: string; help: string; entrie
       <ul className="mt-1 space-y-1">
         {entries.map((entry) => (
           <li key={entry.tax_user_id} className="flex flex-wrap justify-between gap-2">
-            <span>{entry.name ?? `Tax user #${entry.tax_user_id}`} · {formatDate(entry.from)}{entry.from !== entry.through && ` – ${formatDate(entry.through)}`}</span>
+            <span>{entry.name ?? `Tax staff ID ${entry.tax_user_id}`} · {formatDate(entry.from)}{entry.from !== entry.through && ` – ${formatDate(entry.through)}`}</span>
             <span className="tabular-nums">{hours(entry.hours)} hrs</span>
           </li>
         ))}
@@ -46,10 +46,11 @@ export function TimeChange({ report, timeSources }: { report: ProfitabilityRepor
       </div>
 
       {months.length > 0 && (
-        <ul aria-label="How each month counts" className="flex flex-wrap gap-2" data-scroll-row>
+        <ul aria-label="How each month counts" className="-mx-1 flex flex-nowrap gap-2 overflow-x-auto whitespace-nowrap px-1 pb-2" data-scroll-row>
           {months.map((month) => (
-            <li key={month.month} className={cn('rounded-full border px-3 py-1 text-sm', COVERAGE_STYLES[month.classification])}>
+            <li key={month.month} className={cn('shrink-0 rounded-full border px-3 py-1 text-sm', COVERAGE_STYLES[month.classification])}>
               <span className="font-semibold">{month.label}</span> · {COVERAGE_LABELS[month.classification]}
+              {month.classification === 'transition' && report.coverage.missing_months.includes(month.month) && ' · Tax part not refreshed'}
             </li>
           ))}
         </ul>
@@ -70,7 +71,7 @@ export function TimeChange({ report, timeSources }: { report: ProfitabilityRepor
               </tr>
             ))}
             <tr>
-              <th scope="row" className="py-2 pr-3 text-left font-medium text-neutral-900">Not counted (unresolved)</th>
+              <th scope="row" className="py-2 pr-3 text-left font-medium text-neutral-900">Not counted in any total</th>
               <td className="px-3 text-right tabular-nums" colSpan={2}>{hours(unresolved.hours)}</td>
             </tr>
           </tbody>
@@ -110,7 +111,18 @@ export function TimeChange({ report, timeSources }: { report: ProfitabilityRepor
               </div>
             )}
             {corrections.payroll_count > 0 && (
-              <p>{corrections.payroll_count} Payroll work log{corrections.payroll_count === 1 ? ' was' : 's were'} corrected; the totals use the latest revision of each.</p>
+              <div>
+                <p>{corrections.payroll_count} Payroll correction{corrections.payroll_count === 1 ? '' : 's'} reached these totals; they use the latest revision of each.</p>
+                <ul className="mt-1 space-y-1">
+                  {corrections.payroll.map((correction) => (
+                    <li key={`${correction.kind ?? 'work_lines'}|${correction.work_log_id ?? ''}|${correction.shift_id ?? ''}|${correction.revision_number}`}>
+                      <strong className="text-neutral-900">{correction.name ?? 'Someone'}</strong> · {formatDate(correction.work_date)} · {correction.kind === 'clock_session' ? 'clock session' : 'work lines'} revision {correction.revision_number}
+                      {correction.actor && ` by ${correction.actor}`}{correction.reason && `: ${correction.reason}`}
+                    </li>
+                  ))}
+                </ul>
+                {corrections.payroll.length > 0 && corrections.payroll_count > corrections.payroll.length && <p className="mt-1">Showing the first {corrections.payroll.length}.</p>}
+              </div>
             )}
             {history && (
               <div>

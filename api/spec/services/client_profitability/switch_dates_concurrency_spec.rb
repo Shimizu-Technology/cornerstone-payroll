@@ -22,6 +22,7 @@ RSpec.describe "Native-time switch dates against an in-flight Tax refresh", :pos
       @company = demo_company_for(@organization, "p207-conc-#{token}")
       @admin = create(:user, role: :org_admin, organization: @organization, company: @company, email: "p207-conc-#{token}@example.test",
         clerk_id: "p207_conc_#{token}")
+      WorkHourStaffLink.create!(organization: @organization, tax_user_id: 12, disposition: "no_payroll")
     end
     refresh_practice_choices!(@company)
   end
@@ -46,7 +47,7 @@ RSpec.describe "Native-time switch dates against an in-flight Tax refresh", :pos
             WHERE c.table_schema = current_schema() AND c.column_name = 'company_id' AND c.table_name <> 'companies'
           SQL
           tables.each { |table| connection.execute("DELETE FROM #{connection.quote_table_name(table)} WHERE company_id IN (#{company_ids.join(',')})") }
-          %w[work_hour_rows work_hour_imports audit_logs client_profitability_settings].each do |table|
+          %w[work_hour_rows work_hour_imports work_hour_staff_links audit_logs client_profitability_settings].each do |table|
             connection.execute("DELETE FROM #{table} WHERE organization_id IN (#{organization_ids.join(',')})")
           end
           connection.execute("DELETE FROM users WHERE organization_id IN (#{organization_ids.join(',')}) OR company_id IN (#{company_ids.join(',')})")

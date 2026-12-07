@@ -61,6 +61,25 @@ RSpec.describe TaxWorkHours::Importer, "bounded by native-time switch dates" do
     expect(import.as_status_json).not_to have_key(:reconciliation)
   end
 
+  it "keeps replacing everything while the only sign of Payroll time is Tax staff time imported before the cutover" do
+    allow(TimekeepingHistoryEntryRevision).to receive(:exists?).and_return(true)
+    expect(ClientProfitability::TimeAuthority.new(practice)).to be_active
+    refresh!([ row(12, "2026-12-02"), row(13, "2026-12-02") ])
+    import = refresh!([ row(12, "2026-12-03") ])
+
+    expect(stored).to eq([ [ 12, "2026-12-03", 2 ] ])
+    expect(import.reconciliation).to eq({})
+  end
+
+  it "bounds a refresh once Payroll clock sessions exist, even before any switch date" do
+    refresh!([ row(12, "2026-12-02"), row(13, "2026-12-02") ])
+    allow_any_instance_of(ClientProfitability::TimeAuthority).to receive(:native_time?).and_return(true) # rubocop:disable RSpec/AnyInstance
+    import = refresh!([ row(12, "2026-12-03") ])
+
+    expect(import.reconciliation).to include("mode" => "bounded")
+    expect(stored).to eq([ [ 12, "2026-12-03", 2 ], [ 13, "2026-12-02", 2 ] ])
+  end
+
   context "once someone has a switch date" do
     before do
       refresh!([ row(12, "2026-12-02"), row(12, "2026-12-09", hours: 7), row(13, "2026-12-09", hours: 4), row(14, "2026-12-04", hours: 3) ])

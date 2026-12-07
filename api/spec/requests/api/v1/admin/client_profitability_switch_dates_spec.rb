@@ -142,4 +142,96 @@ RSpec.describe "Client profitability switch dates", type: :request do
     expect(response).to have_http_status(:ok)
     expect(response.body).to include("December 2026: Changing over", "Not counted")
   end
+
+  it "lets a switch date be retired with the Phone clock off, but not set" do
+    ClientProfitability::SwitchDates.new(organization: organization, actor: admin)
+                                    .set!(subject_kind: "company", effective_on: "2026-12-16", reason: "Moved")
+    id = TimekeepingTimeAuthorityBoundary.active.sole.id
+    allow(ModuleSwitch).to receive(:on?).and_call_original
+    allow(ModuleSwitch).to receive(:on?).with(have_attributes(id: practice.id), Timekeeping::PhoneClock::SWITCH_KEY).and_return(false)
+    allow(ModuleSwitch).to receive(:with_open!).and_raise(ModuleSwitch::Off)
+
+    get "/api/v1/admin/client_profitability/switch_dates"
+    expect(json).to include("available" => true, "phone_clock_on" => false)
+    post "/api/v1/admin/client_profitability/switch_dates", params: { subject_kind: "company", effective_on: "2027-01-01", reason: "Later" }, as: :json
+    expect(json["code"]).to eq("phone_clock_off")
+
+    post "/api/v1/admin/client_profitability/switch_dates/#{id}/retire", params: { reason: "Rolling back to Tax" }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(TimekeepingTimeAuthorityBoundary.find(id)).to have_attributes(status: "retired", retire_reason: "Rolling back to Tax")
+    expect(json).to include("available" => false, "boundaries" => [])
+  end
+
+  it "says no practice company, not a server error, when the organization never saved its settings" do
+    other = create(:organization)
+    other_admin = create(:user, organization: other, company: create(:company, organization: other), role: "admin")
+    allow_any_instance_of(Api::V1::Admin::ClientProfitabilityController).to receive(:current_user) { other_admin }
+    allow_any_instance_of(Api::V1::Admin::ClientProfitabilityController).to receive(:current_company_id).and_return(other_admin.company_id)
+
+    post "/api/v1/admin/client_profitability/switch_dates", params: { subject_kind: "company", effective_on: "2026-12-16", reason: "x" }, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(json["code"]).to eq("no_practice_company")
+    post "/api/v1/admin/client_profitability/switch_dates/1/retire", params: { reason: "x" }, as: :json
+    expect(json["code"]).to eq("no_practice_company")
+  end
+
+  it "only switches Tax users the firm knows and time-only contributors with a grant in force" do
+    post "/api/v1/admin/client_profitability/switch_dates", params: { subject_kind: "tax_user", tax_user_id: 999, effective_on: "2026-12-16", reason: "x" }, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(json["code"]).to eq("invalid_subject")
+
+    contributor = create(:user, organization: organization, company: practice, role: "admin")
+    grant = TenantScope.with_company(practice.id) do
+      TimekeepingTimeOnlyGrant.create!(company: practice, user: contributor, grant_reason: "Owner", granted_by_user: admin, granted_at: Time.current)
+    end
+    post "/api/v1/admin/client_profitability/switch_dates", params: { subject_kind: "time_only_user", user_id: contributor.id, effective_on: "2026-12-16", reason: "ok" }, as: :json
+    expect(response).to have_http_status(:created)
+
+    TenantScope.with_company(practice.id) do
+      grant.update!(status: "revoked", revoked_by_user: admin, revoked_at: Time.current, revocation_reason: "Left")
+    end
+    post "/api/v1/admin/client_profitability/switch_dates", params: { subject_kind: "time_only_user", user_id: contributor.id, effective_on: "2026-12-20", reason: "again" }, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(json["code"]).to eq("invalid_subject")
+  end
+
+  it "words an unchanged company-wide date for everyone else" do
+    2.times do
+      post "/api/v1/admin/client_profitability/switch_dates", params: { subject_kind: "company", effective_on: "2026-12-16", reason: "Moved" }, as: :json
+    end
+    expect(response).to have_http_status(:conflict)
+    expect(json["error"]).to eq("Everyone else already switches to Payroll time on December 16, 2026.")
+  end
+
+  it "offers only people the practice company's switch dates can be about" do
+    other_company = create(:company, organization: organization, name: "Other client")
+    elsewhere = create(:employee, company: other_company)
+    # A link left over from before the practice company changed.
+    WorkHourStaffLink.new(organization: organization, tax_user_id: 40, disposition: "employee", employee: elsewhere, active: true).save!(validate: false)
+    ClientProfitability::SwitchDates.new(organization: organization, actor: admin)
+                                    .set!(subject_kind: "company", effective_on: "2026-12-16", reason: "Moved")
+
+    get "/api/v1/admin/client_profitability/switch_dates"
+    expect(json.dig("subjects", "tax_users").map { |person| person["tax_user_id"] }).to eq([ 12 ])
+  end
+
+  it "lets Payroll hours open the report with Tax disconnected, and changes nothing while Payroll time is unused" do
+    get "/api/v1/admin/client_profitability"
+    expect(json["has_hours"]).to be(true)
+
+    allow(ModuleSwitch).to receive(:on?).and_call_original
+    allow(ModuleSwitch).to receive(:on?).with(have_attributes(id: practice.id), Timekeeping::PhoneClock::SWITCH_KEY).and_return(false)
+    get "/api/v1/admin/client_profitability"
+    expect(json["has_hours"]).to be(false)
+  end
+
+  it "never lets a browser cache the CSV or its errors" do
+    get "/api/v1/admin/client_profitability/export", params: { from: "2026-12" }
+    expect(response).to have_http_status(:ok)
+    expect(response.headers["Cache-Control"]).to eq("private, no-store")
+
+    get "/api/v1/admin/client_profitability/export", params: { from: "2026-12", cost_basis: "accrual" }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.headers["Cache-Control"]).to eq("private, no-store")
+  end
 end

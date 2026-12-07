@@ -122,7 +122,7 @@ export function ClientProfitability() {
               <>
                 <SetupPanel overview={overview} onChanged={settingsChanged} activeImport={activeImport} monitorError={monitorError}
                   onStarted={startWatching} />
-                <SwitchDatesPanel onChanged={() => setReloadKey((key) => key + 1)} />
+                <SwitchDatesPanel practiceCompanyId={overview.settings.practice_company_id} onChanged={() => setReloadKey((key) => key + 1)} />
               </>
             )}
           </>
