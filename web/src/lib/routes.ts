@@ -111,6 +111,16 @@ export function employeeAppSwitchPath(companyId: number): string {
   return `${companyPath(companyId)}/employee-app/switch`;
 }
 
+/** The company's plan, add-ons, payer and enforcement mode (Company package). */
+export function companyPackagePath(companyId: number): string {
+  return `${companyPath(companyId)}/package`;
+}
+
+/** The Modules card on How this client runs, where switches are turned on and off. */
+export function companyModulesPath(companyId: number): string {
+  return `${companyPath(companyId)}/operating-profile#company-modules`;
+}
+
 export function payrollGoLivePath(companyId: number): string {
   return `${companyPath(companyId)}/payroll-go-live`;
 }

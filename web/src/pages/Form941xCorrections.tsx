@@ -646,9 +646,18 @@ interface EditorProps {
 function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }: EditorProps) {
   const today = meta.as_of_chst ? new Date(`${meta.as_of_chst}T00:00:00`) : new Date();
   const defaultQuarter = Math.max(1, Math.floor(today.getMonth() / 3));
-  const [input, setInput] = useState<Form941xInput>(() => (
-    existing ? inputFromDetail(existing) : emptyInput(today.getFullYear(), defaultQuarter)
-  ));
+  const defaultOriginals = !existing
+    ? meta.original_filing_records.filter(
+      record => record.tax_year === today.getFullYear() && record.quarter === defaultQuarter,
+    )
+    : [];
+  const [input, setInput] = useState<Form941xInput>(() => {
+    if (existing) return inputFromDetail(existing);
+    const base = emptyInput(today.getFullYear(), defaultQuarter);
+    return defaultOriginals.length === 1
+      ? { ...base, original_filing_record_id: defaultOriginals[0].id }
+      : base;
+  });
   const [preview, setPreview] = useState<Form941xPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -661,9 +670,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }
   const suggestionRequestRef = useRef(0);
   // Column 1 values applied from the payroll suggestion that staff have not edited since.
   const suggestedLinesRef = useRef<Partial<Record<Form941xLineKey, string>>>({});
-  const hasDefaultInAppOriginal = !existing && meta.original_filing_records.some(
-    record => record.tax_year === today.getFullYear() && record.quarter === defaultQuarter,
-  );
+  const hasDefaultInAppOriginal = defaultOriginals.length > 0;
   const [sourceMode, setSourceMode] = useState<'in_app' | 'external'>(
     existing
       ? (existing.original_filing_record_id ? 'in_app' : 'external')
@@ -709,10 +716,15 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }
         (Object.entries(suggested) as Array<[Form941xLineKey, string]>).forEach(([lineKey, suggestedValue]) => {
           if (lineValues[lineKey]?.corrected === suggestedValue) lineValues[lineKey] = { ...lineValues[lineKey], corrected: '' };
         });
+        const nextTaxYear = key === 'tax_year' ? Number(value) : (current.tax_year ?? today.getFullYear());
+        const nextQuarter = key === 'quarter' ? Number(value) : (current.quarter ?? 1);
+        const matchingOriginals = meta.original_filing_records.filter(
+          record => record.tax_year === nextTaxYear && record.quarter === nextQuarter,
+        );
         return {
           ...current,
           [key]: value,
-          original_filing_record_id: null,
+          original_filing_record_id: sourceMode === 'in_app' && matchingOriginals.length === 1 ? matchingOriginals[0].id : null,
           ...(key === 'tax_year' ? { linked_w2c_batch_id: null } : {}),
           line_values: lineValues,
         };
@@ -728,7 +740,16 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }
 
   const chooseSource = (mode: 'in_app' | 'external') => {
     setSourceMode(mode);
-    if (mode === 'external') setField('original_filing_record_id', null);
+    if (mode === 'external') {
+      setField('original_filing_record_id', null);
+      return;
+    }
+    const matchingOriginals = meta.original_filing_records.filter(
+      record => record.tax_year === taxYear && record.quarter === quarter,
+    );
+    if (!input.original_filing_record_id && matchingOriginals.length === 1) {
+      setField('original_filing_record_id', matchingOriginals[0].id);
+    }
   };
 
   const setPostmarkField = <K extends keyof Form941xPostmarkProof>(key: K, value: Form941xPostmarkProof[K]) => {
@@ -2088,20 +2109,23 @@ function EvidenceSection({ detail, busy, onDownload, onAttached, onStale }: {
   onStale: (message: string) => void;
 }) {
   const replaced = detail.evidence.history.filter(entry => entry.previous_document);
+  const showExternalOriginalSlot = !detail.original_filing_record_id || Boolean(detail.evidence.external_original);
   return (
     <section aria-label="Proof documents" className="space-y-4 rounded-lg border border-neutral-200 p-3">
       <h3 className="text-sm font-semibold text-neutral-950">Proof</h3>
-      <div className="grid gap-4 md:grid-cols-2">
-        <EvidenceSlot
-          key={`external_original-${detail.lock_version}`}
-          title="External original return"
-          field="external_original"
-          detail={detail}
-          busy={busy}
-          onDownload={onDownload}
-          onAttached={onAttached}
-          onStale={onStale}
-        />
+      <div className={showExternalOriginalSlot ? 'grid gap-4 md:grid-cols-2' : 'grid gap-4'}>
+        {showExternalOriginalSlot && (
+          <EvidenceSlot
+            key={`external_original-${detail.lock_version}`}
+            title="External original return"
+            field="external_original"
+            detail={detail}
+            busy={busy}
+            onDownload={onDownload}
+            onAttached={onAttached}
+            onStale={onStale}
+          />
+        )}
         <EvidenceSlot
           key={`statute_extension-${detail.lock_version}`}
           title="Statute extension proof"

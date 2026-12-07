@@ -282,7 +282,7 @@ export function ClientDashboard(): ReactElement {
                       {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
                     </div>
                     <p className="text-sm text-neutral-500">
-                      {formatDate(payroll.pay_date)} · {payroll.employee_count} employees · {clientPayrollStatus(payroll.record_type === 'imported' ? 'locked' : 'committed')}
+                      {formatDate(payroll.pay_date)} · {payroll.employee_count} {payroll.employee_count === 1 ? 'employee' : 'employees'} · {clientPayrollStatus(payroll.record_type === 'imported' ? 'locked' : 'committed')}
                     </p>
                   </div>
                   <p className="font-semibold text-success-600">{formatCurrency(payroll.total_net)}</p>

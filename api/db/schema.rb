@@ -4177,6 +4177,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.check_constraint "effect_count >= 0 AND effect_count <= 1", name: "operational_queue_probes_effect_count_range"
   end
 
+  create_table "organization_config_defaults", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.datetime "superseded_at"
+    t.integer "version", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.jsonb "options", default: {}, null: false
+    t.bigint "changed_by_id"
+    t.string "reason", limit: 500, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["changed_by_id"], name: "index_organization_config_defaults_on_changed_by_id"
+    t.index ["organization_id", "effective_on"], name: "idx_organization_config_defaults_timeline"
+    t.index ["organization_id", "version"], name: "idx_organization_config_defaults_org_version", unique: true
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 500", name: "organization_config_defaults_reason_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "organization_config_defaults_ends_on_check"
+    t.check_constraint "jsonb_typeof(options) = 'object'::text", name: "organization_config_defaults_options_object"
+    t.check_constraint "version > 0", name: "organization_config_defaults_version_check"
+    t.exclusion_constraint "organization_id WITH =, daterange(effective_on, ends_on, '[]'::text) WITH &&", where: "superseded_at IS NULL", using: :gist, name: "organization_config_defaults_no_overlap"
+  end
+
   create_table "organization_entitlements", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.date "effective_on", null: false
@@ -8291,6 +8313,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
   add_foreign_key "non_employee_checks", "pay_periods"
   add_foreign_key "non_employee_checks", "users", column: "created_by_id"
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
+  add_foreign_key "organization_config_defaults", "organizations", on_delete: :restrict
+  add_foreign_key "organization_config_defaults", "users", column: "changed_by_id", on_delete: :nullify
   add_foreign_key "organization_entitlements", "organizations", on_delete: :restrict
   add_foreign_key "organization_entitlements", "users", column: "changed_by_id", on_delete: :nullify
   add_foreign_key "organization_fulfillment_step_defaults", "organizations", on_delete: :restrict
