@@ -832,14 +832,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "NOT demo OR test_workspace_expires_at IS NULL AND test_workspace_archived_at IS NULL AND test_workspace_sealed_at IS NULL", name: "companies_demo_no_test_workspace_lifecycle"
     t.check_constraint "brand_logo_scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "companies_brand_logo_scan_status_check"
     t.check_constraint "migration_rehearsal_status IS NULL OR (migration_rehearsal_status::text = ANY (ARRAY['pending'::character varying::text, 'ready'::character varying::text, 'failed'::character varying::text]))", name: "companies_migration_rehearsal_status_check"
+    t.check_constraint "payday_rule_baseline IS NULL OR payday_rule_baseline::text = 'no_shift'::text", name: "companies_payday_rule_baseline_allowed"
+    t.check_constraint "payday_rule_baseline_until IS NULL OR payday_rule_baseline IS NOT NULL", name: "companies_payday_rule_baseline_until_needs_baseline"
     t.check_constraint "payroll_environment::text = 'live'::text AND migration_source_company_id IS NULL AND migration_source_batch_id IS NULL AND migration_rehearsal_status IS NULL AND test_workspace_purpose IS NULL OR payroll_environment::text = 'migration_rehearsal'::text AND COALESCE(test_workspace_purpose, ''::character varying)::text = 'demo'::text AND migration_source_company_id IS NULL AND migration_source_batch_id IS NULL AND migration_rehearsal_status IS NOT NULL AND test_workspace_expires_at IS NULL AND test_workspace_archived_at IS NULL AND test_workspace_sealed_at IS NULL AND COALESCE(test_workspace_manifest ->> 'demo_fixture_key'::text, ''::text) ~ '^[a-z0-9][a-z0-9-]{2,62}$'::text OR payroll_environment::text = 'migration_rehearsal'::text AND COALESCE(test_workspace_purpose, ''::character varying)::text <> 'demo'::text AND migration_source_company_id IS NOT NULL AND migration_rehearsal_status IS NOT NULL AND test_workspace_purpose IS NOT NULL AND (test_workspace_purpose::text <> 'migration_rehearsal'::text OR migration_source_batch_id IS NOT NULL)", name: "companies_test_workspace_shape_check"
     t.check_constraint "payroll_environment::text = ANY (ARRAY['live'::character varying::text, 'migration_rehearsal'::character varying::text])", name: "companies_payroll_environment_check"
     t.check_constraint "regular_pay_threshold > 0 AND regular_pay_threshold <= regular_pay_lookback AND regular_pay_lookback <= 24", name: "regular_pay_rule"
     t.check_constraint "subdomain_slug IS NULL OR payroll_environment::text = 'live'::text OR payroll_environment::text = 'migration_rehearsal'::text AND COALESCE(test_workspace_purpose, ''::character varying)::text = 'demo'::text", name: "company_subdomain_requires_live_payroll"
     t.check_constraint "test_workspace_purpose IS NULL OR (test_workspace_purpose::text = ANY (ARRAY['sandbox'::character varying::text, 'migration_rehearsal'::character varying::text, 'training_replay'::character varying::text, 'backup_snapshot'::character varying::text, 'demo'::character varying::text]))", name: "companies_test_workspace_purpose_check"
     t.check_constraint "w2_delivery IS NULL OR (w2_delivery::text = ANY (ARRAY['mailed'::character varying::text, 'handed_out'::character varying::text]))", name: "companies_w2_delivery_check"
-    t.check_constraint "payday_rule_baseline IS NULL OR payday_rule_baseline::text = 'no_shift'::text", name: "companies_payday_rule_baseline_allowed"
-    t.check_constraint "payday_rule_baseline_until IS NULL OR payday_rule_baseline IS NOT NULL", name: "companies_payday_rule_baseline_until_needs_baseline"
   end
 
   create_table "company_assignments", force: :cascade do |t|
@@ -6746,6 +6746,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.integer "consecutive_pin_failures", default: 0, null: false
     t.datetime "pin_retry_not_before"
     t.boolean "pause_requires_manager", default: false, null: false
+    t.datetime "renewal_7d_reminded_at"
+    t.datetime "renewal_1d_reminded_at"
     t.index ["company_id", "site_id", "status"], name: "idx_tk_kiosk_devices_company_site_status"
     t.index ["created_by_user_id"], name: "index_timekeeping_kiosk_devices_on_created_by_user_id"
     t.index ["device_token_digest"], name: "idx_tk_kiosk_devices_token_digest", unique: true, where: "(device_token_digest IS NOT NULL)"
@@ -6819,7 +6821,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.index ["module_switch_id", "company_id"], name: "idx_tk_kiosk_sessions_module_switch"
     t.index ["session_token_digest"], name: "idx_tk_kiosk_sessions_token_digest", unique: true, where: "(session_token_digest IS NOT NULL)"
     t.check_constraint "ended_reason IS NULL OR char_length(btrim(ended_reason::text)) <= 64", name: "tk_kiosk_sessions_ended_reason_check"
-    t.check_constraint "expires_at > started_at", name: "tk_kiosk_sessions_window_check"
+    t.check_constraint "expires_at > started_at AND expires_at <= (started_at + 'PT15M'::interval)", name: "tk_kiosk_sessions_expiry_window_check"
     t.check_constraint "session_token_digest IS NULL OR session_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_sessions_token_digest_check"
     t.check_constraint "status::text = 'active'::text AND session_token_digest IS NOT NULL AND ended_at IS NULL OR (status::text = ANY (ARRAY['ended'::character varying::text, 'expired'::character varying::text, 'revoked'::character varying::text])) AND session_token_digest IS NULL AND ended_at IS NOT NULL", name: "tk_kiosk_sessions_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'ended'::character varying::text, 'expired'::character varying::text, 'revoked'::character varying::text])", name: "tk_kiosk_sessions_status_check"
