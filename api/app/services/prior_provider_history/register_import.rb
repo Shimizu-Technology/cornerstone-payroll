@@ -4,7 +4,7 @@ module PriorProviderHistory
   # Stages an uploaded register into one tax year's draft for review. It
   # replaces the draft's pay dates with the register's, keeps the provider
   # name, a still-valid takeover date and the server-owned attestations, and
-  # resets both recording statements. It never records, confirms registers,
+  # resets employee confirmations and both recording statements. It never records, confirms registers,
   # confirms identities or fills a missing amount: what the file lacks is
   # listed under METADATA_KEY and left blank, and Plan, RegisterConfirmation,
   # Conversion and Activation still decide everything after it.
@@ -12,7 +12,8 @@ module PriorProviderHistory
   # Employees are matched to the client's roster (contractors excluded) on SSN
   # last four and name together; a name-only match is flagged, and anything
   # else is left unmatched with its paychecks held under METADATA_KEY for the
-  # operator to add to an employee or leave out.
+  # operator to add to an employee or leave out (RegisterImportResolution).
+  # METADATA_KEY is server-owned: draft saves keep the stored copy.
   class RegisterImport
     METADATA_KEY = "register_import"
     SWITCH_OFF_ERROR = "Turn on Register import across tax years for this client to import a register file"
@@ -119,17 +120,19 @@ module PriorProviderHistory
       prefix = "register-#{sha256.first(10)}"
       unmatched = {}
       missing_fields = []
+      ssn_missing = 0
       warnings = parsed.warnings.dup
       references_filled = false
       periods = parsed.periods.each_with_index.map do |period, position|
         key = "#{prefix}-#{position + 1}"
-        reference = RegisterFileParser.neutralize(period.source_reference)
+        reference = SpreadsheetText.neutralize(period.source_reference)
         unless reference
           references_filled = true
           reference = RegisterConfirmation.filled_reference(register_name, period.pay_date.iso8601)
         end
         checks = []
         period.rows.each do |row|
+          ssn_missing += 1 if row.ssn_last4.nil?
           match = matcher.match(row.source_name, row.ssn_last4)
           if match[:employee]
             check = paycheck(row, match[:employee])
@@ -143,7 +146,7 @@ module PriorProviderHistory
             end
           else
             identity = unmatched[match[:key]] ||= {
-              "source_key" => match[:key], "source_name" => RegisterFileParser.neutralize(row.source_name),
+              "source_key" => match[:key], "source_name" => SpreadsheetText.neutralize(row.source_name),
               "ssn_last4" => row.ssn_last4, "reason" => match[:reason], "candidate_employee_ids" => match[:candidates], "rows" => []
             }
             identity["rows"] << { "period_key" => key, "pay_date" => period.pay_date.iso8601, "paycheck" => paycheck(row, nil) }
@@ -153,15 +156,18 @@ module PriorProviderHistory
         duplicates.each_value do |rows|
           warnings << "#{rows.first['source_employee_name']} has #{rows.size} paychecks on #{period.pay_date.iso8601}; combine them into one before recording"
         end
-        {
+        register = period.register_totals.presence || (parsed.periods.one? ? parsed.tieout.register_totals : {})
+        staged = {
           "key" => key, "start_date" => period.start_date.iso8601, "end_date" => period.end_date.iso8601,
           "pay_date" => period.pay_date.iso8601, "source_reference" => reference, "paychecks" => checks,
-          "register_totals" => period.register_totals.presence || single_period_totals(parsed) || {}
+          "register_totals" => register
         }
+        # Register totals the provider's file states survive paycheck edits on the page.
+        staged["register_totals_source"] = "file" if register.any?
+        staged
       end
       warnings << "Register references were filled from the file name; edit them if the register has page numbers" if references_filled
       matched_ids = periods.flat_map { |period| period["paychecks"].map { |check| check["employee_id"] } }.uniq
-      identities = base["identities"].is_a?(Hash) ? base["identities"].slice(*matched_ids.map(&:to_s)) : {}
       last_pay = parsed.periods.map(&:pay_date).max
       provider = base["provider_name"].to_s.strip.presence || (parsed.format == RegisterFileParser::QUICKBOOKS ? QUICKBOOKS_PROVIDER : "")
       missing_columns = Amounts::FIELDS - parsed.present_fields
@@ -176,14 +182,18 @@ module PriorProviderHistory
         "missing_columns" => missing_columns,
         "missing_fields" => missing_fields.first(MAX_LISTED),
         "missing_field_count" => missing_fields.sum { |entry| entry["fields"].size },
+        # Rows (matched or not) whose SSN last four the file didn't give.
+        "ssn_missing_count" => ssn_missing,
         "unmatched_employees" => unmatched.values,
+        "left_out_employees" => [],
         "review_warnings" => warnings.uniq.first(MAX_LISTED),
-        "register_tieout" => tieout(parsed, periods)
+        "register_tieout" => tieout(parsed.tieout)
       }
       payload = {
         "tax_year" => year, "takeover_on" => takeover_on(base["takeover_on"], last_pay, year), "provider_name" => provider,
         "complete_history_confirmed" => false, "same_employer_confirmed" => false,
-        "periods" => periods, "identities" => identities, METADATA_KEY => metadata
+        # Every employee is confirmed again against the new register.
+        "periods" => periods, "identities" => {}, METADATA_KEY => metadata
       }
       attestations = base[RegisterConfirmation::ATTESTATIONS_KEY]
       payload[RegisterConfirmation::ATTESTATIONS_KEY] = attestations if attestations
@@ -205,38 +215,27 @@ module PriorProviderHistory
           []
         end
       end
-      name = RegisterFileParser.neutralize(row.source_name)
+      name = SpreadsheetText.neutralize(row.source_name)
       check.merge!("employee_id" => employee&.id, "source_employee_name" => employee&.full_name || name, "provider_source_name" => name)
-      check["provider_payment_reference"] = RegisterFileParser.neutralize(row.payment_reference) if row.payment_reference.is_a?(String)
+      check["provider_payment_reference"] = SpreadsheetText.neutralize(row.payment_reference) if row.payment_reference.is_a?(String)
       check.compact
     end
 
-    # A QuickBooks Total row (already tied to its rows) is the register total
-    # when the file holds a single pay period.
-    def single_period_totals(parsed)
-      parsed.file_totals.presence if parsed.periods.one?
-    end
-
-    def tieout(parsed, periods)
-      if parsed.file_totals.present?
-        return { "source" => "total_row", "status" => "matched", "totals" => parsed.file_totals, "applied_to_pay_date" => parsed.periods.one? }
+    # The parser refuses any stated total that doesn't tie, so a total here is
+    # either checked against every imported paycheck (matched or not) or
+    # unchecked; it is never shown as matching unless all of them are checked.
+    def tieout(result)
+      status = if result.checked.empty? && result.unchecked.empty?
+        "not_in_file"
+      elsif result.unchecked.empty?
+        "matched"
+      elsif result.checked.empty?
+        "unchecked"
+      else
+        "partial"
       end
-
-      with_totals = periods.select { |period| period["register_totals"].present? }
-      return { "source" => "none", "status" => "not_in_file" } if with_totals.empty?
-
-      differences = with_totals.flat_map do |period|
-        complete = period["paychecks"].all? { |check| Amounts::FIELDS.all? { |field| check[field].present? } }
-        next [] unless complete
-
-        totals = Amounts.totals(period["paychecks"])
-        period["register_totals"].filter_map do |field, value|
-          next if BigDecimal(value) == totals.fetch(field).to_d
-
-          { "pay_date" => period["pay_date"], "field" => field, "register" => value, "paychecks" => RegisterConfirmation.money_string(totals.fetch(field)) }
-        end
-      end
-      { "source" => "register_columns", "status" => differences.any? ? "differences" : "entered", "differences" => differences.first(MAX_LISTED) }
+      { "source" => result.source, "status" => status, "checked" => result.checked.first(MAX_LISTED),
+        "unchecked" => result.unchecked.first(MAX_LISTED), "applied_to_pay_date" => result.register_totals.any? }
     end
 
     # The draft's takeover date when it still follows every imported pay date
@@ -255,7 +254,7 @@ module PriorProviderHistory
     end
 
     def register_name
-      @register_name ||= RegisterFileParser.neutralize(File.basename(@file.original_filename.to_s).gsub(/[\u0000-\u001F\u007F]/, " ").squish.first(200))
+      @register_name ||= SpreadsheetText.neutralize(File.basename(@file.original_filename.to_s).gsub(/[\u0000-\u001F\u007F]/, " ").squish.first(200))
     end
 
     # Strict roster matching: SSN last four and name together, or a unique
@@ -293,7 +292,7 @@ module PriorProviderHistory
         { employee: nil, key: key, reason: reason, candidates: candidates.map(&:id) }
       end
 
-      # Word order and punctuation never matter ("Cruz, Ana M." is "Ana M Cruz").
+      # Word order and punctuation never matter ("Example, Avery M." is "Avery M Example").
       def name_key(value)
         QuickbooksHistory::NameNormalizer.call(value).split.sort.join(" ")
       end

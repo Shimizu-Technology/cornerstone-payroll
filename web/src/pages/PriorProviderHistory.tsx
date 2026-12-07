@@ -65,6 +65,7 @@ import {
   MAX_REGISTER_NAME,
   periodDatesValid,
   registerTotalValid,
+  keptRegisterTotals,
 } from "./prior-provider/historyModel";
 import { appScroller } from '@/lib/app-scroll';
 import { RegisterImportPanel } from "./prior-provider/RegisterImportPanel";
@@ -319,10 +320,17 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
         setSaveState("saved");
         setPreview(null);
         setConfirmFailures(null);
-        const count = result.draft.payload.register_import?.paycheck_count ?? 0;
-        setNotice(`Imported ${count} ${count === 1 ? "paycheck" : "paychecks"} from ${file.name}. Review what the file left for you below before moving on.`);
+        const summary = result.draft.payload.register_import;
+        const count = summary?.paycheck_count ?? 0;
+        setNotice(
+          count === 0
+            ? `Imported ${file.name}. None of its ${summary?.row_count ?? 0} paychecks matched this client’s employees yet; add them to employees below.`
+            : `Imported ${count} ${count === 1 ? "paycheck" : "paychecks"} from ${file.name}. Review what the file left for you below before moving on.`
+        );
       } catch (err) {
-        if (err instanceof ApiError && mounted.current && generation === workspaceGeneration.current) {
+        // A year change since the upload started abandoned it; its error belongs to no page now.
+        if (!mounted.current || generation !== workspaceGeneration.current) return;
+        if (err instanceof ApiError) {
           if (err.status === 409) setSaveState("conflict");
           if (err.status === 422) {
             const items = (err.data as { problems?: unknown } | undefined)?.problems;
@@ -357,6 +365,30 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
           if (mounted.current && Array.isArray(failures)) setConfirmFailures(failures);
           if (mounted.current && err.status === 409) setSaveState("conflict");
         }
+        throw err;
+      }
+    });
+
+  // The server owns the unmatched list, so adding or leaving out an employee
+  // applies to the saved draft and the page takes its result.
+  const resolveUnmatched = (sourceKey: string, resolution: "add" | "leave_out", employeeId?: number) =>
+    perform(async () => {
+      if (!page || !payload || version === undefined) return;
+      const generation = workspaceGeneration.current;
+      try {
+        const result = await priorProviderHistoryApi.resolveUnmatched(draftYear ?? page.tax_year ?? payload.tax_year, version, sourceKey, resolution, employeeId);
+        if (!mounted.current || generation !== workspaceGeneration.current) return;
+        setPayload(result.draft.payload);
+        setVersion(result.draft.lock_version);
+        setDraftYear(result.draft.tax_year);
+        setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
+        dirty.current = false;
+        setSaveState("saved");
+        setPreview(null);
+        setConfirmFailures(null);
+      } catch (err) {
+        if (!mounted.current || generation !== workspaceGeneration.current) return;
+        if (err instanceof ApiError && err.status === 409) setSaveState("conflict");
         throw err;
       }
     });
@@ -494,12 +526,13 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                           saveState === "conflict"
                             ? "Someone saved newer changes. Load the latest version before importing."
                             : saveState === "unsaved" || saveState === "saving" || saveState === "error"
-                              ? "Save your changes before importing a register file."
+                              ? "Save your changes before importing a register or resolving its employees."
                               : undefined
                         }
                         problems={importProblems}
                         onDownloadTemplate={() => void downloadTemplate()}
                         onImport={(file) => void importRegister(file)}
+                        onResolve={(sourceKey, resolution, employeeId) => void resolveUnmatched(sourceKey, resolution, employeeId)}
                         onChange={update}
                       />
                     )}
@@ -1196,7 +1229,7 @@ function PeriodEditor({
   const problems = period.paychecks.map(paycheckProblems);
   const hasProblems = problems.some((row) => Object.keys(row).length > 0);
   const changeCheck = (rowIndex: number, next: HistoryCheck) =>
-    onChange({ ...period, paychecks: period.paychecks.map((row, i) => (i === rowIndex ? next : row)), register_totals: enterTotals ? period.register_totals : {} });
+    onChange({ ...period, paychecks: period.paychecks.map((row, i) => (i === rowIndex ? next : row)), register_totals: enterTotals ? period.register_totals : keptRegisterTotals(period) });
   // With "Totals are different" open, every register amount must be entered;
   // otherwise confirming would record a match for a value never entered.
   const invalidTotals = enterTotals ? REGISTER_KEYS.filter((key) => !registerTotalValid(period, key)) : [];
@@ -1239,11 +1272,11 @@ function PeriodEditor({
             problems={problems[rowIndex]}
             employees={manual ? employees : undefined}
             onChange={(next) => changeCheck(rowIndex, next)}
-            onRemove={manual ? () => onChange({ ...period, paychecks: period.paychecks.filter((_, i) => i !== rowIndex), register_totals: {} }) : undefined}
+            onRemove={manual ? () => onChange({ ...period, paychecks: period.paychecks.filter((_, i) => i !== rowIndex), register_totals: keptRegisterTotals(period) }) : undefined}
           />
         ))}
         {manual && employees[0] && (
-          <Button variant="outline" size="sm" onClick={() => onChange({ ...period, paychecks: [...period.paychecks, emptyCheck(employees[0])], register_totals: {} })}>
+          <Button variant="outline" size="sm" onClick={() => onChange({ ...period, paychecks: [...period.paychecks, emptyCheck(employees[0])], register_totals: keptRegisterTotals(period) })}>
             <Plus className="mr-2 h-4 w-4" aria-hidden /> Add a paycheck
           </Button>
         )}

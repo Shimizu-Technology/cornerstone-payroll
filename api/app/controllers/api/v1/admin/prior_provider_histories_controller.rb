@@ -26,6 +26,8 @@ module Api
           render json: { error: error.message, problems: error.problems }, status: :unprocessable_entity
         end
 
+        SERVER_OWNED_KEYS = [ PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY, PriorProviderHistory::RegisterImport::METADATA_KEY ].freeze
+
         def index
           register_import = register_import_on?
           draft = requested_draft
@@ -83,11 +85,11 @@ module Api
               conflict = record
               next
             end
-            # Register attestations are server-owned: a draft save can neither
-            # add, alter nor remove them.
-            attestations = record.persisted? ? record.payload[PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY] : nil
-            saved = payload.except(PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY)
-            saved[PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY] = attestations if attestations
+            # Register attestations and the imported register's summary
+            # (including its unmatched employees) are server-owned: a draft
+            # save can neither add, alter nor remove them.
+            saved = payload.except(*SERVER_OWNED_KEYS)
+            SERVER_OWNED_KEYS.each { |key| saved[key] = record.payload[key] if record.persisted? && record.payload.key?(key) }
             record.update!(payload: saved, step: step, tax_year: tax_year, updated_by: current_user)
             record
           end
@@ -128,6 +130,15 @@ module Api
         def import_register
           draft = PriorProviderHistory::RegisterImport.new(company: current_company, actor: current_user, file: params[:file],
             tax_year: params[:tax_year], lock_version: params[:lock_version].presence, step: params[:step]).call
+          render json: { draft: serialize_draft(draft) }
+        end
+
+        # Adds one unmatched register employee's paychecks to a roster
+        # employee, or leaves them out, in the saved draft.
+        def resolve_unmatched
+          draft = PriorProviderHistory::RegisterImportResolution.new(company: current_company, actor: current_user,
+            tax_year: params[:tax_year], lock_version: params[:lock_version], source_key: params[:source_key],
+            resolution: params[:resolution], employee_id: params[:employee_id]).call
           render json: { draft: serialize_draft(draft) }
         end
 

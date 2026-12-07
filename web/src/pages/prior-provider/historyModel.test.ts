@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { amountLabels, type AmountKey, type HistoryCheck, type HistoryPage, type HistoryPayload, type HistoryPeriod } from "@/services/priorProviderHistory";
-import { DUPLICATE_KEY, MISSING_KEY, addUnmatchedTo, blankAmountCounts, bulkConfirmCheck, bulkConfirmStatement, confirmBlankAsZero, currentBusinessDate, defaultTakeover, emptyCheck, initialPayload, leaveOutUnmatched, midQuarterTakeover, paycheckProblems, periodMatched, periodState, remainingWork, setPaycheckAmount, takeoverProblem } from "./historyModel";
+import { DUPLICATE_KEY, MISSING_KEY, blankAmountCounts, bulkConfirmCheck, bulkConfirmStatement, confirmBlankAsZero, currentBusinessDate, defaultTakeover, emptyCheck, initialPayload, keptRegisterTotals, midQuarterTakeover, paycheckProblems, periodMatched, periodState, remainingWork, setPaycheckAmount, takeoverProblem, unmatchedAddProblem } from "./historyModel";
 import type { RegisterImportSummary } from "@/services/priorProviderHistory";
 
 function row(overrides: Partial<Record<AmountKey, string>> = {}): HistoryCheck {
@@ -196,25 +196,21 @@ describe("prior-provider history model", () => {
       expect(blankAmountCounts(confirmed).map((entry) => entry.field)).toEqual(["employer_contributions", "medicare_taxable_wages"]);
     });
 
-    it("adds an unmatched employee's paychecks to a roster employee, refusing a second paycheck on the same pay date", () => {
+    it("explains why an unmatched employee's paychecks can't go to someone already paid that day, and blocks confirm-all", () => {
       const payload = imported();
       expect(remainingWork(payload, employees, true)[0]).toEqual({ step: 0, text: "Add or leave out 1 unmatched employee from the imported register" });
-      expect(addUnmatchedTo(payload, "pat stranger|", employees[0])).toEqual({ error: "Avery Example already has a paycheck on Jan 15, 2027. Choose another employee, or check the register." });
-      const result = addUnmatchedTo(payload, "pat stranger|", employees[1]);
-      if (!("payload" in result)) throw new Error(result.error);
-      expect(result.payload.periods[0].paychecks.map((check) => [check.employee_id, check.source_employee_name, check.provider_source_name])).toEqual([
-        [1, "Avery Example", undefined],
-        [2, "Blake Example", "Stranger, Pat"],
-      ]);
-      expect(result.payload.register_import?.unmatched_employees).toEqual([]);
-      expect(remainingWork(result.payload, employees, true).some((item) => item.text.includes("unmatched"))).toBe(false);
+      expect(unmatchedAddProblem(payload, "pat stranger|", employees[0])).toBe("Avery Example already has a paycheck on Jan 15, 2027. Choose another employee, or check the register.");
+      expect(unmatchedAddProblem(payload, "pat stranger|", employees[1])).toBeNull();
+      expect(unmatchedAddProblem(payload, "gone|", employees[1])).toMatch(/already added or left out/);
+      expect(bulkConfirmCheck(payload, "Register").batchProblems).toContain(
+        "1 imported employee doesn’t match anyone here yet. Add their paychecks to an employee or leave them out on Pay dates before confirming."
+      );
     });
 
-    it("leaves an unmatched employee out without touching the staged pay dates", () => {
-      const payload = imported();
-      const result = leaveOutUnmatched(payload, "pat stranger|");
-      expect(result.register_import?.unmatched_employees).toEqual([]);
-      expect(result.periods).toBe(payload.periods);
+    it("keeps an imported register's totals through paycheck edits but clears page-confirmed ones", () => {
+      const period = imported().periods[0];
+      expect(keptRegisterTotals({ ...period, register_totals: { gross_pay: "1000.00" } })).toEqual({});
+      expect(keptRegisterTotals({ ...period, register_totals: { gross_pay: "1000.00" }, register_totals_source: "file" })).toEqual({ gross_pay: "1000.00" });
     });
   });
 });

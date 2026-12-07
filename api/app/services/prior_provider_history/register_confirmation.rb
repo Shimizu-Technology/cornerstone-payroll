@@ -101,6 +101,10 @@ module PriorProviderHistory
           raise Conflict.new("#{draft.updated_by.name} saved newer changes. Reload to continue from their version.", draft)
         end
 
+        # The stored draft is authoritative for unmatched register employees.
+        unmatched = draft.persisted? ? RegisterImport.unmatched_count(draft.payload) : 0
+        raise ArgumentError, RegisterImport.unmatched_error(unmatched) if unmatched.positive?
+
         periods = confirmed_periods!
         summary = summary_for(periods)
         unless summary.slice("period_count", "paycheck_count", "gross_pay", "net_pay") == expected_summary
@@ -116,7 +120,9 @@ module PriorProviderHistory
         prior = Array(draft.persisted? ? draft.payload[ATTESTATIONS_KEY] : nil)
         raise ArgumentError, "Too many confirmations on this draft; discard it and start again" if prior.size >= MAX_ATTESTATIONS
 
-        draft.update!(payload: payload.merge("periods" => periods, ATTESTATIONS_KEY => prior + [ attestation ]),
+        saved = payload.except(RegisterImport::METADATA_KEY).merge("periods" => periods, ATTESTATIONS_KEY => prior + [ attestation ])
+        saved[RegisterImport::METADATA_KEY] = draft.payload[RegisterImport::METADATA_KEY] if draft.persisted? && draft.payload.key?(RegisterImport::METADATA_KEY)
+        draft.update!(payload: saved,
           step: step.to_i.clamp(0, 3), tax_year: draft_year, updated_by: actor)
         AuditLog.record!(user: actor, organization_id: company.organization_id, company_id: company.id,
           action: "prior_provider_histories#confirm_registers", record_type: "prior_provider_history_drafts", record_id: draft.id,

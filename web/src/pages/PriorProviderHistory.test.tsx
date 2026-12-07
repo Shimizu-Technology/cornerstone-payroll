@@ -1156,9 +1156,15 @@ describe("Prior-provider history", () => {
       }
     });
 
-    it("stages the file, lists what it left, and lets the operator confirm zeros and add unmatched paychecks", async () => {
+    it("stages the file, lists what it left, adds unmatched paychecks through the server, then confirms zeros", async () => {
       vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(importPage());
       const importRegister = vi.spyOn(priorProviderHistoryApi, "importRegister").mockResolvedValue({ draft: importedDraft() });
+      const resolved = importedDraft();
+      const held = resolved.payload.register_import!.unmatched_employees[0].rows[0].paycheck;
+      resolved.payload.periods[0].paychecks.push({ ...held, employee_id: 2, source_employee_name: "Ben Diaz" } as HistoryCheck);
+      resolved.payload.register_import!.unmatched_employees = [];
+      resolved.lock_version = 1;
+      const resolve = vi.spyOn(priorProviderHistoryApi, "resolveUnmatched").mockResolvedValue({ draft: resolved });
       open();
       const file = new File(["employee_name,pay_date"], "register.csv", { type: "text/csv" });
       fireEvent.change(await screen.findByLabelText(IMPORT), { target: { files: [file] } });
@@ -1168,30 +1174,81 @@ describe("Prior-provider history", () => {
       expect(within(review).getByText(/1 employee doesn’t match anyone here/)).toBeTruthy();
       expect(within(review).getByText(/3 amounts are missing from the file\. Nothing was filled in as zero/)).toBeTruthy();
       expect(within(review).getByText(/The file has no SSN last four/)).toBeTruthy();
-      expect(within(review).getByText(/Total row matches its paychecks to the cent/)).toBeTruthy();
+      expect(within(review).getByText(/matches all of its paychecks to the cent\. Check each pay date’s register totals/)).toBeTruthy();
+      expect(screen.getByText(/1 paycheck staged/)).toBeTruthy();
       expect(within(screen.getByRole("complementary", { name: "What’s left" })).getByText("Add or leave out 1 unmatched employee from the imported register")).toBeTruthy();
       // Medicare wages come from the register, one paycheck at a time.
       expect(screen.getByText("Enter each paycheck’s amount from the register in Match registers.")).toBeTruthy();
       expect(screen.getAllByRole("button", { name: /Confirm 0\.00 on it/ })).toHaveLength(2);
 
-      fireEvent.click(screen.getAllByRole("button", { name: /Confirm 0\.00 on it/ })[0]);
+      fireEvent.change(screen.getByLabelText("Employee for Stranger, Pat"), { target: { value: "1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Add paycheck" }));
+      expect(await screen.findByText(/already has a paycheck on Oct 15, 2026/)).toBeTruthy();
+      expect(resolve).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText("Employee for Stranger, Pat"), { target: { value: "2" } });
+      fireEvent.click(screen.getByRole("button", { name: "Add paycheck" }));
+      await waitFor(() => expect(within(review).getByText(/All 2 employees on the register matched/)).toBeTruthy());
+      expect(resolve).toHaveBeenCalledWith(2026, 0, "pat stranger|", "add", 2);
+      expect(screen.getByText(/2 paychecks staged/)).toBeTruthy();
+
+      fireEvent.click(screen.getAllByRole("button", { name: /Confirm 0\.00 on/ })[0]);
       const dialog = await screen.findByRole("dialog");
       const confirmZero = within(dialog).getByRole("button", { name: "Confirm 0.00" }) as HTMLButtonElement;
       expect(confirmZero.disabled).toBe(true);
       fireEvent.click(within(dialog).getByRole("checkbox"));
       fireEvent.click(confirmZero);
       await waitFor(() => expect(within(review).getByText(/2 amounts are missing from the file/)).toBeTruthy());
-
-      fireEvent.change(screen.getByLabelText("Employee for Stranger, Pat"), { target: { value: "2" } });
-      fireEvent.click(screen.getByRole("button", { name: "Add paycheck" }));
-      await waitFor(() => expect(within(review).getByText(/All 2 employees on the register matched/)).toBeTruthy());
+      // Resolving an employee waits for the confirmed zero to be saved.
+      expect(screen.getByText("Save your changes before importing a register or resolving its employees.")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
       await waitFor(() => expect(priorProviderHistoryApi.saveDraft).toHaveBeenCalled());
       const saved = vi.mocked(priorProviderHistoryApi.saveDraft).mock.calls.at(-1)![0];
-      expect(saved.register_import?.unmatched_employees).toEqual([]);
-      // Only the confirmed field changed; the other blank stays blank.
+      // Only the confirmed field changed, and only where it was blank.
       expect(saved.periods[0].paychecks.map((row) => [row.employee_id, row.reported_tips, row.insurance])).toEqual([[1, "0.00", ""], [2, "0.0", "0.0"]]);
       expect(saved.periods[0].paychecks[0].medicare_taxable_wages).toBe("");
+    });
+
+    it("shows blank SSN cells, partly checked totals and an import where no one matched honestly", async () => {
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(importPage());
+      const draft = importedDraft();
+      const summary = draft.payload.register_import!;
+      draft.payload.periods[0].paychecks = [];
+      summary.paycheck_count = 0;
+      summary.employee_count = 0;
+      summary.missing_columns = [];
+      summary.ssn_missing_count = 2;
+      summary.register_tieout = {
+        source: "total_row", status: "partial", applied_to_pay_date: false,
+        checked: [{ pay_date: null, field: "gross_pay" }],
+        unchecked: [{ pay_date: null, field: "net_pay", reason: "formula" }],
+      };
+      vi.spyOn(priorProviderHistoryApi, "importRegister").mockResolvedValue({ draft });
+      open();
+      fireEvent.change(await screen.findByLabelText(IMPORT), { target: { files: [new File(["x"], "register.xlsx")] } });
+      await screen.findByText("Imported register.xlsx. None of its 2 paychecks matched this client’s employees yet; add them to employees below.");
+      const review = screen.getByRole("list", { name: "Import review" });
+      expect(within(review).getByText("No paychecks are staged yet. Amounts are checked once paychecks are added to employees.")).toBeTruthy();
+      expect(within(review).getByText(/2 rows have no SSN last four in the file/)).toBeTruthy();
+      expect(within(review).queryByText(/came from the file and matched the roster/)).toBeNull();
+      expect(within(review).getByText(/1 Total row columns match all of their paychecks to the cent\. Not checked: Net pay/)).toBeTruthy();
+      expect(within(review).queryByText(/Every staged paycheck amount has a value/)).toBeNull();
+    });
+
+    it("leaves an unmatched employee out through the server after confirming", async () => {
+      const page = importPage();
+      page.draft = importedDraft();
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(page);
+      const after = importedDraft();
+      after.payload.register_import!.unmatched_employees = [];
+      after.lock_version = 1;
+      const resolve = vi.spyOn(priorProviderHistoryApi, "resolveUnmatched").mockResolvedValue({ draft: after });
+      open();
+      fireEvent.click(await screen.findByRole("button", { name: "Leave out…" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText(/Leaving them\s+out is recorded with your name/)).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Leave out" }));
+      await waitFor(() => expect(resolve).toHaveBeenCalledWith(2026, 0, "pat stranger|", "leave_out", undefined));
+      await waitFor(() => expect(screen.queryByRole("list", { name: "Unmatched employees" })).toBeNull());
     });
 
     it("lists every problem in a refused file without saving anything", async () => {
@@ -1227,7 +1284,7 @@ describe("Prior-provider history", () => {
       const input = (await screen.findByLabelText(IMPORT)) as HTMLInputElement;
       expect(input.disabled).toBe(false);
       fireEvent.change(screen.getByLabelText("Previous payroll provider"), { target: { value: "Provider" } });
-      expect(screen.getByText("Save your changes before importing a register file.")).toBeTruthy();
+      expect(screen.getByText("Save your changes before importing a register or resolving its employees.")).toBeTruthy();
       expect(input.disabled).toBe(true);
     });
   });

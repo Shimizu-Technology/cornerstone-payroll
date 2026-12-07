@@ -61,6 +61,8 @@ export type HistoryPeriod = {
   source_reference: string;
   paychecks: HistoryCheck[];
   register_totals: Record<string, string>;
+  /** "file": the register totals came from an imported register and survive paycheck edits. */
+  register_totals_source?: "file";
   calculated_totals?: Record<string, string>;
 };
 export type HistoryPayload = {
@@ -100,14 +102,19 @@ export type RegisterImportSummary = {
   missing_columns: string[];
   missing_fields: Array<{ period_key: string; pay_date: string; employee_id: number; source_name: string; fields: string[] }>;
   missing_field_count: number;
+  /** Rows, matched or not, whose SSN last four the file didn't give. */
+  ssn_missing_count?: number;
+  /** Server-owned: changed only by importing or resolving an employee. */
   unmatched_employees: RegisterImportUnmatched[];
+  left_out_employees?: Array<{ source_name: string; paycheck_count: number; gross_pay: string; left_out_by_name: string; left_out_at: string }>;
   review_warnings: string[];
+  /** Stated totals are refused unless they tie to the cent; the rest are listed as unchecked. */
   register_tieout: {
     source: "total_row" | "register_columns" | "none";
-    status: "matched" | "entered" | "differences" | "not_in_file";
-    totals?: Record<string, string>;
+    status: "matched" | "partial" | "unchecked" | "not_in_file";
+    checked?: Array<{ pay_date: string | null; field: string }>;
+    unchecked?: Array<{ pay_date: string | null; field: string; reason: "formula" | "blank_total" | "blank_paychecks" }>;
     applied_to_pay_date?: boolean;
-    differences?: Array<{ pay_date: string; field: string; register: string; paychecks: string }>;
   };
 };
 export type RegisterAttestation = {
@@ -252,6 +259,9 @@ export const priorProviderHistoryApi = {
     }),
   preview: (payload: HistoryPayload) => api.post<HistoryPreview>(`${path}/preview`, { payload }),
   registerTemplate: () => api.getBlob(`${path}/register_template`),
+  /** Adds an unmatched register employee's paychecks to an employee, or leaves them out, in the saved draft. */
+  resolveUnmatched: (tax_year: number, lock_version: number, source_key: string, resolution: "add" | "leave_out", employee_id?: number) =>
+    api.post<{ draft: HistoryDraft }>(`${path}/draft/resolve_unmatched`, { tax_year, lock_version, source_key, resolution, employee_id }),
   /** Stages a register file into the tax year's draft; it records nothing. */
   importRegister: (file: File, tax_year: number, lock_version: number | undefined, step: number) => {
     const form = new FormData();

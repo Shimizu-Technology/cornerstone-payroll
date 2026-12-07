@@ -44,6 +44,9 @@ module PriorProviderHistory
         raise ArgumentError, plan.errors.join("; ") unless plan.ready?
         raise ArgumentError, "History changed after reconciliation; preview it again" unless plan.digest == preview_digest
         draft = find_draft!(plan)
+        # The draft being recorded may be saved under another year than the plan's.
+        held = RegisterImport.unmatched_count(draft&.payload)
+        raise ArgumentError, RegisterImport.unmatched_error(held) if held.positive?
         stored = retain_sources!(storage, plan)
         batch = HistoricalImportBatch.create!(
           company: company, created_by: actor, applied_by: actor, applied_at: Time.current,

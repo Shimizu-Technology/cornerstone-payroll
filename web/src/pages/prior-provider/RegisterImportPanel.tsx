@@ -7,13 +7,11 @@ import { formatGuamDateTime } from "@/lib/utils";
 import { amountLabels, registerLabels, type AmountKey, type HistoryEmployee, type HistoryPayload, type RegisterImportSummary, type RegisterImportUnmatched } from "@/services/priorProviderHistory";
 import {
   ENTER_EACH_KEYS,
-  addUnmatchedTo,
   blankAmountCounts,
   confirmBlankAsZero,
   employeeIds,
-  leaveOutUnmatched,
   money,
-  shortDate,
+  unmatchedAddProblem,
   unmatchedEmployees,
   unmatchedGross,
 } from "./historyModel";
@@ -36,17 +34,20 @@ export function RegisterImportPanel({
   problems,
   onDownloadTemplate,
   onImport,
+  onResolve,
   onChange,
 }: {
   payload: HistoryPayload;
   employees: HistoryEmployee[];
   /** Register import is on and this person may change the draft; otherwise only the review shows. */
   canImport: boolean;
-  /** Why importing has to wait (such as unsaved edits); the template still downloads. */
+  /** Why importing or resolving employees has to wait (such as unsaved edits); the template still downloads. */
   blockedReason?: string;
   problems: { message: string; items: string[] } | null;
   onDownloadTemplate: () => void;
   onImport: (file: File) => void;
+  /** Applied to the saved draft by the server, which owns the unmatched list. */
+  onResolve: (sourceKey: string, resolution: "add" | "leave_out", employeeId?: number) => void;
   onChange: (next: HistoryPayload) => void;
 }) {
   const inputId = useId();
@@ -91,10 +92,10 @@ export function RegisterImportPanel({
             />
             <label
               htmlFor={inputId}
-              // Styled as the primary button; the input's disabled state (blocked, busy or view only) greys it out.
-              className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full bg-primary-700 px-4 py-2 text-center text-sm font-semibold text-white hover:bg-primary-800 peer-focus-visible:ring-2 peer-focus-visible:ring-primary-300 peer-focus-visible:ring-offset-2 peer-disabled:cursor-not-allowed peer-disabled:opacity-60"
+              // Sized and styled as the md primary button; the input's disabled state (blocked, busy or view only) greys it out.
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full bg-primary-700 px-4 py-2 text-center text-sm font-semibold text-white hover:bg-primary-800 peer-focus-visible:ring-2 peer-focus-visible:ring-primary-300 peer-focus-visible:ring-offset-2 peer-disabled:cursor-not-allowed peer-disabled:opacity-60 sm:min-h-10 sm:pointer-coarse:min-h-11"
             >
-              <Upload className="h-4 w-4" aria-hidden /> {IMPORT_LABEL}
+              <Upload className="h-4 w-4 shrink-0" aria-hidden /> {IMPORT_LABEL}
             </label>
           </div>
           {/* Reserved so feedback never moves the controls above. */}
@@ -117,7 +118,7 @@ export function RegisterImportPanel({
       ) : (
         <h3 id="register-import-heading" className="text-base font-semibold">Imported register</h3>
       )}
-      {summary && <ImportReview summary={summary} payload={payload} employees={employees} onChange={onChange} />}
+      {summary && <ImportReview summary={summary} payload={payload} employees={employees} blockedReason={blockedReason} onResolve={onResolve} onChange={onChange} />}
       <Dialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>
         <DialogContent>
           <DialogHeader>
@@ -145,43 +146,74 @@ export function RegisterImportPanel({
   );
 }
 
+const fieldLabel = (field: string) => amountLabels[field as AmountKey] ?? registerLabels[field as keyof typeof registerLabels] ?? field;
+
+/** What the file's register totals proved, never claiming more than was checked. */
 function tieoutText(summary: RegisterImportSummary): { ok: boolean; text: string } {
   const tieout = summary.register_tieout;
-  if (tieout.source === "total_row") {
-    return {
-      ok: true,
-      text: tieout.applied_to_pay_date
-        ? "The register’s Total row matches its paychecks to the cent and is filled in as this pay date’s register totals."
-        : "The register’s Total row matches its paychecks to the cent. Check each pay date’s register totals in Match registers.",
-    };
+  const unchecked = [...new Set((tieout.unchecked ?? []).map((entry) => fieldLabel(entry.field)))];
+  const checked = new Set((tieout.checked ?? []).map((entry) => entry.field)).size;
+  const notChecked = unchecked.length ? `Not checked: ${unchecked.join(", ")} (a formula or blank total, or paychecks missing the amount); check ${unchecked.length === 1 ? "it" : "them"} against the register in Match registers.` : "";
+  const totalRow = tieout.source === "total_row";
+  switch (tieout.status) {
+    case "matched":
+      return {
+        ok: true,
+        text: totalRow
+          ? `Every column the register’s Total row totals (${checked}) matches all of its paychecks to the cent${tieout.applied_to_pay_date ? " and is filled in as this pay date’s register totals" : ". Check each pay date’s register totals in Match registers"}.`
+          : "Every register total in the file matches all of its paychecks to the cent.",
+      };
+    case "partial":
+      return { ok: false, text: `${checked} ${totalRow ? "Total row columns" : "register totals"} match all of their paychecks to the cent. ${notChecked}` };
+    case "unchecked":
+      return { ok: false, text: `The file’s ${totalRow ? "Total row" : "register totals"} couldn’t be checked. ${notChecked}` };
+    case "not_in_file":
+      return { ok: false, text: "The file has no register totals. Enter each pay date’s totals from the register in Match registers." };
+    default:
+      return { ok: false, text: "Check each pay date’s register totals in Match registers." };
   }
-  if (tieout.status === "differences") {
-    const count = tieout.differences?.length ?? 0;
-    return { ok: false, text: `${count} register ${count === 1 ? "total doesn’t" : "totals don’t"} match the paychecks. Correct the amounts or the register totals in Match registers.` };
-  }
-  if (tieout.status === "entered") return { ok: true, text: "Register totals from the file are filled in. Match registers checks them against the paychecks to the cent." };
-  return { ok: false, text: "The file has no register totals. Enter each pay date’s totals from the register in Match registers." };
 }
 
-function ImportReview({ summary, payload, employees, onChange }: { summary: RegisterImportSummary; payload: HistoryPayload; employees: HistoryEmployee[]; onChange: (next: HistoryPayload) => void }) {
+function ImportReview({
+  summary,
+  payload,
+  employees,
+  blockedReason,
+  onResolve,
+  onChange,
+}: {
+  summary: RegisterImportSummary;
+  payload: HistoryPayload;
+  employees: HistoryEmployee[];
+  blockedReason?: string;
+  onResolve: (sourceKey: string, resolution: "add" | "leave_out", employeeId?: number) => void;
+  onChange: (next: HistoryPayload) => void;
+}) {
   const [zeroField, setZeroField] = useState<AmountKey | null>(null);
   const unmatched = unmatchedEmployees(payload);
   const matched = employeeIds(payload).length;
+  const paychecks = payload.periods.reduce((sum, period) => sum + period.paychecks.length, 0);
   const blanks = blankAmountCounts(payload);
   const blankTotal = blanks.reduce((sum, entry) => sum + entry.count, 0);
-  const noSsn = summary.missing_columns.includes("ssn_last4");
+  const noSsnColumn = summary.missing_columns.includes("ssn_last4");
+  // Older imports didn't count blank SSN cells; their unmatched rows still show it.
+  const ssnGaps = summary.ssn_missing_count ?? unmatched.filter((entry) => !entry.ssn_last4).reduce((sum, entry) => sum + entry.rows.length, 0);
   const tieout = tieoutText(summary);
   const zeroCount = blanks.find((entry) => entry.field === zeroField)?.count ?? 0;
   const checklist: Array<{ ok: boolean; text: string }> = [
     unmatched.length
       ? { ok: false, text: `${unmatched.length} ${unmatched.length === 1 ? "employee doesn’t" : "employees don’t"} match anyone here. Add their paychecks to an employee or leave them out below.` }
       : { ok: true, text: `${matched === 1 ? "The employee" : `All ${matched} employees`} on the register matched this client’s roster. Confirm each one in Employees.` },
-    blankTotal
-      ? { ok: false, text: `${blankTotal} ${blankTotal === 1 ? "amount is" : "amounts are"} missing from the file. Nothing was filled in as zero; confirm each one below or in Match registers.` }
-      : { ok: true, text: "Every amount has a value." },
-    noSsn
+    paychecks === 0
+      ? { ok: false, text: "No paychecks are staged yet. Amounts are checked once paychecks are added to employees." }
+      : blankTotal
+        ? { ok: false, text: `${blankTotal} ${blankTotal === 1 ? "amount is" : "amounts are"} missing from the file. Nothing was filled in as zero; confirm each one below or in Match registers.` }
+        : { ok: true, text: "Every staged paycheck amount has a value." },
+    noSsnColumn
       ? { ok: false, text: "The file has no SSN last four. Check each employee’s SSN against the register in Employees." }
-      : { ok: true, text: "SSN last four came from the file and matched the roster." },
+      : ssnGaps > 0
+        ? { ok: false, text: `${ssnGaps} ${ssnGaps === 1 ? "row has" : "rows have"} no SSN last four in the file. Check ${ssnGaps === 1 ? "that employee’s" : "those employees’"} SSN against the register in Employees.` }
+        : { ok: true, text: "Every row’s SSN last four came from the file and matched the roster." },
     tieout,
   ];
   return (
@@ -191,7 +223,7 @@ function ImportReview({ summary, payload, employees, onChange }: { summary: Regi
           Imported {summary.format_label}: {summary.filename}
         </p>
         <p className="text-sm text-neutral-600">
-          {summary.period_count} pay {summary.period_count === 1 ? "date" : "dates"} · {summary.paycheck_count} paychecks · {formatGuamDateTime(summary.imported_at, { second: undefined })} by{" "}
+          {summary.period_count} pay {summary.period_count === 1 ? "date" : "dates"} · {paychecks} {paychecks === 1 ? "paycheck" : "paychecks"} staged · {formatGuamDateTime(summary.imported_at, { second: undefined })} by{" "}
           {summary.imported_by_name}
         </p>
       </div>
@@ -206,7 +238,7 @@ function ImportReview({ summary, payload, employees, onChange }: { summary: Regi
       {unmatched.length > 0 && (
         <ul className="space-y-2" aria-label="Unmatched employees">
           {unmatched.map((entry) => (
-            <UnmatchedRow key={entry.source_key} entry={entry} payload={payload} employees={employees} onChange={onChange} />
+            <UnmatchedRow key={entry.source_key} entry={entry} payload={payload} employees={employees} blockedReason={blockedReason} onResolve={onResolve} />
           ))}
         </ul>
       )}
@@ -229,15 +261,6 @@ function ImportReview({ summary, payload, employees, onChange }: { summary: Regi
             ))}
           </ul>
         </div>
-      )}
-      {summary.register_tieout.status === "differences" && (summary.register_tieout.differences?.length ?? 0) > 0 && (
-        <ul className="list-disc space-y-1 pl-5 text-sm text-danger-800" aria-label="Register differences">
-          {summary.register_tieout.differences?.map((difference) => (
-            <li key={`${difference.pay_date}-${difference.field}`}>
-              {shortDate(difference.pay_date)}: register {registerLabels[difference.field as keyof typeof registerLabels]?.toLowerCase() ?? difference.field} {money(difference.register)}, paychecks {money(difference.paychecks)}
-            </li>
-          ))}
-        </ul>
       )}
       {summary.review_warnings.length > 0 && (
         <details className="text-sm">
@@ -264,7 +287,19 @@ function ImportReview({ summary, payload, employees, onChange }: { summary: Regi
   );
 }
 
-function UnmatchedRow({ entry, payload, employees, onChange }: { entry: RegisterImportUnmatched; payload: HistoryPayload; employees: HistoryEmployee[]; onChange: (next: HistoryPayload) => void }) {
+function UnmatchedRow({
+  entry,
+  payload,
+  employees,
+  blockedReason,
+  onResolve,
+}: {
+  entry: RegisterImportUnmatched;
+  payload: HistoryPayload;
+  employees: HistoryEmployee[];
+  blockedReason?: string;
+  onResolve: (sourceKey: string, resolution: "add" | "leave_out", employeeId?: number) => void;
+}) {
   // One roster candidate is suggested; the operator still has to add it.
   const [employeeId, setEmployeeId] = useState(entry.candidate_employee_ids.length === 1 ? String(entry.candidate_employee_ids[0]) : "");
   const [problem, setProblem] = useState("");
@@ -273,10 +308,10 @@ function UnmatchedRow({ entry, payload, employees, onChange }: { entry: Register
   const add = () => {
     const employee = employees.find((candidate) => String(candidate.id) === employeeId);
     if (!employee) return setProblem("Choose the employee these paychecks belong to.");
-    const result = addUnmatchedTo(payload, entry.source_key, employee);
-    if ("error" in result) return setProblem(result.error);
+    const reason = unmatchedAddProblem(payload, entry.source_key, employee);
+    if (reason) return setProblem(reason);
     setProblem("");
-    onChange(result.payload);
+    onResolve(entry.source_key, "add", employee.id);
   };
   return (
     <li className="space-y-2 rounded-lg border border-warning-200 bg-white p-3">
@@ -298,10 +333,10 @@ function UnmatchedRow({ entry, payload, employees, onChange }: { entry: Register
             </option>
           ))}
         </Select>
-        <Button variant="outline" onClick={add}>
+        <Button variant="outline" disabled={Boolean(blockedReason)} onClick={add}>
           Add {count === 1 ? "paycheck" : "paychecks"}
         </Button>
-        <Button variant="ghost" onClick={() => setLeaving(true)}>
+        <Button variant="ghost" disabled={Boolean(blockedReason)} onClick={() => setLeaving(true)}>
           Leave out…
         </Button>
       </div>
@@ -311,7 +346,8 @@ function UnmatchedRow({ entry, payload, employees, onChange }: { entry: Register
           <DialogHeader>
             <DialogTitle>Leave out {entry.source_name}?</DialogTitle>
             <DialogDescription>
-              Their {count} {count === 1 ? "paycheck" : "paychecks"} ({money(unmatchedGross(entry))} gross) won’t be part of this history. Register totals that include them will no longer match.
+              Their {count} {count === 1 ? "paycheck" : "paychecks"} ({money(unmatchedGross(entry))} gross) won’t be part of this history. Register totals that include them will no longer match. Leaving them
+              out is recorded with your name.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -320,7 +356,7 @@ function UnmatchedRow({ entry, payload, employees, onChange }: { entry: Register
               variant="danger"
               onClick={() => {
                 setLeaving(false);
-                onChange(leaveOutUnmatched(payload, entry.source_key));
+                onResolve(entry.source_key, "leave_out");
               }}
             >
               Leave out
@@ -345,8 +381,8 @@ function ZeroConfirmDialog({ field, count, onClose, onConfirm }: { field: Amount
           <DialogTitle>Confirm {field ? amountLabels[field].toLowerCase() : ""} is 0.00?</DialogTitle>
           <DialogDescription>The file didn’t give this amount. It’s set to 0.00 only on the {count} {count === 1 ? "paycheck" : "paychecks"} where it’s blank; amounts already entered stay as they are.</DialogDescription>
         </DialogHeader>
-        <label className="flex items-start gap-3 text-sm leading-6">
-          <input type="checkbox" className="mt-1.5 h-4 w-4 shrink-0" checked={checked} onChange={(event) => setChecked(event.target.checked)} />
+        <label className="flex min-h-11 items-center gap-3 text-sm leading-6">
+          <input type="checkbox" className="h-4 w-4 shrink-0" checked={checked} onChange={(event) => setChecked(event.target.checked)} />
           I checked the provider’s register: {field ? amountLabels[field] : ""} is 0.00 on {count === 1 ? "this paycheck" : `these ${count} paychecks`}.
         </label>
         <DialogFooter>

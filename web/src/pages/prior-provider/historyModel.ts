@@ -411,6 +411,9 @@ export function bulkConfirmCheck(payload: HistoryPayload, registerName: string, 
   const batchProblems: string[] = [];
   if (filled.periods.length > MAX_PERIODS) batchProblems.push(`This history has ${filled.periods.length} pay dates; the limit is ${MAX_PERIODS}. Remove the extra pay dates before confirming.`);
   if (checks.length > MAX_PAYCHECKS) batchProblems.push(`This history has ${checks.length} paychecks; the limit is ${MAX_PAYCHECKS}. Remove the extra paychecks before confirming.`);
+  // Totals filled from paychecks would leave out the held-back paychecks.
+  const unmatched = unmatchedEmployees(payload).length;
+  if (unmatched) batchProblems.push(`${unmatched} imported ${unmatched === 1 ? "employee doesn’t" : "employees don’t"} match anyone here yet. Add their paychecks to an employee or leave them out on Pay dates before confirming.`);
   return {
     failures,
     batchProblems,
@@ -462,33 +465,23 @@ export function unmatchedEmployees(payload: HistoryPayload): RegisterImportUnmat
   return payload.register_import?.unmatched_employees ?? [];
 }
 
-function withoutUnmatched(payload: HistoryPayload, sourceKey: string): HistoryPayload["register_import"] {
-  const summary = payload.register_import;
-  return summary && { ...summary, unmatched_employees: summary.unmatched_employees.filter((entry) => entry.source_key !== sourceKey) };
-}
-
-/** Adds an unmatched register employee's paychecks to a roster employee, or says why it can't. */
-export function addUnmatchedTo(payload: HistoryPayload, sourceKey: string, employee: HistoryEmployee): { payload: HistoryPayload } | { error: string } {
+/** Why an unmatched register employee's paychecks can't go to this employee, or null. The server re-checks. */
+export function unmatchedAddProblem(payload: HistoryPayload, sourceKey: string, employee: HistoryEmployee): string | null {
   const entry = unmatchedEmployees(payload).find((candidate) => candidate.source_key === sourceKey);
-  if (!entry) return { error: "This employee was already added or left out. Reload to see the latest version." };
+  if (!entry) return "This employee was already added or left out. Reload to see the latest version.";
   for (const row of entry.rows) {
     const period = payload.periods.find((candidate) => candidate.key === row.period_key);
-    if (!period) return { error: `The ${shortDate(row.pay_date)} pay date was removed. Import the register again to add these paychecks.` };
+    if (!period) return `The ${shortDate(row.pay_date)} pay date was removed. Import the register again to add these paychecks.`;
     if (period.paychecks.some((check) => check.employee_id === employee.id)) {
-      return { error: `${employee.name} already has a paycheck on ${shortDate(row.pay_date)}. Choose another employee, or check the register.` };
+      return `${employee.name} already has a paycheck on ${shortDate(row.pay_date)}. Choose another employee, or check the register.`;
     }
   }
-  const periods = payload.periods.map((period) => {
-    const rows = entry.rows.filter((row) => row.period_key === period.key);
-    if (!rows.length) return period;
-    return { ...period, paychecks: [...period.paychecks, ...rows.map((row) => ({ ...row.paycheck, employee_id: employee.id, source_employee_name: employee.name }) as HistoryCheck)] };
-  });
-  return { payload: { ...payload, periods, register_import: withoutUnmatched(payload, sourceKey) } };
+  return null;
 }
 
-/** Drops an unmatched register employee's paychecks from this history. */
-export function leaveOutUnmatched(payload: HistoryPayload, sourceKey: string): HistoryPayload {
-  return { ...payload, register_import: withoutUnmatched(payload, sourceKey) };
+/** Register totals an edit keeps: an imported register's stay, page-confirmed ones are cleared. */
+export function keptRegisterTotals(period: HistoryPeriod): Record<string, string> {
+  return period.register_totals_source === "file" ? period.register_totals : {};
 }
 
 export function unmatchedGross(entry: RegisterImportUnmatched): Decimal {

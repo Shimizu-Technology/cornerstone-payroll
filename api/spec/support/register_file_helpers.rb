@@ -45,16 +45,28 @@ module RegisterFileHelpers
   end
 
   def quickbooks_csv(employees, **options)
-    CSV.generate { |csv| quickbooks_rows(employees, **options).each { |row| csv << row } }
+    rows_csv(quickbooks_rows(employees, **options))
+  end
+
+  def rows_csv(rows)
+    CSV.generate { |csv| rows.each { |row| csv << row } }
   end
 
   # The same export as an .xlsx workbook (numbers as numbers).
   def quickbooks_xlsx(employees, formula_cell: nil, **options)
+    formulas = formula_cell ? { [ 4, formula_cell ] => "=SUM(D5:D6)" } : {}
+    rows_xlsx(quickbooks_rows(employees, **options), formulas: formulas)
+  end
+
+  # formulas: { [row index, column index] => "=..." } written as formula cells.
+  def rows_xlsx(rows, formulas: {})
     package = Axlsx::Package.new
     package.workbook.add_worksheet(name: "Payroll Details") do |sheet|
-      quickbooks_rows(employees, **options).each_with_index do |row, index|
-        values = row.map { |value| value.is_a?(String) && value.match?(/\A-?\d+(\.\d+)?\z/) && index > 3 ? BigDecimal(value).to_f : value }
-        values[formula_cell] = "=SUM(D5:D6)" if formula_cell && index == 4
+      width = [ rows.map(&:size).max.to_i, *formulas.keys.map { |(_row, column)| column + 1 } ].max
+      rows.each_with_index do |row, index|
+        values = Array.new(width) { |column| row[column] }
+        values = values.map { |value| value.is_a?(String) && value.match?(/\A-?\d+(\.\d+)?\z/) && index > 3 ? BigDecimal(value).to_f : value }
+        formulas.each { |(row_index, column), formula| values[column] = formula if row_index == index }
         sheet.add_row(values, escape_formulas: false)
       end
     end

@@ -23,10 +23,8 @@ module PriorProviderHistory
       CSV.generate_line(COLUMNS.map { |column| safe_cell(column) })
     end
 
-    # Spreadsheet apps run a cell that starts with one of these as a formula.
     def safe_cell(value)
-      text = value.to_s
-      text.start_with?("=", "+", "-", "@", "\t", "\r") ? "'#{text}" : text
+      SpreadsheetText.neutralize(value.to_s)
     end
   end
 end
