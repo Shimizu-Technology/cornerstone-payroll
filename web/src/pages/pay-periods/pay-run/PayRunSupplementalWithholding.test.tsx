@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { PayPeriod } from '@/types';
+import { PayRunSupplementalWithholding } from './PayRunSupplementalWithholding';
+
+const mocks = vi.hoisted(() => ({ setMethod: vi.fn() }));
+vi.mock('@/services/api', () => ({ payPeriodsApi: { setSupplementalWithholdingMethod: mocks.setMethod } }));
+afterEach(() => { cleanup(); mocks.setMethod.mockReset(); });
+
+function bonusRun(overrides: Partial<PayPeriod> = {}): PayPeriod {
+  return {
+    id: 9, company_id: 3, status: 'calculated', run_purpose: 'bonus', pay_date: '2026-11-20',
+    supplemental_withholding: {
+      run_purpose: 'bonus', method_choice: true, flat_rate: '0.22', editable: true,
+      resolution: { method: 'flat_rate', source: 'firm', source_label: 'Firm default', since: '2026-01-01' },
+      guam_confirmation: { confirmed: false, message: "Guam DRT hasn't confirmed this treatment yet." },
+    },
+    payroll_items: [
+      { id: 1, employee_name: 'Juniper Moss', supplemental_withholding: { method_used: 'flat_rate', requested_method: 'flat_rate',
+        withholding: '55.0', mandatory_withholding: '0.0',
+        lines: [ 'Flat 22% of $250.00 = $55.00. Eligible: income tax withheld from regular pay on 2026-11-06.' ] } },
+      { id: 2, employee_name: 'Rowan Pike', supplemental_withholding: null },
+    ],
+    ...overrides,
+  } as unknown as PayPeriod;
+}
+
+it('shows the method, where it came from, the Guam note and each employee line', () => {
+  render(<PayRunSupplementalWithholding payPeriod={bonusRun()} canEdit onChanged={() => {}} />);
+
+  expect(screen.getByRole('heading').textContent).toBe('Bonus withholding: Flat rate 22% (firm default since 2026-01-01)');
+  expect(screen.getByText("Guam DRT hasn't confirmed this treatment yet.")).toBeTruthy();
+  const list = screen.getByRole('list', { name: 'Withholding method by employee' });
+  expect(list.textContent).toContain('Juniper Moss');
+  expect(list.textContent).toContain('Flat 22% of $250.00 = $55.00.');
+  expect(list.textContent).not.toContain('Rowan Pike');
+});
+
+it('changes the run method with a required reason and reloads', async () => {
+  mocks.setMethod.mockResolvedValue({});
+  const onChanged = vi.fn();
+  render(<PayRunSupplementalWithholding payPeriod={bonusRun()} canEdit onChanged={onChanged} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Change method for this run' }));
+  expect(screen.getByText('Changing the method returns this run to draft. Calculate it again afterwards.')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Method for this run'), { target: { value: 'aggregate' } });
+  expect((screen.getByRole('button', { name: 'Save method' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Closer to actual for low-wage staff' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save method' }));
+
+  await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  expect(mocks.setMethod).toHaveBeenCalledWith(9, 3, 'aggregate', 'Closer to actual for low-wage staff');
+});
+
+it('names a run override and hides the control when the run is locked or the user cannot edit', () => {
+  const run = bonusRun();
+  run.supplemental_withholding = { ...run.supplemental_withholding!, editable: false,
+    resolution: { method: 'aggregate', source: 'run', source_label: 'Set on this run', reason: 'Year-end bonus', set_by: 'Dafne' } };
+  render(<PayRunSupplementalWithholding payPeriod={run} canEdit onChanged={() => {}} />);
+
+  expect(screen.getByRole('heading').textContent).toBe('Bonus withholding: Aggregate with regular pay (set on this run by Dafne: Year-end bonus)');
+  expect(screen.queryByRole('button', { name: 'Change method for this run' })).toBeNull();
+});
+
+it('renders nothing for a regular run', () => {
+  const { container } = render(<PayRunSupplementalWithholding payPeriod={bonusRun({ supplemental_withholding: null })} canEdit onChanged={() => {}} />);
+  expect(container.innerHTML).toBe('');
+});

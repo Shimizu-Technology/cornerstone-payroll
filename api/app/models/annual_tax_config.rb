@@ -89,7 +89,16 @@ class AnnualTaxConfig < ApplicationRecord
   validates :additional_medicare_rate, presence: true, numericality: { greater_than_or_equal_to: 0, less_than: 1 }
   validates :additional_medicare_threshold, presence: true, numericality: { greater_than: 0 }
 
+  validates :supplemental_flat_rate, :supplemental_mandatory_rate, presence: true,
+    numericality: { greater_than_or_equal_to: 0, less_than: 1 }
+  validates :supplemental_mandatory_threshold, presence: true, numericality: { greater_than: 0 }
+
   RULE_ATTRIBUTES = %w[tax_year ss_wage_base ss_rate medicare_rate additional_medicare_rate additional_medicare_threshold].freeze
+  # Supplemental wage rates (Pub 15 section 7). They stay out of
+  # rules_digest so regular-run evidence keeps its digest; changing one
+  # still clears verification, and the new verification time makes
+  # earlier calculations stale.
+  SUPPLEMENTAL_ATTRIBUTES = %w[supplemental_flat_rate supplemental_mandatory_rate supplemental_mandatory_threshold].freeze
   validates :verification_status, inclusion: { in: %w[draft verified] }
   validate :supported_withholding_for_verification, if: -> { will_save_change_to_verification_status? || will_save_change_to_tax_year? }
   before_update :invalidate_changed_rules
@@ -228,7 +237,7 @@ class AnnualTaxConfig < ApplicationRecord
   end
 
   def invalidate_changed_rules
-    return unless (RULE_ATTRIBUTES + [ "withholding_source" ]).any? { |attribute| will_save_change_to_attribute?(attribute) }
+    return unless (RULE_ATTRIBUTES + SUPPLEMENTAL_ATTRIBUTES + [ "withholding_source" ]).any? { |attribute| will_save_change_to_attribute?(attribute) }
 
     self.verification_status = "draft"
     self.verified_by = nil
@@ -297,6 +306,9 @@ class AnnualTaxConfig < ApplicationRecord
         medicare_rate: source.medicare_rate,
         additional_medicare_rate: source.additional_medicare_rate,
         additional_medicare_threshold: source.additional_medicare_threshold,
+        supplemental_flat_rate: source.supplemental_flat_rate,
+        supplemental_mandatory_rate: source.supplemental_mandatory_rate,
+        supplemental_mandatory_threshold: source.supplemental_mandatory_threshold,
         is_active: false,
         verification_status: "draft",
         source_references: "Copied from #{source_year}. All copied values require independent review for #{new_year}."

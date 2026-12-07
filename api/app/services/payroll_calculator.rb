@@ -178,12 +178,15 @@ class PayrollCalculator
     end
 
     calculated_withholding = taxes[:withholding].to_f
+    @supplemental_withholding = supplemental_withholding_result(withholding_gross, tax_args[:w4_dependent_credit] || 0)
+    calculated_withholding = @supplemental_withholding.withholding.to_f if @supplemental_withholding
     validate_exempt_withholding_inputs!
     if payroll_item.withholding_tax_override.present?
       payroll_item.withholding_tax = payroll_item.withholding_tax_override.to_f
     else
       payroll_item.withholding_tax = [ calculated_withholding + payroll_item.withholding_tax_adjustment.to_f, 0 ].max
     end
+    validate_mandatory_supplemental_floor!
     payroll_item.social_security_tax = taxes[:social_security]
     payroll_item.medicare_tax = taxes[:medicare]
 
@@ -202,8 +205,37 @@ class PayrollCalculator
       payroll_item.annual_tax_config = tax_calculator.respond_to?(:annual_config) ? tax_calculator.annual_config : nil
     end
     sync_additional_withholding_from_employee!
-    payroll_item.tax_rule_snapshot = rule_snapshot.merge(employee_w4_snapshot)
+    payroll_item.tax_rule_snapshot = rule_snapshot.except(SupplementalWithholding::SNAPSHOT_KEY).merge(employee_w4_snapshot)
     payroll_item.tax_rule_snapshot["annual_fica_context"] = annual_fica_context.snapshot unless historical_calculation?
+    payroll_item.tax_rule_snapshot[SupplementalWithholding::SNAPSHOT_KEY] = @supplemental_withholding.snapshot if @supplemental_withholding
+  end
+
+  # Bonus, commission, back-pay and off-cycle tips runs (and a regular-run
+  # bonus over the $1M limit) use the supplemental wage rules. A historical
+  # recalculation replays the saved method; one saved before those rules
+  # keeps its original annualized withholding.
+  def supplemental_withholding_result(withholding_gross, w4_dependent_credit)
+    return unless tax_calculator.is_a?(GuamTaxCalculatorV2)
+
+    saved = historical_calculation? ? SupplementalWithholding.snapshot_for(payroll_item) : nil
+    SupplementalWithholding.new(
+      payroll_item: payroll_item, employee: employee, pay_period: pay_period, tax_calculator: tax_calculator,
+      withholding_wages: withholding_gross, w4_dependent_credit: w4_dependent_credit, exempt: w4_withholding_exempt?,
+      historical_snapshot: saved, historical: historical_calculation?
+    ).call
+  end
+
+  # Reg. 31.3402(g)-1(a)(2): withholding on supplemental wages over the
+  # annual limit is mandatory, so an override or negative adjustment can't
+  # take withholding below it.
+  def validate_mandatory_supplemental_floor!
+    floor = @supplemental_withholding&.mandatory_withholding.to_d
+    return unless floor.positive?
+    return if payroll_item.withholding_tax.to_d.round(2) >= floor
+
+    raise ArgumentError, "#{employee.full_name}: income tax withholding can't be less than " \
+      "#{ActiveSupport::NumberHelper.number_to_currency(floor)}, the mandatory withholding on supplemental wages over the annual limit. " \
+      "Change the override or adjustment."
   end
 
   def capture_payroll_reporting_components!
@@ -991,7 +1023,8 @@ class PayrollCalculator
     payroll_item.additional_withholding =
       if payroll_item.additional_withholding_override.present?
         payroll_item.additional_withholding_override.to_f
-      elsif !recurring_items_enabled?
+      elsif !recurring_items_enabled? || @supplemental_withholding&.method_used == "flat_rate"
+        # The flat rate ignores the W-4 except an exempt claim (Reg. (a)(7)).
         0
       else
         employee_value(:additional_withholding).to_f

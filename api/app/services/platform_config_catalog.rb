@@ -44,6 +44,12 @@ module PlatformConfigCatalog
       help_text: "How overtime is determined and whether an offset pay period may proceed with a warning."
     ),
     Option.new(
+      key: "withholding.supplemental_method", keys: %w[withholding.supplemental_method].freeze,
+      owning_module: "core.payroll", pay_calc: true,
+      validation: "One of #{OperatingProfileCatalog::SUPPLEMENTAL_WITHHOLDING_METHODS.join(', ')}.",
+      help_text: "How bonus and commission runs withhold income tax for clients that inherit it: flat 22%, or aggregated with regular pay."
+    ),
+    Option.new(
       key: "client_portal.sensitive_documents_visible", keys: %w[client_portal.sensitive_documents_visible].freeze,
       owning_module: "company.portals_and_hr", pay_calc: false, validation: "true or false.",
       help_text: "Whether client portal users can see documents marked sensitive. Applies once a client's portal is on."

@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
-# Advisory only. Calculators and lifecycle checks do not consume these warnings.
+# Advisory only, except the supplemental "may be $0" warning: approval and
+# commit require it reviewed (PayPeriodLifecycleService). Calculators do not
+# consume these warnings.
 class PayrollWageWarnings
   REVIEW_ACTION = "review_wage_warning"
+  SUPPLEMENTAL_STANDALONE = "supplemental_standalone"
   MINIMUM_WAGES = Rails.application.config_for(:guam_minimum_wages).to_h
     .map { |date, amount| [ Date.iso8601(date.to_s), BigDecimal(amount) ] }.sort.freeze
 
@@ -32,7 +35,7 @@ class PayrollWageWarnings
     reviews = audit_logs.select { |log| log.action == REVIEW_ACTION }
                         .sort_by { |log| [ log.created_at, log.id ] }
                         .index_by { |log| log.metadata["warning_key"] }
-    [ late_payday, *minimum_wage_warnings ].compact.map do |warning|
+    [ late_payday, *minimum_wage_warnings, *supplemental_standalone_warnings ].compact.map do |warning|
       log = reviews[warning.fetch(:key)]
       warning.merge(review: log && { reason: log.metadata.fetch("reason"), owner: log.actor_name, reviewed_at: log.created_at })
     end
@@ -73,6 +76,20 @@ class PayrollWageWarnings
                 "#{item.employee.full_name} (#{label}): \$#{money(rate)}/hr is below Guam’s \$#{money(floor)}/hr minimum (22 GCA § 3105). Tips do not count toward this floor.")
       end
     end.uniq { |entry| entry.fetch(:key) }
+  end
+
+  # A bonus, commission or back-pay payment with no regular paycheck this
+  # year to aggregate with is taxed on its own and can withhold $0.
+  def supplemental_standalone_warnings
+    return [] unless SupplementalWithholding.applies_to_run?(@period)
+
+    SupplementalWithholding.standalone_items(@period).map do |item|
+      snapshot = SupplementalWithholding.snapshot_for(item)
+      withheld = BigDecimal(snapshot.fetch("method_withholding"))
+      warning(SUPPLEMENTAL_STANDALONE, [ @period.pay_date, item.employee_id, snapshot["method_wages"], snapshot["method_withholding"] ],
+        "#{item.employee.full_name}: no regular pay in #{@period.pay_date.year} to combine this payment with, so it was taxed " \
+        "on its own (\$#{money(withheld)} income tax). Review the amount or enter a withholding override.")
+    end
   end
 
   def preload_salary_context(items)
