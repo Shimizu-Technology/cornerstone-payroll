@@ -15,6 +15,9 @@ const localBaseUrl = `http://127.0.0.1:${webPort}`;
 // The employee surface (VITE_APP_SURFACE=employee) runs as its own dev server for public-employee-*.spec.ts.
 const employeeWebPort = process.env.E2E_EMPLOYEE_WEB_PORT || '4175';
 const localApiUrl = `http://127.0.0.1:${apiPort}`;
+// The kiosk matrix runs hundreds of short tests; a video of each would cost more than the tests.
+const kioskUse = { video: 'off', trace: 'retain-on-failure' } as const;
+const kioskTimeout = 60_000;
 
 export default defineConfig({
   testDir: './e2e',
@@ -57,6 +60,32 @@ export default defineConfig({
       name: 'employee-mobile-webkit',
       use: { ...devices['iPhone 14'] },
       testMatch: /employee-mobile-.*\.spec\.ts/,
+    },
+    // The redesigned time clock (kiosk spec 11.4), every API call mocked. Each
+    // spec sets its own viewport; the tags pick the five sizes per project:
+    // tablets 1180×820, 820×1180 and 1024×672, phones 390×844 and 375×667.
+    // The iPad WebKit project runs the 1180×820 set and needs
+    // `npx playwright install webkit` (CI's Playwright container has it).
+    {
+      name: 'kiosk-tablet',
+      use: { ...devices['Desktop Chrome'], ...kioskUse },
+      testMatch: /kiosk-redesign-.*\.spec\.ts/,
+      timeout: kioskTimeout,
+      grep: /@kiosk-tablet/,
+    },
+    {
+      name: 'kiosk-phone',
+      use: { ...devices['Pixel 7'], ...kioskUse },
+      testMatch: /kiosk-redesign-.*\.spec\.ts/,
+      timeout: kioskTimeout,
+      grep: /@kiosk-phone/,
+    },
+    {
+      name: 'kiosk-ipad-webkit',
+      use: { ...devices['iPad Pro 11 landscape'], ...kioskUse },
+      testMatch: /kiosk-redesign-.*\.spec\.ts/,
+      timeout: kioskTimeout,
+      grep: /@kiosk-ipad/,
     },
     {
       name: 'gate0-release',

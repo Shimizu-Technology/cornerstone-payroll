@@ -829,6 +829,9 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertNotIn("employee-webkit", jobs)
         self.assertIn("frontend-gate", jobs)
         self.assertIn("frontend-e2e", jobs)
+        self.assertIn("kiosk-e2e", jobs)
+        self.assertIn("kiosk-e2e", jobs["frontend"]["needs"])
+        self.assertEqual(jobs["kiosk-e2e"]["container"]["image"], jobs["frontend-e2e"]["container"]["image"])
 
         # Every container job must set defaults.run.shell: bash.
         for job_id, job in jobs.items():
@@ -966,8 +969,19 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
             ("pull_request", "success", "true", "pr-full", "skipped", "success", False),
             ("pull_request", "success", "", "pr-full", "success", "success", False),
         ]
-        for event, changes, needed, reason, gate, e2e, expect_ok in cases:
-            with self.subTest(event=event, changes=changes, needed=needed, reason=reason, gate=gate, e2e=e2e):
+        # The kiosk shards report like frontend-e2e: mirror it, then fail on any kiosk-only problem.
+        cases = [(event, changes, needed, reason, gate, e2e, e2e, ok) for event, changes, needed, reason, gate, e2e, ok in cases]
+        cases += [
+            # (event, changes, needed, reason, gate, e2e, kiosk, expect_ok)
+            ("pull_request", "success", "true", "pr-full", "success", "success", "failure", False),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "cancelled", False),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "skipped", False),
+            ("merge_group", "success", "true", "merge-group", "success", "success", "failure", False),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", "failure", False),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", "success", False),
+        ]
+        for event, changes, needed, reason, gate, e2e, kiosk, expect_ok in cases:
+            with self.subTest(event=event, changes=changes, needed=needed, reason=reason, gate=gate, e2e=e2e, kiosk=kiosk):
                 res = subprocess.run(
                     ["bash", "-c", script],
                     env={
@@ -978,6 +992,7 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                         "SKIP_REASON": reason,
                         "GATE_RESULT": gate,
                         "E2E_RESULT": e2e,
+                        "KIOSK_RESULT": kiosk,
                     },
                     capture_output=True,
                     text=True,
