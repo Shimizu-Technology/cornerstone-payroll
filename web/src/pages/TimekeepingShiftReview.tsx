@@ -996,7 +996,15 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                           Workweek starts: {WEEKDAY_NAMES[selectedShift.pay_policy.workweek.starts_on_weekday] ?? 'Sunday'} ({selectedShift.pay_policy.workweek.workweek_started_on}, {selectedShift.pay_policy.workweek.confirmation_status})
                         </p>
                         <p>
-                          Work profile: {selectedShift.pay_policy.work_profile.pay_basis || 'unconfirmed'} · OT status: {selectedShift.pay_policy.work_profile.overtime_status} ({selectedShift.pay_policy.work_profile.confirmation_status})
+                          {audience === 'supervisor' || selectedShift.pay_policy.work_profile.overtime_review_applies !== undefined ? (
+                            <>
+                              Overtime review: {selectedShift.pay_policy.work_profile.overtime_review_applies ? 'Applies' : 'Not required'} ({selectedShift.pay_policy.work_profile.confirmation_status || 'unconfirmed'})
+                            </>
+                          ) : (
+                            <>
+                              Work profile: {selectedShift.pay_policy.work_profile.pay_basis || 'unconfirmed'} · OT status: {selectedShift.pay_policy.work_profile.overtime_status} ({selectedShift.pay_policy.work_profile.confirmation_status || 'unconfirmed'})
+                            </>
+                          )}
                         </p>
                       </div>
 

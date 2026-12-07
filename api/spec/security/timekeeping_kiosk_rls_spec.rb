@@ -41,6 +41,7 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
       timekeeping_kiosk_worker_credentials
       timekeeping_kiosk_sessions
       timekeeping_kiosk_lock_events
+      timekeeping_kiosk_settings
     ].each do |table|
       expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
       expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key(table)
@@ -56,6 +57,7 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
         actor: admin_a,
         expected_id: nil
       )
+      KioskSpecHelpers.use_worker_code_and_pin!(company_a, actor: admin_a)
 
       assignments = Timekeeping::Assignments.new
       auth = ->(_locked) { admin_a }
@@ -124,6 +126,7 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
     kiosk = Timekeeping::Kiosk.new
     event_id, device_id = TenantScope.with_company(company_a.id) do
       ModuleSwitch.turn_on_for_demo!(company_a, Timekeeping::Kiosk::SWITCH_KEY, actor: admin_a, expected_id: nil)
+      KioskSpecHelpers.use_worker_code_and_pin!(company_a, actor: admin_a)
       site_id = Timekeeping::Assignments.new.create_site!(company: company_a, params: { name: "Lobby Site" }, authorize: auth)[:id]
       created = kiosk.create_device!(company: company_a, site_id: site_id, name: "Lobby", authorize: auth)
       device_id = created[:device][:id].to_i
@@ -160,5 +163,36 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
     end
 
     expect { TimekeepingKioskLockEvent.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_lock_events/)
+  end
+
+  it "isolates kiosk settings by company, keeps their company and refuses deletes under RLS" do
+    setting_id = TenantScope.with_company(company_a.id) do
+      ModuleSwitch.turn_on_for_demo!(company_a, Timekeeping::Kiosk::SWITCH_KEY, actor: admin_a, expected_id: nil)
+      KioskSpecHelpers.use_worker_code_and_pin!(company_a, actor: admin_a)
+      setting = TimekeepingKioskSetting.sole
+      expect(setting).to have_attributes(company_id: company_a.id, identification_mode: "worker_code_and_pin")
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) { TimekeepingKioskSetting.where(id: setting.id).delete_all }
+      end.to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) { setting.update_columns(created_at: 1.day.ago) }
+      end.to raise_error(ActiveRecord::StatementInvalid, /identity is immutable/)
+      setting.id
+    end
+
+    TenantScope.with_company(company_b.id) do
+      expect(TimekeepingKioskSetting.where(id: setting_id)).to be_empty
+      expect(TimekeepingKioskSetting.where(id: setting_id).update_all(identification_mode: "pin_only")).to eq(0)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          TimekeepingKioskSetting.create!(company_id: company_a.id, identification_mode: "pin_only")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+    end
+    TenantScope.with_company(company_a.id) do
+      expect(TimekeepingKioskSetting.find(setting_id).identification_mode).to eq("worker_code_and_pin")
+    end
+
+    expect { TimekeepingKioskSetting.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_settings/)
   end
 end

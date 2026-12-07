@@ -1079,4 +1079,49 @@ describe('TimekeepingShiftReview', () => {
       expect(screen.queryByRole('alert')).toBeNull();
     });
   });
+
+  it('renders overtime review applicability without pay basis when mounted for a supervisor', async () => {
+    const supervisorShift = buildShift({
+      pay_policy: {
+        workweek: {
+          starts_on_weekday: 0,
+          timezone: 'Pacific/Guam',
+          confirmation_status: 'confirmed',
+          workweek_started_on: '2026-11-29',
+        },
+        work_profile: {
+          overtime_review_applies: true,
+          confirmation_status: 'confirmed',
+        },
+      },
+    });
+    const exemptSupervisorShift = buildShift({
+      id: '102',
+      employee: { id: 12, full_name: 'Ben Santos', status: 'active' },
+      pay_policy: {
+        workweek: {
+          starts_on_weekday: 0,
+          timezone: 'Pacific/Guam',
+          confirmation_status: 'confirmed',
+          workweek_started_on: '2026-11-29',
+        },
+        work_profile: {
+          overtime_review_applies: false,
+          confirmation_status: 'confirmed',
+        },
+      },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(
+      buildWorkspace([supervisorShift, exemptSupervisorShift]),
+    );
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: exemptSupervisorShift });
+
+    render(<TimekeepingShiftReview audience="supervisor" />);
+    expect(await screen.findByText('Overtime review: Applies (confirmed)')).toBeTruthy();
+    expect(screen.queryByText(/Work profile:/)).toBeNull();
+    expect(screen.queryByText(/OT status:/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Ben Santos/ }));
+    expect(await screen.findByText('Overtime review: Not required (confirmed)')).toBeTruthy();
+  });
 });

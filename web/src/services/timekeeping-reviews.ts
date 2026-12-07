@@ -211,10 +211,11 @@ export interface TimekeepingShiftReviewItem {
       workweek_started_on: string;
     };
     work_profile: {
-      pay_basis: string | null;
-      overtime_status: string;
-      confirmation_status: string;
-      standard_weekly_hours: number | null;
+      pay_basis?: string | null;
+      overtime_status?: string;
+      overtime_review_applies?: boolean;
+      confirmation_status: string | null;
+      standard_weekly_hours?: number | null;
     };
   };
   policy_summary: Record<string, unknown>;

@@ -68,6 +68,7 @@ RSpec.describe "Shared site kiosk", type: :request do
         expected_id: nil
       )
     end
+    KioskSpecHelpers.use_worker_code_and_pin!(target_company, actor: admin)
   end
 
   def disable_phone_clock!(target_company = company, reason: "Pause kiosk")

@@ -95,7 +95,7 @@ function InviteTimeSupervisor({ companyId }: { companyId: number }): ReactElemen
               </>
             ) : (
               <>
-                Invitation sent to <span className="break-all">{invited.email}</span>. {invited.message}
+                Account created for <span className="break-all">{invited.email}</span>. {invited.message}
               </>
             )}{' '}
             Next, add them as a reviewer on a review group in{' '}
