@@ -561,7 +561,8 @@ RSpec.describe "Shared site kiosk", type: :request do
       response.parsed_body.fetch("session_token")
     end
 
-    it "clocks out on the kiosk with the phone policy totals after a qualifying unpaid meal taken by phone" do
+    it "clocks out on the kiosk with the phone policy totals after a qualifying unpaid meal taken by phone",
+      :pinned_guam_clock do
       _device_id, device_token = pair_site_a_kiosk!
       t0 = Time.find_zone("Pacific/Guam").local(2026, 12, 7, 8, 0, 0)
 

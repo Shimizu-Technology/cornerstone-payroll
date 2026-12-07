@@ -1,0 +1,1299 @@
+// Side effects for the time clock: API calls, epoch fencing, the status
+// heartbeat, session lifetime, the countdown commit, deliveries and the timers
+// the reducer can't own (kiosk spec 4.10 to 4.15, 7.1, 9). Every screen change
+// goes through kioskReducer.
+//
+// The device token is the only value kept in browser storage, and kiosk.tsx
+// owns that storage: it passes readToken/persistToken in. The worker session,
+// the commit grant and every pending delivery stay in React memory.
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  generateKioskActionKey,
+  isSessionInvalidCode,
+  kioskApi,
+  KioskApiError,
+  KioskNetworkError,
+  type KioskActionKeyPrefix,
+  type KioskBreakType,
+  type KioskLastActionProblem,
+  type KioskPairResponse,
+  type KioskSessionResponse,
+  type KioskWorker,
+} from '../kiosk-api';
+import { DeliveryQueue, type ActionBody, type DeliveryEvent, type IdleBanners } from './delivery';
+import { classifyKioskError, mapErrorCode, setupErrorFrom, signInFailureFrom, stopReasonForCode } from './errors';
+import { formatClock, formatWeekday, t } from './i18n';
+import {
+  COVER_MIN_MS,
+  COVER_MS,
+  entryReady,
+  EXTEND_BELOW_MS,
+  IDLE_WARN_MS,
+  initialModel,
+  kioskReducer,
+  MEAL_QUESTION_MS,
+  PARTIAL_CLEAR_MS,
+  sessionOf,
+  SHORT_SHIFT_MS,
+  SLOW_NOTE_MS,
+  STILL_HERE_LEAD_MS,
+  STILL_HERE_MS,
+  stillKeyFor,
+  type ActionKind,
+  type ActionResult,
+  type DeviceSnapshot,
+  type IdleMessage,
+  type KioskEvent,
+  type KioskModel,
+  type KioskState,
+  type PendingAction,
+  type PendingDetail,
+  type Session,
+  type StopReason,
+  type WorkerNotice,
+} from './state';
+import { INPUT_LOCK_MS } from './tapGuard';
+import { deadlineFromServer, monotonicNow, serverNowMs, SLEEP_GAP_MS, useSleepGap } from './timers';
+
+export const HEARTBEAT_MS = 5 * 60_000;
+export const HEARTBEAT_RETRY_MS = 10_000;
+export const PAUSED_RECHECK_MS = 10_000;
+
+/**
+ * Schedules `onDue` for monotonic timestamp `target`. Rounds up fractional ms
+ * and re-arms if the browser fires `setTimeout` slightly early, so reducer
+ * guards (`now >= target`) never drop a one-shot timeout permanently.
+ */
+function scheduleAt(target: number, onDue: () => void): () => void {
+  let cancelled = false;
+  let id: number | null = null;
+  const arm = () => {
+    const remaining = target - monotonicNow();
+    if (remaining <= 0) {
+      if (!cancelled) onDue();
+      return;
+    }
+    id = window.setTimeout(() => {
+      if (cancelled) return;
+      if (monotonicNow() < target) {
+        arm();
+      } else {
+        onDue();
+      }
+    }, Math.ceil(remaining));
+  };
+  arm();
+  return () => {
+    cancelled = true;
+    if (id !== null) window.clearTimeout(id);
+  };
+}
+
+/**
+ * A count that ends after the tablet slept is dropped, never committed: the timer fired more than
+ * 2 s after its time, or the 250 ms watch hadn't ticked for more than 2 s, so a sleep that spanned
+ * the end by less than 2 s is caught too (4.10).
+ */
+export function commitIsLate(now: number, commitAt: number, lastTickAt: number): boolean {
+  return now - commitAt > SLEEP_GAP_MS || now - lastTickAt > SLEEP_GAP_MS;
+}
+
+/** Try now ignores a repeat tap for 400 ms (5, "Touch handling"). */
+export const REPEAT_TAP_MS = 400;
+
+const KEY_PREFIX: Record<ActionKind, KioskActionKeyPrefix> = {
+  clock_in: 'kiosk-in',
+  clock_out: 'kiosk-out',
+  break_start: 'kiosk-break-start',
+  break_end: 'kiosk-break-end',
+  break_end_clock_out: 'kiosk-break-end-out',
+  leaving: 'kiosk-leaving',
+};
+
+/** The server's time on a worker screen: the session's server_now plus monotonic time. Never the tablet clock. */
+export function sessionServerNow(session: Session | null, fallback: { serverMs: number; atMono: number } | null, now = monotonicNow()): number | null {
+  if (session?.serverAt) return session.serverAt.serverMs + (now - session.serverAt.atMono);
+  return serverNowMs(fallback, now);
+}
+
+/** Whether the session has reached the 15-minute cap, so another extend can only be refused (4.13). */
+function sessionAtCap(session: Session): boolean {
+  return session.atCap || (session.maxDeadline !== null && session.deadline >= session.maxDeadline - 1_000);
+}
+
+/** When the limit dialog closes on its own: it never outlives the session by more than its own 2 s lead. */
+function limitUntil(session: Session | null, now: number): number {
+  const cap = session ? Math.max(now + 1_000, session.deadline - 2_000) : now + STILL_HERE_MS;
+  return Math.min(now + STILL_HERE_MS, cap);
+}
+
+function isoMs(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** The notice for the worker's own earlier action (4.5, 4.15). Every word comes from strings.en.ts. */
+export function lastActionNotice(problem: KioskLastActionProblem | null | undefined, worker: KioskWorker, timeZone: string): WorkerNotice | null {
+  if (!problem) return null;
+  const atMs = isoMs(problem.at);
+  const params = {
+    action: t(`act.${problem.action_kind}`),
+    time: atMs !== null ? formatClock(atMs, timeZone) : '',
+    day: atMs !== null ? formatWeekday(atMs, timeZone) : '',
+  };
+  // Without a usable time the title drops "at  on" rather than printing blanks.
+  const timed = atMs !== null;
+  if (problem.state === 'unknown') {
+    return { tone: 'info', titleKey: timed ? 'notice.lastUnknown.t' : 'notice.lastUnknown.tNoTime', titleParams: params, bodyKey: 'notice.lastUnknown.b' };
+  }
+  if (problem.state === 'saved_late') {
+    return { tone: 'ok', titleKey: timed ? 'notice.lastSavedLate.t' : 'notice.lastSavedLate.tNoTime', titleParams: params, bodyKey: 'notice.lastSavedLate.b' };
+  }
+  return {
+    tone: 'err',
+    titleKey: timed ? 'notice.lastNotSaved.t' : 'notice.lastNotSaved.tNoTime',
+    titleParams: params,
+    bodyKey: 'notice.lastNotSaved.b',
+    extraKey: leavingOffered(worker) ? 'notice.lastNotSaved.leave' : undefined,
+  };
+}
+
+/** "I'm going home now" (4.6): a lost clock-in at least 30 min old, the worker clocked out; the server decides. */
+export function leavingOffered(worker: KioskWorker): boolean {
+  const p = worker.last_action_problem;
+  return !!p && p.state === 'not_saved' && p.action_kind === 'clock_in' && p.can_report_leaving === true && worker.status === 'clocked_out';
+}
+
+/** A fresh session handed back by a late retry never gets more than this long (7.1). */
+export const NEXT_SESSION_MAX_MS = 120_000;
+
+/** After a forgotten clock-out the server hands back a fresh session for "Clock in for a new shift" (8.10). */
+export function buildNextSession(result: ActionResult, base: Session, sentAt: number, now = monotonicNow()): Session | null {
+  if (result.action !== 'clock_out' && result.action !== 'break_end_clock_out') return null;
+  const next = result.next_session;
+  if (!next || typeof next.token !== 'string' || next.token.length === 0) return null;
+  // The new session started in the same transaction as the clock-out, but a late retry may be minutes after it:
+  // the server's time when this request left is the later of the two, so the new session never looks younger than it is.
+  const clockedOutAt = result.shift?.clocked_out_at ?? (result.action === 'clock_out' ? result.punch.occurred_at : null);
+  const clockedOutMs = isoMs(clockedOutAt);
+  const sentServerMs = base.serverAt ? base.serverAt.serverMs + (sentAt - base.serverAt.atMono) : null;
+  const issuedMs = clockedOutMs !== null && sentServerMs !== null ? Math.max(clockedOutMs, sentServerMs) : clockedOutMs;
+  const issuedAt = issuedMs !== null ? new Date(issuedMs).toISOString() : null;
+  const uncapped = deadlineFromServer({ serverNow: issuedAt, target: next.expires_at, requestStartedAt: sentAt, now });
+  if (uncapped === null) return null;
+  const deadline = Math.min(uncapped, sentAt + NEXT_SESSION_MAX_MS);
+  if (deadline <= now) return null;
+  const maxDeadline = deadlineFromServer({ serverNow: issuedAt, target: next.session_max_expires_at, requestStartedAt: sentAt, now });
+  const grantDeadline = next.commit_grant
+    ? deadlineFromServer({ serverNow: issuedAt, target: next.commit_grant.expires_at, requestStartedAt: sentAt, now })
+    : null;
+  return {
+    token: next.token,
+    data: {
+      ...base.data,
+      session_token: next.token,
+      expires_at: next.expires_at,
+      session_max_expires_at: next.session_max_expires_at,
+      commit_grant: next.commit_grant,
+      worker: { ...base.data.worker, status: 'clocked_out', active_shift: null, active_break: null, last_action_problem: null },
+    },
+    deadline,
+    maxDeadline,
+    grant: next.commit_grant && grantDeadline !== null ? { token: next.commit_grant.token, expiresAt: grantDeadline } : null,
+    serverAt: issuedMs !== null ? { serverMs: issuedMs, atMono: sentAt } : base.serverAt,
+  };
+}
+
+/** The view a punch came from: the meal question has its own exit message (4.14). */
+function viewOf(state: KioskState): string | null {
+  return state.kind === 'worker' ? state.view : null;
+}
+
+/** A session the worker may see, or null when it is unusable or already expired on arrival. */
+export function buildSession(res: KioskSessionResponse, requestStartedAt: number, now = monotonicNow()): Session | null {
+  if (typeof res?.session_token !== 'string' || res.session_token.length === 0) return null;
+  if (!res.worker || !Array.isArray(res.worker.allowed_work_categories)) return null;
+  const deadline = deadlineFromServer({ serverNow: res.server_now, target: res.expires_at, requestStartedAt, now });
+  if (deadline === null) return null;
+  const maxDeadline = deadlineFromServer({ serverNow: res.server_now, target: res.session_max_expires_at, requestStartedAt, now });
+  const grantDeadline = res.commit_grant
+    ? deadlineFromServer({ serverNow: res.server_now, target: res.commit_grant.expires_at, requestStartedAt, now })
+    : null;
+  const serverMs = isoMs(res.server_now);
+  return {
+    token: res.session_token,
+    data: res,
+    deadline,
+    maxDeadline,
+    grant: res.commit_grant && grantDeadline !== null ? { token: res.commit_grant.token, expiresAt: grantDeadline } : null,
+    serverAt: serverMs !== null ? { serverMs, atMono: now } : null,
+  };
+}
+
+/**
+ * pair returns the same identification, break_types and lock blocks as status (8.2). Today's
+ * server sends no clock with it, so paired_at (stamped by the server in that same request,
+ * ~1–2 s tolerance until the first heartbeat) stands in when server_now is omitted.
+ */
+export function pairSnapshot(res: KioskPairResponse): DeviceSnapshot {
+  return {
+    device: res.device,
+    identification: res.identification,
+    break_types: res.break_types,
+    lock: res.lock,
+    renew_by: res.renew_by,
+    phone_clock_allowed: res.phone_clock_allowed,
+    timezone: res.timezone ?? res.device.timezone,
+    server_now: res.server_now ?? res.device.paired_at ?? undefined,
+  };
+}
+
+type WorkerOnly = Extract<KioskState, { kind: 'worker' }>;
+
+/** The worker screen a tap acts on, with the server's time; null under Still here or on any other screen. */
+function workerNow(model: KioskModel): { s: WorkerOnly; worker: KioskWorker; serverMs: number | null } | null {
+  const s = model.state;
+  if (s.kind !== 'worker' || s.stillHere) return null;
+  return { s, worker: s.session.data.worker, serverMs: sessionServerNow(s.session, model.config.serverClock) };
+}
+
+function shiftCheckBody(s: WorkerOnly): Pick<ActionBody, 'shiftCheck'> {
+  return s.shiftCheck ? { shiftCheck: s.shiftCheck } : {};
+}
+
+function endBreakBody(s: WorkerOnly, worker: KioskWorker): ActionBody {
+  return {
+    shiftId: worker.active_shift?.id ?? null,
+    breakId: worker.active_break?.id ?? null,
+    ...(s.breakCheck ? { breakCheck: s.breakCheck } : {}),
+    ...shiftCheckBody(s),
+  };
+}
+
+/** The break types this worker may start here; on_duty_meal isn't offered at the kiosk in v1 (4.8). */
+export function breakTypesFor(worker: KioskWorker, companyTypes: KioskBreakType[]): KioskBreakType[] {
+  return (worker.break_types ?? companyTypes).filter((type) => type !== 'on_duty_meal');
+}
+
+export interface KioskController {
+  model: KioskModel;
+  deviceToken: string | null;
+  digit: (digit: string) => void;
+  deleteDigit: () => void;
+  erase: () => void;
+  changeCode: () => void;
+  continueEntry: () => void;
+  retryOffline: () => void;
+  openSetup: () => void;
+  /** Setup (4.17): sends the code; success shows Time clock ready. */
+  pair: (code: string) => void;
+  setupEdit: () => void;
+  setupBack: () => void;
+  /** Time clock ready's Start: idle on pair's own blocks, with no /status call (4.18). */
+  startClock: () => void;
+  exit: () => void;
+  notMe: () => void;
+  done: () => void;
+  /** Worker actions (4.6): each starts a countdown or opens its question step. */
+  clockIn: (categoryId: string | null, categoryName?: string | null) => void;
+  clockOut: () => void;
+  clockOutAnyway: () => void;
+  startBreak: () => void;
+  chooseBreakType: (type: KioskBreakType) => void;
+  endBreak: (clockOut: boolean) => void;
+  answerMeal: (fullyRelieved: boolean) => void;
+  answerCheck: (answer: 'still_working' | 'forgot_clock_out' | 'still_on_break' | 'forgot_break_end') => void;
+  reportLeaving: () => void;
+  back: () => void;
+  page: (delta: 1 | -1) => void;
+  /** Countdown (4.10). */
+  cancelCountdown: () => void;
+  commitNow: () => void;
+  /** "We don't know" (4.15). */
+  retryNow: () => void;
+  failedExit: () => void;
+  unconfirmedExit: () => void;
+  /** Still here (4.13). */
+  stillHereYes: () => void;
+  stillHereExit: () => void;
+  /** Success (4.12): the forgotten clock-out's fresh session opens the job tiles. */
+  newShift: () => void;
+  /** The idle banners (4.2): still sending, saved, couldn't save. They name no one. */
+  banners: IdleBanners;
+  /** The server's current time in ms (last server time plus monotonic time), for clocks. */
+  serverNow: () => number | null;
+}
+
+export function useKioskController({
+  readToken,
+  persistToken,
+}: {
+  readToken: () => string | null;
+  persistToken: (token: string | null) => void;
+}): KioskController {
+  const [initialToken] = useState(readToken);
+  const [deviceToken, setDeviceToken] = useState<string | null>(initialToken);
+  const tokenRef = useRef<string | null>(initialToken);
+  const [model, setModel] = useState<KioskModel>(initialModel);
+  // The reducer is pure, so the ref always holds what React will render next.
+  const modelRef = useRef(model);
+
+  // Bumped whenever a worker session is cleared or replaced. A response or
+  // timer from an older epoch must never touch the current screen.
+  const epochRef = useRef(0);
+  const bootSeqRef = useRef(0);
+  const heartbeatFailuresRef = useRef(0);
+  // The extend in flight belongs to one session token: another worker's extend never joins it or clears it.
+  const extendInFlightRef = useRef<{ token: string; promise: Promise<void> } | null>(null);
+  const lastTickRef = useRef(monotonicNow());
+  const lastActivityRef = useRef(0);
+  const lastRetryAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const [queue] = useState(() => new DeliveryQueue(() => tokenRef.current));
+  const [banners, setBanners] = useState<IdleBanners>(() => queue.banners());
+  const statusInFlightRef = useRef(false);
+  const signInFlightRef = useRef(false);
+
+  const send = useCallback((event: KioskEvent) => {
+    const next = kioskReducer(modelRef.current, event);
+    if (next === modelRef.current) return;
+    modelRef.current = next;
+    setModel(next);
+  }, []);
+
+  const stop = useCallback((reason: StopReason, extra: { until?: string | null; requiresManager?: boolean } = {}) => {
+    epochRef.current += 1;
+    const session = sessionOf(modelRef.current.state);
+    if (session) queue.endSession(session.token);
+    // Only revoked, expired and switched off remove the device token (4.16).
+    if (reason === 'revoked' || reason === 'expired' || reason === 'switchedOff') {
+      persistToken(null);
+      tokenRef.current = null;
+      setDeviceToken(null);
+    }
+    send({ type: 'STOP', reason, ...extra });
+  }, [persistToken, queue, send]);
+
+  /** A final device error from any call: the stop screen. Returns true when handled. */
+  const handleDeviceError = useCallback((err: unknown): boolean => {
+    const classified = classifyKioskError(err);
+    if (classified.type !== 'api') return false;
+    const reason = stopReasonForCode(classified.code);
+    if (!reason) return false;
+    stop(reason);
+    return true;
+  }, [stop]);
+
+  /** sessions/end, fire and forget. A commit grant outlives it (8.10). */
+  const endServerSession = useCallback((session: Session | null) => {
+    const token = tokenRef.current;
+    if (!session || !token) return;
+    queue.endSession(session.token);
+    const clearedEpoch = epochRef.current;
+    kioskApi.endSession(token, session.token).catch((err: unknown) => {
+      // Another worker may have signed in since; leave their screen alone.
+      if (epochRef.current !== clearedEpoch) return;
+      handleDeviceError(err);
+    });
+  }, [handleDeviceError, queue]);
+
+  const clearToIdle = useCallback((message: IdleMessage | null, endServer: boolean) => {
+    const session = sessionOf(modelRef.current.state);
+    epochRef.current += 1;
+    if (session) queue.endSession(session.token);
+    send({ type: 'CLEAR', message, now: monotonicNow() });
+    if (endServer) endServerSession(session);
+  }, [endServerSession, queue, send]);
+
+  // ----- Boot -----
+  const boot = useCallback((token: string | null) => {
+    const seq = ++bootSeqRef.current;
+    if (!token) {
+      send({ type: 'NO_DEVICE' });
+      return;
+    }
+    send({ type: 'BOOT' });
+    kioskApi.status(token)
+      .then((res) => {
+        if (bootSeqRef.current !== seq) return;
+        heartbeatFailuresRef.current = 0;
+        send({ type: 'DEVICE_READY', snapshot: res, now: monotonicNow() });
+      })
+      .catch((err: unknown) => {
+        if (bootSeqRef.current !== seq) return;
+        if (handleDeviceError(err)) return;
+        send({ type: 'OFFLINE', now: monotonicNow() });
+      });
+  }, [handleDeviceError, send]);
+
+  useEffect(() => {
+    boot(initialToken);
+    return () => { bootSeqRef.current += 1; };
+  }, [boot, initialToken]);
+
+  // ----- Setup (4.17, 4.18) -----
+  const pair = useCallback(async (code: string) => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'setup' || s.busy) return;
+    send({ type: 'SETUP_SUBMIT' });
+    try {
+      const res = await kioskApi.pair(code);
+      if (typeof res?.device_token !== 'string' || res.device_token.length === 0 || !res.device || typeof res.device !== 'object') {
+        throw new KioskNetworkError('Invalid pairing response from server', false);
+      }
+      const snapshot = pairSnapshot(res);
+      // Persist only after validating the response shape, so a captive-portal 200 never wipes a stored token.
+      persistToken(res.device_token);
+      tokenRef.current = res.device_token;
+      setDeviceToken(res.device_token);
+      bootSeqRef.current += 1;
+      heartbeatFailuresRef.current = 0;
+      send({ type: 'PAIRED', snapshot, now: monotonicNow() });
+    } catch (err) {
+      send({ type: 'SETUP_FAILED', error: setupErrorFrom(err) });
+    }
+  }, [persistToken, send]);
+
+  const setupEdit = useCallback(() => send({ type: 'SETUP_EDIT' }), [send]);
+  const setupBack = useCallback(() => send({ type: 'SETUP_BACK', now: monotonicNow() }), [send]);
+  const startClock = useCallback(() => send({ type: 'START_CLOCK' }), [send]);
+
+  // ----- Status: heartbeat, offline retries, paused re-checks -----
+  /** One status call. `onRetryable` decides what a network failure means for the caller. */
+  const checkStatus = useCallback((onRetryable: () => void, onOk?: () => void) => {
+    const token = tokenRef.current;
+    if (!token || statusInFlightRef.current) return;
+    statusInFlightRef.current = true;
+    kioskApi.status(token)
+      .then((res) => {
+        heartbeatFailuresRef.current = 0;
+        send({ type: 'STATUS_OK', snapshot: res, now: monotonicNow() });
+        onOk?.();
+      })
+      .catch((err: unknown) => {
+        if (handleDeviceError(err)) return;
+        onRetryable();
+      })
+      .finally(() => { statusInFlightRef.current = false; });
+  }, [handleDeviceError, send]);
+
+  const kind = model.state.kind;
+  const onIdleScreen = kind === 'idle' || kind === 'checking';
+  const [heartbeatTick, setHeartbeatTick] = useState(0);
+
+  // The idle heartbeat: every 5 minutes and when the tab becomes visible; one
+  // failure retries after 10 s, and two in a row show the offline screen (7.1).
+  useEffect(() => {
+    if (!onIdleScreen) return undefined;
+    const delay = heartbeatFailuresRef.current === 1 ? HEARTBEAT_RETRY_MS : HEARTBEAT_MS;
+    const run = () => checkStatus(() => {
+      heartbeatFailuresRef.current += 1;
+      if (heartbeatFailuresRef.current >= 2) {
+        heartbeatFailuresRef.current = 0;
+        epochRef.current += 1;
+        send({ type: 'OFFLINE', now: monotonicNow() });
+      } else {
+        setHeartbeatTick((n) => n + 1);
+      }
+    }, () => setHeartbeatTick((n) => n + 1));
+    const id = window.setTimeout(run, delay);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') run();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearTimeout(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [onIdleScreen, heartbeatTick, checkStatus, send]);
+
+  const retryOffline = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'stop' || s.reason !== 'offline' || s.busy) return;
+    if (!tokenRef.current || statusInFlightRef.current) return;
+    send({ type: 'OFFLINE_RETRY_START' });
+    checkStatus(() => send({ type: 'OFFLINE', now: monotonicNow() }));
+  }, [checkStatus, send]);
+
+  // Offline retries on its own at 5, 10, 20, then every 30 s (4.16).
+  const offlineRetryAt = model.state.kind === 'stop' && model.state.reason === 'offline' && !model.state.busy
+    ? model.state.nextRetryAt
+    : null;
+  useEffect(() => {
+    if (offlineRetryAt === null) return undefined;
+    return scheduleAt(offlineRetryAt, retryOffline);
+  }, [offlineRetryAt, retryOffline]);
+
+  // Paused re-checks status every 10 s, so a manager's unlock reopens it (7.1).
+  // Site closed keeps its token and recovers on its own at the heartbeat cadence (4.16).
+  const paused = model.state.kind === 'stop' && model.state.reason === 'paused';
+  const siteClosed = model.state.kind === 'stop' && model.state.reason === 'siteClosed';
+  useEffect(() => {
+    if (!paused && !siteClosed) return undefined;
+    const cadence = paused ? PAUSED_RECHECK_MS : HEARTBEAT_MS;
+    const id = window.setInterval(() => checkStatus(() => undefined), cadence);
+    return () => window.clearInterval(id);
+  }, [paused, siteClosed, checkStatus]);
+
+  // ----- Idle timers: partial clear, messages, waits, the slow note -----
+  const idle = model.state.kind === 'idle' ? model.state : null;
+  const keyedAt = idle?.keyedAt ?? null;
+  useEffect(() => {
+    if (keyedAt === null) return undefined;
+    return scheduleAt(keyedAt + PARTIAL_CLEAR_MS, () => send({ type: 'PARTIAL_TIMEOUT', now: monotonicNow() }));
+  }, [keyedAt, send]);
+
+  const messageUntil = idle?.messageUntil ?? null;
+  useEffect(() => {
+    if (messageUntil === null) return undefined;
+    return scheduleAt(messageUntil, () => send({ type: 'MESSAGE_TIMEOUT', now: monotonicNow() }));
+  }, [messageUntil, send]);
+
+  const waitUntil = idle?.wait ?? null;
+  useEffect(() => {
+    if (waitUntil === null) return undefined;
+    return scheduleAt(waitUntil, () => send({ type: 'WAIT_TICK', now: monotonicNow() }));
+  }, [waitUntil, send]);
+
+  const checkingSince = model.state.kind === 'checking' ? model.state.startedAt : null;
+  useEffect(() => {
+    if (checkingSince === null) return undefined;
+    return scheduleAt(checkingSince + SLOW_NOTE_MS, () => send({ type: 'SLOW', now: monotonicNow() }));
+  }, [checkingSince, send]);
+
+  // ----- Keypad -----
+  const digit = useCallback((d: string) => send({ type: 'DIGIT', digit: d, now: monotonicNow() }), [send]);
+  const deleteDigit = useCallback(() => send({ type: 'DELETE', now: monotonicNow() }), [send]);
+  const erase = useCallback(() => send({ type: 'ERASE', now: monotonicNow() }), [send]);
+  const changeCode = useCallback(() => send({ type: 'CHANGE_CODE', now: monotonicNow() }), [send]);
+
+  // ----- Sign-in -----
+  const signIn = useCallback(async (code: string, pin: string, pinOnly: boolean) => {
+    const token = tokenRef.current;
+    if (!token) return;
+    const startEpoch = epochRef.current;
+    // The server may have issued the session at any point after this, so the
+    // whole round trip counts against its lifetime.
+    const requestStartedAt = monotonicNow();
+    signInFlightRef.current = true;
+    try {
+      const res = await kioskApi.startSession(token, pinOnly ? null : code, pin);
+      const closeUnseen = () => {
+        if (typeof res?.session_token === 'string' && res.session_token.length > 0) {
+          void kioskApi.endSession(token, res.session_token).catch(() => undefined);
+        }
+      };
+      if (epochRef.current !== startEpoch || modelRef.current.state.kind !== 'checking') {
+        // The screen was cleared or stopped while this sign-in was in flight; close it unseen.
+        closeUnseen();
+        return;
+      }
+      const built = buildSession(res, requestStartedAt);
+      if (!built) {
+        // Unusable or expired on arrival: never render this worker's data.
+        closeUnseen();
+        send({ type: 'SIGN_IN_FAILED', failure: { kind: 'again' }, now: monotonicNow() });
+        return;
+      }
+      // A delivery of this worker's still in this tablet's memory outranks the server's older news (4.15).
+      const worker = built.data.worker;
+      const inMemory = queue.forWorker({ workerId: worker.id ?? null, shiftId: worker.active_shift?.id ?? null });
+      const session = inMemory
+        ? {
+          ...built,
+          data: {
+            ...built.data,
+            worker: {
+              ...worker,
+              last_action_problem: {
+                state: 'unknown' as const,
+                action_kind: inMemory.kind,
+                at: inMemory.atServerMs !== null ? new Date(inMemory.atServerMs).toISOString() : '',
+              },
+            },
+          },
+        }
+        : built;
+      epochRef.current += 1;
+      lastActivityRef.current = monotonicNow();
+      const notice = lastActionNotice(session.data.worker.last_action_problem, session.data.worker, modelRef.current.config.timezone);
+      send({ type: 'SIGN_IN_OK', session, notice, now: monotonicNow() });
+    } catch (err) {
+      if (epochRef.current !== startEpoch) return;
+      let failure = signInFailureFrom(err);
+      if (failure.kind === 'stop') {
+        stop(failure.reason);
+        return;
+      }
+      if (failure.kind === 'codeLocked' && !failure.until && failure.retryAfterSeconds !== null) {
+        const nowServer = serverNowMs(modelRef.current.config.serverClock);
+        if (nowServer !== null) failure = { ...failure, until: new Date(nowServer + failure.retryAfterSeconds * 1000).toISOString() };
+      }
+      send({ type: 'SIGN_IN_FAILED', failure, now: monotonicNow() });
+    } finally {
+      signInFlightRef.current = false;
+    }
+  }, [queue, send, stop]);
+
+  const continueEntry = useCallback(() => {
+    const m = modelRef.current;
+    const s = m.state;
+    if (s.kind !== 'idle' || signInFlightRef.current) return;
+    const now = monotonicNow();
+    if (s.wait !== null && now < s.wait) return;
+    if (!entryReady(s.entry, m.config.identification)) return;
+    send({ type: 'CONTINUE', now });
+    if (s.entry.step === 'code') return;
+    void signIn(s.entry.code, s.entry.digits, m.config.identification.mode === 'pin_only');
+  }, [send, signIn]);
+
+
+  const openSetup = useCallback(() => send({ type: 'OPEN_SETUP' }), [send]);
+  const serverNow = useCallback(() => serverNowMs(modelRef.current.config.serverClock), []);
+
+  // ----- Exits (4.14) -----
+  const exit = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'worker') return;
+    // Exit on the meal question: the break did NOT end. Everywhere else: nothing was changed.
+    const message: IdleMessage = s.view === 'mealQuestion'
+      ? { kind: 'breakNotEnded' }
+      : { kind: 'done', still: stillKeyFor(s.session.data.worker) };
+    clearToIdle(message, true);
+  }, [clearToIdle]);
+
+  const notMe = useCallback(() => {
+    const kind = modelRef.current.state.kind;
+    if (kind !== 'worker') return;
+    clearToIdle({ kind: 'notMe' }, true);
+  }, [clearToIdle]);
+
+  /** The session timed out (Still here ran out, or the server session lapsed). */
+  const timeOut = useCallback((endServer: boolean) => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'worker') return;
+    const message: IdleMessage = viewOf(s) === 'mealQuestion'
+      ? { kind: 'breakNotEnded' }
+      : { kind: 'privacy', still: stillKeyFor(s.session.data.worker) };
+    clearToIdle(message, endServer);
+  }, [clearToIdle]);
+
+  /** Leaving the "we don't know" card: the tablet keeps trying, unattended, on the grant (4.15). */
+  const leaveFailed = useCallback((endServer: boolean) => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'saveFailed') return;
+    const { kind, actionKey } = s.pending;
+    // A leaving report has no grant to keep trying on: it ends with the session (8.10).
+    if (kind === 'leaving') queue.abandon(actionKey);
+    const stillTrying = queue.find(actionKey) !== undefined;
+    queue.leave(actionKey);
+    clearToIdle(stillTrying ? { kind: 'keepTrying', action: kind, actionKey } : { kind: 'unconfirmed', action: kind }, endServer);
+  }, [clearToIdle, queue]);
+
+  const done = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'success') return;
+    // The success screen already ended its session; only a forgotten clock-out's fresh one is still open.
+    clearToIdle(null, s.nextSession !== null);
+  }, [clearToIdle]);
+
+  const unconfirmedExit = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'unconfirmed') return;
+    clearToIdle({ kind: 'unconfirmed', action: s.pending.kind }, false);
+  }, [clearToIdle]);
+
+  /** The count ended without a commit (sleep, a dead session, a clear): never committed late; the intent closes as dropped. */
+  const dropCountdown = useCallback((slept: boolean) => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'countdown') return;
+    // Never committed late: the intent closes as dropped and the worker is told now and at the next sign-in.
+    // "I'm going home now" sent no intent, so it has nothing to close.
+    if (s.pending.kind !== 'leaving') {
+      queue.cancelIntent({
+        actionKey: s.pending.actionKey,
+        reason: slept ? 'slept' : 'closed_mid_count',
+        sessionToken: s.session.token,
+        sessionDeadline: s.session.deadline,
+        grant: s.session.grant,
+        sessionLive: false,
+      });
+    }
+    epochRef.current += 1;
+    send({ type: 'DROP_COUNTDOWN', slept, now: monotonicNow() });
+    endServerSession(s.session);
+  }, [endServerSession, queue, send]);
+
+  // ----- Extend (4.13, 7.1, 8.5) -----
+  const extendSession = useCallback((reason: 'stillHere' | 'background' | 'cover'): Promise<void> => {
+    const token = tokenRef.current;
+    const session = sessionOf(modelRef.current.state);
+    if (!token || !session) return Promise.resolve();
+    const pendingExtend = extendInFlightRef.current;
+    if (pendingExtend && pendingExtend.token === session.token) return pendingExtend.promise;
+    const epoch = epochRef.current;
+    const requestStartedAt = monotonicNow();
+    const run = kioskApi.extendSession(token, session.token)
+      .then((res) => {
+        const deadline = deadlineFromServer({ serverNow: res.server_now, target: res.expires_at, requestStartedAt });
+        if (deadline === null) return;
+        const maxDeadline = deadlineFromServer({ serverNow: res.server_now, target: res.session_max_expires_at, requestStartedAt });
+        queue.extendSession(session.token, deadline);
+        send({ type: 'SESSION_EXTENDED', token: session.token, deadline, maxDeadline });
+      })
+      .catch((err: unknown) => {
+        const classified = classifyKioskError(err);
+        if (classified.type === 'retryable') return;
+        if (handleDeviceError(err)) return;
+        if (classified.code === 'session_extension_limit') {
+          send({ type: 'SESSION_AT_CAP', token: session.token });
+          // At the 15-minute cap: one sentence and one OK button (4.13).
+          if (reason === 'stillHere' && epochRef.current === epoch) {
+            send({ type: 'STILL_HERE_OPEN', until: limitUntil(sessionOf(modelRef.current.state), monotonicNow()), limit: true });
+          }
+          return;
+        }
+        if (epochRef.current !== epoch) return;
+        if (isSessionInvalidCode(classified.code)) {
+          const kindNow = modelRef.current.state.kind;
+          // A count with no session left: drop it and send nothing (4.10).
+          if (kindNow === 'countdown') dropCountdown(false);
+          else if (kindNow === 'saveFailed') leaveFailed(false);
+          else timeOut(false);
+          return;
+        }
+        if (classified.code === 'worker_ineligible' || classified.code === 'site_access_denied') {
+          clearToIdle({ kind: 'noAccess' }, false);
+        }
+      })
+      .finally(() => {
+        if (extendInFlightRef.current?.promise === run) extendInFlightRef.current = null;
+      });
+    extendInFlightRef.current = { token: session.token, promise: run };
+    return run;
+  }, [clearToIdle, dropCountdown, handleDeviceError, leaveFailed, queue, send, timeOut]);
+
+  // ----- Worker actions: every one starts a countdown, or its question step (4.6 to 4.10, 4.19 to 4.21) -----
+  const beginCountdown = useCallback((kind: ActionKind, body: ActionBody, detail?: PendingDetail) => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'worker' || s.stillHere) return;
+    const now = monotonicNow();
+    const session = s.session;
+    // Session cover (4.10): extend first when the count could outlive the session; the commit waits for it.
+    const left = session.deadline - now;
+    if (left < COVER_MS) {
+      const canExtend = !session.atCap && (session.maxDeadline === null || session.deadline < session.maxDeadline - 1_000);
+      if (canExtend) {
+        void extendSession('cover');
+      } else if (left < COVER_MIN_MS) {
+        send({ type: 'STILL_HERE_OPEN', until: Math.max(now + 1_000, session.deadline - 2_000), limit: true });
+        return;
+      }
+    }
+    const pending: PendingAction = {
+      epoch: epochRef.current,
+      kind,
+      actionKey: generateKioskActionKey(KEY_PREFIX[kind]),
+      body,
+      countdownStartedAt: now,
+      detail,
+    };
+    send({ type: 'START_COUNTDOWN', pending, now });
+    // The intent notice: the server learns a count started. It writes no timecard row (4.15, 8.10).
+    // "I'm going home now" isn't an intent kind: it sends nothing until it commits.
+    if (kind !== 'leaving') {
+      queue.sendIntent({ actionKey: pending.actionKey, kind, sessionToken: session.token, sessionDeadline: session.deadline, countdownStartedAt: now });
+    }
+  }, [extendSession, queue, send]);
+
+  const clockIn = useCallback((categoryId: string | null, categoryName: string | null = null) => {
+    const w = workerNow(modelRef.current);
+    if (!w || w.worker.status !== 'clocked_out') return;
+    beginCountdown('clock_in', {
+      workCategoryId: categoryId,
+      assignmentVersion: w.worker.assignment_version,
+    }, { categoryName });
+  }, [beginCountdown]);
+
+  const clockOutNow = useCallback(() => {
+    const w = workerNow(modelRef.current);
+    if (!w || w.worker.status !== 'working') return;
+    beginCountdown('clock_out', { shiftId: w.worker.active_shift?.id ?? null, ...shiftCheckBody(w.s) });
+  }, [beginCountdown]);
+
+  const clockOut = useCallback(() => {
+    const w = workerNow(modelRef.current);
+    if (!w || w.worker.status !== 'working') return;
+    // A shift under 1 hour gets its own step before the count (4.21); the server's clock-in time decides.
+    const inMs = isoMs(w.worker.active_shift?.clocked_in_at);
+    if (!w.s.shiftCheck && inMs !== null && w.serverMs !== null && w.serverMs - inMs < SHORT_SHIFT_MS) {
+      send({ type: 'SHOW_VIEW', view: 'shortCheck' });
+      return;
+    }
+    clockOutNow();
+  }, [clockOutNow, send]);
+
+  const chooseBreakType = useCallback((type: KioskBreakType) => {
+    const w = workerNow(modelRef.current);
+    if (!w || w.worker.status !== 'working') return;
+    beginCountdown('break_start', {
+      breakType: type,
+      shiftId: w.worker.active_shift?.id ?? null,
+      ...(w.s.shiftCheck === 'still_working' ? { shiftCheck: 'still_working' as const } : {}),
+    });
+  }, [beginCountdown]);
+
+  const startBreak = useCallback(() => {
+    const w = workerNow(modelRef.current);
+    if (!w || w.worker.status !== 'working') return;
+    const types = breakTypesFor(w.worker, modelRef.current.config.breakTypes);
+    if (types.length === 0) return;
+    // One type allowed: straight to the countdown (4.8).
+    if (types.length === 1) chooseBreakType(types[0]);
+    else send({ type: 'SHOW_VIEW', view: 'breakType' });
+  }, [chooseBreakType, send]);
+
+  const endBreak = useCallback((withClockOut: boolean) => {
+    const w = workerNow(modelRef.current);
+    if (!w || w.worker.status !== 'on_break') return;
+    const kind: ActionKind = withClockOut ? 'break_end_clock_out' : 'break_end';
+    const brk = w.worker.active_break;
+    const startedMs = isoMs(brk?.started_at);
+    // The meal question: an unpaid meal of 29:00 or more, never after a long-break check answer (4.9, 4.19).
+    const asks = !w.s.breakCheck
+      && brk?.break_type === 'unpaid_meal'
+      && brk.open_check?.state !== 'long'
+      && startedMs !== null && w.serverMs !== null && w.serverMs - startedMs >= MEAL_QUESTION_MS;
+    if (asks) {
+      send({ type: 'SHOW_VIEW', view: 'mealQuestion', mealKind: kind });
+      return;
+    }
+    beginCountdown(kind, endBreakBody(w.s, w.worker));
+  }, [beginCountdown, send]);
+
+  const answerMeal = useCallback((fullyRelieved: boolean) => {
+    const w = workerNow(modelRef.current);
+    if (!w || w.s.view !== 'mealQuestion' || w.worker.status !== 'on_break') return;
+    beginCountdown(w.s.mealKind ?? 'break_end', { ...endBreakBody(w.s, w.worker), fullyRelieved });
+  }, [beginCountdown]);
+
+  const answerCheck = useCallback((answer: 'still_working' | 'forgot_clock_out' | 'still_on_break' | 'forgot_break_end') => {
+    const w = workerNow(modelRef.current);
+    if (!w) return;
+    if (answer !== 'forgot_clock_out') {
+      send({ type: 'CHECK_ANSWER', answer });
+      return;
+    }
+    if (w.s.view !== 'shiftCheck') return;
+    // "No, I forgot to clock out": straight to one countdown, working or on a break (4.20). No meal question.
+    if (w.worker.status === 'on_break') {
+      beginCountdown('break_end_clock_out', {
+        shiftId: w.worker.active_shift?.id ?? null,
+        breakId: w.worker.active_break?.id ?? null,
+        shiftCheck: 'forgot_clock_out',
+      });
+    } else if (w.worker.status === 'working') {
+      beginCountdown('clock_out', { shiftId: w.worker.active_shift?.id ?? null, shiftCheck: 'forgot_clock_out' });
+    }
+  }, [beginCountdown, send]);
+
+  const reportLeaving = useCallback(() => {
+    const w = workerNow(modelRef.current);
+    if (!w || !leavingOffered(w.worker)) return;
+    beginCountdown('leaving', {}, { lostAt: w.worker.last_action_problem?.at ?? null });
+  }, [beginCountdown]);
+
+  const back = useCallback(() => send({ type: 'BACK' }), [send]);
+  const page = useCallback((delta: 1 | -1) => send({ type: 'PAGE', delta }), [send]);
+
+  // ----- Countdown (4.10) -----
+  const cancelCountdown = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'countdown') return;
+    if (s.pending.kind !== 'leaving') {
+      queue.cancelIntent({
+        actionKey: s.pending.actionKey,
+        reason: 'canceled',
+        sessionToken: s.session.token,
+        sessionDeadline: s.session.deadline,
+        grant: s.session.grant,
+        sessionLive: true,
+      });
+    }
+    lastActivityRef.current = monotonicNow();
+    send({ type: 'CANCEL_COUNTDOWN', now: monotonicNow() });
+  }, [queue, send]);
+
+  const commit = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'countdown') return;
+    const now = monotonicNow();
+    const atServerMs = sessionServerNow(s.session, modelRef.current.config.serverClock, now);
+    const { pending } = s;
+    // The reducer leaves `countdown` in this dispatch, so a second "now" or the timer can't commit again.
+    send({ type: 'COMMIT', now, atServerMs });
+    const commitEpoch = epochRef.current;
+    const startDelivery = () => {
+      // The wait for an extend may outlast the session: if the screen was cleared, stopped or replaced meanwhile,
+      // this action must not start against a session that is gone.
+      const now2 = modelRef.current.state;
+      if (epochRef.current !== commitEpoch || now2.kind !== 'saving' || now2.pending.actionKey !== pending.actionKey) return;
+      const current = sessionOf(modelRef.current.state);
+      const session = current?.token === s.session.token ? current : s.session;
+      queue.start({
+        actionKey: pending.actionKey,
+        kind: pending.kind,
+        body: pending.body,
+        workerId: session.data.worker.id ?? null,
+        sessionToken: session.token,
+        sessionDeadline: session.deadline,
+        grant: session.grant,
+        committedAt: now,
+        atServerMs,
+      });
+    };
+    // An extend in flight finishes first, so the two never race on the clock subject lock (4.10).
+    const waitFor = extendInFlightRef.current;
+    if (waitFor && waitFor.token === s.session.token) void waitFor.promise.finally(startDelivery);
+    else startDelivery();
+  }, [queue, send]);
+
+  const commitNow = commit;
+
+  const commitAt = model.state.kind === 'countdown' ? model.state.commitAt : null;
+  useEffect(() => {
+    if (commitAt === null) return undefined;
+    return scheduleAt(commitAt, () => {
+      // A timer that fires long after its time means the tablet slept: never commit late (4.10).
+      if (commitIsLate(monotonicNow(), commitAt, lastTickRef.current)) dropCountdown(true);
+      else commit();
+    });
+  }, [commitAt, commit, dropCountdown]);
+
+  // ----- "We don't know" and the final card (4.15) -----
+  const retryNow = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'saveFailed' || s.inFlight) return;
+    const now = monotonicNow();
+    if (now - lastRetryAtRef.current < REPEAT_TAP_MS) return;
+    lastRetryAtRef.current = now;
+    queue.retryNow(s.pending.actionKey);
+  }, [queue]);
+
+  const failedExit = useCallback(() => leaveFailed(true), [leaveFailed]);
+
+  const unconfirmedClearsAt = model.state.kind === 'unconfirmed' ? model.state.clearsAt : null;
+  useEffect(() => {
+    if (unconfirmedClearsAt === null) return undefined;
+    return scheduleAt(unconfirmedClearsAt, () => send({ type: 'UNCONFIRMED_TIMEOUT', now: monotonicNow() }));
+  }, [unconfirmedClearsAt, send]);
+
+  // ----- Delivery results: they reach the screen only while that action's own screen shows (P11) -----
+  const onScreen = (actionKey: string): boolean => {
+    const s = modelRef.current.state;
+    return (s.kind === 'saving' || s.kind === 'saveFailed' || s.kind === 'unconfirmed') && s.pending.actionKey === actionKey;
+  };
+
+  const handleDeliveryEvent = useCallback((event: DeliveryEvent) => {
+    if (event.type === 'banners') {
+      setBanners(queue.banners());
+      return;
+    }
+    const { delivery } = event;
+    const key = delivery.actionKey;
+    switch (event.type) {
+      case 'attempt':
+        send({ type: 'DELIVERY_ATTEMPT', actionKey: key });
+        return;
+      case 'failed':
+        if (onScreen(key)) send({ type: 'SAVE_FAILED', actionKey: key, nextAt: delivery.nextAt, now: monotonicNow() });
+        return;
+      case 'saved': {
+        if (!onScreen(key)) {
+          send({ type: 'DELIVERY_SAVED_LATE', actionKey: key, now: monotonicNow() });
+          return;
+        }
+        const s = modelRef.current.state;
+        const session = s.kind === 'saving' || s.kind === 'saveFailed' ? s.session : null;
+        const nextSession = session ? buildNextSession(event.result, session, event.sentAt) : null;
+        epochRef.current += 1;
+        // The session ends as the success screen appears (4.12), unless the server already replaced it.
+        // A leaving report ended its session in the same transaction (8.10): nothing to send.
+        if (session && !nextSession && event.result.action !== 'leaving') endServerSession(session);
+        else if (session) queue.endSession(session.token);
+        send({ type: 'SAVE_OK', actionKey: key, result: event.result, nextSession, now: monotonicNow() });
+        return;
+      }
+      case 'gaveUp':
+        if (onScreen(key) && modelRef.current.state.kind !== 'unconfirmed') {
+          const s = modelRef.current.state;
+          // The final card ends the session at once (4.15, R2-NSF2).
+          if (s.kind === 'saving' || s.kind === 'saveFailed') {
+            epochRef.current += 1;
+            endServerSession(s.session);
+          }
+          send({ type: 'GIVE_UP', actionKey: key, now: monotonicNow() });
+        }
+        return;
+      case 'refused': {
+        const err = event.error;
+        if (err instanceof KioskApiError && DeliveryQueue.isDeviceStop(err)) {
+          handleDeviceError(err);
+          return;
+        }
+        const code = err instanceof KioskApiError ? err.code : 'kiosk_error';
+        const mapping = mapErrorCode(code, { kind: delivery.kind });
+        if (mapping.logged) console.warn(`[kiosk] ${code} on ${delivery.kind}: the server saw this action key before with a different body`);
+        if (!onScreen(key)) return;
+        const details = err instanceof KioskApiError ? err.details ?? {} : {};
+        const now = monotonicNow();
+        switch (mapping.next) {
+          case 'idleNoAccess':
+            clearToIdle({ kind: 'noAccess' }, false);
+            return;
+          case 'mealQuestion':
+            send({ type: 'SAVE_REFUSED', actionKey: key, bodyKey: 'notice.generic.b', view: 'mealQuestion', over30: true, now });
+            return;
+          case 'checkView':
+            send({
+              type: 'SAVE_REFUSED',
+              actionKey: key,
+              bodyKey: 'notice.generic.b',
+              view: code === 'shift_check_required' ? 'shiftCheck' : 'breakCheck',
+              now,
+            });
+            return;
+          case 'workerNewTiles': {
+            const fresh = details.worker as Partial<KioskWorker> | undefined;
+            const workerPatch: Partial<KioskWorker> = {};
+            if (fresh && Array.isArray(fresh.allowed_work_categories)) workerPatch.allowed_work_categories = fresh.allowed_work_categories;
+            if (fresh && typeof fresh.assignment_version === 'number') workerPatch.assignment_version = fresh.assignment_version;
+            send({ type: 'SAVE_REFUSED', actionKey: key, bodyKey: 'notice.workListChanged.b', tone: 'info', workerPatch, now });
+            return;
+          }
+          case 'workerStatusCorrected': {
+            const status = details.worker_status;
+            const workerPatch: Partial<KioskWorker> = {};
+            if (status === 'clocked_out' || status === 'working' || status === 'on_break') {
+              workerPatch.status = status;
+              workerPatch.active_shift = (details.active_shift as KioskWorker['active_shift']) ?? null;
+              workerPatch.active_break = (details.active_break as KioskWorker['active_break']) ?? null;
+            }
+            send({ type: 'SAVE_REFUSED', actionKey: key, bodyKey: 'notice.statusChanged.b', workerPatch, now });
+            return;
+          }
+          case 'workerRefresh': {
+            const s = modelRef.current.state;
+            const problem = s.kind === 'saving' || s.kind === 'saveFailed' ? s.session.data.worker.last_action_problem : null;
+            const workerPatch: Partial<KioskWorker> = delivery.kind === 'leaving' && problem
+              ? { last_action_problem: { ...problem, can_report_leaving: false } }
+              : {};
+            send({ type: 'SAVE_REFUSED', actionKey: key, bodyKey: 'notice.generic.b', workerPatch, now });
+            return;
+          }
+          default:
+            send({ type: 'SAVE_REFUSED', actionKey: key, bodyKey: mapping.bodyKey ?? 'notice.generic.b', now });
+        }
+        return;
+      }
+      default:
+    }
+  }, [clearToIdle, endServerSession, handleDeviceError, queue, send]);
+
+  useEffect(() => queue.subscribe(handleDeliveryEvent), [queue, handleDeliveryEvent]);
+  useEffect(() => () => queue.dispose(), [queue]);
+
+  // ----- Still here and the session's end (4.13, 7.1) -----
+  const kindNow = model.state.kind;
+  const watched = kindNow === 'worker' || kindNow === 'saveFailed' ? model.state as Extract<KioskState, { kind: 'worker' | 'saveFailed' }> : null;
+  const stillHereUntil = watched?.stillHere?.until ?? null;
+  const watchedDeadline = watched?.session.deadline ?? null;
+  const [activity, setActivity] = useState(0);
+
+  // Every worker screen starts its own 45 s: a refusal or a check answer is a fresh screen to read.
+  const screenSeq = model.screenSeq;
+  useEffect(() => {
+    if (kindNow === 'worker' || kindNow === 'saveFailed') lastActivityRef.current = monotonicNow();
+  }, [kindNow, screenSeq]);
+
+  // "Still here?" opens after 45 s without a tap, never later than 25 s before the server session ends.
+  useEffect(() => {
+    if (watchedDeadline === null || stillHereUntil !== null) return undefined;
+    const due = Math.min(lastActivityRef.current + IDLE_WARN_MS, watchedDeadline - STILL_HERE_LEAD_MS);
+    return scheduleAt(due, () => {
+      const s = modelRef.current.state;
+      if ((s.kind !== 'worker' && s.kind !== 'saveFailed') || s.stillHere) return;
+      send({ type: 'STILL_HERE_OPEN', until: monotonicNow() + STILL_HERE_MS });
+    });
+  }, [watchedDeadline, stillHereUntil, activity, screenSeq, send]);
+
+  const stillHereTimedOut = useCallback(() => {
+    const kind = modelRef.current.state.kind;
+    if (kind === 'saveFailed') leaveFailed(true);
+    else timeOut(true);
+  }, [leaveFailed, timeOut]);
+
+  useEffect(() => {
+    if (stillHereUntil === null) return undefined;
+    return scheduleAt(stillHereUntil, stillHereTimedOut);
+  }, [stillHereUntil, stillHereTimedOut]);
+
+  // The server session's own end: a backstop if every timer above slept through it.
+  useEffect(() => {
+    if (watchedDeadline === null) return undefined;
+    return scheduleAt(watchedDeadline, () => {
+      const kind = modelRef.current.state.kind;
+      if (kind === 'saveFailed') leaveFailed(false);
+      else timeOut(false);
+    });
+  }, [watchedDeadline, leaveFailed, timeOut]);
+
+  const stillHereYes = useCallback(() => {
+    const s = modelRef.current.state;
+    if ((s.kind !== 'worker' && s.kind !== 'saveFailed') || !s.stillHere || s.stillHere.limit) return;
+    lastActivityRef.current = monotonicNow();
+    // Already at the 15-minute cap: say so now, with no round trip and no flash of the ordinary dialog.
+    if (sessionAtCap(s.session)) {
+      send({ type: 'STILL_HERE_OPEN', until: limitUntil(s.session, monotonicNow()), limit: true });
+      return;
+    }
+    send({ type: 'STILL_HERE_CLOSE' });
+    setActivity((n) => n + 1);
+    void extendSession('stillHere');
+  }, [extendSession, send]);
+
+  const stillHereExit = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind === 'saveFailed') {
+      leaveFailed(true);
+      return;
+    }
+    if (s.kind !== 'worker') return;
+    // OK at the time limit, or Exit: nothing was changed.
+    clearToIdle(s.view === 'mealQuestion' && !s.stillHere?.limit
+      ? { kind: 'breakNotEnded' }
+      : { kind: 'done', still: stillKeyFor(s.session.data.worker) }, true);
+  }, [clearToIdle, leaveFailed]);
+
+  // Any touch on a worker screen is activity; with under 60 s left it also extends in the background (7.1).
+  // On the success screen a touch restarts the 15 s, but not during its first second (4.12, R3-N3).
+  useEffect(() => {
+    const onActivity = () => {
+      const s = modelRef.current.state;
+      const now = monotonicNow();
+      if (s.kind === 'success') {
+        if (now - s.shownAt >= INPUT_LOCK_MS) send({ type: 'SUCCESS_TAP', now });
+        return;
+      }
+      if ((s.kind !== 'worker' && s.kind !== 'saveFailed') || s.stillHere) return;
+      lastActivityRef.current = now;
+      setActivity((n) => n + 1);
+      const session = s.session;
+      if (session.deadline - now < EXTEND_BELOW_MS && !sessionAtCap(session)) void extendSession('background');
+    };
+    document.addEventListener('pointerdown', onActivity, true);
+    document.addEventListener('keydown', onActivity, true);
+    return () => {
+      document.removeEventListener('pointerdown', onActivity, true);
+      document.removeEventListener('keydown', onActivity, true);
+    };
+  }, [extendSession, send]);
+
+  // Sleep and background tabs (4.10): a 250 ms tick that comes more than 2 s late.
+  const sleepWatch = kindNow === 'countdown' || kindNow === 'worker' || kindNow === 'saveFailed' || kindNow === 'saving';
+  useSleepGap(() => {
+    const s = modelRef.current.state;
+    if (s.kind === 'countdown' && monotonicNow() >= s.commitAt) dropCountdown(true);
+    queue.tick();
+  }, sleepWatch, SLEEP_GAP_MS, lastTickRef);
+
+  // A tablet that wakes on any screen resumes unattended deliveries at once, idle and the result screens included (9).
+  useEffect(() => {
+    const onWake = () => {
+      if (document.visibilityState === 'visible') queue.tick();
+    };
+    document.addEventListener('visibilitychange', onWake);
+    return () => document.removeEventListener('visibilitychange', onWake);
+  }, [queue]);
+
+  // ----- Success (4.12) -----
+  const successClearsAt = model.state.kind === 'success' ? model.state.clearsAt : null;
+  useEffect(() => {
+    if (successClearsAt === null) return undefined;
+    return scheduleAt(successClearsAt, done);
+  }, [successClearsAt, done]);
+
+  const newShift = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'success' || !s.nextSession) return;
+    epochRef.current += 1;
+    lastActivityRef.current = monotonicNow();
+    send({ type: 'NEW_SHIFT', now: monotonicNow() });
+  }, [send]);
+
+  // ----- Keys (10): Escape is Exit on worker screens, Cancel on the countdown and Yes in Still here -----
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const s = modelRef.current.state;
+      if (s.kind === 'countdown') {
+        event.preventDefault();
+        cancelCountdown();
+      } else if ((s.kind === 'worker' || s.kind === 'saveFailed') && s.stillHere) {
+        event.preventDefault();
+        if (s.stillHere.limit) stillHereExit();
+        else stillHereYes();
+      } else if (s.kind === 'worker') {
+        event.preventDefault();
+        exit();
+      } else if (s.kind === 'saveFailed') {
+        // The "we don't know" card's Exit keeps the retries going (4.15, 10).
+        event.preventDefault();
+        failedExit();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [cancelCountdown, exit, failedExit, stillHereExit, stillHereYes]);
+
+  return {
+    model,
+    deviceToken,
+    digit,
+    deleteDigit,
+    erase,
+    changeCode,
+    continueEntry,
+    retryOffline,
+    openSetup,
+    pair: (code) => { void pair(code); },
+    setupEdit,
+    setupBack,
+    startClock,
+    exit,
+    notMe,
+    done,
+    clockIn,
+    clockOut,
+    clockOutAnyway: clockOutNow,
+    startBreak,
+    chooseBreakType,
+    endBreak,
+    answerMeal,
+    answerCheck,
+    reportLeaving,
+    back,
+    page,
+    cancelCountdown,
+    commitNow,
+    retryNow,
+    failedExit,
+    unconfirmedExit,
+    stillHereYes,
+    stillHereExit,
+    newShift,
+    banners,
+    serverNow,
+  };
+}

@@ -120,6 +120,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 }
 
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
+import type { AuthEntitlements } from './platform-entitlements';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
@@ -1206,6 +1207,10 @@ export interface TaxConfig {
   medicare_rate: number;
   additional_medicare_rate: number;
   additional_medicare_threshold: number;
+  // Decimal strings (#1057).
+  supplemental_flat_rate: string;
+  supplemental_mandatory_rate: string;
+  supplemental_mandatory_threshold: string;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -1740,6 +1745,10 @@ export const payPeriodsApi = {
   reviewWageWarning: (id: number, companyId: number, warningKey: string, reason: string) =>
     api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
       `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }
+    ),
+  setSupplementalWithholdingMethod: (id: number, companyId: number, method: import('@/types').SupplementalWithholdingMethod | null, reason: string) =>
+    api.patch<PayPeriodResponse>(
+      `/admin/pay_periods/${id}/supplemental_withholding_method`, { supplemental_withholding_method: method, reason }, { companyId }
     ),
   publishAireCalendar: (id: number) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; created: boolean }>(
@@ -7598,6 +7607,11 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'prior-provider-history:',
   'pay-item-draft:',
   'shared-pay-field-draft:',
+  'company-package-draft:',
+  'organization-package-draft:',
+  'firm-defaults-draft:',
+  'firm-checklist-draft:',
+  'company-checklist-draft:',
 ] as const;
 
 // Auth
@@ -7613,12 +7627,13 @@ export function clearPriorProviderDrafts(): void {
 }
 
 type AuthMeResponse =
-  | { user: AuthApiUser; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never }
+  | { user: AuthApiUser; entitlements?: AuthEntitlements | null; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };
 
 export const authApi = {
-  me: (authToken?: string | null) => api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken }),
+  me: (authToken?: string | null, companyId?: number) =>
+    api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken, ...(companyId === undefined ? {} : { companyId }) }),
   createCableTicket: (companyId: number) => api.post<{ ticket: string; expires_in: number }>('/cable_ticket', undefined, { companyId, notifyMaintenance: false }),
   login: (token: string) => {
     api.setAuthToken(token);

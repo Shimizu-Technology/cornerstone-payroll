@@ -231,4 +231,58 @@ RSpec.describe MfaPolicy do
       expect(described_class.recently_step_up_verified?(claims([ 0, 4 ], iat: nil, two_factor_enabled: true), env: on, now: now)).to be(false)
     end
   end
+
+  describe ".record_denial!" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:user) { create(:user, role: :accountant) }
+    let(:cache) { ActiveSupport::Cache::MemoryStore.new }
+    let(:denials) { AuditLog.where(action: "authentication#mfa_required_denied", record_id: user.id) }
+    let(:unverified) { { "sid" => "sess_one", "two_factor_enabled" => true, "fva" => [ 3, -1 ] } }
+
+    def deny(payload, source: "clerk_session", ip: "192.0.2.10", cache: self.cache)
+      described_class.record_denial!(user: user, source: source, subject_name: user.name, payload: payload,
+        ip_address: ip, cache: cache)
+    end
+
+    it "audits a session's repeat denials once per window, per reason and surface" do
+      expect { 3.times { deny(unverified) } }.to change(denials, :count).by(1)
+      expect(denials.sole.metadata).to eq("source" => "clerk_session")
+
+      expect { deny(unverified, source: "cable_ticket") }.to change(denials, :count).by(1)
+      expect { deny(unverified, ip: "198.51.100.7") }.to change(denials, :count).by(1)
+      expect { deny(unverified.merge("sid" => "sess_two")) }.to change(denials, :count).by(1)
+      expect { deny(unverified.merge("two_factor_enabled" => false)) }.to change(denials, :count).by(1)
+
+      travel(described_class::DENIAL_AUDIT_WINDOW + 1.second) do
+        expect { deny(unverified) }.to change(denials, :count).by(1)
+      end
+    end
+
+    it "audits every denial it can't tie to a session or check against a cache" do
+      expect { 2.times { deny(unverified.except("sid")) } }.to change(denials, :count).by(2)
+      expect { 2.times { deny(nil) } }.to change(denials, :count).by(2)
+      expect { 2.times { deny(unverified, cache: ActiveSupport::Cache::NullStore.new) } }.to change(denials, :count).by(2)
+
+      broken = instance_double(ActiveSupport::Cache::MemoryStore)
+      allow(broken).to receive(:write).and_raise(StandardError, "cache down")
+      expect { 2.times { deny(unverified, cache: broken) } }.to change(denials, :count).by(2)
+    end
+
+    it "tries again on the next denial when the audit row could not be written" do
+      allow(AuditLog).to receive(:record!).and_raise(ActiveRecord::ConnectionNotEstablished).once
+      expect { deny(unverified) }.not_to change(denials, :count)
+
+      allow(AuditLog).to receive(:record!).and_call_original
+      expect { deny(unverified) }.to change(denials, :count).by(1)
+    end
+
+    it "still audits when Solid Cache swallows a transient database error" do
+      solid = SolidCache::Store.new(error_handler: ->(**) { })
+      # Every cache read and write fails inside Solid Cache's own failsafe, as in an outage.
+      allow(solid).to receive(:with_connection_for).and_raise(ActiveRecord::ConnectionNotEstablished)
+
+      expect { 2.times { deny(unverified, cache: solid) } }.to change(denials, :count).by(2)
+    end
+  end
 end

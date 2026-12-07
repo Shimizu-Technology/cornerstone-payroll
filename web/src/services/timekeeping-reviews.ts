@@ -85,9 +85,40 @@ export interface TimekeepingShiftCorrectionItem {
   corrected_paid_break_seconds: number;
   corrected_unpaid_break_seconds: number;
   corrected_worked_seconds: number;
+  unpaid_meal_intervals?: TimekeepingUnpaidMealInterval[];
   reason: string;
   recorded_at: string;
   metadata: Record<string, unknown>;
+}
+
+/** How the manager knows the worker was fully relieved during the real meal (spec 8.13). */
+export type MealReliefBasis = 'confirmed_with_worker' | 'worker_answer_at_kiosk';
+
+/** A real unpaid meal placed inside a long break. Times are ISO 8601 UTC. */
+export interface TimekeepingUnpaidMealInterval {
+  started_at: string;
+  ended_at: string;
+  duration_seconds: number;
+  source_break_id: number;
+  relief_basis: MealReliefBasis;
+}
+
+export interface TimekeepingUnpaidMealIntervalInput {
+  started_at: string;
+  ended_at: string;
+  source_break_id: number;
+  relief_basis: MealReliefBasis;
+}
+
+/** A long break flagged for review that a correction can fix with its real meal time. */
+export interface TimekeepingLongBreakCorrectionSource {
+  source_break_id: string;
+  exception_ids: string[];
+  break_type: string;
+  started_at: string;
+  ended_at: string;
+  duration_seconds: number;
+  worker_said_relieved: boolean;
 }
 
 export interface TimekeepingShiftReviewDecisionItem {
@@ -161,6 +192,7 @@ export interface TimekeepingShiftReviewItem {
     worked_seconds: number;
     paid_break_seconds: number;
     unpaid_break_seconds: number;
+    unpaid_meal_intervals?: TimekeepingUnpaidMealInterval[];
   };
   compensable_time: {
     known_compensable_worked_seconds: number;
@@ -199,6 +231,7 @@ export interface TimekeepingShiftReviewItem {
   exceptions: TimekeepingShiftExceptionItem[];
   recovery_events: TimekeepingShiftRecoveryEvent[];
   corrections: TimekeepingShiftCorrectionItem[];
+  long_break_corrections?: TimekeepingLongBreakCorrectionSource[];
   decisions: TimekeepingShiftReviewDecisionItem[];
   current_decision: TimekeepingShiftReviewDecisionItem | null;
   source_revision: TimekeepingSourceRevision;
@@ -285,6 +318,7 @@ export const timekeepingReviewsApi = {
       corrected_clocked_out_at: string;
       corrected_paid_break_seconds?: number;
       corrected_unpaid_break_seconds?: number;
+      unpaid_meal_intervals?: TimekeepingUnpaidMealIntervalInput[];
       reason: string;
       expected_correction_revision: number;
       expected_decision_number: number;

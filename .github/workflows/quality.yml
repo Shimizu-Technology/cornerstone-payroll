@@ -160,7 +160,9 @@ jobs:
           name: backend-coverage-proof
           path: tmp/quality-rspec
 
-  # Two runner groups x three isolated workers = six balanced shards.
+  # Two runner groups x three isolated workers = six balanced shards. Four workers per 4-vCPU runner
+  # was measured (PR #1047): the slowest shard only improved 14.8 -> 14.1 min because Postgres, YJIT
+  # and the workers contend for the same vCPUs, so it is not worth the extra load.
   # Each runner loads the schema and collects --dry-run inventory once, clones
   # disposable tmpfs worker DBs via createdb -T, and runs Ruby 3.3 with YJIT.
   backend-specs:
@@ -372,7 +374,7 @@ jobs:
         env:
           DEPLOYMENT_ENV: production
           VITE_DEPLOYMENT_ENV: production
-          VITEST_MAX_WORKERS: "3"
+          VITEST_MAX_WORKERS: "4"
 
   # Runs both public/employee Chromium E2E and employee iPhone WebKit E2E inside
   # the official Playwright container so browsers and system packages are preinstalled
@@ -623,114 +625,21 @@ jobs:
           path: tmp/quality-browser
           if-no-files-found: warn
 
+  # The staging v2 gate: Quality runs on staging-v2 pushes, staging-v2 pull requests and exact-pair
+  # dispatches, and ops/staging-v2/pair_evidence.py requires this job by name. Pushes to main run the
+  # same checks from the path-filtered staging-v2-config.yml instead, only when staging files change.
   staging-v2-configuration:
     name: Staging v2 configuration
-    if: github.event_name == 'push' || github.base_ref == 'staging-v2' || (github.event_name == 'workflow_dispatch' && (inputs.payroll_sha != '' || inputs.aire_sha != ''))
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/staging-v2') || github.base_ref == 'staging-v2' || (github.event_name == 'workflow_dispatch' && (inputs.payroll_sha != '' || inputs.aire_sha != ''))
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Validate Compose configuration
-        env:
-          AIRE_POSTGRES_PASSWORD: validation-only
-          PAYROLL_POSTGRES_PASSWORD: validation-only
-          AIRE_SECRET_KEY_BASE: validation-only
-          PAYROLL_SECRET_KEY_BASE: validation-only
-          AIRE_ENCRYPTION_PRIMARY_KEY: validation-only
-          AIRE_ENCRYPTION_DETERMINISTIC_KEY: validation-only
-          AIRE_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
-          PAYROLL_ENCRYPTION_PRIMARY_KEY: validation-only
-          PAYROLL_ENCRYPTION_DETERMINISTIC_KEY: validation-only
-          PAYROLL_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
-          AIRE_CLERK_SECRET_KEY: sk_test_validation
-          PAYROLL_CLERK_SECRET_KEY: sk_test_validation
-          PAYROLL_CLERK_PUBLISHABLE_KEY: pk_test_validation
-          PAYROLL_SHARED_SECRET: validation-only
-          AIRE_IMAGE_TAG: validation
-          PAYROLL_IMAGE_TAG: validation
-          AIRE_PUBLIC_URL: https://aire-staging-v2.example.test
-          AIRE_PUBLIC_HOST: aire-staging-v2.example.test
-          PAYROLL_PUBLIC_URL: https://payroll-staging-v2.example.test
-          AIRE_CLERK_JWKS_URL: https://clerk.example.test/.well-known/jwks.json
-          AIRE_CLERK_ISSUER: https://clerk.example.test
-          AIRE_STAGING_ADMIN_CLERK_ID: user_validation
-          PAYROLL_STAGING_ADMIN_CLERK_ID: user_validation
-          STAGING_ADMIN_EMAIL: staging@example.test
-        run: docker compose -f ops/staging-v2/compose.yml config --quiet
-      - name: Check staging v2 isolation boundaries
-        env:
-          AIRE_POSTGRES_PASSWORD: validation-only
-          PAYROLL_POSTGRES_PASSWORD: validation-only
-          AIRE_SECRET_KEY_BASE: validation-only
-          PAYROLL_SECRET_KEY_BASE: validation-only
-          AIRE_ENCRYPTION_PRIMARY_KEY: validation-only
-          AIRE_ENCRYPTION_DETERMINISTIC_KEY: validation-only
-          AIRE_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
-          PAYROLL_ENCRYPTION_PRIMARY_KEY: validation-only
-          PAYROLL_ENCRYPTION_DETERMINISTIC_KEY: validation-only
-          PAYROLL_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
-          AIRE_CLERK_SECRET_KEY: sk_test_validation
-          PAYROLL_CLERK_SECRET_KEY: sk_test_validation
-          PAYROLL_CLERK_PUBLISHABLE_KEY: pk_test_validation
-          PAYROLL_SHARED_SECRET: validation-only
-          AIRE_IMAGE_TAG: validation
-          PAYROLL_IMAGE_TAG: validation
-          AIRE_PUBLIC_URL: https://aire-staging-v2.example.test
-          AIRE_PUBLIC_HOST: aire-staging-v2.example.test
-          PAYROLL_PUBLIC_URL: https://payroll-staging-v2.example.test
-          AIRE_CLERK_JWKS_URL: https://clerk.example.test/.well-known/jwks.json
-          AIRE_CLERK_ISSUER: https://clerk.example.test
-          AIRE_STAGING_ADMIN_CLERK_ID: user_validation
-          PAYROLL_STAGING_ADMIN_CLERK_ID: user_validation
-          STAGING_ADMIN_EMAIL: staging@example.test
-        run: |
-          docker compose -f ops/staging-v2/compose.yml config --format json | jq -e '
-            (.name == "aire-payroll-staging-v2") and
-            (.networks.backend.internal == true) and
-            (.networks.integration.internal == true) and
-            (.networks.egress.internal != true) and
-            ((.services."aire-db".ports // []) | length == 0) and
-            ((.services."payroll-db".ports // []) | length == 0) and
-            ((.services."aire-api".ports // []) | length == 0) and
-            ((.services."payroll-api".ports // []) | length == 0) and
-            (.services."aire-web".ports[0].host_ip == "127.0.0.1") and
-            (.services."aire-web".ports[0].published == "8889") and
-            (.services."payroll-web".ports[0].host_ip == "127.0.0.1") and
-            (.services."payroll-web".ports[0].published == "8890") and
-            (.services."aire-api".environment.DEPLOYMENT_ENV == "staging") and
-            (.services."payroll-api".environment.DEPLOYMENT_ENV == "staging") and
-            (.services."payroll-api".environment.R2_STORAGE_BACKEND == "local") and
-            (.services."payroll-worker".environment.R2_STORAGE_BACKEND == "local")
-          '
-      - name: Check deployment scripts
-        run: bash -n ops/staging-v2/*.sh
-      - name: Test connected deployment gates
-        working-directory: ops/staging-v2
-        run: python3 -m unittest discover -p "test_*.py"
-      - name: Validate staging v2 LaunchAgent
-        run: python3 -c 'import plistlib; plistlib.load(open("ops/staging-v2/launchd/com.shimizutechnology.aire-payroll-staging-v2.plist", "rb"))'
-      - name: Build staging API image
-        run: docker build --file api/Dockerfile --tag cornerstone-payroll-api:ci api
-      - name: Build staging web image
-        env:
-          STAGING_CLERK_PUBLISHABLE_KEY: ${{ secrets.STAGING_CLERK_PUBLISHABLE_KEY }}
-        run: >-
-          docker build --file web/Dockerfile --tag cornerstone-payroll-web:ci
-          --build-arg DEPLOYMENT_ENV=staging
-          --build-arg VITE_DEPLOYMENT_ENV=staging
-          --build-arg VITE_STAGING_SNAPSHOT_AT=1970-01-01T00:00:00Z
-          --build-arg VITE_STAGING_CODE_SHA="${{ github.sha }}"
-          --build-arg VITE_STAGING_AIRE_FRONTEND_ORIGIN=https://aire-staging.example.test
-          --build-arg VITE_API_URL=https://payroll-api-staging.example.test/api/v1
-          --build-arg VITE_AUTH_ENABLED=true
-          --build-arg VITE_CLERK_PUBLISHABLE_KEY="${STAGING_CLERK_PUBLISHABLE_KEY}"
-          web
-      - name: Validate staging Caddyfile
-        run: >-
-          docker run --rm --entrypoint caddy cornerstone-payroll-web:ci
-          validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - uses: ./.github/actions/staging-v2-config
+        with:
+          clerk_publishable_key: ${{ secrets.STAGING_CLERK_PUBLISHABLE_KEY }}
 
   publish-staging-v2-images:
     name: Publish staging v2 images

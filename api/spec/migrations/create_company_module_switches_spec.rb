@@ -153,8 +153,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       ensure
-        ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
-        ApplicationRecord.connection.clear_cache!
+        DdlStatementCache.reset!
         ClientDocument.reset_column_information
         User.reset_column_information
         CompanyModuleSwitch.reset_column_information
