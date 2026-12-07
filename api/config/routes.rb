@@ -157,6 +157,8 @@ Rails.application.routes.draw do
         post "sessions/end", to: "kiosks#end_session"
         post "clock/in", to: "kiosks#clock_in"
         post "clock/out", to: "kiosks#clock_out"
+        post "breaks/start", to: "kiosks#start_break"
+        post "breaks/end", to: "kiosks#end_break"
       end if employee_routes
 
       namespace :client do

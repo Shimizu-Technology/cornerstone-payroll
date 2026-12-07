@@ -6,6 +6,7 @@ import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import {
   timekeepingReviewsApi,
   type TimekeepingReviewWorkspace,
+  type TimekeepingShiftExceptionItem,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
 
@@ -649,7 +650,7 @@ describe('TimekeepingShiftReview', () => {
       shift_id: '101',
       exception_type: 'split_shift_emergency' as const,
       authority_kind: 'worker_report' as const,
-      capture_channel: 'phone',
+      capture_channel: 'phone' as const,
       work_date: '2026-12-05',
       related_shift_id: '102',
       worker_consented: false,
@@ -739,6 +740,44 @@ describe('TimekeepingShiftReview', () => {
         }),
       );
     });
+  });
+
+  it('reads kiosk review exceptions as words and "By: Kiosk (Counter Tablet)", never "User #null"', async () => {
+    const kioskReview: TimekeepingShiftExceptionItem = {
+      id: '950',
+      shift_id: '101',
+      exception_type: 'long_break_review',
+      authority_kind: 'worker_report',
+      capture_channel: 'kiosk',
+      work_date: '2026-12-05',
+      related_shift_id: null,
+      worker_consented: false,
+      employer_consented: false,
+      extraordinary_emergency: false,
+      reason: 'The break was longer than its limit, so it stays paid until a manager checks it.',
+      evidence_summary: 'Unpaid meal open 4 h 35 min; limit 1 h 30 min. Worker answer: still on break.',
+      recorded_at: '2026-12-05T15:35:00+10:00',
+      actor_user_id: null,
+      actor_name: null,
+      actor_label: 'Kiosk (Counter Tablet)',
+    };
+    const staleReview: TimekeepingShiftExceptionItem = {
+      ...kioskReview,
+      id: '951',
+      exception_type: 'stale_shift_review',
+      reason: 'The worker said they forgot to clock out.',
+    };
+    const shift = buildShift({ exceptions: [kioskReview, staleReview] });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([shift]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+
+    render(<TimekeepingShiftReview />);
+
+    expect(await screen.findByText('Long break')).toBeTruthy();
+    expect(screen.getByText('Forgotten clock-out')).toBeTruthy();
+    expect(screen.getAllByText(/By: Kiosk \(Counter Tablet\)/)).toHaveLength(2);
+    expect(screen.queryByText(/User #null/)).toBeNull();
+    expect(screen.queryByText(/long_break_review/)).toBeNull();
   });
 
   it('blocks mutations and displays a warning when self-review is blocked', async () => {

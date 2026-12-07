@@ -12,6 +12,7 @@ import {
   type OvertimeAuthorizationStatus,
   type ShiftDecisionStatus,
   type TimekeepingReviewWorkspace,
+  type TimekeepingShiftExceptionItem,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
 
@@ -52,6 +53,17 @@ function fromGuamLocalInput(localValue: string): string {
 function formatBreakMinutesInput(seconds: number): string {
   if (seconds % 60 === 0) return String(seconds / 60);
   return String(Number((seconds / 60).toFixed(4)));
+}
+
+// Review exceptions read as words; a kiosk row is "By: Kiosk (tablet)" (kiosk spec 8.14).
+const REVIEW_EXCEPTION_LABELS: Record<string, string> = {
+  long_break_review: 'Long break',
+  stale_shift_review: 'Forgotten clock-out',
+  late_delivery_review: 'Late delivery',
+};
+
+function exceptionTypeLabel(type: TimekeepingShiftExceptionItem['exception_type']): string {
+  return REVIEW_EXCEPTION_LABELS[type] ?? type;
 }
 
 function derivePairedShiftId(
@@ -909,9 +921,9 @@ export default function TimekeepingShiftReview() {
                           <ul className="space-y-1 text-xs">
                             {selectedShift.exceptions.map((exc) => (
                               <li key={exc.id} className="rounded bg-muted/40 p-2">
-                                <span className="font-medium">{exc.exception_type}</span> ({exc.authority_kind}) — {exc.reason}
+                                <span className="font-medium">{exceptionTypeLabel(exc.exception_type)}</span> ({exc.authority_kind}) — {exc.reason}
                                 <span className="block text-muted-foreground">
-                                  Evidence: {exc.evidence_summary} · By: {exc.actor_name || `User #${exc.actor_user_id}`}
+                                  Evidence: {exc.evidence_summary} · By: {exc.actor_name ?? exc.actor_label ?? 'Unknown'}
                                 </span>
                               </li>
                             ))}
