@@ -88,6 +88,9 @@ module PriorProviderHistory
       Authorization.ensure_authorized!(actor: actor, company_id: company.id)
       raise ArgumentError, "Tick the confirmation and confirm every pay date at once" unless acknowledgement == ACKNOWLEDGEMENT
       raise ArgumentError, "Register name must be at most 200 characters" if register_name.length > 200
+      # Filling register totals from paychecks would leave out the unmatched employees' pay.
+      unmatched = RegisterImport.unmatched_count(payload)
+      raise ArgumentError, RegisterImport.unmatched_error(unmatched) if unmatched.positive?
 
       ModuleSwitch.with_open_locks(company, [ TaxYearScope::SWITCH_KEY ]) do |locks|
         @actor = Authorization.ensure_authorized!(actor: actor, company_id: company.id, lock: true)

@@ -14,6 +14,7 @@ import {
   type HistoryPage,
   type HistoryPayload,
   type HistoryPeriod,
+  type RegisterImportUnmatched,
 } from "@/services/priorProviderHistory";
 
 export type RegisterKey = keyof typeof registerLabels;
@@ -306,6 +307,8 @@ export function employeeTotals(payload: HistoryPayload, employees: HistoryEmploy
 export type Remaining = { step: number; text: string };
 export function remainingWork(payload: HistoryPayload, employees: HistoryEmployee[], filesAttached: boolean): Remaining[] {
   const items: Remaining[] = [];
+  const unmatched = unmatchedEmployees(payload).length;
+  if (unmatched) items.push({ step: 0, text: `Add or leave out ${unmatched} unmatched ${unmatched === 1 ? "employee" : "employees"} from the imported register` });
   if (!payload.provider_name.trim()) items.push({ step: 0, text: "Enter the previous provider’s name" });
   if (!payload.periods.length) items.push({ step: 0, text: "Choose at least one pay date" });
   const takeover = takeoverProblem(payload);
@@ -418,4 +421,76 @@ export function bulkConfirmCheck(payload: HistoryPayload, registerName: string, 
 /** The attestation shown in the dialog; the server stores the same wording. */
 export function bulkConfirmStatement(summary: BulkConfirmSummary): string {
   return `I confirm these ${summary.period_count} pay dates / ${summary.paycheck_count} paychecks totaling ${money(summary.gross_pay)} gross / ${money(summary.net_pay)} net match the previous provider’s paid registers.`;
+}
+
+/**
+ * Pay figures, employer FICA and the main wage bases: each paycheck's value is
+ * entered from the register, never confirmed as zero in one step.
+ */
+export const ENTER_EACH_KEYS: readonly AmountKey[] = [
+  "gross_pay",
+  "federal_income_tax",
+  "social_security_tax",
+  "medicare_tax",
+  "net_pay",
+  "employer_social_security_tax",
+  "employer_medicare_tax",
+  "fit_taxable_wages",
+  "social_security_taxable_wages",
+  "medicare_taxable_wages",
+];
+
+/** How many paychecks are still blank for each amount, in column order. */
+export function blankAmountCounts(payload: HistoryPayload): Array<{ field: AmountKey; count: number }> {
+  const checks = payload.periods.flatMap((period) => period.paychecks);
+  return AMOUNT_KEYS.map((field) => ({ field, count: checks.filter((row) => (row[field] ?? "").trim() === "").length })).filter((entry) => entry.count > 0);
+}
+
+/** The operator confirmed from the register that one amount is 0.00 wherever it is blank. */
+export function confirmBlankAsZero(payload: HistoryPayload, field: AmountKey): HistoryPayload {
+  if (ENTER_EACH_KEYS.includes(field)) return payload;
+  return {
+    ...payload,
+    periods: payload.periods.map((period) => ({
+      ...period,
+      paychecks: period.paychecks.map((row) => ((row[field] ?? "").trim() === "" ? setPaycheckAmount(row, field, "0.00") : row)),
+    })),
+  };
+}
+
+export function unmatchedEmployees(payload: HistoryPayload): RegisterImportUnmatched[] {
+  return payload.register_import?.unmatched_employees ?? [];
+}
+
+function withoutUnmatched(payload: HistoryPayload, sourceKey: string): HistoryPayload["register_import"] {
+  const summary = payload.register_import;
+  return summary && { ...summary, unmatched_employees: summary.unmatched_employees.filter((entry) => entry.source_key !== sourceKey) };
+}
+
+/** Adds an unmatched register employee's paychecks to a roster employee, or says why it can't. */
+export function addUnmatchedTo(payload: HistoryPayload, sourceKey: string, employee: HistoryEmployee): { payload: HistoryPayload } | { error: string } {
+  const entry = unmatchedEmployees(payload).find((candidate) => candidate.source_key === sourceKey);
+  if (!entry) return { error: "This employee was already added or left out. Reload to see the latest version." };
+  for (const row of entry.rows) {
+    const period = payload.periods.find((candidate) => candidate.key === row.period_key);
+    if (!period) return { error: `The ${shortDate(row.pay_date)} pay date was removed. Import the register again to add these paychecks.` };
+    if (period.paychecks.some((check) => check.employee_id === employee.id)) {
+      return { error: `${employee.name} already has a paycheck on ${shortDate(row.pay_date)}. Choose another employee, or check the register.` };
+    }
+  }
+  const periods = payload.periods.map((period) => {
+    const rows = entry.rows.filter((row) => row.period_key === period.key);
+    if (!rows.length) return period;
+    return { ...period, paychecks: [...period.paychecks, ...rows.map((row) => ({ ...row.paycheck, employee_id: employee.id, source_employee_name: employee.name }) as HistoryCheck)] };
+  });
+  return { payload: { ...payload, periods, register_import: withoutUnmatched(payload, sourceKey) } };
+}
+
+/** Drops an unmatched register employee's paychecks from this history. */
+export function leaveOutUnmatched(payload: HistoryPayload, sourceKey: string): HistoryPayload {
+  return { ...payload, register_import: withoutUnmatched(payload, sourceKey) };
+}
+
+export function unmatchedGross(entry: RegisterImportUnmatched): Decimal {
+  return entry.rows.reduce((total, row) => total.plus(decimal(row.paycheck.gross_pay)), new Decimal(0));
 }

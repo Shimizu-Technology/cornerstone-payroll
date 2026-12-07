@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { amountLabels, type AmountKey, type HistoryCheck, type HistoryPage, type HistoryPayload, type HistoryPeriod } from "@/services/priorProviderHistory";
-import { DUPLICATE_KEY, MISSING_KEY, bulkConfirmCheck, bulkConfirmStatement, currentBusinessDate, defaultTakeover, emptyCheck, initialPayload, midQuarterTakeover, paycheckProblems, periodMatched, periodState, remainingWork, setPaycheckAmount, takeoverProblem } from "./historyModel";
+import { DUPLICATE_KEY, MISSING_KEY, addUnmatchedTo, blankAmountCounts, bulkConfirmCheck, bulkConfirmStatement, confirmBlankAsZero, currentBusinessDate, defaultTakeover, emptyCheck, initialPayload, leaveOutUnmatched, midQuarterTakeover, paycheckProblems, periodMatched, periodState, remainingWork, setPaycheckAmount, takeoverProblem } from "./historyModel";
+import type { RegisterImportSummary } from "@/services/priorProviderHistory";
 
 function row(overrides: Partial<Record<AmountKey, string>> = {}): HistoryCheck {
   const zero = Object.fromEntries(Object.keys(amountLabels).map((key) => [key, "0.00"])) as Record<AmountKey, string>;
@@ -155,5 +156,65 @@ describe("prior-provider history model", () => {
       .toEqual(["This history has 2001 paychecks; the limit is 2000. Remove the extra paychecks before confirming."]);
     const failures = bulkConfirmCheck(payload([{ ...base, key: "ok" }, { ...base, key: "" }, { ...base, key: "" }]), "").failures;
     expect(failures.map((failure) => failure.index)).toEqual([1, 2]);
+  });
+
+  describe("an imported register", () => {
+    const employees = [
+      { id: 1, name: "Avery Example", ssn_last_four: "1111" },
+      { id: 2, name: "Blake Example", ssn_last_four: "2222" },
+    ];
+    function imported(): HistoryPayload {
+      const blank = { ...row({ medicare_taxable_wages: "", reported_tips: "", employer_contributions: "" }), source_employee_name: "Avery Example" };
+      const summary: RegisterImportSummary = {
+        format: "quickbooks_payroll_register", format_label: "QuickBooks Payroll Register", filename: "register.xlsx", tax_year: 2027,
+        imported_at: "2027-02-10T02:00:00Z", imported_by_name: "Jordan Example", row_count: 2, period_count: 1, paycheck_count: 1, employee_count: 1,
+        missing_columns: ["ssn_last4", "medicare_taxable_wages", "reported_tips"], missing_fields: [], missing_field_count: 0, review_warnings: [],
+        register_tieout: { source: "none", status: "not_in_file" },
+        unmatched_employees: [{
+          source_key: "pat stranger|", source_name: "Stranger, Pat", ssn_last4: null, reason: "No employee here has this name", candidate_employee_ids: [],
+          rows: [{ period_key: "register-1", pay_date: "2027-01-15", paycheck: { ...row(), source_employee_name: "Stranger, Pat", provider_source_name: "Stranger, Pat" } }],
+        }],
+      };
+      return {
+        tax_year: 2027, takeover_on: "2027-02-01", provider_name: "QuickBooks Payroll", complete_history_confirmed: false, same_employer_confirmed: false, identities: {},
+        periods: [{ key: "register-1", start_date: "2027-01-01", end_date: "2027-01-14", pay_date: "2027-01-15", source_reference: "register.xlsx — paid 2027-01-15", register_totals: {}, paychecks: [blank] }],
+        register_import: summary,
+      };
+    }
+
+    it("counts each blank amount and confirms zero only where blank, never for wage bases the register must give", () => {
+      const payload = imported();
+      expect(blankAmountCounts(payload)).toEqual([
+        { field: "employer_contributions", count: 1 },
+        { field: "medicare_taxable_wages", count: 1 },
+        { field: "reported_tips", count: 1 },
+      ]);
+      expect(confirmBlankAsZero(payload, "medicare_taxable_wages")).toBe(payload);
+      const confirmed = confirmBlankAsZero(payload, "reported_tips");
+      expect(confirmed.periods[0].paychecks[0].reported_tips).toBe("0.00");
+      expect(confirmed.periods[0].paychecks[0].gross_pay).toBe("1000.00");
+      expect(blankAmountCounts(confirmed).map((entry) => entry.field)).toEqual(["employer_contributions", "medicare_taxable_wages"]);
+    });
+
+    it("adds an unmatched employee's paychecks to a roster employee, refusing a second paycheck on the same pay date", () => {
+      const payload = imported();
+      expect(remainingWork(payload, employees, true)[0]).toEqual({ step: 0, text: "Add or leave out 1 unmatched employee from the imported register" });
+      expect(addUnmatchedTo(payload, "pat stranger|", employees[0])).toEqual({ error: "Avery Example already has a paycheck on Jan 15, 2027. Choose another employee, or check the register." });
+      const result = addUnmatchedTo(payload, "pat stranger|", employees[1]);
+      if (!("payload" in result)) throw new Error(result.error);
+      expect(result.payload.periods[0].paychecks.map((check) => [check.employee_id, check.source_employee_name, check.provider_source_name])).toEqual([
+        [1, "Avery Example", undefined],
+        [2, "Blake Example", "Stranger, Pat"],
+      ]);
+      expect(result.payload.register_import?.unmatched_employees).toEqual([]);
+      expect(remainingWork(result.payload, employees, true).some((item) => item.text.includes("unmatched"))).toBe(false);
+    });
+
+    it("leaves an unmatched employee out without touching the staged pay dates", () => {
+      const payload = imported();
+      const result = leaveOutUnmatched(payload, "pat stranger|");
+      expect(result.register_import?.unmatched_employees).toEqual([]);
+      expect(result.periods).toBe(payload.periods);
+    });
   });
 });

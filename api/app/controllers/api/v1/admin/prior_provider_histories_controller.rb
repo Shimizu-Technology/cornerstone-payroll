@@ -21,6 +21,10 @@ module Api
         rescue_from PriorProviderHistoryDraft::YearTaken do |error|
           render json: { error: error.message }, status: :conflict
         end
+        # Declared after ArgumentError so the per-row problems are returned.
+        rescue_from PriorProviderHistory::RegisterFileParser::Invalid do |error|
+          render json: { error: error.message, problems: error.problems }, status: :unprocessable_entity
+        end
 
         def index
           register_import = register_import_on?
@@ -107,6 +111,23 @@ module Api
             register_name: params[:register_name], acknowledgement: params[:acknowledgement],
             expected: params[:confirmed].respond_to?(:permit) ? params[:confirmed].permit(:period_count, :paycheck_count, :gross_pay, :net_pay).to_h : {}
           ).call
+          render json: { draft: serialize_draft(draft) }
+        end
+
+        # The blank Cornerstone Register CSV staff fill and import below.
+        def register_template
+          authorize_change!
+          raise ArgumentError, PriorProviderHistory::RegisterImport::SWITCH_OFF_ERROR unless register_import_on?
+
+          send_data PriorProviderHistory::RegisterTemplate.csv, filename: PriorProviderHistory::RegisterTemplate::FILENAME,
+            type: "text/csv", disposition: "attachment"
+        end
+
+        # Stages a Register CSV or QuickBooks Payroll Register into the named
+        # tax year's draft for review; it records nothing.
+        def import_register
+          draft = PriorProviderHistory::RegisterImport.new(company: current_company, actor: current_user, file: params[:file],
+            tax_year: params[:tax_year], lock_version: params[:lock_version].presence, step: params[:step]).call
           render json: { draft: serialize_draft(draft) }
         end
 

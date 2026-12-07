@@ -679,6 +679,8 @@ Rails.application.routes.draw do
           post :preview, on: :collection
           put :draft, on: :collection, action: :save_draft
           post "draft/confirm_registers", on: :collection, action: :confirm_registers
+          get :register_template, on: :collection
+          post :import_register, on: :collection
           delete :draft, on: :collection, action: :discard_draft
           member do
             post :activate

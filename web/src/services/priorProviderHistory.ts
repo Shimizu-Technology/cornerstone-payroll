@@ -44,7 +44,13 @@ export const breakdownLabels = {
 } as const;
 export type BreakdownKey = keyof typeof breakdownLabels;
 export type HistoryCheck = Record<AmountKey, string> &
-  Record<BreakdownKey, Component[]> & { employee_id: number; source_employee_name: string; provider_payment_reference?: string };
+  Record<BreakdownKey, Component[]> & {
+    employee_id: number;
+    source_employee_name: string;
+    provider_payment_reference?: string;
+    /** The employee's name as an imported register spelled it. */
+    provider_source_name?: string;
+  };
 export type HistoryPeriod = {
   key: string;
   run_id?: number;
@@ -67,6 +73,42 @@ export type HistoryPayload = {
   identities: Record<string, { source_name: string; ssn_last4: string }>;
   /** Server-owned record of "confirm all" attestations; drafts can't change it. */
   register_attestations?: RegisterAttestation[];
+  /** What the last imported register file gave, and what it left for the operator. */
+  register_import?: RegisterImportSummary;
+};
+/** A register employee who didn't match the roster, with their paychecks held back. */
+export type RegisterImportUnmatched = {
+  source_key: string;
+  source_name: string;
+  ssn_last4: string | null;
+  reason: string;
+  candidate_employee_ids: number[];
+  rows: Array<{ period_key: string; pay_date: string; paycheck: Omit<HistoryCheck, "employee_id"> }>;
+};
+export type RegisterImportSummary = {
+  format: "cornerstone_register_csv" | "quickbooks_payroll_register";
+  format_label: string;
+  filename: string;
+  tax_year: number;
+  imported_at: string;
+  imported_by_name: string;
+  row_count: number;
+  period_count: number;
+  paycheck_count: number;
+  employee_count: number;
+  /** Amount columns (and ssn_last4) the file didn't have at all. */
+  missing_columns: string[];
+  missing_fields: Array<{ period_key: string; pay_date: string; employee_id: number; source_name: string; fields: string[] }>;
+  missing_field_count: number;
+  unmatched_employees: RegisterImportUnmatched[];
+  review_warnings: string[];
+  register_tieout: {
+    source: "total_row" | "register_columns" | "none";
+    status: "matched" | "entered" | "differences" | "not_in_file";
+    totals?: Record<string, string>;
+    applied_to_pay_date?: boolean;
+    differences?: Array<{ pay_date: string; field: string; register: string; paychecks: string }>;
+  };
 };
 export type RegisterAttestation = {
   actor_id: number;
@@ -209,6 +251,16 @@ export const priorProviderHistoryApi = {
       payload, step, lock_version, tax_year, register_name, confirmed, acknowledgement: CONFIRM_ALL_ACK,
     }),
   preview: (payload: HistoryPayload) => api.post<HistoryPreview>(`${path}/preview`, { payload }),
+  registerTemplate: () => api.getBlob(`${path}/register_template`),
+  /** Stages a register file into the tax year's draft; it records nothing. */
+  importRegister: (file: File, tax_year: number, lock_version: number | undefined, step: number) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("tax_year", String(tax_year));
+    form.append("step", String(step));
+    if (lock_version !== undefined) form.append("lock_version", String(lock_version));
+    return api.postForm<{ draft: HistoryDraft }>(`${path}/import_register`, form);
+  },
   convert: (
     payload: HistoryPayload,
     preview_digest: string,
