@@ -48,23 +48,19 @@ module Api
         # through complete and left through reopen.
         def update
           body = params.require(:operation_task)
-          if body.key?(:status) && (!EDITABLE_STATUSES.include?(body[:status]) || @task.done?)
-            return render_tax_refused(code: "use_complete_or_reopen", resource_type: "PracticeOperationTask",
-              error: "Complete a task with POST /complete and reopen it with POST /reopen", metadata: { task_id: @task.id })
-          end
+          guard = lambda do |task|
+            next unless body.key?(:status) && (!EDITABLE_STATUSES.include?(body[:status]) || task.done?)
 
-          change_task! { @task.assign_attributes(body.permit(*EDITABLE)) }
+            [ :refuse, "use_complete_or_reopen", "Complete a task with POST /complete and reopen it with POST /reopen" ]
+          end
+          change_task!(guard) { @task.assign_attributes(body.permit(*EDITABLE)) }
         end
 
         # POST /api/v1/tax_practice/operation_tasks/:id/complete
         # { evidence_note, proof_url }
         def complete
-          if @task.done?
-            tax_audit("read", resource: @task, metadata: { already_done: true })
-            return render json: { operation_task: PracticeOperationsPayload.task(@task) }
-          end
-
-          change_task! do
+          guard = ->(task) { [ :unchanged, { already_done: true } ] if task.done? }
+          change_task!(guard) do
             @task.assign_attributes(params.fetch(:operation_task, {}).permit(:evidence_note, :proof_url))
             @task.status = "done"
             @task.completed_by = current_user
@@ -73,12 +69,8 @@ module Api
 
         # POST /api/v1/tax_practice/operation_tasks/:id/reopen
         def reopen
-          unless @task.done?
-            tax_audit("read", resource: @task, metadata: { already_open: true })
-            return render json: { operation_task: PracticeOperationsPayload.task(@task) }
-          end
-
-          change_task! { @task.status = "not_started" }
+          guard = ->(task) { [ :unchanged, { already_open: true } ] unless task.done? }
+          change_task!(guard) { @task.status = "not_started" }
         end
 
         private
@@ -94,14 +86,20 @@ module Api
         end
 
         # Locks the cycle's tasks in ID order (the same order every writer
-        # uses), applies the change, saves, refreshes the cycle's status and
-        # logs it. Refusals are logged 422s; an edit that changes nothing is a
-        # logged read.
-        def change_task!
+        # uses), reloads the task under that lock, then asks the guard (which
+        # sees the locked, current task) whether to refuse or to answer as
+        # unchanged; otherwise applies the change, saves, refreshes the cycle's
+        # status and logs it. Refusals are logged 422s; an edit that changes
+        # nothing is a logged read.
+        def change_task!(guard = nil)
+          outcome = nil
           PracticeOperationTask.transaction do
             @cycle.lock!
             locked = @cycle.tasks.order(:id).lock.to_a.index_by(&:id)
             @task = locked.fetch(@task.id)
+            outcome = guard&.call(@task)
+            next if outcome
+
             yield
             @task.save!
             next unless @task.saved_changes?
@@ -110,7 +108,16 @@ module Api
             record_tax_audit!("mutation", resource: @task, metadata: { changed_fields: changed_fields(@task),
               status: @task.status, cycle_id: @cycle.id, evidence_given: (@task.evidence_note.present? || @task.proof_url.present? if @task.done?) }.compact)
           end
-          tax_audit("read", resource: @task, metadata: { unchanged: true }) unless @task.saved_changes?
+          if outcome&.first == :refuse
+            return render_tax_refused(code: outcome[1], resource_type: "PracticeOperationTask", error: outcome[2],
+              metadata: { task_id: @task.id })
+          end
+
+          if outcome
+            tax_audit("read", resource: @task, metadata: outcome[1])
+          elsif !@task.saved_changes?
+            tax_audit("read", resource: @task, metadata: { unchanged: true })
+          end
           render json: { operation_task: PracticeOperationsPayload.task(@task), cycle_status: @cycle.status }
         rescue ActiveRecord::RecordInvalid
           render_tax_refused(code: refusal_code, record: @task)

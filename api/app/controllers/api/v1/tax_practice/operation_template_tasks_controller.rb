@@ -146,9 +146,21 @@ module Api
             metadata: { template_id: @template.id })
         end
 
+        # A migrated assignment can't be edited, so its excluded task IDs
+        # can't be cleaned up when the task goes.
+        def legacy_assignment_excludes_task?
+          PracticeClientOperationAssignment.for_organization(tax_organization)
+            .where(practice_operation_template_id: @template.id, legacy_readonly: true)
+            .where("? = ANY (excluded_template_task_ids)", @task.id).exists?
+        end
+
         def destroy_refusal
           if @task.operation_tasks.exists?
             return [ "template_task_in_use", "The task has generated cycle tasks; deactivate it instead" ]
+          end
+          if legacy_assignment_excludes_task?
+            return [ "template_task_in_legacy_assignment",
+              "A migrated, read-only assignment excludes this task; deactivate the task instead" ]
           end
           return unless @template.template_tasks.where.not(id: @task.id).where("? = ANY (dependency_template_task_ids)", @task.id).exists?
 

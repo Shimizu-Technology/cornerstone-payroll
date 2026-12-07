@@ -245,8 +245,26 @@ class PracticeDailyTaskImport
       return Set.new unless entry
 
       xml = Nokogiri::XML(entry.get_input_stream.read(MAX_XLSX_UNPACKED_BYTES)) { |config| config.strict.nonet }
-      xml.xpath("//xmlns:c[xmlns:f]").to_set { |cell| cell["r"].to_s[/\d+\z/].to_i }
+      xml.remove_namespaces!
+      formula_row_numbers(xml)
     end
+  end
+
+  # Mirrors SafeXlsx::ValidatedCopy#scan!: a row without a usable "r" follows
+  # the one before it, and a cell without "r" sits in its row. Namespaces are
+  # already stripped, so a prefixed worksheet reads the same.
+  def formula_row_numbers(xml)
+    numbers = Set.new
+    index = 0
+    xml.xpath("//row").each do |row|
+      explicit = row["r"].to_s.strip
+      index = explicit.match?(/\A\d+\z/) && explicit.to_i.positive? ? explicit.to_i : index + 1
+      row.xpath("./c[f]").each do |cell|
+        number = cell["r"].to_s[/\d+\z/].to_i
+        numbers << (number.positive? ? number : index)
+      end
+    end
+    numbers
   end
 
   def formula_text?(row)

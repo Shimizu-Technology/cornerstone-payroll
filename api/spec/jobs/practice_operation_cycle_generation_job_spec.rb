@@ -87,6 +87,24 @@ RSpec.describe PracticeOperationCycleGenerationJob, type: :job do
       .with(an_instance_of(ActiveRecord::StatementInvalid), hash_including(context: hash_including(organization_id: organization.id)))
   end
 
+  it "raises PartialFailure for retry when one assignment fails but its siblings succeed, then retries cleanly" do
+    tax_workspace_on!(organization)
+    failing = assignment!(organization, "Failing close")
+    sibling = assignment!(organization, "Sibling close")
+    allow(PracticeOperationCycleGenerator).to receive(:generate!).and_call_original
+    allow(PracticeOperationCycleGenerator).to receive(:generate!)
+      .with(hash_including(assignment: having_attributes(id: failing.id))).and_raise(ActiveRecord::StatementInvalid, "boom")
+    allow(Rails.error).to receive(:report).and_call_original
+
+    expect { described_class.perform_now }
+      .to raise_error(described_class::PartialFailure, /organizations #{organization.id}\z/)
+    expect(cycles(organization).map(&:practice_client_operation_assignment_id)).to eq([ sibling.id ])
+
+    allow(PracticeOperationCycleGenerator).to receive(:generate!).and_call_original
+    expect { described_class.perform_now }.not_to raise_error
+    expect(cycles(organization).map(&:practice_client_operation_assignment_id)).to match_array([ failing.id, sibling.id ])
+  end
+
   it "does nothing and needs no isolated runtime while no organization has the workspace on" do
     assignment!(dark_org, "Dark close")
     allow(RlsDatabase).to receive(:verify_isolated_runtime!).and_call_original

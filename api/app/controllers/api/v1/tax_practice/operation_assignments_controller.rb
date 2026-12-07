@@ -66,6 +66,11 @@ module Api
           return render_legacy_refused(@assignment) if @assignment.legacy_readonly
 
           save_assignment!(@assignment) do
+            # Template first, then the assignment: the order the generator
+            # takes, and it holds a concurrent template-task delete off until
+            # this edit's excluded task IDs are saved.
+            PracticeOperationTemplate.for_organization(tax_organization).lock("FOR SHARE")
+              .find(@assignment.practice_operation_template_id)
             @assignment.lock!
             @assignment.assign_attributes(assignment_params)
           end

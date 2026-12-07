@@ -54,6 +54,11 @@ module PracticeOperationRecord
   def staff_hold_tax_grants(*columns)
     columns.each do |column|
       next unless will_save_change_to_attribute?(column) && self[column].present?
+
+      unless self[column].is_a?(Integer) && self[column].between?(1, 2**63 - 1)
+        errors.add(column, "must be a valid user ID")
+        next
+      end
       next if TaxStaffAccessGrant.lookup_active(user_id: self[column], organization_id: organization_id)
 
       errors.add(column, "must hold an active Tax staff grant in this organization")

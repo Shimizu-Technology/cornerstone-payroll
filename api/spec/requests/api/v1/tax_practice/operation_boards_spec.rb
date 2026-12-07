@@ -257,6 +257,77 @@ RSpec.describe "Api::V1::TaxPractice operations boards", type: :request do
     expect(response).to have_http_status(:ok)
   end
 
+  it "refuses to delete a template task a migrated read-only assignment excludes, instead of failing with a 500" do
+    template_id, reconcile_id, file_id = create_template!
+    client # created in the staff scope, before the import's system scope
+    legacy_id = TenantScope.as_tax_system(reason: "Import migrated assignment", actor: "spec") do
+      PracticeClientOperationAssignment.create!(organization: organization, tax_client: client,
+        template: PracticeOperationTemplate.find(template_id), legacy_readonly: true, is_active: false, auto_generate: false,
+        excluded_template_task_ids: [ file_id ]).id
+    end
+    tasks_path = "#{base}/operation_templates/#{template_id}/tasks"
+
+    delete "#{tasks_path}/#{file_id}", headers: tax_sign_in(tax_admin)
+    expect(response).to have_http_status(:unprocessable_content), response.body
+    expect(response.parsed_body.fetch("code")).to eq("template_task_in_legacy_assignment")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+    expect(as_tax_staff(organization) { PracticeOperationTemplateTask.exists?(file_id) }).to be(true)
+    expect(as_tax_staff(organization) { PracticeClientOperationAssignment.find(legacy_id).excluded_template_task_ids }).to eq([ file_id ])
+
+    delete "#{tasks_path}/#{reconcile_id}", headers: tax_sign_in(tax_admin)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("template_task_has_dependents")
+  end
+
+  it "locks the template before the assignment when editing an assignment" do
+    template_id, = create_template!
+    assignment_id = assign!(template_id)
+    locks = []
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+      sql = payload[:sql]
+      locks << :template if sql.include?('FROM "practice_operation_templates"') && sql.include?("FOR SHARE")
+      locks << :assignment if sql.include?('FROM "practice_client_operation_assignments"') && sql.include?("FOR UPDATE")
+    end
+
+    json_patch("#{base}/operation_assignments/#{assignment_id}", tax_admin, operation_assignment: { cadence_type: "quarterly" })
+    expect(response).to have_http_status(:ok), response.body
+    expect(locks.first(2)).to eq(%i[template assignment])
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
+  end
+
+  it "decides done-or-open under the cycle lock and answers an unchanged complete or reopen with the cycle's status" do
+    template_id, = create_template!
+    json_post("#{base}/operation_cycles", preparer, practice_client_operation_assignment_id: assign!(template_id))
+    first_id = response.parsed_body.dig("operation_cycle", "tasks", 0, "id")
+
+    post "#{base}/operation_tasks/#{first_id}/reopen", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body).to include("cycle_status" => "active")
+    post "#{base}/operation_tasks/#{first_id}/complete", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:ok), response.body
+    completed_by = response.parsed_body.dig("operation_task", "completed_by_id")
+    post "#{base}/operation_tasks/#{first_id}/complete", headers: tax_sign_in(tax_admin), as: :json,
+      params: { operation_task: { evidence_note: "Overwrite attempt" } }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body).to include("cycle_status" => "active")
+    expect(response.parsed_body.fetch("operation_task")).to include("completed_by_id" => completed_by, "evidence_note" => nil)
+    json_patch("#{base}/operation_tasks/#{first_id}", preparer, operation_task: { status: "blocked" })
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("use_complete_or_reopen")
+    metadata = tax_audit_entries.select { |entry| entry.outcome == "success" }.map(&:metadata)
+    expect(metadata).to include(a_hash_including("already_open" => true), a_hash_including("already_done" => true))
+  end
+
+  it "refuses an out-of-range assignee ID with a validation error instead of a database error" do
+    template_id, reconcile_id = create_template!
+    json_patch("#{base}/operation_templates/#{template_id}/tasks/#{reconcile_id}", tax_admin,
+      template_task: { default_assignee_id: 2**63 })
+    expect(response).to have_http_status(:unprocessable_content), response.body
+    expect(response.parsed_body.fetch("code")).to eq("template_task_invalid")
+    expect(response.parsed_body.fetch("errors")).to include(a_string_matching(/default assignee.*valid user ID/i))
+  end
+
   it "refuses manual generation for an archived client and logs the refusal" do
     template_id, = create_template!
     assignment_id = assign!(template_id)

@@ -239,6 +239,54 @@ RSpec.describe "Api::V1::TaxPractice daily task board", type: :request do
     expect(log.map { |entry| entry.metadata.to_json }.join).not_to include("Prepare 1040")
   end
 
+  # A hand-written worksheet: SafeXlsx accepts cells without "r" and elements
+  # under a namespace prefix, so the formula check has to read both.
+  def worksheet_xlsx(sheet_xml)
+    Zip::OutputStream.write_buffer do |zip|
+      Zip::File.open_buffer(StringIO.new(xlsx([ %w[Title] ]))) do |source|
+        source.each do |entry|
+          zip.put_next_entry(entry.name)
+          zip.write(entry.name == "xl/worksheets/sheet1.xml" ? sheet_xml : entry.get_input_stream.read)
+        end
+      end
+    end.string
+  end
+
+  it "refuses an uncached formula cell without an r attribute, and one under a prefixed namespace" do
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    unnumbered = %(<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="#{main}"><sheetData>) +
+                 %(<row r="1"><c r="A1" t="inlineStr"><is><t>Title</t></is></c></row>) +
+                 %(<row r="2"><c r="A2" t="inlineStr"><is><t>Totals</t></is></c><c><f>1+1</f></c></row>) +
+                 %(</sheetData></worksheet>)
+    prefixed = %(<?xml version="1.0" encoding="UTF-8"?><x:worksheet xmlns:x="#{main}"><x:sheetData>) +
+               %(<x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:t>Title</x:t></x:is></x:c></x:row>) +
+               %(<x:row r="2"><x:c r="A2" t="inlineStr"><x:is><x:t>Totals</x:t></x:is></x:c><x:c r="B2"><x:f>1+1</x:f></x:c></x:row>) +
+               %(</x:sheetData></x:worksheet>)
+    xlsx_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    # Whatever the reader makes of such a file, nothing is imported from it.
+    { "unnumbered.xlsx" => unnumbered, "prefixed.xlsx" => prefixed }.each do |name, sheet|
+      post "#{imports}/preview", headers: tax_sign_in(preparer),
+        params: { task_date: "2026-12-09", file: upload(worksheet_xlsx(sheet), name: name, type: xlsx_type) }
+      rows = response.parsed_body["rows"]
+      expect(response).to have_http_status(:unprocessable_content).or(have_http_status(:ok)), "#{name}: #{response.body}"
+      expect(rows.to_a.all? { |row| row["errors"].to_a.any? { |error| error.match?(/Formulas aren't imported/) } }).to be(true), name
+    end
+    expect(board(date: "2026-12-09").map { |task| task["title"] }).not_to include("Totals")
+
+    # The formula scan itself finds the cell in both shapes: a cell with no
+    # r takes its row's number, and a prefixed worksheet reads the same.
+    importer = PracticeDailyTaskImport.allocate
+    { unnumbered => Set.new([ 2 ]), prefixed => Set.new([ 2 ]),
+      unnumbered.sub('<row r="2">', "<row>") => Set.new([ 2 ]) }.each do |sheet, expected|
+      Tempfile.create([ "formula-scan", ".xlsx" ], binmode: true) do |file|
+        file.write(worksheet_xlsx(sheet))
+        file.flush
+        expect(importer.send(:formula_rows, file.path, "xl/worksheets/sheet1.xml")).to eq(expected)
+      end
+    end
+  end
+
   it "refuses formula text in CSV cells, keeps numbered status labels, and refuses an import with no valid row" do
     csv = <<~CSV
       Title,Description,Status
