@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6307,6 +6307,56 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
     t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
   end
 
+  create_table "tax_return_documents", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.bigint "tax_return_id", null: false
+    t.string "category", default: "other", null: false
+    t.string "filename", null: false
+    t.string "content_type", null: false
+    t.bigint "byte_size", null: false
+    t.string "checksum_sha256", null: false
+    t.string "description"
+    t.boolean "client_visible", default: false, null: false
+    t.string "scan_status", default: "pending", null: false
+    t.timestamptz "scanned_at"
+    t.string "quarantine_key"
+    t.string "storage_key"
+    t.string "upload_source", default: "staff", null: false
+    t.bigint "uploaded_by_id"
+    t.string "legacy_uploaded_by_name"
+    t.timestamptz "deleted_at"
+    t.bigint "deleted_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "deleted_by_id", "organization_id" ], name: "idx_tax_return_documents_deleted_by", where: "(deleted_by_id IS NOT NULL)"
+    t.index [ "id", "organization_id" ], name: "idx_tax_return_documents_tenant_key", unique: true
+    t.index [ "id" ], name: "idx_tax_return_documents_clean_cursor", where: "(((scan_status)::text = 'clean'::text) AND (deleted_at IS NULL))"
+    t.index [ "organization_id", "id" ], name: "idx_tax_return_documents_pending_scan", where: "(((scan_status)::text = 'pending'::text) AND (deleted_at IS NULL))"
+    t.index [ "organization_id", "tax_return_id", "id" ], name: "idx_tax_return_documents_org_return"
+    t.index [ "quarantine_key" ], name: "idx_tax_return_documents_quarantine_key", unique: true, where: "(quarantine_key IS NOT NULL)"
+    t.index [ "storage_key" ], name: "idx_tax_return_documents_storage_key", unique: true, where: "(storage_key IS NOT NULL)"
+    t.index [ "tax_client_id", "organization_id" ], name: "idx_tax_return_documents_client"
+    t.index [ "tax_return_id", "tax_client_id", "organization_id" ], name: "idx_tax_return_documents_return_client"
+    t.index [ "uploaded_by_id", "organization_id" ], name: "idx_tax_return_documents_uploaded_by", where: "(uploaded_by_id IS NOT NULL)"
+    t.check_constraint "byte_size >= 1 AND byte_size <= 52428800", name: "tax_return_documents_byte_size_check"
+    t.check_constraint "category::text = ANY (ARRAY['w2'::character varying, '1099'::character varying, 'id'::character varying, 'prior_return'::character varying, 'draft_return'::character varying, 'final_return'::character varying, 'tax_notice'::character varying, 'organizer'::character varying, 'supporting_statement'::character varying, 'other'::character varying]::text[])", name: "tax_return_documents_category_check"
+    t.check_constraint "char_length(btrim(filename::text)) >= 1 AND char_length(btrim(filename::text)) <= 255 AND filename::text !~ '[/\\\\[:cntrl:]]'::text", name: "tax_return_documents_filename_check"
+    t.check_constraint "checksum_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "tax_return_documents_checksum_check"
+    t.check_constraint "content_type::text = ANY (ARRAY['application/pdf'::character varying, 'image/png'::character varying, 'image/jpeg'::character varying, 'image/webp'::character varying, 'text/plain'::character varying, 'text/csv'::character varying, 'application/msword'::character varying, 'application/vnd.ms-excel'::character varying, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'::character varying, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'::character varying]::text[])", name: "tax_return_documents_content_type_check"
+    t.check_constraint "deleted_at IS NOT NULL OR deleted_by_id IS NULL", name: "tax_return_documents_deleted_by_with_deleted_at"
+    t.check_constraint "deleted_at IS NOT NULL OR scan_status::text <> 'clean'::text OR storage_key IS NOT NULL AND quarantine_key IS NULL AND scanned_at IS NOT NULL", name: "tax_return_documents_clean_in_vault"
+    t.check_constraint "deleted_at IS NOT NULL OR scan_status::text <> 'pending'::text OR quarantine_key IS NOT NULL", name: "tax_return_documents_pending_in_quarantine"
+    t.check_constraint "deleted_at IS NULL OR client_visible = false", name: "tax_return_documents_deleted_hidden"
+    t.check_constraint "description IS NULL OR char_length(description::text) <= 500", name: "tax_return_documents_description_check"
+    t.check_constraint "legacy_uploaded_by_name IS NULL OR char_length(legacy_uploaded_by_name::text) <= 200", name: "tax_return_documents_legacy_uploaded_by_name_check"
+    t.check_constraint "quarantine_key IS NULL OR char_length(quarantine_key::text) <= 1024 AND quarantine_key::text !~ '(^|/)\\.\\.(/|$)'::text AND starts_with(quarantine_key::text, ((('tax_quarantine/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text)", name: "tax_return_documents_quarantine_key_namespace"
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying, 'pending'::character varying, 'clean'::character varying, 'infected'::character varying, 'error'::character varying]::text[])", name: "tax_return_documents_scan_status_check"
+    t.check_constraint "storage_key IS NULL OR char_length(storage_key::text) <= 1024 AND storage_key::text !~ '(^|/)\\.\\.(/|$)'::text AND starts_with(storage_key::text, ((('tax_vault/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text)", name: "tax_return_documents_storage_key_namespace"
+    t.check_constraint "storage_key IS NULL OR scan_status::text = 'clean'::text", name: "tax_return_documents_vault_only_clean"
+    t.check_constraint "upload_source::text = ANY (ARRAY['staff'::character varying, 'portal'::character varying, 'public_intake'::character varying, 'legacy_import'::character varying]::text[])", name: "tax_return_documents_upload_source_check"
+  end
+
   create_table "tax_return_income_sources", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "tax_return_id", null: false
@@ -6401,6 +6451,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index [ "id", "organization_id" ], name: "idx_tax_returns_tenant_key", unique: true
+    t.index [ "id", "tax_client_id", "organization_id" ], name: "idx_tax_returns_client_tenant_key", unique: true
     t.index [ "organization_id", "assigned_to_id" ], name: "idx_tax_returns_org_assignee"
     t.index [ "organization_id", "due_on" ], name: "idx_tax_returns_org_due_on"
     t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_returns_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
@@ -8924,6 +8975,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
   add_foreign_key "tax_dependents", "organizations", on_delete: :restrict
   add_foreign_key "tax_dependents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "organizations", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "tax_returns", column: [ "tax_return_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_return_documents_tax_return_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "users", column: [ "deleted_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_deleted_by_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "users", column: [ "uploaded_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_uploaded_by_tenant", on_delete: :restrict
   add_foreign_key "tax_return_income_sources", "organizations", on_delete: :restrict
   add_foreign_key "tax_return_income_sources", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_income_sources_tax_return_tenant", on_delete: :restrict
   add_foreign_key "tax_return_workflow_events", "organizations", on_delete: :restrict

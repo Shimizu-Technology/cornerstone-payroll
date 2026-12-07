@@ -52,6 +52,7 @@ class TaxReturn < ApplicationRecord
   belongs_to :related_tax_return, class_name: "TaxReturn", optional: true
   has_many :income_sources, class_name: "TaxReturnIncomeSource", dependent: :restrict_with_error
   has_many :workflow_events, class_name: "TaxReturnWorkflowEvent", dependent: :restrict_with_error
+  has_many :documents, class_name: "TaxReturnDocument", dependent: :restrict_with_error
 
   attr_readonly :tax_client_id, :legacy_source_id
 

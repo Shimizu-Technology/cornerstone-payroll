@@ -130,6 +130,10 @@ Rails.application.routes.draw do
             get :events
           end
           resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
+          # Private Tax Documents Vault (#973).
+          resources :documents, controller: "tax_return_documents", only: %i[index show create update destroy] do
+            member { post :download_url }
+          end
         end
       end if payroll_routes
 

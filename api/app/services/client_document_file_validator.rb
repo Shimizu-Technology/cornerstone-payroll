@@ -43,21 +43,24 @@ class ClientDocumentFileValidator
 
   attr_reader :content_type
 
-  def initialize(file)
+  # max_bytes: Tax Documents Vault uploads (#973) allow 50 MB; every other
+  # caller keeps ClientDocument's 25 MB.
+  def initialize(file, max_bytes: ClientDocument::MAX_FILE_SIZE)
     @file = file
+    @max_bytes = max_bytes
     @extension = File.extname(file.original_filename.to_s).delete(".").downcase
   end
 
   def validate!
     raise InvalidFile, "must not be empty" if @file.size.to_i <= 0
-    raise InvalidFile, "must be 25 MB or smaller" if @file.size.to_i > ClientDocument::MAX_FILE_SIZE
+    raise InvalidFile, too_large_message if @file.size.to_i > @max_bytes
     unless TYPES.key?(@extension)
       raise InvalidFile, "must be one of: #{TYPES.keys.join(', ')}. Macro-enabled files and programs are not supported."
     end
 
     @file.tempfile.rewind
-    bytes = @file.tempfile.read(ClientDocument::MAX_FILE_SIZE + 1)
-    raise InvalidFile, "must be 25 MB or smaller" if bytes.bytesize > ClientDocument::MAX_FILE_SIZE
+    bytes = @file.tempfile.read(@max_bytes + 1)
+    raise InvalidFile, too_large_message if bytes.bytesize > @max_bytes
     raise InvalidFile, "could not be read completely. Please choose the file again." unless bytes.bytesize == @file.size.to_i
 
     detected = Marcel::MimeType.for(StringIO.new(bytes))
@@ -80,6 +83,10 @@ class ClientDocumentFileValidator
   end
 
   private
+
+  def too_large_message
+    "must be #{@max_bytes / 1.megabyte} MB or smaller"
+  end
 
   def mismatch!
     raise InvalidFile, "does not match its file extension. Please export it again in the correct format."

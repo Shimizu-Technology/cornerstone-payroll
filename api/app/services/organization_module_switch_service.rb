@@ -440,7 +440,10 @@ module OrganizationModuleSwitchService
     # - an active organization admin with two-step sign-in set up, so grants
     #   can be managed under the unconditional second-factor step-up;
     # - an active tax_practice_counsel clearance, unless the organization is a
-    #   demo.
+    #   demo;
+    # - a real malware scanner for Tax documents (the no-op scanner is refused
+    #   outside the test environment) and a configured private Tax document
+    #   storage target (#973).
     def tax_practice_readiness(organization, label, memo)
       isolation_failure = memo.fetch(:isolated_runtime) { memo[:isolated_runtime] = isolated_runtime_failure }
       mfa = memo.fetch(:org_admin_mfa) { memo[:org_admin_mfa] = OrganizationAdminMfaEnrollment.status(organization) }
@@ -460,7 +463,15 @@ module OrganizationModuleSwitchService
                   end),
         readiness_check("tax_practice_counsel_clearance", "Counsel clearance is recorded", cleared,
           passed: organization.demo? ? "Demo organizations don't need counsel clearance." : "An active counsel clearance is on file.",
-          failed: "A platform admin must record counsel clearance before turning on #{label}.")
+          failed: "A platform admin must record counsel clearance before turning on #{label}."),
+        readiness_check("tax_malware_scanner_ready", "Tax document malware scanning is configured",
+          TaxDocumentScanner.readiness_failure.nil?,
+          passed: "Tax documents are scanned for malware before anyone can open them.",
+          failed: "A real malware scanner must be configured for Tax documents before turning on #{label}."),
+        readiness_check("tax_document_storage_ready", "Private Tax document storage is configured",
+          TaxDocumentStorage.configuration_failure.nil?,
+          passed: "Tax documents have their own private storage and quarantine.",
+          failed: "Private Tax document storage must be configured before turning on #{label}.")
       ]
     end
 

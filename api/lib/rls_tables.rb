@@ -119,7 +119,8 @@ module RlsTables
   # register their tables here.
   RLS_TAX_PROTECTED_TABLES = %w[
     practice_service_tasks practice_service_types tax_audit_logs tax_client_contacts tax_client_service_types
-    tax_clients tax_dependents tax_return_income_sources tax_return_workflow_events tax_returns tax_workflow_stages
+    tax_clients tax_dependents tax_return_documents tax_return_income_sources tax_return_workflow_events tax_returns
+    tax_workflow_stages
   ].freeze
   RLS_WEBSITE_PROTECTED_TABLES = [].freeze
 
@@ -129,7 +130,13 @@ module RlsTables
   # expected policies from the same options.
   RLS_TAX_POLICY_OPTIONS = {
     # Staff read their own organization's entries; tax_audit_log_append writes.
-    "tax_audit_logs" => { staff: :select }.freeze
+    "tax_audit_logs" => { staff: :select }.freeze,
+    # A portal session reads only its own client's documents that staff made
+    # client_visible, that scanned clean and that aren't deleted (#973).
+    "tax_return_documents" => {
+      portal: { client_column: "tax_client_id", visible_column: "client_visible",
+                condition: "scan_status = 'clean' AND deleted_at IS NULL" }.freeze
+    }.freeze
   }.freeze
   # Website table => expected "name:cmd:permissive|restrictive" policy
   # signatures, registered with the Website policies in p3.05. A Website table

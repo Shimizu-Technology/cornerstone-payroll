@@ -343,9 +343,10 @@ module RlsDatabase
   #   (TenantScope.as_tax_system), which Payroll's own policies don't accept.
   # - tax_staff (staff: :all) or tax_staff_select (staff: :select): the
   #   organization under app.tax_scope = 'staff'.
-  # - portal: { client_column:, visible_column: nil, commands: [:select] }:
-  #   tax_portal_select/insert/update for that organization's client, and only
-  #   rows where visible_column is true.
+  # - portal: { client_column:, visible_column: nil, condition: nil,
+  #   commands: [:select] }: tax_portal_select/insert/update for that
+  #   organization's client, and only rows where visible_column is true and
+  #   the trusted SQL condition holds.
   # - intake: { submission_column:, commands: [:select, :insert],
   #   insert_condition: nil, update_condition: nil }: tax_intake_select/insert/
   #   update for the one submission; the conditions are trusted SQL fragments
@@ -445,9 +446,10 @@ module RlsDatabase
     policies << (staff == :all ? [ "tax_staff", "ALL", true, scoped.call("staff"), scoped.call("staff") ] :
       [ "tax_staff_select", "SELECT", true, scoped.call("staff"), nil ])
     if portal
-      portal = tax_context_options(portal, %i[client_column visible_column commands], required: :client_column)
+      portal = tax_context_options(portal, %i[client_column visible_column condition commands], required: :client_column)
       read = "#{scoped.call('portal')} AND #{column.call(portal[:client_column])} = #{helper.call('app_try_tax_client_id')}"
       read += " AND #{column.call(portal[:visible_column])} = true" if portal[:visible_column]
+      read += " AND (#{portal[:condition]})" if portal[:condition]
       commands = tax_commands(portal.fetch(:commands, [ :select ]))
       policies << [ "tax_portal_select", "SELECT", true, read, nil ] if commands.include?(:select)
       policies << [ "tax_portal_insert", "INSERT", true, nil, read ] if commands.include?(:insert)

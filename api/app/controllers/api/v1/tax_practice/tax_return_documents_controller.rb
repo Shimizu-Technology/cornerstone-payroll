@@ -1,0 +1,298 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module TaxPractice
+      # The private Tax Documents Vault on a Tax return (#973). Every Tax staff
+      # role may list, read, upload, recategorize, show to or hide from the
+      # client, open and delete a return's documents.
+      #
+      # - Uploads (multipart: file, category, description, client_visible) are
+      #   up to 50 MB, checked against the allowed types by their bytes, and
+      #   land pending in quarantine; client_visible is false unless staff
+      #   send true. They're refused (503) without a real malware scanner or
+      #   configured Tax storage.
+      # - download_url returns a short-lived signed link to the vault copy of a
+      #   clean file only; any other scan status is refused (409) and logged.
+      # - Delete tombstones the row, then removes its stored objects.
+      #
+      # Every request writes tax_audit_logs (never Payroll's audit_logs) with
+      # field names and IDs only, never file names or contents.
+      class TaxReturnDocumentsController < BaseController
+        PER_PAGE = 50
+        MAX_PER_PAGE = 100
+        EDITABLE = %w[category description client_visible].freeze
+        BOOLEANS = { true => true, false => false, "true" => true, "false" => false }.freeze
+
+        before_action :set_tax_return
+        before_action :set_document, only: %i[show update destroy download_url]
+
+        # GET /api/v1/tax_practice/returns/:tax_return_id/documents
+        # Keyset pages: pass meta.next_after_id back as after_id.
+        def index
+          per_page = bounded_integer(params[:per_page], 1, MAX_PER_PAGE) || PER_PAGE
+          after_id = params[:after_id].present? ? tax_record_id(params[:after_id]) : 0
+          return refuse_filter(:after_id) unless after_id
+
+          scope = documents.where(TaxReturnDocument.arel_table[:id].gt(after_id))
+          if params[:category].present?
+            return refuse_filter(:category) unless TaxReturnDocument::CATEGORIES.include?(params[:category])
+
+            scope = scope.where(category: params[:category])
+          end
+          page = scope.includes(:uploaded_by).ordered.limit(per_page + 1).to_a
+          more = page.size > per_page
+          page = page.first(per_page)
+          tax_audit("read", resource_type: "TaxReturnDocument", metadata: { tax_return_id: @tax_return.id,
+            result_count: page.size, category: params[:category].presence }.compact)
+          render json: { documents: page.map { |document| TaxReturnDocumentPayload.summary(document) },
+            meta: { per_page: per_page, next_after_id: (page.last.id if more) } }
+        end
+
+        # GET /api/v1/tax_practice/returns/:tax_return_id/documents/:id
+        def show
+          tax_audit("read", resource: @document, metadata: { tax_return_id: @tax_return.id })
+          render json: { document: TaxReturnDocumentPayload.summary(@document) }
+        end
+
+        # POST /api/v1/tax_practice/returns/:tax_return_id/documents
+        def create
+          file = params[:file]
+          unless file.respond_to?(:tempfile) && file.respond_to?(:original_filename) && file.respond_to?(:size)
+            return render_tax_refused(code: "tax_document_file_required", resource_type: "TaxReturnDocument",
+              error: "Choose a file to upload", metadata: { tax_return_id: @tax_return.id })
+          end
+          visible = boolean_param(params, :client_visible, default: false)
+          return unless visible.in?([ true, false ])
+
+          if (failure = TaxDocumentScanner.readiness_failure || TaxDocumentStorage.configuration_failure)
+            return render_tax_unavailable(code: "tax_document_uploads_unavailable", error: failure, category: "upload")
+          end
+
+          content_type = begin
+            ClientDocumentFileValidator.new(file, max_bytes: TaxReturnDocument::MAX_BYTES).validate!
+          rescue ClientDocumentFileValidator::InvalidFile => error
+            return render_tax_refused(code: "tax_document_file_invalid", resource_type: "TaxReturnDocument",
+              error: "The file #{error.message}", metadata: { tax_return_id: @tax_return.id, invalid_fields: %w[file] })
+          end
+
+          document = TaxReturnDocument.new(organization: tax_organization, tax_return: @tax_return,
+            tax_client_id: @tax_return.tax_client_id, category: params[:category], description: params[:description],
+            client_visible: visible, filename: display_filename(file.original_filename), content_type: content_type,
+            byte_size: file.size, checksum_sha256: TaxDocumentStorage.sha256_io(file.tempfile), scan_status: "pending",
+            upload_source: "staff", uploaded_by: current_user)
+          document.quarantine_key = TaxDocumentStorage.key_for(TaxDocumentStorage::QUARANTINE_PREFIX,
+            organization_id: tax_organization.id, tax_return_id: @tax_return.id, filename: document.filename)
+          return render_tax_refused(code: "tax_document_invalid", record: document) unless document.valid?
+
+          store_and_record!(document, file)
+          return if performed?
+
+          enqueue_scan(document)
+          render json: { document: TaxReturnDocumentPayload.summary(document) }, status: :created
+        end
+
+        # PATCH /api/v1/tax_practice/returns/:tax_return_id/documents/:id
+        # { document: { category, description, client_visible } }. An edit
+        # that changes nothing is logged as a read.
+        def update
+          body = params[:document]
+          unless body.respond_to?(:key?)
+            return render_tax_refused(code: "tax_document_invalid", resource_type: "TaxReturnDocument",
+              error: "Send a document object", metadata: { tax_return_id: @tax_return.id, tax_return_document_id: @document.id })
+          end
+          attributes = body.permit(*EDITABLE).to_h
+          if body.key?(:client_visible)
+            visible = boolean_param(body, :client_visible, default: nil)
+            return unless visible.in?([ true, false ])
+
+            attributes["client_visible"] = visible
+          end
+
+          TaxReturnDocument.transaction do
+            @document.lock!
+            @document.assign_attributes(attributes)
+            next unless @document.changed?
+
+            changed = @document.changed.sort
+            @document.save!
+            record_tax_audit!("mutation", resource: @document, metadata: { tax_return_id: @tax_return.id, changed_fields: changed,
+              client_visible: @document.client_visible })
+          end
+          tax_audit("read", resource: @document, metadata: { unchanged: true }) unless @document.saved_changes?
+          render json: { document: TaxReturnDocumentPayload.summary(@document) }
+        rescue ActiveRecord::RecordInvalid
+          render_tax_refused(code: "tax_document_invalid", record: @document)
+        end
+
+        # POST /api/v1/tax_practice/returns/:tax_return_id/documents/:id/download_url
+        # { disposition: "attachment" (download, the default) or "inline"
+        # (preview) }.
+        def download_url
+          disposition = params[:disposition].presence || "attachment"
+          unless TaxDocumentStorage::DISPOSITIONS.include?(disposition)
+            return render_tax_refused(code: "invalid_disposition", resource_type: "TaxReturnDocument", error: "Unknown disposition",
+              metadata: { tax_return_id: @tax_return.id, tax_return_document_id: @document.id })
+          end
+          purpose = disposition == "inline" ? "preview" : "download"
+          unless @document.downloadable?
+            record_tax_audit!("download", outcome: "denied", http_status: 409, resource: @document,
+              reason: "Only a clean, scanned file can be opened",
+              metadata: { tax_return_id: @tax_return.id, scan_status: @document.scan_status, purpose: purpose })
+            return render json: { error: "This file can't be opened until its malware scan finds it clean.",
+              code: "tax_document_not_clean", scan_status: @document.scan_status }, status: :conflict
+          end
+
+          url = begin
+            TaxDocumentStorage.new.signed_url(@document.storage_key, organization_id: tax_organization.id,
+              filename: @document.filename, content_type: @document.content_type, disposition: disposition)
+          rescue TaxDocumentStorage::ConfigurationError, TaxDocumentStorage::InvalidKeyError => error
+            return render_tax_unavailable(code: "tax_document_storage_unavailable", category: "download", resource: @document,
+              error: "Tax document storage is unavailable. Try again shortly.", detail: error.class.name)
+          end
+          ttl = TaxDocumentStorage::URL_TTL.to_i
+          tax_audit("download", resource: @document, metadata: { tax_return_id: @tax_return.id, purpose: purpose, expires_in: ttl })
+          render json: { url: url, disposition: disposition, expires_in: ttl, expires_at: ttl.seconds.from_now.iso8601 }
+        end
+
+        # DELETE /api/v1/tax_practice/returns/:tax_return_id/documents/:id
+        def destroy
+          keys = []
+          TaxReturnDocument.transaction do
+            @document.lock!
+            keys = [ @document.storage_key, @document.quarantine_key ].compact
+            @document.update!(deleted_at: Time.current, deleted_by: current_user, client_visible: false)
+            record_tax_audit!("mutation", resource: @document, metadata: { tax_return_id: @tax_return.id, deleted: true,
+              scan_status: @document.scan_status })
+          end
+          purged = purge_storage!(keys)
+          render json: { document: TaxReturnDocumentPayload.summary(@document).merge(deleted: true), storage_purged: purged }
+        end
+
+        private
+
+        def set_tax_return
+          @tax_return = find_tax_record!(TaxReturn, params[:return_id])
+          @tax_audit_tax_client_id = @tax_return&.tax_client_id
+        end
+
+        def documents
+          @tax_return.documents.for_organization(tax_organization).live
+        end
+
+        def set_document
+          id = tax_record_id(params[:id])
+          @document = id && documents.find_by(id: id)
+          return if @document
+
+          render_tax_denied(:not_found, reason: "Tax document not found on this return",
+            metadata: { tax_return_id: @tax_return.id })
+        end
+
+        # Quarantine first, then the row and its audit entry in one
+        # transaction; if either fails, the quarantined object is removed.
+        def store_and_record!(document, file)
+          storage = TaxDocumentStorage.new
+          begin
+            storage.put_quarantine(document.quarantine_key, file.tempfile, content_type: document.content_type,
+              checksum: document.checksum_sha256)
+          rescue TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError => error
+            return render_tax_unavailable(code: "tax_document_storage_unavailable", category: "upload",
+              error: "Tax document storage is unavailable. Try again shortly.", detail: error.class.name)
+          end
+
+          begin
+            TaxReturnDocument.transaction do
+              document.save!
+              record_tax_audit!("upload", resource: document, metadata: { tax_return_id: @tax_return.id,
+                category: document.category, byte_size: document.byte_size, content_type: document.content_type,
+                client_visible: document.client_visible, scan_status: document.scan_status })
+            end
+          rescue StandardError => error
+            discard_quarantine(storage, document)
+            raise unless error.is_a?(ActiveRecord::RecordInvalid)
+
+            render_tax_refused(code: "tax_document_invalid", record: document)
+          end
+        end
+
+        def discard_quarantine(storage, document)
+          storage.delete(document.quarantine_key)
+        rescue TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError => error
+          PayrollTelemetry.log(:warn, "tax_document_storage_cleanup_failed", organization_id: tax_organization.id,
+            error_class: error.class.name, request_id: request.request_id)
+        end
+
+        # The upload has committed; a failed enqueue leaves it pending (and
+        # undownloadable) for a retry.
+        def enqueue_scan(document)
+          ScanTaxReturnDocumentJob.perform_later(document.id, document.organization_id)
+        rescue StandardError => error
+          PayrollTelemetry.log(:error, "tax_document_scan_enqueue_failed", tax_return_document_id: document.id,
+            organization_id: document.organization_id, error_class: error.class.name)
+        end
+
+        # Removes a deleted document's objects, then clears its keys (the only
+        # change a deleted row allows), logged as a second mutation. A failed
+        # removal keeps the keys for a later cleanup and reports false.
+        def purge_storage!(keys)
+          return true if keys.empty?
+
+          storage = TaxDocumentStorage.new
+          keys.each { |key| storage.delete(key) }
+          TaxReturnDocument.transaction do
+            @document.update!(storage_key: nil, quarantine_key: nil)
+            record_tax_audit!("mutation", resource: @document, metadata: { tax_return_id: @tax_return.id, storage_purged: true })
+          end
+          true
+        rescue TaxDocumentStorage::ConfigurationError, TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError => error
+          PayrollTelemetry.log(:warn, "tax_document_storage_cleanup_failed", tax_return_document_id: @document.id,
+            organization_id: tax_organization.id, error_class: error.class.name)
+          false
+        end
+
+        # A 503 written to tax_audit_logs before it's rendered.
+        def render_tax_unavailable(code:, error:, category:, resource: nil, detail: nil)
+          target = resource ? { resource: resource } : { resource_type: "TaxReturnDocument" }
+          record_tax_audit!(category, outcome: "error", http_status: 503, reason: error, **target,
+            metadata: { tax_return_id: @tax_return.id, code: code, error_class: detail }.compact)
+          render json: { error: error, code: code }, status: :service_unavailable
+        end
+
+        # true or false from a JSON boolean or "true"/"false"; anything else
+        # is a logged 422 (returns nil).
+        def boolean_param(source, key, default:)
+          return default unless source.key?(key)
+          return BOOLEANS.fetch(source[key]) if BOOLEANS.key?(source[key])
+
+          render_tax_refused(code: "tax_document_invalid", resource_type: "TaxReturnDocument",
+            error: "#{key} must be true or false", metadata: { tax_return_id: @tax_return.id, invalid_fields: [ key.to_s ] })
+          nil
+        end
+
+        # The name shown to staff: the file's own name without any path or
+        # control characters.
+        def display_filename(name)
+          base = File.basename(name.to_s.tr("\\", "/")).gsub(/[[:cntrl:]]/, "").squish
+          base = "upload" if base.blank? || base.match?(/\A\.+\z/)
+          base.last(255)
+        end
+
+        def refuse_filter(key)
+          tax_audit("read", resource_type: "TaxReturnDocument", metadata: { invalid_filter: key.to_s, tax_return_id: @tax_return.id })
+          render json: { error: "Invalid #{key}", code: "invalid_filter" }, status: :unprocessable_content
+          nil
+        end
+
+        def bounded_integer(value, min, max)
+          return nil if value.blank?
+
+          integer = Integer(value.to_s, 10)
+          integer if integer.between?(min, max)
+        rescue ArgumentError
+          nil
+        end
+      end
+    end
+  end
+end
