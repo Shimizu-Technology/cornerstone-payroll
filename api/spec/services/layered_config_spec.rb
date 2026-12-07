@@ -239,7 +239,10 @@ RSpec.describe "Layered firm configuration defaults" do
       expect(profile).to have_attributes(version: 2, effective_on: today, legacy_pinned: false,
         explicit_override_keys: %w[client_portal.sensitive_documents_visible employee_portal.former_access_years overtime.mode
           payday.calendar payday.non_business_day_rule workweek.alignment])
-      expect(profile.options).to eq(original.reload.options)
+      # The payday rule, unset on v1, is stored once it becomes an explicit
+      # override, so a later firm default can't move it; nothing else changes.
+      expect(profile.options).to eq(original.reload.options.deep_merge("payday" => { "non_business_day_rule" => "keep_in_calendar_year" }))
+      expect(audit_for(profile).metadata.fetch("materialized_values")).to eq("payday.non_business_day_rule" => "keep_in_calendar_year")
       expect(original.attributes.except("ends_on", "updated_at", "lock_version")).to eq(original_attributes)
       expect(original.ends_on).to eq(today - 1)
 
