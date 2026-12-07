@@ -485,6 +485,40 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       update_settings!(identification_mode: "pin_only")
     end
 
+    it "repairs duplicate digests by default while leaving valid credentials untouched" do
+      TenantScope.with_company(company.id) do
+        Timekeeping::Kiosk.new.configure_worker_credential!(company: company, employee_id: employee_other_site.id,
+          worker_code: "W-2", pin: "2468", authorize: auth)
+      end
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+
+      valid_digest = credential_for(employee_a).pin_lookup_digest
+      ActiveRecord::Base.connection.execute("DROP INDEX idx_tk_kiosk_creds_pin_lookup")
+      duplicate_digest = credential_for(employee_b).pin_lookup_digest
+      TenantScope.with_company(company.id) do
+        credential_for(employee_other_site).update_columns(pin_lookup_digest: duplicate_digest)
+      end
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      slips = response.parsed_body.fetch("pins")
+      expect(slips.map { |slip| slip.fetch("employee_id") })
+        .to contain_exactly(employee_b.id.to_s, employee_other_site.id.to_s)
+
+      expect(credential_for(employee_a).pin_lookup_digest).to eq(valid_digest)
+      repaired_digests = [ employee_b, employee_other_site ].map { |emp| credential_for(emp).pin_lookup_digest }
+      expect(repaired_digests.uniq.length).to eq(2)
+      expect(repaired_digests).not_to include(valid_digest)
+
+      audit = audit_rows("timekeeping_kiosk#worker_pins_assigned").last
+      expect(audit.metadata).to include("rotate_valid" => false, "assigned_count" => 2, "needing_count" => 2, "valid_count" => 1)
+      expect(audit.metadata.fetch("credential_ids"))
+        .to contain_exactly(credential_for(employee_b).id, credential_for(employee_other_site).id)
+
+      update_settings!(identification_mode: "pin_only")
+    end
+
     it "rotates valid PINs only with the matching confirm" do
       post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
       before_digests = [ employee_a, employee_b ].map { |employee| credential_for(employee).pin_lookup_digest }
@@ -518,7 +552,7 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
       expect(response).to have_http_status(:ok)
       body = response.parsed_body
-      expect(body).to include("pin_only_limit" => 100, "active_credential_count" => 2,
+      expect(body).to include("pin_only_limit" => 100, "pin_only_warning_at" => 90, "active_credential_count" => 2,
         "settings" => include("identification_mode" => "worker_code_and_pin", "pin_length" => 6))
       credentials = body.fetch("workers").to_h { |worker| [ worker.fetch("employee_id"), worker.fetch("credential") ] }
       expect(credentials.fetch(employee_a.id.to_s)).to include("pin_assigned" => true, "code_typable" => true)

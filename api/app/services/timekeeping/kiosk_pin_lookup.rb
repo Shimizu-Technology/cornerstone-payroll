@@ -42,6 +42,8 @@ module Timekeeping
     end
 
     def with_digests(digests_by_version, company_id:)
+      return TimekeepingKioskWorkerCredential.none if digests_by_version.empty?
+
       digests_by_version.map do |version, digest|
         TimekeepingKioskWorkerCredential.active.where(company_id: company_id, pin_lookup_key_version: version,
           pin_lookup_digest: digest)

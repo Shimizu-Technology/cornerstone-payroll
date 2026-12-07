@@ -135,6 +135,7 @@ module Timekeeping
         module_open: module_open,
         settings: serialize_settings(settings),
         pin_only_limit: KioskSettings::PIN_ONLY_LIMIT,
+        pin_only_warning_at: KioskSettings::PIN_ONLY_WARNING_AT,
         active_credential_count: credentials_by_emp.values.count(&:active?),
         sites: sites.map do |site|
           {
@@ -789,11 +790,12 @@ module Timekeeping
           }
         )
 
+        settings = KioskSettings.for(locked_company)
         {
           "device_token" => raw_token,
           "device" => serialize_public_device(locked_company, device, site),
-          "lock" => public_lock_state(locked_company, device, now)
-        }.merge(kiosk_configuration_fields(locked_company, device, site.timezone))
+          "lock" => public_lock_state(locked_company, device, now, settings: settings)
+        }.merge(kiosk_configuration_fields(locked_company, device, site.timezone, settings: settings))
       end
     end
 
@@ -815,13 +817,14 @@ module Timekeeping
         now = Time.current
         assert_device_current!(device, now)
         calendar = resolve_calendar(locked_company.id, now)
+        settings = KioskSettings.for(locked_company)
         {
           "device" => serialize_public_device(locked_company, device, site),
           "timezone" => calendar[:timezone],
           "server_now" => format_instant(now, calendar[:timezone]),
           "local_date" => calendar[:work_date].iso8601,
-          "lock" => public_lock_state(locked_company, device, now)
-        }.merge(kiosk_configuration_fields(locked_company, device, calendar[:timezone]))
+          "lock" => public_lock_state(locked_company, device, now, settings: settings)
+        }.merge(kiosk_configuration_fields(locked_company, device, calendar[:timezone], settings: settings))
       end
     end
 
@@ -1941,8 +1944,7 @@ module Timekeeping
     end
 
     # Fields status and pair share (spec 8.2).
-    def kiosk_configuration_fields(company, device, timezone)
-      settings = KioskSettings.for(company)
+    def kiosk_configuration_fields(company, device, timezone, settings: KioskSettings.for(company))
       {
         "identification" => settings.identification_payload,
         "break_types" => settings.break_types,
@@ -2025,8 +2027,9 @@ module Timekeeping
       candidate.to_s
     end
 
-    def public_lock_state(company, device, now)
-      KioskLockout.new(company: company, device: device, identification_mode: identification_mode_for(company), now: now).public_state
+    def public_lock_state(company, device, now, settings: nil)
+      mode = settings ? settings.identification_mode : identification_mode_for(company)
+      KioskLockout.new(company: company, device: device, identification_mode: mode, now: now).public_state
     end
 
     def company_lock_payload(company)
