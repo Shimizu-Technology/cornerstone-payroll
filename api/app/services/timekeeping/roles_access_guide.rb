@@ -22,6 +22,7 @@ module Timekeeping
         scope: "Their own records at this company",
         can: [
           "Clock in and out on their phone or the site kiosk",
+          "Change their own time clock PIN in the employee app",
           "See their own shifts, pay statements and tax forms in the employee app"
         ],
         cannot: [
@@ -36,6 +37,7 @@ module Timekeeping
         can: [
           "Review team shifts in their review groups: approve, deny, ask for a correction or correct the times",
           "See hours and break details for those shifts",
+          "Unlock a team member's time clock number, or give them a new time clock PIN",
           "Open their own employee view with the same sign-in, if they also work here"
         ],
         cannot: [
@@ -45,7 +47,8 @@ module Timekeeping
           "Approve, calculate, commit or void payroll",
           "Change company settings, users, plans, module switches or tax filings",
           "Open any other company",
-          "Approve, deny or correct their own shifts (another authorized reviewer handles those)"
+          "Approve, deny or correct their own shifts (another authorized reviewer handles those)",
+          "See or reset anyone's time clock PIN outside their review groups, or reset their own here"
         ]
       },
       {

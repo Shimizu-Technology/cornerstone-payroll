@@ -21,7 +21,7 @@ export const STRINGS = {
   'idle.continue': 'Continue',
   'idle.checking': 'Checking…',
   'idle.slow': 'Still checking. This is taking longer than usual.',
-  'idle.forgot': 'Forgot your PIN? Ask your manager.',
+  'idle.forgot': 'Forgot your PIN? Ask your manager for a new one.',
   'idle.codeChip': 'Worker number {code}',
   'idle.changeCode': 'Change',
   'idle.renewSoon': "Manager: this time clock's setup ends {date}. Renew it in Payroll › Site kiosks.",
@@ -61,8 +61,8 @@ export const STRINGS = {
   'lock.waitBody': 'Too many wrong PINs. The next person can try when the timer ends. Forgot your PIN? Ask your manager.',
   'lock.waitBtn': 'Wait {time}',
   'lock.codeTitle': 'Number {code} is locked for now.',
-  'lock.codeBody': 'Too many wrong PINs. Try again at {time}, or ask your manager. Other workers can sign in now.',
-  'lock.codeBodyNoTime': 'Too many wrong PINs. Try again soon, or ask your manager. Other workers can sign in now.',
+  'lock.codeBody': 'Too many wrong PINs. Try again at {time}, or ask your manager to unlock it. Other workers can sign in now.',
+  'lock.codeBodyNoTime': 'Too many wrong PINs. Try again soon, or ask your manager to unlock it. Other workers can sign in now.',
 
   // Exits (4.14)
   'exit.done.t': 'Nothing was changed.',
