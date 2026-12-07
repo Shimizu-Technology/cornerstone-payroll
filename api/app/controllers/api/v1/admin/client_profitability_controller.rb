@@ -9,6 +9,8 @@ module Api
       class ClientProfitabilityController < BaseController
         BOOLEAN = ActiveModel::Type::Boolean.new
 
+        # Hours, pay and margins: never cached by a browser or proxy.
+        prepend_before_action :set_no_store_cache_headers
         skip_before_action :enforce_firm_ops_entitlement!
         before_action :resolve_profitability_organization!
         before_action :enforce_firm_ops_entitlement!
@@ -47,8 +49,14 @@ module Api
             return render json: { error: "Choose months that have already started." }, status: :unprocessable_entity
           end
 
+          range_end = TaxWorkHours::LegacyRange.end_for(current_organization, range_end: [ period.end_date, today ].min, settings: settings)
+          if range_end < period.start_date
+            return render json: { error: "Everyone uses Payroll's own time for these months, so there is nothing to refresh from Tax.",
+                                  code: "native_time" }, status: :unprocessable_entity
+          end
+
           import = WorkHourImport.reserve!(organization: current_organization, requested_by: current_user, trigger: "manual",
-                                           range_start: period.start_date, range_end: [ period.end_date, today ].min)
+                                           range_start: period.start_date, range_end: range_end)
           enqueued = begin
             TaxWorkHoursImportJob.perform_later(import.id)
           rescue StandardError => e
@@ -129,6 +137,30 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
+        # Native-time switch dates (p2.07). Shown only once the practice
+        # company uses Payroll's own time.
+        def switch_dates
+          render json: switch_dates_payload
+        end
+
+        def create_switch_date
+          ClientProfitability::SwitchDates.new(organization: current_organization, actor: current_user, settings: settings)
+                                          .set!(subject_kind: params[:subject_kind], effective_on: params[:effective_on], reason: params[:reason],
+                                                tax_user_id: params[:tax_user_id], user_id: params[:user_id])
+          render json: switch_dates_payload, status: :created
+        rescue ClientProfitability::SwitchDates::Error => e
+          render json: { error: e.message, code: e.code }, status: e.status
+        end
+
+        def retire_switch_date
+          ClientProfitability::SwitchDates.new(organization: current_organization, actor: current_user, settings: settings)
+                                          .retire!(boundary_id: params[:id].to_s.match?(/\A[1-9]\d{0,17}\z/) ? params[:id].to_i : nil,
+                                                   reason: params[:reason])
+          render json: switch_dates_payload
+        rescue ClientProfitability::SwitchDates::Error => e
+          render json: { error: e.message, code: e.code }, status: e.status
+        end
+
         def export
           csv = ClientProfitability::CsvExport.new(build_report)
           send_data csv.generate, filename: csv.filename, type: "text/csv; charset=utf-8", disposition: "attachment"
@@ -140,6 +172,40 @@ module Api
 
         def rls_system_reason
           "Profitability reads across the organization"
+        end
+
+        def set_no_store_cache_headers
+          response.headers["Cache-Control"] = "private, no-store"
+        end
+
+        def switch_dates_payload
+          company = settings.effective_practice_company
+          authority = company && ClientProfitability::TimeAuthority.new(company)
+          unless authority&.active?
+            return { available: false, practice_company: company && { id: company.id, name: company.name }, boundaries: [] }
+          end
+
+          boundaries = TimekeepingTimeAuthorityBoundary.where(company_id: company.id).includes(:set_by_user, :retired_by_user)
+                                                       .order(status: :asc, effective_on: :desc, id: :desc)
+          staff = WorkHourStaffLink.active.where(organization_id: current_organization.id).includes(:employee).order(:tax_user_id).to_a
+          tax_names = staff.to_h { |link| [ link.tax_user_id, link.employee&.full_name || link.email.presence || "Tax user ##{link.tax_user_id}" ] }
+          grants = TimekeepingTimeOnlyGrant.where(company_id: company.id).includes(:user).order(:id).to_a
+          user_names = grants.to_h { |grant| [ grant.user_id, grant.user&.name.presence || grant.user&.email || "User ##{grant.user_id}" ] }
+          {
+            available: true,
+            phone_clock_on: ModuleSwitch.on?(company, ClientProfitability::TimeAuthority::SWITCH_KEY),
+            practice_company: { id: company.id, name: company.name },
+            company_switch_date: authority.company_date&.iso8601,
+            legacy_through: authority.legacy_through&.iso8601,
+            boundaries: boundaries.map do |boundary|
+              name = boundary.subject_kind == "tax_user" ? tax_names[boundary.tax_user_id] || "Tax user ##{boundary.tax_user_id}" : user_names[boundary.user_id]
+              boundary.as_json_for_report.merge(name: boundary.subject_kind == "company" ? "Everyone else" : name)
+            end,
+            subjects: {
+              tax_users: tax_names.map { |id, name| { tax_user_id: id, name: name } },
+              time_only_users: user_names.map { |id, name| { user_id: id, name: name } }
+            }
+          }
         end
 
         # The organization chosen in the switcher, sent as X-Organization-Id

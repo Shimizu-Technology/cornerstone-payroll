@@ -12,8 +12,9 @@ import {
   type ReportPeriodMode,
   type ReportQuery,
 } from '@/services/clientProfitability';
-import { defaultPeriod, hours, isNegative, isZero, money, monthLabel, percent, recentMonths, recentQuarters } from './format';
+import { defaultPeriod, hours, isNegative, isZero, money, monthLabel, percent, recentMonths, recentQuarters, SOURCE_LABELS } from './format';
 import { SelectField } from './SelectField';
+import { TimeChange } from './TimeChange';
 
 type Mode = ReportPeriodMode;
 
@@ -103,6 +104,11 @@ function PersonDetail({ person }: { person: ProfitabilityPerson }) {
           {hours(person.hours)} hrs{!isZero(person.pending_hours) && ` · ${hours(person.pending_hours)} pending`} · {money(person.cost)}
         </p>
       </div>
+      {person.sources && person.sources.length > 1 && (
+        <p className="mt-1 text-xs text-neutral-600">
+          {person.sources.map((source) => `${SOURCE_LABELS[source.source]} ${hours(source.hours)} hrs${isZero(source.pending_hours) ? '' : ` (+${hours(source.pending_hours)} pending)`}`).join(' · ')}
+        </p>
+      )}
       <ul className="mt-2 space-y-1 text-sm text-neutral-700">
         {person.categories.map((category) => (
           <li key={`${category.category}|${category.task ?? ''}`} className="flex justify-between gap-3">
@@ -120,7 +126,20 @@ function People({ line }: { line: ProfitabilityLine }) {
   return (
     <div className="space-y-2">
       {!isZero(line.overhead_cost) && <p className="text-sm text-neutral-700">Includes {money(line.overhead_cost)} share of internal / overhead time.</p>}
-      {line.people.map((person) => <PersonDetail key={person.tax_user_id} person={person} />)}
+      {line.people.map((person) => <PersonDetail key={person.person_key ?? person.tax_user_id} person={person} />)}
+      {line.service_periods && line.service_periods.length > 0 && (
+        <div className="rounded-xl border border-neutral-200 bg-white p-3">
+          <p className="font-semibold text-neutral-900">Service periods</p>
+          <ul className="mt-2 space-y-1 text-sm text-neutral-700">
+            {line.service_periods.map((period) => (
+              <li key={`${period.period_type ?? 'none'}|${period.period_start ?? ''}|${period.label}`} className="flex justify-between gap-3">
+                <span>{period.label}</span>
+                <span className="shrink-0 tabular-nums">{hours(period.hours)} hrs{!isZero(period.pending_hours) && ` (+${hours(period.pending_hours)} pending)`}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
@@ -248,7 +267,11 @@ function HowCalculated({ report }: { report: ProfitabilityReport }) {
               {report.staff.map((person) => (
                 <tr key={person.key}>
                   <th scope="row" className="py-2 pr-3 text-left font-medium text-neutral-900">{person.name}
-                    {person.status !== 'employee' && <span className="block text-xs font-normal text-neutral-600">{person.status === 'no_payroll' ? 'Not on payroll' : 'Not linked yet'}</span>}
+                    {person.status !== 'employee' && (
+                      <span className="block text-xs font-normal text-neutral-600">
+                        {person.status === 'no_payroll' ? 'Not on payroll' : person.status === 'time_only' ? 'Time only, no pay' : 'Not linked yet'}
+                      </span>
+                    )}
                   </th>
                   <td className="px-3 text-right tabular-nums">{money(person.pay)}</td>
                   <td className="px-3 text-right tabular-nums">{money(person.employer_taxes)}</td>
@@ -388,7 +411,7 @@ export function ReportView({ reloadKey, onGoTo, defaults = BUILT_IN_DEFAULTS }: 
             )}
             {!isZero(report.coverage.pending_hours) && (
               <p className="rounded-xl border border-neutral-200 bg-white p-3 text-sm text-neutral-700">
-                {hours(report.coverage.pending_hours)} hours are still waiting for approval in Tax{report.options.cost_pending ? ' and are included in cost.' : ' and aren’t costed.'}
+                {hours(report.coverage.pending_hours)} hours are still waiting for approval{report.time_sources ? '' : ' in Tax'}{report.options.cost_pending ? ' and are included in cost.' : ' and aren’t costed.'}
               </p>
             )}
           </div>
@@ -399,6 +422,8 @@ export function ReportView({ reloadKey, onGoTo, defaults = BUILT_IN_DEFAULTS }: 
             <Metric label="Margin" value={money(report.totals.margin)} detail={`${percent(report.totals.margin_percent)} of fees`} negative={isNegative(report.totals.margin)} />
             <Metric label="Hours" value={hours(report.totals.hours)} detail={`${money(report.totals.effective_rate)} fees per hour`} />
           </div>
+
+          {report.time_sources && <TimeChange report={report} timeSources={report.time_sources} />}
 
           <section aria-labelledby="clients-heading" className="space-y-3">
             <h2 id="clients-heading" className="text-lg font-semibold text-neutral-950">Clients</h2>

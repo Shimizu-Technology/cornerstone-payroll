@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_170000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_200000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -7335,6 +7335,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_170000) do
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "timekeeping_sites_status_check"
   end
 
+  create_table "timekeeping_time_authority_boundaries", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "subject_kind", null: false
+    t.bigint "tax_user_id"
+    t.bigint "user_id"
+    t.date "effective_on", null: false
+    t.string "status", default: "active", null: false
+    t.text "reason", null: false
+    t.bigint "set_by_user_id", null: false
+    t.bigint "retired_by_user_id"
+    t.datetime "retired_at"
+    t.text "retire_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, subject_kind, COALESCE(tax_user_id, (0)::bigint), COALESCE(user_id, (0)::bigint)", name: "idx_tk_time_authority_one_active", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["company_id", "status"], name: "idx_tk_time_authority_company_status"
+    t.index ["retired_by_user_id"], name: "idx_tk_time_authority_retired_by"
+    t.index ["set_by_user_id"], name: "index_timekeeping_time_authority_boundaries_on_set_by_user_id"
+    t.index ["user_id"], name: "index_timekeeping_time_authority_boundaries_on_user_id"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_time_authority_reason_check"
+    t.check_constraint "status::text = 'active'::text AND retired_at IS NULL AND retired_by_user_id IS NULL AND retire_reason IS NULL OR status::text = 'retired'::text AND retired_at IS NOT NULL AND retired_by_user_id IS NOT NULL AND char_length(btrim(retire_reason)) >= 1 AND char_length(btrim(retire_reason)) <= 500", name: "tk_time_authority_lifecycle_check"
+    t.check_constraint "subject_kind::text = 'company'::text AND tax_user_id IS NULL AND user_id IS NULL OR subject_kind::text = 'tax_user'::text AND tax_user_id > 0 AND user_id IS NULL OR subject_kind::text = 'time_only_user'::text AND tax_user_id IS NULL AND user_id IS NOT NULL", name: "tk_time_authority_subject_check"
+  end
+
   create_table "timekeeping_time_only_entries", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "grant_id", null: false
@@ -7990,6 +8014,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_170000) do
     t.decimal "total_hours", precision: 12, scale: 2, default: "0.0", null: false
     t.string "trigger", default: "manual", null: false
     t.datetime "updated_at", null: false
+    t.jsonb "reconciliation", default: {}, null: false
     t.index ["organization_id", "created_at"], name: "index_work_hour_imports_on_organization_id_and_created_at"
     t.index ["organization_id"], name: "index_work_hour_imports_on_organization_id"
     t.index ["organization_id"], name: "index_work_hour_imports_one_active_per_organization", unique: true, where: "((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text]))"
@@ -9107,6 +9132,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_170000) do
   add_foreign_key "timekeeping_sites", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_sites", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_sites", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_time_authority_boundaries", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_time_authority_boundaries", "users", column: "retired_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_time_authority_boundaries", "users", column: "set_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_time_authority_boundaries", "users", on_delete: :restrict
   add_foreign_key "timekeeping_time_only_entries", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_time_only_entries", "timekeeping_time_only_grants", column: ["grant_id", "company_id", "user_id"], primary_key: ["id", "company_id", "user_id"], name: "fk_tk_time_only_entries_grant", on_delete: :restrict
   add_foreign_key "timekeeping_time_only_entries", "users", on_delete: :restrict

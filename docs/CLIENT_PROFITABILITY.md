@@ -123,6 +123,37 @@ A service-fee line counts as tax prep when its product/service name matches a ti
 
 This classification needs no change to issued invoices, which stay immutable, and it applies to past invoices as soon as a name is ticked. Lines with an empty product/service name, as on some older invoices and imported originals, can't be classified and count as other fees.
 
+## Across the time change (p2.07)
+
+When Cornerstone's staff move from Tax's clock to the Payroll clock, the report reads both without counting the same work twice. None of this applies until the practice company uses Payroll's own time: the Phone clock switch is on, a switch date exists, or Payroll work lines, time-only entries or imported Tax staff time exist. Until then the report, its CSV and every Tax refresh are exactly as described above.
+
+**Switch dates** (Setup → *Switch to Payroll time*, `GET/POST /switch_dates`, `POST /switch_dates/:id/retire`). One company-wide date, plus optional dates for one Tax user or one time-only contributor. A person's own date overrides the company-wide one. An employee with several Tax identities switches once all of them have. Setting a new date for someone retires their earlier one; every date keeps who set it, when and why, and retiring needs a reason. The database refuses edits and deletes (`timekeeping_time_authority_boundaries`, company RLS). Dates can only change while the Phone clock is on.
+
+**One source per person and day.**
+
+| Source | Counts | Not counted (listed as unresolved) |
+| --- | --- | --- |
+| Tax feed rows | Before the person's switch date | On or after it: *Tax hours dated on or after this person's switch* |
+| Payroll work lines (split clock sessions, Log my day) | On or after the switch date. A day log counts as approved once reviewed and pending until then. A split session follows its shift review. | Before the date: *Payroll hours dated before this person's switch*. A denied or needs-correction shift review: *clock session review was denied or needs correction* |
+| Time-only contributions | On or after the contributor's date (or the company-wide date) | Before it |
+
+Unresolved hours are in no total, cost, margin or allocation. The report lists them by person and dates, and totals carry `unresolved_hours`.
+
+- **Grouping.** Payroll lines use the same Tax client links as Tax rows. A line with no client goes to *No client chosen*. A line for Tax's internal client goes to Internal / overhead.
+- **People.** An employee linked to a Tax user pools both sources on one row and is costed once. A Payroll employee with no Tax identity is costed from their own pay. Time-only contributors have their own *Time-only contributions (no client)* line and count in hours with no cost, pay record or pay-stub access.
+- **Service periods.** Each line lists its hours by month, quarter or year service period, from Tax's period and from Payroll lines.
+- **Coverage.** Each month is *Tax hours* (`confirmed_legacy`: nobody switched and a refresh covers it), *Changing over* (`transition`), *Payroll time* (`native`: everyone on Payroll for the whole month) or *Not refreshed* (`missing`). A month entirely on Payroll time never asks for a Tax refresh.
+- **Corrections.** Payroll totals use each work log's current revision, and the report counts corrected logs. Imported Tax staff time (p2.06) is compared month by month with the Tax rows counted for days still on Tax, with the number of history items still open.
+- **CSV.** Adds the month coverage, hours by source, each line's service periods and a *Not counted* section. Any cell a spreadsheet could read as a formula, including after leading spaces or control characters, starts with `'`.
+
+**Tax refreshes.** Manual and nightly refreshes stop the day before the last switch date once a company-wide date exists. The nightly job skips an organization with nobody left on Tax. The importer re-reads the switch dates when it saves, under the same organization lock (`FOR NO KEY UPDATE`) that setting a date takes. So a refresh that was already fetching when a date was set still can't save into the new Payroll interval. Then, per month and person:
+
+- Tax rows on or after a person's switch date are never saved, and stored Tax rows there are left as they were. Both are counted on the refresh.
+- People the feed sent rows for have their earlier-dated rows replaced as before, so an unmoved person's same-day hours stay current.
+- People stored but missing from the feed keep their rows. The feed picks people by today's role, and someone who left or changed role would otherwise lose earlier hours. Their rows are replaced only when the feed lists them in `coverage.complete_user_ids` for that month.
+
+Each bounded refresh records what it replaced, saved, kept and held back in `work_hour_imports.reconciliation` (shown on the refresh and in the report). The same refresh run twice stores the same rows.
+
 ## Limits
 
 - With the default pay-date basis, pay is matched by pay date and hours by work date. A paycheck that covers late-September work but is paid in October costs October's hours, so single months can look uneven. Quarters smooth this out, or switch **Count pay by** to work period.

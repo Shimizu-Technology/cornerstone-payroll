@@ -12,6 +12,13 @@ module ClientProfitability
     }.freeze
     HEADERS = [ "Section", "Client", "Person", "Hours", "Pending hours", "Cost", "Overhead share in cost", "Fees",
                 "Tax prep fees", "Other fees", "Margin", "Margin %", "Fees per hour" ].freeze
+    # A cell a spreadsheet could read as a formula, even behind leading
+    # spaces or control characters.
+    FORMULA = /\A[\s\x00-\x1f]*[=+\-@\t\r]/
+    COVERAGE_LABELS = {
+      "confirmed_legacy" => "Tax hours (confirmed)", "transition" => "Changing over", "native" => "Payroll time", "missing" => "Tax hours not refreshed"
+    }.freeze
+    SOURCE_LABELS = { "legacy" => "Tax hours", "native" => "Payroll time", "time_only" => "Time-only contributions" }.freeze
 
     def initialize(report)
       @report = report
@@ -30,9 +37,10 @@ module ClientProfitability
         csv << [ "Count pay by", BASIS_LABELS.fetch(@report.dig(:options, :cost_basis) || "pay_date") ]
         csv << []
         csv << HEADERS
+        write_time_change_header(csv) if @report[:time_sources]
         @report[:clients].each { |line| write_line(csv, "Client", line) }
         write_line(csv, "Internal / overhead#{@report.dig(:overhead, :spread) ? ' (spread across clients)' : ''}", @report[:overhead]) if @report[:overhead]
-        @report[:unassigned].each { |line| write_line(csv, line[:kind] == "no_client" ? "No client in Tax" : "Not linked yet", line) }
+        @report[:unassigned].each { |line| write_line(csv, unassigned_section(line), line) }
         @report[:unallocated_costs].each do |entry|
           csv << [ "Pay not matched to hours", text(entry[:name]), "", "", "", entry[:cost], "", "", "", "", "", "", "" ]
         end
@@ -47,6 +55,7 @@ module ClientProfitability
         totals = @report[:totals]
         csv << [ "Total", "", "", totals[:hours], totals[:pending_hours], totals[:cost], "", totals[:fees], totals[:tax_prep_fees],
                  totals[:other_fees], totals[:margin], totals[:margin_percent], totals[:effective_rate] ]
+        write_unresolved(csv) if @report[:time_sources]
       end
     end
 
@@ -59,11 +68,43 @@ module ClientProfitability
         csv << [ "Person", text(line[:name]), text(person[:name]), person[:hours], person[:pending_hours], person[:cost],
                  "", "", "", "", "", "", "" ]
       end
+      Array(line[:service_periods]).each do |period|
+        csv << [ "Service period", text(line[:name]), text(period[:label]), period[:hours], period[:pending_hours],
+                 "", "", "", "", "", "", "", "" ]
+      end
+    end
+
+    def unassigned_section(line)
+      case line[:kind]
+      when "no_client" then @report[:time_sources] ? "No client chosen" : "No client in Tax"
+      when "time_only" then "Time-only contributions"
+      else "Not linked yet"
+      end
+    end
+
+    # Across the time change (p2.07): how each month counts and where the
+    # counted hours came from.
+    def write_time_change_header(csv)
+      csv << [ "Coverage", *Array(@report.dig(:coverage, :months)).map { |month| "#{month[:label]}: #{COVERAGE_LABELS.fetch(month[:classification])}" } ]
+      @report.dig(:time_sources, :sources).each do |source|
+        csv << [ "Hours from", SOURCE_LABELS.fetch(source[:source]), "", source[:hours], source[:pending_hours] ]
+      end
+      csv << []
+    end
+
+    def write_unresolved(csv)
+      unresolved = @report.dig(:time_sources, :unresolved)
+      csv << []
+      csv << [ "Not counted (unresolved)", "", "", unresolved[:hours] ]
+      unresolved[:items].each do |item|
+        csv << [ "Not counted", text(item[:label]), text(item[:name]), item[:hours], "", "", "", "", "", "", "", "", "",
+                 "#{item[:from]} to #{item[:through]}" ]
+      end
     end
 
     def text(value)
       value = value.to_s
-      value.start_with?(*TabularReportCsvExporter::FORMULA_PREFIXES) ? "'#{value.sub(/\A[\t\r]+/, '')}" : value
+      value.match?(FORMULA) ? "'#{value.sub(/\A[\t\r]+/, '')}" : value
     end
   end
 end

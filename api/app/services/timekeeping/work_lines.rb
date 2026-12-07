@@ -356,13 +356,15 @@ module Timekeeping
             "timekeeping_work_lines.minutes", "timekeeping_work_lines.client_source_id", "timekeeping_work_lines.client_name_snapshot",
             "timekeeping_work_lines.internal_client", "timekeeping_work_lines.category_source_id", "timekeeping_work_lines.task_source_id",
             "timekeeping_work_lines.period_type", "timekeeping_work_lines.period_start", "timekeeping_work_logs.id",
-            "timekeeping_work_logs.shift_id", "timekeeping_work_logs.current_revision_number", "timekeeping_work_logs.review_status")
+            "timekeeping_work_logs.shift_id", "timekeeping_work_logs.current_revision_number", "timekeeping_work_logs.review_status",
+            "timekeeping_work_lines.category_name_snapshot", "timekeeping_work_lines.task_name_snapshot")
         shift_status = shift_review_statuses(company, rows.filter_map { |row| row[12] })
         rows.map do |employee_id, kind, work_date, minutes, client_source_id, client_name, internal, category_source_id, task_source_id,
-                     period_type, period_start, work_log_id, shift_id, revision_number, log_status|
+                     period_type, period_start, work_log_id, shift_id, revision_number, log_status, category_name, task_name|
           {
             employee_id: employee_id, source: kind, work_date: work_date, minutes: minutes, client_source_id: client_source_id,
             client_name: client_name, internal_client: internal, category_source_id: category_source_id, task_source_id: task_source_id,
+            category_name: category_name, task_name: task_name,
             period_type: period_type, period_start: period_start, work_log_id: work_log_id, shift_id: shift_id,
             revision_number: revision_number, review_status: kind == "shift_split" ? shift_status.fetch(shift_id, "pending") : log_status
           }
