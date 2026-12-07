@@ -9,11 +9,11 @@ RSpec.describe AddRegisterImportLifecycleFieldsToPriorProviderHistoryOnboardings
   let(:migration) { described_class.new }
   let(:connection) { ApplicationRecord.connection }
 
-  def onboarding!(**attributes)
-    batch = HistoricalImportBatch.create!(company: company, created_by: actor, applied_by: actor, applied_at: Time.current,
+  def onboarding!(owner: company, **attributes)
+    batch = HistoricalImportBatch.create!(company: owner, created_by: actor, applied_by: actor, applied_at: Time.current,
       status: "applied", source_system: "prior_provider", source_label: "Previous Payroll Provider",
       bundle_digest: SecureRandom.hex(32), importer_version: PriorProviderHistory::SourceAdapter::VERSION)
-    PriorProviderHistoryOnboarding.create!(company: company, historical_import_batch: batch, created_by: actor, tax_year: 2027,
+    PriorProviderHistoryOnboarding.create!(company: owner, historical_import_batch: batch, created_by: actor, tax_year: 2027,
       takeover_on: Date.new(2027, 2, 1), preview_digest: SecureRandom.hex(32), idempotency_key: "history-#{SecureRandom.hex(6)}",
       evidence: { "payload" => {}, "source_run_ids" => [] }, **attributes)
   end
@@ -38,6 +38,31 @@ RSpec.describe AddRegisterImportLifecycleFieldsToPriorProviderHistoryOnboardings
       PriorProviderHistoryOnboarding.reset_column_information
       expect(record.reload).to have_attributes(requires_admin_activation: false, takeover_quarter_confirmed_at: nil)
       expect(connection.foreign_keys(:prior_provider_history_onboardings).map(&:column)).to include("takeover_quarter_confirmed_by_id")
+    end
+  end
+
+  it "binds existing converted history whose client already has payroll or history in another tax year" do
+    cross_year = create(:company, organization: company.organization)
+    create(:pay_period, company: cross_year, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 14), pay_date: Date.new(2026, 12, 18))
+    imported = create(:company, organization: company.organization)
+    create(:historical_paycheck, company: imported, employee: create(:employee, company: imported),
+      pay_date: Date.new(2026, 6, 30), period_start: Date.new(2026, 6, 16), period_end: Date.new(2026, 6, 29))
+    already_active = create(:company, organization: company.organization)
+    create(:pay_period, company: already_active, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 14), pay_date: Date.new(2026, 12, 18))
+    same_year = create(:company, organization: company.organization)
+    create(:pay_period, company: same_year, start_date: Date.new(2027, 3, 1), end_date: Date.new(2027, 3, 14), pay_date: Date.new(2027, 3, 18))
+    records = {
+      cross_year: onboarding!(owner: cross_year), imported: onboarding!(owner: imported),
+      already_active: onboarding!(owner: already_active, status: "active", activated_at: Time.current, activated_by: actor),
+      same_year: onboarding!(owner: same_year), single_year: onboarding!
+    }
+
+    in_rolled_back_savepoint do
+      migration.suppress_messages { migration.down }
+      migration.suppress_messages { migration.up }
+      PriorProviderHistoryOnboarding.reset_column_information
+      expect(records.transform_values { |record| record.reload.requires_admin_activation })
+        .to eq(cross_year: true, imported: true, already_active: false, same_year: false, single_year: false)
     end
   end
 

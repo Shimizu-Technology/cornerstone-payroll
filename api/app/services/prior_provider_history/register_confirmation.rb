@@ -92,7 +92,7 @@ module PriorProviderHistory
       ModuleSwitch.with_open_locks(company, [ TaxYearScope::SWITCH_KEY ]) do |locks|
         @actor = Authorization.ensure_authorized!(actor: actor, company_id: company.id, lock: true)
         draft, draft_year = PriorProviderHistoryDraft.for_update(company_id: company.id, payload: payload, tax_year: draft_tax_year)
-        TaxYearScope.ensure_cross_year_allowed!(locks.fetch(:company), draft_year, switch_on: locks.fetch(:activations).key?(TaxYearScope::SWITCH_KEY))
+        TaxYearScope.ensure_cross_year_allowed!(locks.fetch(:company), draft_year, switch_on: TaxYearScope.switch_open?(locks))
         raise Conflict, "The saved draft was removed. Reload before starting again." if draft.new_record? && lock_version.present?
         if draft.persisted? && lock_version.to_s != draft.lock_version.to_s
           raise Conflict.new("#{draft.updated_by.name} saved newer changes. Reload to continue from their version.", draft)

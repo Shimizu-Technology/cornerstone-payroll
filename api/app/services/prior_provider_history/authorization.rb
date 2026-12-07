@@ -12,7 +12,8 @@ module PriorProviderHistory
     CAPABILITY = :payroll_operations
     ADMIN_CAPABILITY = :manage_client_administration
     ERROR_MESSAGE = "Payroll staff with access to this client are required"
-    ADMIN_ERROR_MESSAGE = "Client administration access is required to activate or reverse history recorded across tax years"
+    ADMIN_ERROR_MESSAGE = "Client administration access is required to activate or reverse this history: it was recorded " \
+      "with Register import across tax years on, or for a client with payroll in another tax year"
 
     module_function
 

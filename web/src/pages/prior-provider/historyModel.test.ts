@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { amountLabels, type AmountKey, type HistoryCheck, type HistoryPage, type HistoryPayload, type HistoryPeriod } from "@/services/priorProviderHistory";
-import { DUPLICATE_KEY, MISSING_KEY, bulkConfirmCheck, bulkConfirmStatement, currentBusinessDate, defaultTakeover, emptyCheck, initialPayload, paycheckProblems, periodMatched, periodState, remainingWork, setPaycheckAmount, takeoverProblem } from "./historyModel";
+import { DUPLICATE_KEY, MISSING_KEY, bulkConfirmCheck, bulkConfirmStatement, currentBusinessDate, defaultTakeover, emptyCheck, initialPayload, midQuarterTakeover, paycheckProblems, periodMatched, periodState, remainingWork, setPaycheckAmount, takeoverProblem } from "./historyModel";
 
 function row(overrides: Partial<Record<AmountKey, string>> = {}): HistoryCheck {
   const zero = Object.fromEntries(Object.keys(amountLabels).map((key) => [key, "0.00"])) as Record<AmountKey, string>;
@@ -40,6 +40,18 @@ describe("prior-provider history model", () => {
     expect(edited.earnings_breakdown).toEqual([{ label: "Salary", amount: "1100.00" }]);
     const split = { ...row(), earnings_breakdown: [{ label: "Salary", amount: "600.00" }, { label: "Bonus", amount: "400.00" }] };
     expect(paycheckProblems(setPaycheckAmount(split, "gross_pay", "1100.00")).earnings_breakdown).toBe("Detail lines total $1,000.00; +$100.00 from the amount above");
+  });
+
+  it("starts a year without suggested runs in the page's tax year, else the Guam business year, never the browser year", () => {
+    expect(initialPayload({ candidates: [], draft: null, tax_year: 2024, business_date: "2026-12-07" } as unknown as HistoryPage))
+      .toMatchObject({ tax_year: 2024, takeover_on: "2024-11-01", periods: [] });
+    expect(initialPayload({ candidates: [], draft: null, business_date: "2027-01-12" } as unknown as HistoryPage))
+      .toMatchObject({ tax_year: 2027, takeover_on: "2027-11-01" });
+  });
+
+  it("knows a mid-quarter takeover", () => {
+    expect(["2026-01-01", "2026-04-01", "2026-07-01", "2026-10-01"].map(midQuarterTakeover)).toEqual([false, false, false, false]);
+    expect(["2026-11-01", "2027-02-01", "2026-07-02"].map(midQuarterTakeover)).toEqual([true, true, true]);
   });
 
   it("prefills every run, a takeover after the last pay date and lists remaining work", () => {

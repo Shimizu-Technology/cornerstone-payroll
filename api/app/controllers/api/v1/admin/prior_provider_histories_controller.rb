@@ -70,7 +70,7 @@ module Api
             authorize_change!(lock: true)
             record, tax_year = PriorProviderHistoryDraft.for_update(company_id: current_company_id, payload: payload, tax_year: params[:tax_year])
             PriorProviderHistory::TaxYearScope.ensure_cross_year_allowed!(locks.fetch(:company), tax_year,
-              switch_on: locks.fetch(:activations).key?(PriorProviderHistory::TaxYearScope::SWITCH_KEY))
+              switch_on: PriorProviderHistory::TaxYearScope.switch_open?(locks))
             if record.new_record? && params[:lock_version].present?
               removed = true
               next
@@ -190,12 +190,14 @@ module Api
           raw.respond_to?(:permit) ? raw.permit(:filing_party, :deposit_custody, :receipt_notes).to_h : {}
         end
 
-        # The named tax year, else the draft's, else the Guam business year.
+        # The named tax year, else the draft's, else the latest suggested run's
+        # pay-date year (a January client finishing December's history), else
+        # the Guam business year.
         def selected_tax_year(draft)
           if params[:tax_year].present?
             PriorProviderHistoryDraft.parse_tax_year(params[:tax_year]) || raise(ArgumentError, "Tax year must be 2000–2200")
           else
-            draft&.tax_year || PayrollBusinessClock.today.year
+            draft&.tax_year || PriorProviderHistory::Discovery.candidates(current_company).maximum(:pay_date)&.year || PayrollBusinessClock.today.year
           end
         end
 

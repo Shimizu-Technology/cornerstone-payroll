@@ -28,7 +28,7 @@ module PriorProviderHistory
         next onboarding if onboarding.status == "active"
         raise ArgumentError, "Only converted history can be activated" unless onboarding.status == "converted"
         confirmation = validated_quarter_confirmation! if onboarding.mid_quarter_takeover?
-        scoped = TaxYearScope.scoped?(onboarding, switch_on: locks.fetch(:activations).key?(TaxYearScope::SWITCH_KEY))
+        scoped = TaxYearScope.scoped?(onboarding, switch_on: TaxYearScope.switch_open?(locks))
         to_invalidate = scoped ? check_target_year_runs! : check_all_runs!
         raise ArgumentError, "Retained registers must still verify before activation" unless QuickbooksHistory::SourceFileVerificationService.new(batch: batch, actor: actor).call.all_verified
         raise ArgumentError, "Retained registers are incomplete" unless batch.reload.source_files_complete_and_verified?

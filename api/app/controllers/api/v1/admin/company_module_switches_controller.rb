@@ -145,8 +145,7 @@ module Api
                 history: rows.flat_map { |row| changes_for(row, names) }.first(5)
               }
             end,
-            # Switches mapped to a module before their registry ships (Register
-            # Import): entitlement only, never on yet.
+            # Switches mapped to a module before their registry ships: entitlement only, never on yet.
             forthcoming_switches: forthcoming_switch_keys.map do |key|
               { key: key, on: false, **entitlements.switch_status(key, on: false, readiness_pending: true) }
             end

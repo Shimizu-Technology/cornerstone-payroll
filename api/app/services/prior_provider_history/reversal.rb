@@ -22,7 +22,7 @@ module PriorProviderHistory
         # Year-scoped history only looks at its own tax year's runs; other
         # years' committed or uncommitted payroll is never touched.
         runs = company.pay_periods
-        if TaxYearScope.scoped?(onboarding, switch_on: locks.fetch(:activations).key?(TaxYearScope::SWITCH_KEY))
+        if TaxYearScope.scoped?(onboarding, switch_on: TaxYearScope.switch_open?(locks))
           runs = runs.where(pay_date: TaxYearScope.year_range(onboarding.tax_year))
         end
         if runs.committed.exists?

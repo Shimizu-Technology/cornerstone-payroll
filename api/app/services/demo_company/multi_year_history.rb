@@ -49,6 +49,12 @@ module DemoCompany
     end
 
     def call
+      # It moves from a system scope (company setup) to this company's scope,
+      # so it never runs inside another scope: fail fast before any read.
+      if TenantScope.current
+        raise TenantScope::ConflictingContextError, "Cannot change tenant scope inside an active scope"
+      end
+
       with_organization_lock do
         company, created = system_scope do
           EnableFeatures.authorize_org_admin!(organization: organization, actor: actor)
@@ -81,14 +87,15 @@ module DemoCompany
     end
 
     def system_scope(&)
-      TenantScope.current ? yield : TenantScope.as_system(reason: "Set up the multi-year register import demo company", &)
+      TenantScope.as_system(reason: "Set up the multi-year register import demo company", &)
     end
 
     def company_scope(company, &)
-      TenantScope.current ? yield : TenantScope.with_company(company.id, &)
+      TenantScope.with_company(company.id, &)
     end
 
-    # Every write is preceded by this check, so a live client is never touched.
+    # Checked before the company's writes start, so only a new-shape demo
+    # company is ever changed.
     def demo!(company)
       company.reload
       raise Refused, "Refusing to set up #{company.name}: it is not a new-shape demo company" unless company[:demo] == true && !company.legacy_demo? && !company.practice_copy?

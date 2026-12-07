@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, FileDown, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { Header } from "@/components/layout/Header";
 import { UnsavedPayrollChangesGuard } from "@/components/routing/UnsavedPayrollChangesGuard";
@@ -53,6 +53,7 @@ import {
   shortDate,
   signedMoney,
   takeoverQuarter,
+  midQuarterTakeover,
   type EmployeeTotals,
   type PeriodState,
   takeoverProblem,
@@ -118,8 +119,11 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const requestBusy = useRef(false);
   const draftYearRef = useRef<number | undefined>(undefined);
   const saveInFlight = useRef<Promise<{ ok: boolean; taxYear: number | undefined; error?: string }> | null>(null);
-  // The tax year to load next; undefined lets the server choose.
-  const requestedYear = useRef<number | undefined>(undefined);
+  // The selected tax year lives in the URL (?tax_year=) so reload and Back keep it;
+  // without one the server chooses.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlYear = Number(searchParams.get("tax_year")) || undefined;
+  const requestedYear = useRef<number | undefined>(urlYear);
   const requestKeyPrefix = `prior-provider-history:${userId}:${companyId}:request:`;
 
   useEffect(() => {
@@ -149,17 +153,21 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   }, [companyId]);
 
   useEffect(() => {
+    requestedYear.current = urlYear;
     void load();
-  }, [load]);
+  }, [load, urlYear]);
 
   const canManage = page?.can_manage === true;
   const registerImport = page?.register_import_enabled === true;
-  const active = page ? currentRecord(page) : undefined;
+  const active = page ? currentRecord(page, urlYear !== undefined) : undefined;
   // Without register import, a client with payroll or history in another year can't start a new year.
   const crossYearBlocked = !active && page?.cross_year_blocked === true;
   // History recorded across tax years needs client administration to activate or undo.
   const canResolve = canManage && (!active?.requires_admin_activation || page?.can_administer === true);
-  const otherYears = page && registerImport ? page.onboardings.filter((record) => record.status !== "reversed" && record !== active) : [];
+  // The picker also shows with the switch off once a client has work in more than one year, so every
+  // year's draft can still be discarded and every year's history finished or undone.
+  const showYearPicker = Boolean(page) && (registerImport || (page ? workYears(page).length > 1 : false));
+  const otherYears = page && showYearPicker ? page.onboardings.filter((record) => record.status !== "reversed" && record !== active) : [];
 
   const save = useCallback(async () => {
     if (!payload || !canManage || active || crossYearBlocked) return { ok: true, taxYear: draftYearRef.current };
@@ -213,8 +221,11 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   };
   const goTo = (index: number) => {
     setStep(index);
-    dirty.current = true;
-    if (saveState === "saved" || saveState === "idle") setSaveState("unsaved");
+    // A blocked year can't be saved, so moving between steps changes nothing to keep.
+    if (!crossYearBlocked) {
+      dirty.current = true;
+      if (saveState === "saved" || saveState === "idle") setSaveState("unsaved");
+    }
     appScroller().scrollTo?.({ top: 0 });
   };
 
@@ -278,12 +289,17 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   // edits made during a save don't change the save state.
   const leaveLosesEdits = canManage && !active && UNSAVED_STATES.includes(saveState);
   const chooseYear = (year: number) => {
-    requestedYear.current = year;
+    if (!Number.isInteger(year) || year < 2000) return;
     setNotice("");
     setFiles([]);
     setPreview(null);
     setConfirmFailures(null);
-    void load();
+    // The URL change reloads the page for that year.
+    setSearchParams((params) => {
+      const next = new URLSearchParams(params);
+      next.set("tax_year", String(year));
+      return next;
+    });
   };
 
   return (
@@ -324,9 +340,10 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                 View only. Payroll staff with access to this client can record its history.
               </p>
             )}
-            {registerImport && (
+            {showYearPicker && (
               <TaxYearPicker
                 page={page}
+                selectedYear={active?.tax_year ?? page.tax_year}
                 disabled={busy || leaveLosesEdits}
                 otherYears={otherYears}
                 onChoose={chooseYear}
@@ -345,8 +362,8 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
               <p role="status" className="flex items-start gap-2 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm text-primary-900">
                 <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                 <span>
-                  {registerImport ? "" : "Register import is off. "}This {active.tax_year} history was recorded across tax years, so a client administrator turns on its
-                  year-to-date totals or undoes it. Other years’ payroll stays as it is.
+                  {registerImport ? "" : "Register import is off. "}This {active.tax_year} history was recorded with Register import across tax years on, or
+                  for a client with payroll in another year, so a client administrator turns on its year-to-date totals or undoes it. Other years’ payroll stays as it is.
                   {!page.can_administer && " You can review it; ask a manager or admin to finish it."}
                 </span>
               </p>
@@ -376,7 +393,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                     <h2 id="history-step-title" className="text-lg font-semibold">
                       {step + 1}. {STEPS[step]}
                     </h2>
-                    {canManage && <SaveStatus state={saveState} savedAt={savedAt} onSave={() => void save()} />}
+                    {canManage && !crossYearBlocked && <SaveStatus state={saveState} savedAt={savedAt} onSave={() => void save()} />}
                   </div>
                   <fieldset disabled={!canManage || busy || crossYearBlocked} className="min-w-0 space-y-5">
                     {step === 0 && <PayDatesStep page={page} payload={payload} onChange={update} />}
@@ -510,7 +527,17 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                   }
                   setDialog(null);
                   setNotice("History recorded. Review it below, then turn on year-to-date totals.");
-                  await load();
+                  // Reload the recorded year, which may differ from the year loaded before.
+                  requestedYear.current = recorded.tax_year;
+                  if (urlYear !== undefined && urlYear !== recorded.tax_year) {
+                    setSearchParams((params) => {
+                      const next = new URLSearchParams(params);
+                      next.set("tax_year", String(recorded.tax_year));
+                      return next;
+                    }, { replace: true });
+                  } else {
+                    await load();
+                  }
                 })
               }
             />
@@ -1277,6 +1304,7 @@ function RecordStep({
 }) {
   const quarter = takeoverQuarter(payload.takeover_on);
   const earlier = quarter > 1 ? `Q1${quarter > 2 ? `–Q${quarter - 1}` : ""}` : "";
+  const splitQuarter = midQuarterTakeover(payload.takeover_on);
   return (
     <>
       <PaymentReferences rows={payload.periods.flatMap((period) => period.paychecks.map((check) => ({ pay_date: period.pay_date, name: check.source_employee_name, reference: check.provider_payment_reference })))} />
@@ -1294,7 +1322,10 @@ function RecordStep({
       </label>
       <label className="flex items-start gap-3 text-sm leading-6">
         <input type="checkbox" className="mt-1.5 h-4 w-4 shrink-0" checked={payload.same_employer_confirmed} onChange={(e) => onChange({ ...payload, same_employer_confirmed: e.target.checked })} />
-        The employer and EIN didn’t change.{earlier ? ` The previous provider filed ${earlier}.` : ""} Cornerstone files Q{quarter} and the year-end W-2GU/W-3SS.
+        The employer and EIN didn’t change.{earlier ? ` The previous provider filed ${earlier}.` : ""}{" "}
+        {splitQuarter
+          ? `The takeover falls mid-quarter, so who files Q${quarter} and who remitted its deposits before the takeover are confirmed when year-to-date is turned on. Cornerstone files the year-end W-2GU/W-3SS.`
+          : `Cornerstone files Q${quarter} and the year-end W-2GU/W-3SS.`}
       </label>
       {remaining.length > 0 ? (
         <div className="rounded-xl border border-warning-200 bg-warning-50 p-3 text-sm text-warning-900">
@@ -1680,28 +1711,43 @@ function LivePayrollNextSteps({ record, companyId, readinessGaps }: { record: Hi
   </div>;
 }
 
-// The page's history: the selected year's while register import is on;
-// otherwise any history still waiting to be finished, else the latest.
-function currentRecord(page: HistoryPage): HistoryOnboarding | undefined {
-  const open = page.onboardings.filter((record) => record.status !== "reversed");
-  if (page.register_import_enabled) return open.find((record) => record.tax_year === page.tax_year);
-  return open.find((record) => record.status === "converted") ?? open[0];
+// Tax years with a staged draft or history that isn't undone.
+function workYears(page: HistoryPage): number[] {
+  return [...new Set([
+    ...(page.drafts ?? []).map((draft) => draft.tax_year),
+    ...page.onboardings.filter((record) => record.status !== "reversed").map((record) => record.tax_year),
+  ])];
 }
 
-function TaxYearPicker({ page, disabled, otherYears, onChoose }: { page: HistoryPage; disabled: boolean; otherYears: HistoryOnboarding[]; onChoose: (year: number) => void }) {
+// The page's history for its tax year. A year that was chosen, has a draft, or is shown while register
+// import is on matches strictly, so another year's history never hides this year's draft. Otherwise
+// (single-year clients) it is any history still waiting to be finished, else the latest.
+function currentRecord(page: HistoryPage, yearChosen: boolean): HistoryOnboarding | undefined {
+  const open = page.onboardings.filter((record) => record.status !== "reversed");
+  const sameYear = open.find((record) => record.tax_year === page.tax_year);
+  const hasDraft = (page.drafts ?? []).some((draft) => draft.tax_year === page.tax_year);
+  if (page.register_import_enabled || yearChosen || hasDraft) return sameYear;
+  return sameYear ?? open.find((record) => record.status === "converted") ?? open[0];
+}
+
+function TaxYearPicker({ page, selectedYear, disabled, otherYears, onChoose }: { page: HistoryPage; selectedYear?: number; disabled: boolean; otherYears: HistoryOnboarding[]; onChoose: (year: number) => void }) {
   const businessYear = Number((page.business_date ?? "").slice(0, 4)) || new Date().getFullYear();
+  const current = selectedYear ?? page.tax_year ?? businessYear;
   const years = [...new Set([
-    businessYear, businessYear - 1, ...(page.tax_year ? [page.tax_year] : []),
+    ...(page.register_import_enabled ? [businessYear, businessYear - 1] : []), current,
     ...(page.drafts ?? []).map((draft) => draft.tax_year), ...page.onboardings.map((record) => record.tax_year),
   ])].sort((a, b) => b - a);
+  const drafted = new Set((page.drafts ?? []).map((draft) => draft.tax_year));
   return (
     <section className="flex flex-wrap items-end gap-4 rounded-2xl border border-neutral-200 bg-white p-4" aria-label="Register import tax years">
       <div className="w-40">
-        <Select label="Tax year" value={String(page.tax_year ?? businessYear)} disabled={disabled} onChange={(e) => onChoose(Number(e.target.value))}
-          options={years.map((year) => ({ value: String(year), label: String(year) }))} />
+        <Select label="Tax year" value={String(current)} disabled={disabled} onChange={(e) => onChoose(Number(e.target.value))}
+          options={years.map((year) => ({ value: String(year), label: drafted.has(year) ? `${year} (saved draft)` : String(year) }))} />
       </div>
       <p className="min-w-0 flex-1 text-sm text-neutral-700">
-        Register import is on: each tax year’s history is recorded, turned on and undone on its own, and never changes another year’s payroll.
+        {page.register_import_enabled
+          ? "Register import is on: each tax year’s history is recorded, turned on and undone on its own, and never changes another year’s payroll."
+          : "Register import is off: pick a year to finish, undo or discard its work. A new year can’t be started."}
         {otherYears.length > 0 && ` Other years: ${otherYears.map((record) => `${record.tax_year} ${record.status === "active" ? "year-to-date on" : "recorded"}`).join(", ")}.`}
       </p>
     </section>

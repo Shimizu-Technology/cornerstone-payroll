@@ -86,3 +86,34 @@ RSpec.describe "Api::V1::Admin::PriorProviderHistories register import", type: :
     expect(response.parsed_body.dig("onboarding", "status")).to eq("reversed")
   end
 end
+
+# A January client finishing December's single-year history with the switch
+# off: the page opens on the suggested runs' year, not the business year.
+RSpec.describe "Api::V1::Admin::PriorProviderHistories in January with December runs", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
+  around { |example| travel_to(Time.utc(2027, 1, 12, 2)) { example.run } }
+
+  before do
+    @company, @admin, @employees, @runs, @payload = history_fixture(period_count: 1, year: 2026)
+    @runs.first.update_columns(start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 14), pay_date: Date.new(2026, 12, 18))
+    allow_any_instance_of(Api::V1::Admin::PriorProviderHistoriesController).to receive(:current_user) { @admin }
+    allow_any_instance_of(Api::V1::Admin::PriorProviderHistoriesController).to receive(:current_company_id) { @company.id }
+  end
+
+  it "selects the suggested runs' tax year, leaves the single-year form open, and saves its draft" do
+    expect(ModuleSwitch.on?(@company, ModuleSwitch::REGISTER_IMPORT_KEY)).to be(false)
+    get "/api/v1/admin/prior_provider_histories"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("business_date" => "2027-01-12", "tax_year" => 2026, "cross_year_blocked" => false, "register_import_enabled" => false)
+    expect(response.parsed_body["candidates"].map { |candidate| candidate["pay_date"] }).to eq([ "2026-12-18" ])
+
+    put "/api/v1/admin/prior_provider_histories/draft", params: { payload: @payload, step: 1 }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("draft", "tax_year")).to eq(2026)
+
+    # An explicit later year is still a cross-year start while the switch is off.
+    get "/api/v1/admin/prior_provider_histories", params: { tax_year: 2027 }
+    expect(response.parsed_body).to include("tax_year" => 2027, "cross_year_blocked" => true)
+  end
+end

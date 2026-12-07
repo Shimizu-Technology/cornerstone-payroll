@@ -27,7 +27,7 @@ module PriorProviderHistory
       # the switch cannot be turned off while a cross-year recording is checked.
       ModuleSwitch.with_open_locks(company, [ TaxYearScope::SWITCH_KEY ]) do |locks|
         @company = locks.fetch(:company)
-        register_import = locks.fetch(:activations).key?(TaxYearScope::SWITCH_KEY)
+        register_import = TaxYearScope.switch_open?(locks)
         @actor = Authorization.ensure_authorized!(actor: actor, company_id: company.id, lock: true)
         existing = PriorProviderHistoryOnboarding.find_by(company: company, idempotency_key: idempotency_key)
         if existing

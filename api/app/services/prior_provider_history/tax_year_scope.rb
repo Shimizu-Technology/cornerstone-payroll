@@ -22,6 +22,11 @@ module PriorProviderHistory
       ModuleSwitch.on?(company, SWITCH_KEY)
     end
 
+    # Whether the switch is open, from ModuleSwitch.with_open_locks' result.
+    def switch_open?(locks)
+      locks.fetch(:activations).key?(SWITCH_KEY)
+    end
+
     # Payroll runs, YTD totals, recorded or imported history, or onboardings
     # dated in any tax year other than tax_year.
     def other_year_activity?(company, tax_year)
