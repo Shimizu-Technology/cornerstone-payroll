@@ -58,6 +58,14 @@ module Api
           # to the inviter's company when it is a live, active client company;
           # client logins never fall back to their home company without an
           # active assignment. The web form always sends an explicit selection.
+          # A time supervisor (#874) works only in the companies it is given;
+          # it never falls back to the inviter's company.
+          if requested_role == "time_supervisor" && normalize_company_ids(company_ids).empty?
+            return render json: {
+              error: "Choose at least one company for a time supervisor.",
+              code: "time_supervisor_company_required"
+            }, status: :unprocessable_entity
+          end
           if requested_role == "client" && normalize_company_ids(company_ids).empty?
             if !company_ids_provided && home_company_fallback_client?
               company_ids = [ current_user.company_id ]
@@ -83,6 +91,18 @@ module Api
           user.name = user.email.to_s.split("@").first.to_s.titleize.presence if user.name.blank?
 
           demo_targets = []
+          if user.time_supervisor?
+            normalized_ids = normalize_company_ids(company_ids)
+            selected = Company.where(id: normalized_ids).to_a
+            unless selected.size == normalized_ids.size && (normalized_ids - assignable_company_ids).empty? &&
+                selected.map(&:demo?).uniq.size == 1
+              user.errors.add(:base, "Choose companies you can assign, all live or all demo, for one time supervisor login")
+              raise ActiveRecord::RecordInvalid, user
+            end
+            user.company = selected.min_by(&:id)
+            demo_targets = selected if user.company&.demo?
+          end
+
           if user.client? && company_ids_provided
             normalized_ids = normalize_company_ids(company_ids)
             selected_by_id = Company.where(id: normalized_ids).index_by(&:id)
@@ -212,6 +232,13 @@ module Api
             role_changing = requested_role != @user.role
             if role_changing && !role_manageable?(requested_role, from: @user.role)
               return render json: { error: "Cannot assign that role" }, status: :forbidden
+            end
+            # A supervisor login's Clerk identity stays a supervisor (#874).
+            if role_changing && (requested_role == "time_supervisor" || @user.time_supervisor?)
+              return render json: {
+                error: "A time supervisor login keeps its role. Create a separate login instead.",
+                code: "time_supervisor_role_fixed"
+              }, status: :unprocessable_entity
             end
             active_tax_grant = TaxStaffAccessGrant
               .active
@@ -903,7 +930,7 @@ module Api
             raise ActiveRecord::RecordInvalid, assignment unless assignment.valid?
           end
           (existing_assignments - retained_assignments).each(&:destroy!)
-          authorize_demo_access!(user, Company.where(id: new_company_ids).to_a) if user.client? && user.company&.demo?
+          authorize_demo_access!(user, Company.where(id: new_company_ids).to_a) if (user.client? || user.time_supervisor?) && user.company&.demo?
           new_company_ids.each do |company_id|
             company = Company.find(company_id)
             user.company_assignments.create!(
@@ -919,16 +946,17 @@ module Api
           end
         end
 
-        # A client login on a demo needs an address listed for each demo it
-        # can open. This admin's invite approves it while the demo's "Only
-        # allow listed addresses" switch is off (DemoAccess).
+        # A client or time supervisor login on a demo needs an address listed
+        # for each demo it can open. This admin's invite approves it while the
+        # demo's "Only allow listed addresses" switch is off (DemoAccess).
         def authorize_demo_access!(user, companies)
           # Ascending id, so two invites naming the same demos lock them in one order.
           demos = companies.select(&:demo?).uniq(&:id).sort_by(&:id)
           return if demos.empty? || !user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
 
           demos.each do |company|
-            DemoAccess.authorize_invite!(company: company, email: user.email, actor: current_user, source: "client_invite")
+            DemoAccess.authorize_invite!(company: company, email: user.email, actor: current_user,
+              source: user.time_supervisor? ? "supervisor_invite" : "client_invite")
           end
         rescue DemoAccess::NotApproved
           user.errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE)
@@ -997,12 +1025,12 @@ module Api
         end
 
         def role_manageable?(role, from: nil)
-          %w[super_admin org_admin admin manager accountant client tax_only].include?(role) &&
+          %w[super_admin org_admin admin manager accountant client tax_only time_supervisor].include?(role) &&
             StaffRolePolicy.privileged_role_write_allowed?(current_user, role, from)
         end
 
         def role_requires_client_assignment?(role)
-          role == "manager" || role == "accountant" || role == "client"
+          role == "manager" || role == "accountant" || role == "client" || role == "time_supervisor"
         end
 
         def create_clerk_invitation(user, ignore_existing: false)

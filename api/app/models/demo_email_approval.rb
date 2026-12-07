@@ -4,7 +4,7 @@
 # an admin, or by a staff admin's invite while "Only allow listed addresses"
 # is off. Logins and outbound email check it through DemoAccess.listed?.
 class DemoEmailApproval < ApplicationRecord
-  SOURCES = %w[admin_added client_invite].freeze
+  SOURCES = %w[admin_added client_invite supervisor_invite].freeze
   FUNCTION = "payroll_demo_email_approved(bigint, text)"
 
   belongs_to :company

@@ -264,7 +264,7 @@ module EmployeeLinks
   # an employee link are never held to the demo list, as in
   # User#payroll_access_allowed?.
   def self.demo_address_listed?(user, company)
-    return true unless company.demo? && (user.portal_employee? || user.client?)
+    return true unless company.demo? && (user.portal_employee? || user.client? || user.time_supervisor?)
 
     DemoOutbound.listed?(company, user.email)
   end

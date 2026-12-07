@@ -7,7 +7,7 @@ export type DemoAccessServerEntry = { email: string; has_login: boolean };
 export type DemoAccessEntry = {
   id: number;
   email: string;
-  source: 'admin_added' | 'client_invite';
+  source: 'admin_added' | 'client_invite' | 'supervisor_invite';
   added_at: string;
   added_by_name: string | null;
   has_login: boolean;

@@ -6,7 +6,7 @@ RSpec.describe MfaPolicy do
   describe ".required_for?" do
     it "requires MFA for every role when enabled, and always for tax_only even when REQUIRE_MFA is off" do
       enabled = { "REQUIRE_MFA" => "on" }
-      expect(User.roles.keys).to match_array(%w[super_admin admin org_admin manager accountant client employee portal_employee tax_only])
+      expect(User.roles.keys).to match_array(%w[super_admin admin org_admin manager accountant client employee portal_employee tax_only time_supervisor])
       User.roles.each_key do |role|
         user = User.new(role: role)
         expect(described_class.required_for?(user: user, env: enabled)).to be(true), role

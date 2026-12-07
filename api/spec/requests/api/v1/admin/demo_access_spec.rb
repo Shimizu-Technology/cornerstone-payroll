@@ -119,6 +119,68 @@ RSpec.describe "Demo access", type: :request do
     end
   end
 
+  # #874 time supervisors on a demo follow the client rules: a staff admin's
+  # invite approves the address under the same switch, the login reaches only
+  # demos that list it, the outbound guardrail applies, and the page counts it.
+  describe "Roles & access invite of a demo time supervisor" do
+    # Harbor Finch's shape: live companies with the kitchen flag.
+    let!(:kitchen) { create_live_demo_company(organization: organization, name: "Harbor Finch Kitchen", fixture_key: "hf-kitchen-sup") }
+    let!(:catering) { create_live_demo_company(organization: organization, name: "Harbor Finch Catering", fixture_key: "hf-catering-sup") }
+
+    before do
+      [ kitchen, catering ].each do |company|
+        TenantScope.with_company(company.id) do
+          ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
+        end
+      end
+      sign_in(admin)
+    end
+
+    def invite_supervisor(email, companies: [ kitchen ])
+      post "/api/v1/admin/users", params: { user: { email: email, name: "Sam Supervisor", role: "time_supervisor", company_ids: companies.map(&:id) } }, as: :json
+    end
+
+    it "approves the typed address for the kitchen and limits the login to demos that list it" do
+      invite_supervisor("Sam+Demo@Example.org")
+
+      expect(response).to have_http_status(:created), response.body
+      supervisor = User.find_by!(email: "Sam+Demo@Example.org")
+      expect(supervisor).to have_attributes(role: "time_supervisor", company_id: kitchen.id)
+      expect(DemoEmailApproval.find_by!(company_id: kitchen.id)).to have_attributes(email: "sam+demo@example.org", source: "supervisor_invite", created_by_id: admin.id)
+      expect(AuditLog.where(action: "demo_access#email_approved", company_id: kitchen.id).last.metadata).to include("source" => "supervisor_invite")
+      expect(User.find(supervisor.id).payroll_access_allowed?).to be(true)
+
+      # A second kitchen assignment that doesn't list the address stays closed.
+      CompanyAssignment.create!(user: supervisor, company: catering, granted_by: admin)
+      expect(User.find(supervisor.id).supervisor_company_ids).to eq([ kitchen.id ])
+      expect(DemoAccess.summary(kitchen, viewer: admin)[:app_entries].sole).to include(email: "sam+demo@example.org", has_login: true)
+
+      allow_any_instance_of(CompanyFeatures).to receive(:employee_portal_enabled?).and_return(true)
+      expect(DemoOutbound.permit?(company: kitchen, email: supervisor.email, channel: "portal_notification")).to be(true)
+      expect(DemoOutbound.permit?(company: catering, email: supervisor.email, channel: "portal_notification")).to be(false)
+
+      DemoAccess.remove!(company: kitchen, approval_id: DemoEmailApproval.find_by!(company_id: kitchen.id).id, actor: admin)
+      expect(User.find(supervisor.id).payroll_access_allowed?).to be(false)
+      expect(DemoOutbound.permit?(company: kitchen, email: supervisor.email, channel: "portal_notification", user: supervisor)).to be(false)
+    end
+
+    it "refuses an unlisted address with what to do while the switch is on" do
+      DemoAccess.set_only_listed!(company: kitchen, value: true, actor: admin)
+      invite_supervisor("sam@example.org")
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq([ "Email #{DemoAccess::NOT_APPROVED_MESSAGE}" ])
+      expect(User.where(email: "sam@example.org")).to be_empty
+      expect(DemoEmailApproval.count).to eq(0)
+    end
+
+    it "never lets anyone but a staff admin approve a supervisor address" do
+      expect { DemoAccess.authorize_invite!(company: kitchen, email: "sam@example.org", actor: accountant, source: "supervisor_invite") }
+        .to raise_error(DemoAccess::NotApproved)
+      expect(DemoEmailApproval.count).to eq(0)
+    end
+  end
+
   describe "the settings endpoints" do
     it "lists only demo companies the admin can open and the server list" do
       other_org_demo

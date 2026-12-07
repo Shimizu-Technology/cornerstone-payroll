@@ -83,6 +83,7 @@ describe('Sidebar entitlement adaptation', () => {
     renderSidebar(staff({ company_plan: null, company_legacy: true, company_modules: ['core.payroll'] }));
     expect(link('Employee app switch')).toBeTruthy();
     expect(link('Site kiosks')).toBeTruthy();
+    expect(link('Roles & access')?.getAttribute('href')).toBe('/companies/7/timekeeping-roles-access');
     expect(link('Invoice Center')).toBeTruthy();
     expect(link('Transmittal Builder')).toBeTruthy();
   });
@@ -93,6 +94,7 @@ describe('Sidebar entitlement adaptation', () => {
     expect(link('Employee app branding & help')).toBeNull();
     expect(link('Site kiosks')).toBeNull();
     expect(link('Shift review & corrections')).toBeNull();
+    expect(link('Roles & access')).toBeNull();
     expect(link('Company package')).toBeTruthy();
   });
 
@@ -100,6 +102,12 @@ describe('Sidebar entitlement adaptation', () => {
     renderSidebar(staff({ enforcement_mode: 'enforced', company_plan: 'portals_hr', company_modules: ['core.payroll', 'company.portals_and_hr'] }));
     expect(link('Employee app switch')).toBeTruthy();
     expect(link('Site kiosks')).toBeNull();
+  });
+
+  it('keeps Roles & access off the client portal', () => {
+    actor.role = 'client';
+    renderSidebar(staff());
+    expect(link('Roles & access')).toBeNull();
   });
 
   it('hides Firm Operations tools only when the organization plan is enforced without them', () => {

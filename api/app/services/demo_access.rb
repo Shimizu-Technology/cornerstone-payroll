@@ -18,7 +18,7 @@ module DemoAccess
   NOT_APPROVED_MESSAGE = "isn't approved for this demo. Ask an admin to add this email under Settings → Demo access, or use an approved demo address."
   NOT_APPROVED_SENTENCE = "This email #{NOT_APPROVED_MESSAGE}".freeze
   # A demo's own logins: their addresses must be on its list.
-  DEMO_LOGIN_ROLES = %w[client portal_employee].freeze
+  DEMO_LOGIN_ROLES = %w[client portal_employee time_supervisor].freeze
 
   class Error < StandardError; end
 

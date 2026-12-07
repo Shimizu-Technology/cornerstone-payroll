@@ -194,13 +194,17 @@ module Api
             if starting_check_number.present?
               apply_starting_check_number!(starting_check_number, company: locked_company)
             end
+            payday_guard = PaydayRule::PayPeriodGuard.prepare!(@pay_period, confirmed: params[:confirm_pay_date])
             @pay_period.save!
+            payday_guard.record_confirmation!(actor: current_user)
           end
 
           if @pay_period.persisted?
             render json: { pay_period: pay_period_json(@pay_period),
               unconfirmed_contact_changes: EmployeeContactChangeToConfirm.unconfirmed_count(current_company) }, status: :created
           end
+        rescue PaydayRule::PayPeriodGuard::ConfirmationRequired => e
+          render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
           errors = e.record&.errors&.full_messages.presence || [ e.message ]
           Rails.logger.warn("[PayPeriods#create] Rejected for company=#{current_company_id} user=#{current_user_id}: #{errors.join('; ')}")
@@ -244,7 +248,10 @@ module Api
                 update_attributes["includes_base_salary"] = update_attributes["run_purpose"] == "regular" unless update_attributes.key?("includes_base_salary")
                 update_attributes["includes_recurring_items"] = update_attributes["run_purpose"] == "regular" unless update_attributes.key?("includes_recurring_items")
               end
-              @pay_period.update!(update_attributes)
+              @pay_period.assign_attributes(update_attributes)
+              payday_guard = PaydayRule::PayPeriodGuard.prepare!(@pay_period, confirmed: params[:confirm_pay_date])
+              @pay_period.save!
+              payday_guard.record_confirmation!(actor: current_user)
               dates_changed = start_date_was != @pay_period.start_date || end_date_was != @pay_period.end_date || pay_date_was != @pay_period.pay_date
 
               inputs_changed = @pay_period.previous_changes.keys.intersect?(PayrollReview::CalculationSnapshot::PAY_PERIOD_FIELDS)
@@ -254,6 +261,8 @@ module Api
             end
 
             render json: { pay_period: pay_period_json(@pay_period) }
+          rescue PaydayRule::PayPeriodGuard::ConfirmationRequired => e
+            render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
           rescue ActiveRecord::RecordInvalid
             render json: { errors: @pay_period.errors.full_messages }, status: :unprocessable_entity
           end
@@ -1544,6 +1553,8 @@ module Api
             promoted_payment_prepared_by_id: pay_period.promoted_payment_prepared_by_id,
             training_baseline_locked: pay_period.training_baseline?,
             company_pay_schedule_id: pay_period.company_pay_schedule_id,
+            scheduled_pay_date: pay_period.scheduled_pay_date,
+            pay_date_shift_reason: pay_period.pay_date_shift_reason,
             company_workweek_id: pay_period.company_workweek_id,
             compliance_warnings: pay_period.compliance_warnings(fica_review_note: fica_review_note) + Array(w4_notices),
             compensation_warnings: pay_period.mid_period_compensation_warnings,

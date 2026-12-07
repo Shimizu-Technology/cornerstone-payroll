@@ -11,6 +11,7 @@ import { demoAccessApi, type DemoAccessCompany, type DemoAccessEntry, type DemoA
 const SOURCE_LABELS: Record<DemoAccessEntry['source'], string> = {
   admin_added: 'Added here',
   client_invite: 'Client portal invite',
+  supervisor_invite: 'Time supervisor invite',
 };
 
 function errorText(error: unknown, fallback: string): string {

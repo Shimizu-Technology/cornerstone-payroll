@@ -8,7 +8,7 @@ require_relative "support/demo_email_approval_function"
 # OrganizationCompanyTransfer gives it a new organization. Additive only; the
 # DEMO_EMAIL_ALLOWLIST environment list still applies to every demo.
 class CreateDemoAccessTables < ActiveRecord::Migration[8.1]
-  SOURCES = %w[admin_added client_invite].freeze
+  SOURCES = %w[admin_added client_invite supervisor_invite].freeze
   TABLES = %w[demo_email_approvals demo_access_settings].freeze
 
   def up

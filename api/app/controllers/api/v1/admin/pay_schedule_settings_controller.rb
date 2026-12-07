@@ -26,7 +26,46 @@ module Api
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
         end
 
+        # GET /api/v1/admin/pay_schedule_settings/payday_calendar?year=2027
+        # The year's paydays on the schedule in effect at the year's start (or
+        # today's), after the company's weekend and holiday rule, with the pay
+        # count and the 27th-check flag.
+        def payday_calendar
+          year = Integer(params[:year].presence || PayrollBusinessClock.today.year.to_s, 10)
+          schedule = CompanyPaySchedule.for_date(current_company_id, Date.new(year, 1, 1)) || current_schedule
+          return render json: { payday_calendar: nil, reason: "No automatic pay schedule is set up." } unless automatic?(schedule)
+
+          render json: { payday_calendar: PaydayRule.year_calendar(schedule, year).merge(schedule_id: schedule.id,
+            schedule_effective_on: schedule.effective_on.iso8601, schedule_ends_on: schedule.ends_on&.iso8601) }
+        rescue ArgumentError, TypeError, KeyError
+          render json: { error: "Enter a valid year." }, status: :unprocessable_entity
+        rescue BusinessCalendar::UnsupportedYearError => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # GET /api/v1/admin/pay_schedule_settings/payday_proposal?start_date=…&end_date=…
+        # The pay date the company's rule proposes for one regular period.
+        def payday_proposal
+          start_date = Date.iso8601(params.require(:start_date))
+          end_date = Date.iso8601(params.require(:end_date))
+          schedule = CompanyPaySchedule.for_date(current_company_id, start_date)
+          decision = PaydayRule.decide_for(schedule, end_date)
+          return render json: { payday_decision: nil } unless decision
+
+          # Each period in the year uses its own effective settings, as payday_calendar does.
+          calendar = PaydayRule.year_calendar(schedule, decision.pay_on.year)
+          render json: { payday_decision: decision.as_json, pay_count: calendar.slice(:year, :count, :expected_count, :flags) }
+        rescue ActionController::ParameterMissing, Date::Error, TypeError
+          render json: { error: "Enter valid start and end dates." }, status: :unprocessable_entity
+        rescue BusinessCalendar::UnsupportedYearError
+          render json: { payday_decision: decision&.as_json, pay_count: nil }
+        end
+
         private
+
+        def automatic?(schedule)
+          schedule && !schedule.manual_dates? && schedule.pay_date_rule != "manual"
+        end
 
         def current_payload
           upcoming = current_company.company_pay_schedules.where(effective_on: (configuration_date + 1)..).order(:effective_on).first
@@ -78,9 +117,17 @@ module Api
               aire_connected: current_company.time_tracking_sources.active.exists?(source_type: "aire_services"),
               pay_schedule: serialize_schedule(schedule),
               upcoming_pay_schedule: upcoming && serialize_schedule(upcoming),
-              workweek: serialize_workweek(workweek)
+              workweek: serialize_workweek(workweek),
+              payday_rule: payday_rule_payload
             }
           }
+        end
+
+        # The company's weekend and holiday payday rule, set on the operating
+        # profile (firm default with a company override).
+        def payday_rule_payload
+          rule, calendar = PaydayRule.settings_for(current_company, on: configuration_date)
+          { rule: rule, rule_label: PaydayRule::RULE_LABELS.fetch(rule), calendar: calendar }
         end
 
         def serialize_schedule(schedule)
