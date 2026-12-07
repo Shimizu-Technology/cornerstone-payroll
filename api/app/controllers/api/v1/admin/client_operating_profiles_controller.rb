@@ -85,7 +85,7 @@ module Api
             unless StaffRolePolicy.allowed?(actor, :payroll_operations) && editable.include?("hours_source")
               raise ClientOperatingProfiles::UpdateService::Forbidden, "You do not have permission to change the hours source."
             end
-            if params.key?(:changes)
+            if params.key?(:changes) || params.key?(:reset_override_keys) || params.key?(:adopt_firm_defaults)
               raise ClientOperatingProfiles::UpdateService::Invalid, "Save the primary hours source separately from payroll rules."
             end
 

@@ -99,7 +99,10 @@ module ClientOperatingProfiles
       save_profile!(previous, amend: previous.version > 1 && previous.effective_on == @effective_on, immediate: true)
     end
 
+    # A reset or adoption (adopt fills @reset_keys) never rides the in-place
+    # lifecycle rollback: it follows the dated-version rules instead.
     def blocked_lifecycle_revert_profile
+      return if @reset_keys.any?
       return unless @changes == { "client_portal.employee_lifecycle_mode" => "approval_first" }
 
       active = @company.client_operating_profiles.active_on(PayrollBusinessClock.today).first
@@ -252,6 +255,13 @@ module ClientOperatingProfiles
       # Setting a value the baseline already stores, but the split would have
       # resolved differently (a workbook tip default, say), changes no stored
       # field. Record what it changed from the resolved values instead.
+      if provenance_changed
+        metadata.merge!(
+          legacy_pinned: { before: previous.legacy_pinned, after: profile.legacy_pinned },
+          explicit_override_keys: { before: previous.explicit_override_keys, after: profile.explicit_override_keys },
+          reset_override_keys: @reset_keys, adopt_firm_defaults: @adopt_firm_defaults == true
+        )
+      end
       if changed_fields.empty? && !amend && previous.legacy_workbook_baseline? && after != base
         resolved_fields = after.keys.reject { |key| after.fetch(key) == base.fetch(key) }
         metadata.merge!(baseline_split: true, resolved_before_values: base.slice(*resolved_fields),
@@ -259,13 +269,8 @@ module ClientOperatingProfiles
       elsif provenance_changed
         # Provenance changes stored options no further, so parity replays the
         # parent's; the resolved values it changed are recorded apart.
-        metadata.merge!(
-          provenance_only: changed_fields.empty?,
-          legacy_pinned: { before: previous.legacy_pinned, after: profile.legacy_pinned },
-          explicit_override_keys: { before: previous.explicit_override_keys, after: profile.explicit_override_keys },
-          reset_override_keys: @reset_keys, adopt_firm_defaults: @adopt_firm_defaults == true,
-          resolved_before_values: resolved.fetch(:before), resolved_after_values: resolved.fetch(:after)
-        )
+        metadata.merge!(provenance_only: changed_fields.empty?, resolved_before_values: resolved.fetch(:before),
+          resolved_after_values: resolved.fetch(:after))
       end
       AuditLog.record!(
         user: @actor, company_id: @company.id, organization_id: @company.organization_id,
@@ -353,30 +358,37 @@ module ClientOperatingProfiles
       { before: ResolvedSettings.slice(before, changed), after: ResolvedSettings.slice(after, changed), changed: changed }
     end
 
+    def later_firm_default_dates(ends_on)
+      OrganizationConfigDefault.current
+        .where(organization_id: @company.organization_id, effective_on: (@effective_on + 1)..ends_on).distinct.pluck(:effective_on)
+    end
+
     def check_overtime_pair!(candidate)
-      later = (@effective_on + 1)..candidate.ends_on
-      dates = [ @effective_on ] + OrganizationConfigDefault.current
-        .where(organization_id: @company.organization_id, effective_on: later).pluck(:effective_on)
-      dates.uniq.each do |date|
+      ([ @effective_on ] + later_firm_default_dates(candidate.ends_on)).each do |date|
         resolver = PlatformConfigResolver.new(company: @company, profile: candidate, as_of: date)
         pair = PlatformConfigCatalog::OVERTIME_PAIR.map { |key| resolver.resolve(key).value }
         raise Invalid, PlatformConfigCatalog::PAIR_ERROR if PlatformConfigCatalog.incompatible_pair?(*pair)
       end
     end
 
+    # An amendment also checks today and each later firm default date in the
+    # version's range, so a pay value can't change in place where no period
+    # exists yet.
     def check_immediate_periods!(previous, candidate, sources, amend:)
       periods = @immediate_periods.select { |period| previous.ends_on.nil? || period.end_date <= previous.ends_on }
       periods = periods.select { |period| immutable_period?(period) } unless amend
-      unchanged = periods.all? do |period|
-        before = ResolvedSettings.values(company: @company, profile: previous, source_types: sources, pay_period: period)
-        after = ResolvedSettings.values(company: @company, profile: candidate, source_types: sources, pay_period: period)
+      checks = periods.map { |period| { pay_period: period } }
+      checks += ([ @effective_on ] + later_firm_default_dates(previous.ends_on)).map { |date| { on: date } } if amend
+      unchanged = checks.all? do |at|
+        before = ResolvedSettings.values(company: @company, profile: previous, source_types: sources, **at)
+        after = ResolvedSettings.values(company: @company, profile: candidate, source_types: sources, **at)
         (ResolvedSettings.changed_keys(before, after) & PlatformConfigCatalog::PAY_CALC_KEYS).empty?
       end
       return if unchanged
 
       next_draft = EffectiveDates.new(company: @company, latest: previous, changed_keys: []).available.first
       step = next_draft ? "Choose the start of the next draft pay period (#{next_draft.iso8601})." : "Create the next draft pay period first."
-      raise Invalid, "This changes how payroll resolves a pay period already in progress. #{step}"
+      raise Invalid, "This would change pay settings payroll already uses from today. #{step}"
     end
 
     def immutable_period?(period)

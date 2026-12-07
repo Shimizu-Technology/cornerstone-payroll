@@ -39,7 +39,7 @@ module OrganizationConfigDefaults
         @pay_period = pay_period
         @earliest_safe_effective_on = earliest_safe_effective_on
         super(
-          "#{company.name} has a #{pay_period.training_baseline? ? 'training baseline' : pay_period.status} pay period " \
+          "#{company.name} has a #{pay_period.training_baseline? ? 'training baseline' : pay_period.status.humanize(capitalize: false)} pay period " \
           "ending #{pay_period.end_date.iso8601} that inherits this setting. Choose an effective date on or after " \
           "#{earliest_safe_effective_on.iso8601}."
         )

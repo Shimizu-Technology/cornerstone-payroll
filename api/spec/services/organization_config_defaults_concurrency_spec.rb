@@ -185,18 +185,6 @@ RSpec.describe "Firm default saves against concurrent payroll writers", :postgre
     end
   end
 
-  def capture_org_lock_sql
-    queries = []
-    callback = lambda do |_name, _start, _finish, _id, payload|
-      sql = payload[:sql].to_s
-      next if payload[:name] == "SCHEMA"
-      next unless sql.include?('"organizations"') && sql.match?(/\bFOR\s+(KEY\s+SHARE|SHARE|NO\s+KEY\s+UPDATE|UPDATE)\b/)
-
-      queries << sql
-    end
-    result = ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { yield }
-    [ result, queries ]
-  end
 
   def build_calculated_period(company:, department:, start_date:, end_date:, pay_date:, status: "calculated")
     employee = create(:employee,

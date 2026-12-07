@@ -261,8 +261,55 @@ RSpec.describe "Layered firm configuration defaults" do
 
       period!(today - 3)
       expect { update_profile!(reset: %w[tips.default]) }
-        .to raise_error(ClientOperatingProfiles::UpdateService::Invalid, /already in progress/)
+        .to raise_error(ClientOperatingProfiles::UpdateService::Invalid, /payroll already uses from today/)
       expect(parity).to be_passed
+    end
+
+    it "never rewrites a past-dated version through the lifecycle rollback when a reset or adoption rides along" do
+      create_profile!(ends_on: today - 11)
+      blocked = create_profile!(effective_on: today - 10, version: 2, client_portal_enabled: true, offering: "payroll_portals",
+        lifecycle_mode_activation_failed_at: 2.days.ago,
+        options: { "client_portal" => { "employee_lifecycle_mode" => "client_managed" } })
+      stored = blocked.reload.attributes.except("updated_at")
+      rollback = { "client_portal.employee_lifecycle_mode" => "approval_first" }
+
+      [ { reset: %w[tips.default] }, { adopt: true } ].each do |provenance|
+        expect { update_profile!(effective_on: today - 10, changes: rollback, **provenance) }
+          .to raise_error(ClientOperatingProfiles::UpdateService::Invalid)
+        expect(blocked.reload.attributes.except("updated_at")).to eq(stored)
+      end
+      expect(company.client_operating_profiles.count).to eq(2)
+
+      # The rollback alone still amends the blocked version in place, pinned as before.
+      expect(update_profile!(effective_on: today - 10, changes: rollback).id).to eq(blocked.id)
+      expect(blocked.reload).to have_attributes(legacy_pinned: true)
+    end
+
+    it "refuses an in-place amendment that changes a pay value today when no pay period exists yet" do
+      create_profile!
+      firm_default!({ "tips.default" => "already_paid_out" }, effective_on: today - 90)
+      v2 = update_profile!(reset: %w[employee_portal.former_access_years])
+      expect(company.pay_periods).to be_empty
+
+      expect { update_profile!(reset: %w[tips.default]) }
+        .to raise_error(ClientOperatingProfiles::UpdateService::Invalid, /payroll already uses from today/)
+      expect(v2.reload.explicit_override_keys).to include("tips.default")
+      # A portal reset still amends in place.
+      expect(update_profile!(reset: %w[client_portal.sensitive_documents_visible]).id).to eq(v2.id)
+    end
+
+    it "refuses an in-place amendment that changes a pay value on a later firm default date beyond existing periods" do
+      create_profile!
+      firm_default!({ "tips.default" => "paid_in_check" }, effective_on: today - 90).update!(ends_on: today + 29)
+      firm_default!({ "tips.default" => "already_paid_out" }, effective_on: today + 30)
+      period!(today)
+      v2 = update_profile!(reset: %w[employee_portal.former_access_years])
+      expect(features.tips_default).to eq("paid_in_check")
+
+      expect { update_profile!(reset: %w[tips.default]) }
+        .to raise_error(ClientOperatingProfiles::UpdateService::Invalid, /payroll already uses from today/)
+      expect(v2.reload.explicit_override_keys).to include("tips.default")
+      expect(company.client_operating_profiles.count).to eq(2)
     end
 
     it "requires the next draft period when a reset changes pay values on a calculated or committed period, and refuses ahead of a scheduled version" do

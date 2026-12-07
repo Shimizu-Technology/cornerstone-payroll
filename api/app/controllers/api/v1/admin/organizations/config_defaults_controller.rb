@@ -10,7 +10,7 @@ module Api
         # admins may manage any organization, organization admins only their own.
         class ConfigDefaultsController < BaseController
           prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
-          before_action :forbid_view_as!, only: %i[update]
+          before_action :forbid_view_as!
           before_action :forbid_write_maintenance!, only: %i[update]
 
           # GET /api/v1/admin/organizations/:organization_id/config_defaults
@@ -44,6 +44,10 @@ module Api
             render json: error.as_json, status: :unprocessable_content
           rescue OrganizationConfigDefaults::UpdateService::Conflict, ActiveRecord::StaleObjectError => error
             render json: { error: error.message, code: "config_defaults_conflict" }, status: :conflict
+          rescue ActiveRecord::Deadlocked, ActiveRecord::LockWaitTimeout
+            render json: {
+              error: "Payroll or another firm default change was in progress. Try again.", code: "config_defaults_lock_conflict"
+            }, status: :conflict
           rescue OrganizationConfigDefaults::UpdateService::Forbidden => error
             render json: { error: error.message }, status: :forbidden
           rescue OrganizationConfigDefaults::UpdateService::Invalid, ActiveRecord::RecordInvalid => error
@@ -88,7 +92,7 @@ module Api
             return unless Current.view_as_grant
 
             render json: {
-              error: "Firm defaults cannot be changed while viewing as another user.",
+              error: "Firm defaults cannot be accessed while viewing as another user.",
               code: "view_as_forbidden"
             }, status: :forbidden
           end

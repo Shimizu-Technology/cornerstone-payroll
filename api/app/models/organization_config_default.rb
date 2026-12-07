@@ -27,7 +27,8 @@ class OrganizationConfigDefault < ApplicationRecord
   validates :reason, presence: true, length: { maximum: REASON_MAX_LENGTH }
   validate :ends_on_not_before_effective_on
   validate :effective_on_not_in_past, on: :create
-  validate :options_allowlisted
+  # Options are frozen once written (history_unchanged).
+  validate :options_allowlisted, on: :create
   validate :history_unchanged, on: :update
   before_destroy :prevent_destroy
 

@@ -100,9 +100,12 @@ RSpec.describe "Api::V1::Admin::Organizations::ConfigDefaults", type: :request d
     expect(response).to have_http_status(:ok), response.body
     expect(OrganizationConfigDefault.where(organization_id: other_org.id).count).to eq(1)
     expect(OrganizationConfigDefault.where(organization_id: organization.id)).to be_empty
+    audits = AuditLog.where(action: OrganizationConfigDefaults::UpdateService::AUDIT_ACTION)
+    expect(audits.where(organization_id: other_org.id).count).to eq(1)
+    expect(audits.where(organization_id: organization.id).count).to eq(0)
   end
 
-  it "refuses saves in View-As and while a demo company or practice copy is selected, keeping reads" do
+  it "refuses View-As reads and saves, and saves while a demo company or practice copy is selected, keeping reads" do
     demo = create(:company, organization: organization, payroll_environment: "live", demo: true,
       test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "config-defaults-demo" })
     practice = create(:company, organization: organization, payroll_environment: "migration_rehearsal",
@@ -119,6 +122,10 @@ RSpec.describe "Api::V1::Admin::Organizations::ConfigDefaults", type: :request d
     end
 
     allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company.id))
+    get path
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+    expect_no_store
     save
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("view_as_forbidden")
@@ -140,6 +147,17 @@ RSpec.describe "Api::V1::Admin::Organizations::ConfigDefaults", type: :request d
 
     save(effective_on: today + 11)
     expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "answers 409 when a save hits a lock conflict" do
+    sign_in(org_admin)
+    [ ActiveRecord::Deadlocked, ActiveRecord::LockWaitTimeout ].each do |error|
+      allow_any_instance_of(OrganizationConfigDefaults::UpdateService).to receive(:call).and_raise(error)
+      save
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("config_defaults_lock_conflict")
+      expect_no_store
+    end
   end
 
   it "publishes the layered config allowlist on the platform catalog" do
