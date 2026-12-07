@@ -5,6 +5,11 @@
 // the API sends, drops entries it can't use, and never throws, so a field the
 // API adds or renames later degrades to "hidden" instead of a broken screen.
 
+import { parseScheduleWindow, type ClockScheduleWindow } from './schedule-contracts';
+import {
+  parseClockRules, parseHoursAlerts, parseWorkCategory, type ClockHoursAlerts, type ClockRulesInfo, type ClockWorkCategory,
+} from './clock-rules-contracts';
+
 /** Money arrives as a decimal string ("1234.50"), as EmployeePayStatements::Presenter#money writes it. */
 export type Money = string;
 
@@ -1061,6 +1066,44 @@ export interface ClockAvailableWorkChoices {
   allowedWorkCategories: ClockWorkCategoryOption[];
 }
 
+/** A client, category or task Cornerstone Tax maintains, offered for new time. */
+export interface ClockPracticeOption {
+  id: string;
+  name: string;
+  internal: boolean;
+}
+
+export interface ClockPracticeTaskOption {
+  id: string;
+  categoryId: string;
+  name: string;
+}
+
+export interface ClockPracticeChoices {
+  revision: string | null;
+  syncedAt: string | null;
+  stale: boolean;
+  clients: ClockPracticeOption[];
+  categories: ClockPracticeOption[];
+  tasks: ClockPracticeTaskOption[];
+}
+
+/** What a shift was recorded under. Names are the recorded ones; a status other than active means Tax has since archived or merged it. */
+export interface ClockPracticeChoice {
+  id: string;
+  clientId: string;
+  clientName: string;
+  clientStatus: string | null;
+  internal: boolean;
+  categoryId: string | null;
+  categoryName: string | null;
+  categoryStatus: string | null;
+  taskId: string | null;
+  taskName: string | null;
+  taskStatus: string | null;
+  workDate: string;
+}
+
 export interface ClockShift {
   id: string;
   status: ClockShiftStatus;
@@ -1078,6 +1121,7 @@ export interface ClockShift {
   breakTotals: ClockBreakTotals;
   activeBreak: ClockBreak | null;
   workChoice?: ClockWorkChoice | null;
+  practiceChoice?: ClockPracticeChoice | null;
   punches: ClockPunch[];
   breaks: ClockBreak[];
   exceptions: ClockShiftException[];
@@ -1094,6 +1138,14 @@ export interface PhoneClockState {
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
   workChoices?: ClockAvailableWorkChoices;
+  practiceChoices?: ClockPracticeChoices | null;
+  scheduleWindow?: ClockScheduleWindow | null;
+  /** The company's scheduled clocking rules (p3.02). */
+  clockRules?: ClockRulesInfo;
+  /** Today's and this workweek's hours against the company's alerts; null when none is set. */
+  hoursAlerts?: ClockHoursAlerts | null;
+  /** The open shift's current work category and its switches. */
+  workCategory?: ClockWorkCategory | null;
 }
 
 export interface PhoneClockActionResult {
@@ -1340,6 +1392,63 @@ function parseClockWorkChoice(value: unknown): ClockWorkChoice | null {
   };
 }
 
+function parsePracticeOptions(value: unknown, withInternal = true): ClockPracticeOption[] {
+  return Array.isArray(value)
+    ? value.flatMap((item) => {
+      const entry = record(item);
+      const optionId = id(entry?.id);
+      const name = text(entry?.name);
+      return entry && optionId && name ? [{ id: optionId, name, internal: withInternal && entry.internal === true }] : [];
+    })
+    : [];
+}
+
+function parseClockPracticeChoices(value: unknown): ClockPracticeChoices | null {
+  const row = record(value);
+  if (!row) return null;
+  const catalog = record(row.catalog);
+  return {
+    revision: text(catalog?.revision),
+    syncedAt: text(catalog?.synced_at),
+    stale: catalog?.stale === true,
+    clients: parsePracticeOptions(row.clients),
+    categories: parsePracticeOptions(row.categories),
+    tasks: Array.isArray(row.tasks)
+      ? row.tasks.flatMap((item) => {
+        const entry = record(item);
+        const taskId = id(entry?.id);
+        const categoryId = id(entry?.category_id);
+        const name = text(entry?.name);
+        return entry && taskId && categoryId && name ? [{ id: taskId, categoryId, name }] : [];
+      })
+      : [],
+  };
+}
+
+function parseClockPracticeChoice(value: unknown): ClockPracticeChoice | null {
+  const row = record(value);
+  if (!row) return null;
+  const choiceId = id(row.id);
+  const clientId = id(row.client_id);
+  const clientName = text(row.client_name);
+  const workDate = isoDate(row.work_date);
+  if (!choiceId || !clientId || !clientName || !workDate) return null;
+  return {
+    id: choiceId,
+    clientId,
+    clientName,
+    clientStatus: text(row.client_status),
+    internal: row.internal === true,
+    categoryId: id(row.category_id),
+    categoryName: text(row.category_name),
+    categoryStatus: text(row.category_status),
+    taskId: id(row.task_id),
+    taskName: text(row.task_name),
+    taskStatus: text(row.task_status),
+    workDate,
+  };
+}
+
 function parseClockAvailableWorkChoices(value: unknown): ClockAvailableWorkChoices | undefined {
   const row = record(value);
   if (!row) return undefined;
@@ -1409,6 +1518,7 @@ export function parseClockShift(value: unknown): ClockShift | null {
     breakTotals: parseClockBreakTotals(row.break_totals, paidBreakSeconds, unpaidBreakSeconds),
     activeBreak: parseClockBreak(row.active_break) ?? breaks.find((item) => item.status === 'active') ?? null,
     workChoice: parseClockWorkChoice(row.work_choice),
+    practiceChoice: parseClockPracticeChoice(row.practice_choice),
     punches,
     breaks,
     exceptions,
@@ -1433,6 +1543,11 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),
     workChoices: parseClockAvailableWorkChoices(body.work_choices),
+    practiceChoices: parseClockPracticeChoices(body.practice_choices),
+    scheduleWindow: parseScheduleWindow(body.schedule_window),
+    clockRules: parseClockRules(body.clock_rules),
+    hoursAlerts: parseHoursAlerts(body.hours_alerts),
+    workCategory: parseWorkCategory(body.work_category),
   };
 }
 

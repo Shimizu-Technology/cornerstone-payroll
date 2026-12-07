@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Coffee,
   FileCheck2,
@@ -10,6 +11,7 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  Repeat,
   ShieldAlert,
   Trash2,
   Utensils,
@@ -21,6 +23,7 @@ import type {
   ClockBreak,
   ClockBreakType,
   ClockExceptionType,
+  ClockPracticeChoice,
   ClockPunch,
   ClockRecoveryEvent,
   ClockRecoveryKind,
@@ -33,7 +36,10 @@ import type {
 import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
+import { ScheduleWindowNote } from './schedule-shifts';
+import { hoursLabel, type ClockHoursAlerts, type HoursAlertThreshold } from './clock-rules-contracts';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
+import { WORK_LINES_PATH } from './work-lines';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
 
 interface PendingClockAttempt {
@@ -46,6 +52,9 @@ interface PendingClockAttempt {
   siteId?: string | null;
   workCategoryId?: string | null;
   assignmentVersion?: number | null;
+  practiceClientId?: string | null;
+  practiceCategoryId?: string | null;
+  practiceTaskId?: string | null;
 }
 
 function pendingStorageKey(linkId: string): string {
@@ -69,6 +78,9 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         siteId: typeof parsed.siteId === 'string' && parsed.siteId.trim() !== '' ? parsed.siteId : null,
         workCategoryId: typeof parsed.workCategoryId === 'string' && parsed.workCategoryId.trim() !== '' ? parsed.workCategoryId : null,
         assignmentVersion: typeof parsed.assignmentVersion === 'number' && Number.isInteger(parsed.assignmentVersion) ? parsed.assignmentVersion : null,
+        practiceClientId: typeof parsed.practiceClientId === 'string' && parsed.practiceClientId.trim() !== '' ? parsed.practiceClientId : null,
+        practiceCategoryId: typeof parsed.practiceCategoryId === 'string' && parsed.practiceCategoryId.trim() !== '' ? parsed.practiceCategoryId : null,
+        practiceTaskId: typeof parsed.practiceTaskId === 'string' && parsed.practiceTaskId.trim() !== '' ? parsed.practiceTaskId : null,
       };
     }
     return null;
@@ -250,6 +262,22 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'That shift could not be found.';
     case 'overlapping_shift':
       return 'This time entry overlaps a shift that is already recorded.';
+    case 'clock_in_too_early':
+      return 'It is too early to clock in for your shift. Check when you can clock in under your next shift.';
+    case 'scheduled_shift_ended':
+      return 'Your shift has already ended, so the clock cannot start a new one. Ask your manager to record any time you worked after it.';
+    case 'schedule_required':
+      return 'You have no shift scheduled today, and this company needs one to clock in. Ask your manager to clock you in if you need to work.';
+    case 'period_locked':
+      return 'That pay period is locked, so the change could not be saved. Ask your manager for help.';
+    case 'on_break':
+      return 'End your break before switching work category.';
+    case 'segment_too_short':
+      return 'That was less than a minute after your last change, so nothing was switched. Wait a minute, then switch.';
+    case 'same_work_category':
+      return "You're already working under that category.";
+    case 'too_many_switches':
+      return 'This shift has reached the most work category switches allowed. Ask your manager for help.';
     case 'exception_already_recorded':
       return 'That exception is already recorded for this shift.';
     case 'meal_waiver_ineligible_duration':
@@ -290,6 +318,22 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'You do not have an active work choice assignment. You can still clock in without selecting a site or category.';
     case 'incomplete_work_choice':
       return 'Select both a site and a work category, or leave both blank to clock in.';
+    case 'work_choice_retired':
+      return 'That client, category or task is no longer available. Your time was not started. Choose from the updated list below.';
+    case 'work_choice_merged':
+      return error.replacementName
+        ? `That client was merged into ${error.replacementName}. Your time was not started. Choose ${error.replacementName} instead.`
+        : 'That client was merged into another client. Your time was not started. Choose the current client from the updated list below.';
+    case 'work_choices_unavailable':
+      return 'Client choices are not available yet. You can clock in without one, or ask an administrator to refresh them.';
+    case 'client_required':
+      return 'Choose a client for this work, or leave the client blank to clock in without one.';
+    case 'invalid_work_choice':
+      return "One of those choices isn't on the list any more. Reload the list and choose again.";
+    case 'category_required_for_task':
+      return 'Choose a category before choosing a task.';
+    case 'category_not_for_client':
+      return "That category doesn't go with the client you chose. Internal work takes internal categories, and client work takes client categories.";
     case 'resource_not_found':
       return 'Time clock is not turned on for this employer.';
     case 'employee_app_unavailable':
@@ -386,6 +430,8 @@ function usePhoneClock(refreshOnEntry = false) {
   const [submitting, setSubmitting] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const [choicesNotice, setChoicesNotice] = useState<string | null>(null);
+  const [reloadingChoices, setReloadingChoices] = useState(false);
   const [pendingRecord, setPendingRecord] = useState(() => enabled ? readPendingRecord(linkId) : null);
   const [recordSubmitting, setRecordSubmitting] = useState(false);
   const [recordRetryError, setRecordRetryError] = useState<string | null>(null);
@@ -401,6 +447,8 @@ function usePhoneClock(refreshOnEntry = false) {
     setSubmitting(false);
     setSavedNotice(null);
     setErrorNotice(null);
+    setChoicesNotice(null);
+    setReloadingChoices(false);
     setPendingRecord(enabled ? readPendingRecord(linkId) : null);
     setRecordSubmitting(false);
     setRecordRetryError(null);
@@ -430,6 +478,32 @@ function usePhoneClock(refreshOnEntry = false) {
       reload();
     }
   }, [api, linkId, reload, reportError, update]);
+
+  // Reads the clock again in place, for the client and task list. Unlike reload()
+  // it never blanks the screen: the clock, the worker's current picks and any
+  // pending punch stay as they are, and a failure is a note beside the list.
+  const reloadChoices = useCallback(async () => {
+    const reloadSeq = ++refreshSeqRef.current;
+    setReloadingChoices(true);
+    setChoicesNotice(null);
+    try {
+      const fresh = await api.clockStatus(linkId);
+      if (activeLinkRef.current === linkId && refreshSeqRef.current === reloadSeq) update(fresh);
+    } catch (reloadError: unknown) {
+      if (activeLinkRef.current !== linkId) return;
+      if (isSessionError(reloadError)) {
+        reportError(reloadError);
+        return;
+      }
+      setChoicesNotice(
+        reloadError instanceof EmployeeApiError && reloadError.kind === 'offline'
+          ? "You're offline, so the list couldn't be reloaded. You can still clock in with what's shown."
+          : "The list couldn't be reloaded just now. You can still clock in with what's shown, or try again.",
+      );
+    } finally {
+      if (activeLinkRef.current === linkId) setReloadingChoices(false);
+    }
+  }, [api, linkId, reportError, update]);
 
   const applyOrRefresh = useCallback(async (
     result: PhoneClockActionResult,
@@ -466,7 +540,12 @@ function usePhoneClock(refreshOnEntry = false) {
         const workChoice = siteId || workCategoryId || assignmentVersion != null
           ? { siteId, workCategoryId, assignmentVersion }
           : undefined;
-        result = await api.clockIn(linkId, attempt.actionKey, workChoice);
+        const practiceChoice = attempt.practiceClientId
+          ? { clientId: attempt.practiceClientId, categoryId: attempt.practiceCategoryId, taskId: attempt.practiceTaskId }
+          : undefined;
+        result = practiceChoice
+          ? await api.clockIn(linkId, attempt.actionKey, workChoice, practiceChoice)
+          : await api.clockIn(linkId, attempt.actionKey, workChoice);
       } else if (attempt.action === 'clock_out') {
         result = await api.clockOut(linkId, attempt.actionKey, attempt.shiftId);
       } else if (attempt.action === 'break_start') {
@@ -513,14 +592,23 @@ function usePhoneClock(refreshOnEntry = false) {
     }
   }, [api, applyOrRefresh, linkId, refreshClock, reportError]);
 
-  const clockIn = useCallback((choice?: { siteId: string; workCategoryId: string; assignmentVersion: number | null }) => {
+  const clockIn = useCallback((
+    choice?: { siteId: string; workCategoryId: string; assignmentVersion: number | null },
+    practice?: { clientId: string; categoryId: string | null; taskId: string | null },
+  ) => {
     const nextSiteId = choice?.siteId ?? null;
     const nextCategoryId = choice?.workCategoryId ?? null;
     const nextVersion = choice ? (choice.assignmentVersion ?? null) : null;
+    const nextClientId = practice?.clientId ?? null;
+    const nextPracticeCategoryId = practice?.categoryId ?? null;
+    const nextTaskId = practice?.taskId ?? null;
     const matchesPending = pending?.action === 'clock_in'
       && (pending.siteId ?? null) === nextSiteId
       && (pending.workCategoryId ?? null) === nextCategoryId
-      && (pending.assignmentVersion ?? null) === nextVersion;
+      && (pending.assignmentVersion ?? null) === nextVersion
+      && (pending.practiceClientId ?? null) === nextClientId
+      && (pending.practiceCategoryId ?? null) === nextPracticeCategoryId
+      && (pending.practiceTaskId ?? null) === nextTaskId;
     const attempt: PendingClockAttempt = matchesPending
       ? pending
       : {
@@ -529,6 +617,9 @@ function usePhoneClock(refreshOnEntry = false) {
         siteId: nextSiteId,
         workCategoryId: nextCategoryId,
         assignmentVersion: nextVersion,
+        practiceClientId: nextClientId,
+        practiceCategoryId: nextPracticeCategoryId,
+        practiceTaskId: nextTaskId,
       };
     void submitAttempt(attempt);
   }, [pending, submitAttempt]);
@@ -638,6 +729,9 @@ function usePhoneClock(refreshOnEntry = false) {
     isViewOnly,
     state,
     reload,
+    reloadChoices,
+    choicesNotice,
+    reloadingChoices,
     pending,
     submitting,
     savedNotice,
@@ -655,6 +749,22 @@ function usePhoneClock(refreshOnEntry = false) {
     recordException,
     recoverTime,
   };
+}
+
+/** What the shift was recorded under, with a note when Tax has since archived or merged it. The recorded names never change. */
+function PracticeChoiceLine({ choice }: { choice: ClockPracticeChoice }): ReactElement {
+  const parts = [
+    { name: choice.clientName, status: choice.clientStatus },
+    ...(choice.categoryName ? [{ name: choice.categoryName, status: choice.categoryStatus }] : []),
+    ...(choice.taskName ? [{ name: choice.taskName, status: choice.taskStatus }] : []),
+  ];
+  const retired = parts.some((part) => part.status !== null && part.status !== 'active');
+  return (
+    <p className="text-sm text-neutral-700" data-testid="practice-choice-line">
+      {parts.map((part) => part.name).join(' · ')}
+      {retired && <span className="emp-hint"> · Since archived or merged. This shift keeps what you chose.</span>}
+    </p>
+  );
 }
 
 function BreakTotalsLine({ shift }: { shift: ClockShift }): ReactElement | null {
@@ -677,7 +787,7 @@ function ClockActionControls({
   showHistoryLink: boolean;
 }): ReactElement {
   const {
-    state, reload, isViewOnly, pending, submitting, savedNotice, errorNotice,
+    state, reload, reloadChoices, choicesNotice, reloadingChoices, isViewOnly, pending, submitting, savedNotice, errorNotice,
     clockIn, clockOut, startBreak, endBreak, retryPending,
   } = clock;
   const [mealFullyRelieved, setMealFullyRelieved] = useState(false);
@@ -689,6 +799,34 @@ function ClockActionControls({
 
   const [selectedSiteId, setSelectedSiteId] = useState('');
   const [selectedWorkCategoryId, setSelectedWorkCategoryId] = useState('');
+  const [selectedClientId, setSelectedClientId] = useState('');
+  const [selectedPracticeCategoryId, setSelectedPracticeCategoryId] = useState('');
+  const [selectedTaskId, setSelectedTaskId] = useState('');
+
+  const practice = state.status === 'ready' ? state.data.practiceChoices ?? null : null;
+  const selectedClient = practice?.clients.find((client) => client.id === selectedClientId) ?? null;
+  const practiceCategories = useMemo(
+    () => (practice && selectedClient ? practice.categories.filter((category) => category.internal === selectedClient.internal) : []),
+    [practice, selectedClient],
+  );
+  const practiceTasks = useMemo(
+    () => (practice ? practice.tasks.filter((task) => task.categoryId === selectedPracticeCategoryId) : []),
+    [practice, selectedPracticeCategoryId],
+  );
+  // A refreshed list can drop what was chosen (Tax archived or merged it): clear it rather than send a stale pick.
+  useEffect(() => {
+    if (!practice) {
+      setSelectedClientId('');
+      return;
+    }
+    if (selectedClientId && !practice.clients.some((client) => client.id === selectedClientId)) setSelectedClientId('');
+  }, [practice, selectedClientId]);
+  useEffect(() => {
+    if (selectedPracticeCategoryId && !practiceCategories.some((category) => category.id === selectedPracticeCategoryId)) setSelectedPracticeCategoryId('');
+  }, [practiceCategories, selectedPracticeCategoryId]);
+  useEffect(() => {
+    if (selectedTaskId && !practiceTasks.some((task) => task.id === selectedTaskId)) setSelectedTaskId('');
+  }, [practiceTasks, selectedTaskId]);
 
   const readyWorkChoices = state.status === 'ready' ? state.data.workChoices : undefined;
   const hasChoices = Boolean(readyWorkChoices?.allowedSites.length && readyWorkChoices.allowedWorkCategories.length);
@@ -726,6 +864,8 @@ function ClockActionControls({
         <span className="emp-hint">{timezoneLabel(data.timezone)}</span>
       </div>
 
+      {data.hoursAlerts && <HoursAlertLine alerts={data.hoursAlerts} />}
+
       {active ? (
         <div className="space-y-1">
           <p className="font-semibold text-neutral-900">
@@ -737,9 +877,13 @@ function ClockActionControls({
           </p>
           {active.workChoice && (
             <p className="text-sm text-neutral-700">
-              {active.workChoice.siteName} · {active.workChoice.workCategoryName}
+              {active.workChoice.siteName} · {data.workCategory?.current?.name ?? active.workChoice.workCategoryName}
             </p>
           )}
+          {!active.workChoice && data.workCategory?.current && (
+            <p className="text-sm text-neutral-700">{data.workCategory.current.name}</p>
+          )}
+          {active.practiceChoice && <PracticeChoiceLine choice={active.practiceChoice} />}
           {activeBreak && (
             <p className="text-sm font-medium text-amber-800">
               {breakTypeLabel(activeBreak.breakType)} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}
@@ -783,6 +927,8 @@ function ClockActionControls({
         </FormMessage>
       )}
 
+      {data.status === 'clocked_out' && data.scheduleWindow && <ScheduleWindowNote window={data.scheduleWindow} />}
+
       {canSubmit && data.status === 'clocked_out' && hasChoices && (
         <div className="space-y-2">
           <label className="block text-sm">
@@ -825,6 +971,77 @@ function ClockActionControls({
         </div>
       )}
 
+      {canSubmit && data.status === 'clocked_out' && practice && practice.clients.length > 0 && (
+        <div className="space-y-2" data-testid="practice-choices">
+          <label className="block text-sm">
+            <span className="emp-label-quiet mb-1 block">Client (optional)</span>
+            <select
+              aria-label="Client"
+              className="emp-input w-full"
+              disabled={submitting}
+              value={selectedClientId}
+              onChange={(event) => {
+                setSelectedClientId(event.target.value);
+                setSelectedPracticeCategoryId('');
+                setSelectedTaskId('');
+              }}
+            >
+              <option value="">No client selected</option>
+              {practice.clients.map((client) => (
+                <option key={client.id} value={client.id}>{client.name}</option>
+              ))}
+            </select>
+          </label>
+          {selectedClient && (
+            <label className="block text-sm">
+              <span className="emp-label-quiet mb-1 block">Category (optional)</span>
+              <select
+                aria-label="Client category"
+                className="emp-input w-full"
+                disabled={submitting}
+                value={selectedPracticeCategoryId}
+                onChange={(event) => {
+                  setSelectedPracticeCategoryId(event.target.value);
+                  setSelectedTaskId('');
+                }}
+              >
+                <option value="">No category selected</option>
+                {practiceCategories.map((category) => (
+                  <option key={category.id} value={category.id}>{category.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {selectedPracticeCategoryId && practiceTasks.length > 0 && (
+            <label className="block text-sm">
+              <span className="emp-label-quiet mb-1 block">Task (optional)</span>
+              <select
+                aria-label="Task"
+                className="emp-input w-full"
+                disabled={submitting}
+                value={selectedTaskId}
+                onChange={(event) => setSelectedTaskId(event.target.value)}
+              >
+                <option value="">No task selected</option>
+                {practiceTasks.map((task) => (
+                  <option key={task.id} value={task.id}>{task.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <EmpButton variant="secondary" className="emp-btn-small min-h-11" disabled={submitting || reloadingChoices} onClick={() => { void reloadChoices(); }}>
+              <RefreshCw aria-hidden="true" className={`size-4${reloadingChoices ? ' animate-spin' : ''}`} />
+              Reload list
+            </EmpButton>
+            {practice.stale && (
+              <span className="emp-hint">This list hasn't updated lately. A newly added client may appear after the next scheduled update or an office refresh.</span>
+            )}
+          </div>
+          {choicesNotice && <p className="emp-hint" role="status" data-testid="choices-notice">{choicesNotice}</p>}
+        </div>
+      )}
+
       {canSubmit && (
         <div className="space-y-2">
           {data.status === 'clocked_out' && (
@@ -832,14 +1049,17 @@ function ClockActionControls({
               block
               disabled={submitting || partialChoice}
               onClick={() => {
+                const practicePick = practice && selectedClientId
+                  ? { clientId: selectedClientId, categoryId: selectedPracticeCategoryId || null, taskId: selectedTaskId || null }
+                  : undefined;
                 if (hasChoices && selectedSiteId && selectedWorkCategoryId) {
                   clockIn({
                     siteId: selectedSiteId,
                     workCategoryId: selectedWorkCategoryId,
                     assignmentVersion: data.workChoices?.assignmentVersion ?? null,
-                  });
+                  }, practicePick);
                 } else {
-                  clockIn();
+                  clockIn(undefined, practicePick);
                 }
               }}
             >
@@ -875,6 +1095,7 @@ function ClockActionControls({
                   On-duty meal
                 </EmpButton>
               </div>
+              <WorkCategorySwitcher clock={clock} disabled={submitting} />
               <EmpButton variant="secondary" block disabled={submitting} onClick={() => clockOut(active.id)}>
                 <LogOut aria-hidden="true" className="size-5" />
                 Clock out
@@ -916,6 +1137,121 @@ function ClockActionControls({
           View time history
         </Link>
       )}
+    </div>
+  );
+}
+
+function thresholdText(label: string, threshold: HoursAlertThreshold): string {
+  return `${label} ${hoursLabel(threshold.workedSeconds)} of ${hoursLabel(threshold.thresholdMinutes * 60)}`;
+}
+
+/**
+ * Today's and this workweek's hours against the company's alerts (p3.02). Always
+ * the same two lines while an alert is set, so passing one changes the tone,
+ * never the layout (UI-07). It's a heads-up only; pay doesn't change.
+ */
+function HoursAlertLine({ alerts }: { alerts: ClockHoursAlerts }): ReactElement {
+  const parts = [
+    alerts.daily && thresholdText('Today', alerts.daily),
+    alerts.weekly && thresholdText('This week', alerts.weekly),
+  ].filter((part): part is string => Boolean(part));
+  const passed = [
+    alerts.daily?.exceeded && "today's",
+    alerts.weekly?.exceeded && "this week's",
+  ].filter((part): part is string => Boolean(part));
+  return (
+    <div
+      className={`rounded-lg border p-2.5 text-sm ${alerts.triggered ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-neutral-200 bg-neutral-50 text-neutral-700'}`}
+      role="status"
+      data-testid="hours-alert"
+    >
+      <p className="font-semibold">
+        {alerts.triggered ? `Hours alert: you passed ${passed.join(' and ')} hours alert` : 'Hours so far'}
+      </p>
+      <p>{parts.join(' · ')}. Alerts are a heads-up for you and your manager; they don't change your pay.</p>
+    </div>
+  );
+}
+
+/**
+ * Switch what you're working on without clocking out (p3.02). The shift stays
+ * one shift; the switch is saved under its own action key, so tapping again
+ * after a lost connection never saves it twice.
+ */
+function WorkCategorySwitcher({
+  clock,
+  disabled,
+}: {
+  clock: ReturnType<typeof usePhoneClock>;
+  disabled: boolean;
+}): ReactElement | null {
+  const { api, reportError } = useReadySession();
+  const [targetId, setTargetId] = useState('');
+  const [attempt, setAttempt] = useState<{ categoryId: string; actionKey: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
+
+  const data = clock.state.status === 'ready' ? clock.state.data : null;
+  const currentId = data?.workCategory?.current?.id ?? null;
+  const allowed = data?.workChoices?.allowedWorkCategories;
+  const options = useMemo(() => (allowed ?? []).filter((category) => category.id !== currentId), [allowed, currentId]);
+  useEffect(() => {
+    if (targetId && !options.some((category) => category.id === targetId)) setTargetId('');
+  }, [options, targetId]);
+
+  if (!data || clock.isViewOnly || options.length === 0) return null;
+
+  const submit = async () => {
+    if (!targetId) return;
+    const next = attempt?.categoryId === targetId ? attempt : { categoryId: targetId, actionKey: createActionKey() };
+    setAttempt(next);
+    setSaving(true);
+    setNotice(null);
+    try {
+      const result = await api.switchWorkCategory(clock.linkId, next.actionKey, next.categoryId);
+      setAttempt(null);
+      setTargetId('');
+      setNotice({ tone: 'good', text: `Switched to ${result.entry.toWorkCategoryName}.` });
+      await clock.reloadChoices();
+    } catch (error: unknown) {
+      if (isSessionError(error)) {
+        reportError(error);
+        return;
+      }
+      if (isRetryableClockError(error)) {
+        setNotice({ tone: 'bad', text: "We couldn't confirm the switch. Tap Switch work again to finish it safely." });
+        return;
+      }
+      setAttempt(null);
+      setNotice({ tone: 'bad', text: error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not switch your work. Try again.' });
+      await clock.reloadChoices();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border border-neutral-200 p-2.5" data-testid="work-category-switch">
+      <label className="block text-sm">
+        <span className="emp-label-quiet mb-1 block">Switch work category</span>
+        <select
+          aria-label="Switch to work category"
+          className="emp-input w-full"
+          disabled={disabled || saving}
+          value={targetId}
+          onChange={(event) => setTargetId(event.target.value)}
+        >
+          <option value="">Choose what you're working on now</option>
+          {options.map((category) => (
+            <option key={category.id} value={category.id}>{category.name}</option>
+          ))}
+        </select>
+      </label>
+      <EmpButton variant="secondary" block disabled={disabled || saving || !targetId} onClick={() => { void submit(); }}>
+        <Repeat aria-hidden="true" className="size-4" />
+        {saving ? 'Switching…' : 'Switch work'}
+      </EmpButton>
+      {notice && <FormMessage tone={notice.tone}>{notice.text}</FormMessage>}
     </div>
   );
 }
@@ -1244,7 +1580,7 @@ function ShiftHistoryRow({
           {shift.workChoice.siteName} · {shift.workChoice.workCategoryName}
         </p>
       )}
-
+      {shift.practiceChoice && <PracticeChoiceLine choice={shift.practiceChoice} />}
 
       <BreakTotalsLine shift={shift} />
       <PunchEvidenceList punches={shift.punches} />
@@ -1729,6 +2065,16 @@ export function ClockScreen(): ReactElement {
             </>
           ) : null}
           {clock.recordRetryError && <FormMessage tone="bad">{clock.recordRetryError}</FormMessage>}
+        </Card>
+      )}
+
+      {clock.state.status === 'ready' && clock.state.data.practiceChoices && (
+        <Card title="Work details">
+          <p className="text-sm text-neutral-700">Log your day by client and task, or split a finished session across clients.</p>
+          <Link to={WORK_LINES_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
+            <ClipboardList aria-hidden="true" className="size-4" />
+            Log my day or split a session
+          </Link>
         </Card>
       )}
 

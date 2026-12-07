@@ -44,6 +44,15 @@ describe('errors.ts', () => {
     expect(mapErrorCode('site_archived')).toMatchObject({ stop: 'siteClosed', removeToken: false, next: 'stopTokenKept' });
   });
 
+  it.each([
+    ['clock_in_too_early', 'notice.tooEarly.b'],
+    ['scheduled_shift_ended', 'notice.shiftEnded.b'],
+    ['schedule_required', 'notice.scheduleRequired.b'],
+  ] as const)('explains the scheduled clocking refusal %s without the server text', (code, bodyKey) => {
+    expect(mapErrorCode(code, { kind: 'clock_in' })).toEqual({ titleKey: 'notSaved.clock_in', bodyKey, next: 'worker' });
+    expect(STRINGS[bodyKey]).not.toBe(STRINGS['notice.generic.b']);
+  });
+
   it('gives an unknown code the generic copy, never the server text', () => {
     const mapping = mapErrorCode('something_new_from_the_server', { kind: 'break_end' });
     expect(mapping).toEqual({ titleKey: 'notSaved.break_end', bodyKey: 'notice.generic.b', next: 'sameScreen' });

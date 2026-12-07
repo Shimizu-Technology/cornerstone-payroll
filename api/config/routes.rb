@@ -118,10 +118,17 @@ Rails.application.routes.draw do
         get :clock, to: "clock#show", format: false
         post "clock/in", to: "clock#clock_in", format: false
         post "clock/out", to: "clock#clock_out", format: false
+        post "clock/category_switches", to: "clock#switch_category", format: false
         post "clock/breaks/start", to: "clock#start_break", format: false
         post "clock/breaks/end", to: "clock#end_break", format: false
         post "clock/exceptions", to: "clock#record_exception", format: false
         post "clock/recoveries", to: "clock#recover", format: false
+        get :workspaces, to: "workspaces#show", format: false
+        get :time_only, to: "time_only#show", format: false
+        post "time_only/entries", to: "time_only#create_entry", format: false
+        get :work_lines, to: "work_lines#show", format: false
+        post "work_lines/day_logs", to: "work_lines#create_day_log", format: false
+        post "work_lines/splits", to: "work_lines#split_shift", format: false
         get :schedule, to: "schedule#show", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
@@ -761,6 +768,8 @@ Rails.application.routes.draw do
         resource :employee_organization, only: [ :show, :update ], controller: :employee_organization do
           post :save_role
         end
+        get "timekeeping_practice_choices", to: "timekeeping_practice_choices#index"
+        post "timekeeping_practice_choices/refresh", to: "timekeeping_practice_choices#refresh"
         get "timekeeping_assignments", to: "timekeeping_assignments#index"
         get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
         put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"
@@ -774,6 +783,22 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get  "timekeeping_schedule_board", to: "timekeeping_schedule_boards#show"
+        post "timekeeping_schedule_board/presets", to: "timekeeping_schedule_boards#create_preset"
+        patch "timekeeping_schedule_board/presets/:id", to: "timekeeping_schedule_boards#update_preset"
+        post "timekeeping_schedule_board/presets/:id/archive", to: "timekeeping_schedule_boards#archive_preset"
+        post "timekeeping_schedule_board/shifts", to: "timekeeping_schedule_boards#create_shifts"
+        post "timekeeping_schedule_board/shifts/:id/clear", to: "timekeeping_schedule_boards#clear_shift"
+        post "timekeeping_schedule_board/clear_week", to: "timekeeping_schedule_boards#clear_week"
+        get  "timekeeping_team/whos_working", to: "timekeeping_team_views#whos_working"
+        get  "timekeeping_team/activity", to: "timekeeping_team_views#activity_summary"
+        post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
+        post "timekeeping_team/staff_assisted_clock_ins", to: "timekeeping_team_views#create_staff_assisted_clock_in"
+        post "timekeeping_team/staff_assisted_clock_outs", to: "timekeeping_team_views#create_staff_assisted_clock_out"
+        post "timekeeping_team/staff_assisted_category_switches", to: "timekeeping_team_views#create_staff_assisted_category_switch"
+        get  "timekeeping_period_locks", to: "timekeeping_period_locks#index"
+        post "timekeeping_period_locks", to: "timekeeping_period_locks#create"
+        post "timekeeping_period_locks/:id/unlock", to: "timekeeping_period_locks#unlock"
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
@@ -785,13 +810,24 @@ Rails.application.routes.draw do
         put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"
+        get "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#index"
+        post "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#create"
+        post "timekeeping_time_only_grants/:id/revoke", to: "timekeeping_time_only_grants#revoke"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        post "timekeeping_reviews/bulk_decisions", to: "timekeeping_reviews#bulk_decisions"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
+        get  "timekeeping_clock_rules", to: "timekeeping_clock_rules#show"
+        put  "timekeeping_clock_rules", to: "timekeeping_clock_rules#update"
+        get  "timekeeping_work_details", to: "timekeeping_work_details#index"
+        put  "timekeeping_work_details/settings", to: "timekeeping_work_details#update_settings"
+        post "timekeeping_work_details/shifts/:shift_id/lines", to: "timekeeping_work_details#correct_shift"
+        post "timekeeping_work_details/day_logs/:id/lines", to: "timekeeping_work_details#correct_day_log"
+        post "timekeeping_work_details/day_logs/:id/approve", to: "timekeeping_work_details#approve_day_log"
         get  "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#show"
         post "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#create"
 

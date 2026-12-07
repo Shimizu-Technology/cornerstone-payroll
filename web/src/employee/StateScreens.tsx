@@ -188,10 +188,11 @@ export function SignInLoadErrorScreen(): ReactElement {
   );
 }
 
-export function UnavailableScreen({ onRetry, onSignOut }: { onRetry?: () => void; onSignOut?: () => void }): ReactElement {
+export function UnavailableScreen({ onRetry, onSignOut, staffConsoleUrl }: { onRetry?: () => void; onSignOut?: () => void; staffConsoleUrl?: string | null }): ReactElement {
   const brand = useBrand();
   return (
     <FullScreenState icon={Power} title="The employee app isn't available right now" actions={<>
+      {staffConsoleUrl && <a href={staffConsoleUrl} className="emp-btn emp-btn-primary emp-btn-block">Open staff console</a>}
       {onRetry && (
         <EmpButton block onClick={onRetry}>
           <RefreshCw aria-hidden="true" className="size-6" />

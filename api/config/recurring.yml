@@ -131,6 +131,21 @@ production:
     queue: default
     schedule: every day at 2am
 
+  # Keeps the practice clock's client, category and task choices in step with
+  # Cornerstone Tax. Only companies that have refreshed once and have Phone
+  # clock on; no-op until Tax is connected.
+  refresh_timekeeping_practice_choices:
+    class: TimekeepingPracticeChoicesRefreshJob
+    queue: default
+    schedule: every 15 minutes
+
+  # Closes shifts left open 12 hours into manager review (p2.09). Only
+  # companies with Phone clock on; a no-op everywhere else.
+  close_overdue_timekeeping_shifts:
+    class: TimekeepingStuckShiftsSweepJob
+    queue: default
+    schedule: every 10 minutes
+
   create_recurring_invoice_drafts:
     class: InvoiceRecurrenceDispatchJob
     queue: default
