@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
-import { Archive, ArchiveRestore, ArrowLeft, Building2, FileText, Link2, Pencil, Tags, UserRound, Users } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, Building2, FilePlus2, FileSignature, FileText, Link2, Mail, Pencil, Tags, UserRound, Users } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,18 +9,20 @@ import { WorkspaceTabs, type WorkspaceTab } from '@/components/records/Workspace
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
 import { TaxClientContacts, TaxClientDependents } from '@/components/tax/TaxClientPeople';
 import { TaxClientServices } from '@/components/tax/TaxClientServices';
+import { TaxConsentManager } from '@/components/tax/TaxConsentManager';
 import { ConfirmDialog, DetailItem } from '@/components/tax/TaxFormParts';
 import { TaxPayrollLinkPanel } from '@/components/tax/TaxPayrollLinkPanel';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxSensitivePanel } from '@/components/tax/TaxSensitivePanel';
 import {
-  CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, JURISDICTION_LABELS, RETURN_TYPE_LABELS, errorCode, taxClientPath, validationMessage,
+  CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, clientReturnsPipelinePath, guamDueLabel, JURISDICTION_LABELS, RETURN_TYPE_LABELS,
+  errorCode, taxClientPath, taxReturnPath, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxClientDetail as TaxClientRecord, type TaxReturnSummary } from '@/services/tax-practice';
 
-const TABS = ['overview', 'people', 'services', 'payroll', 'returns'] as const;
+const TABS = ['overview', 'people', 'services', 'payroll', 'returns', 'consents'] as const;
 type Tab = typeof TABS[number];
 
 function yesNo(value: boolean): string {
@@ -36,7 +38,7 @@ function ClientReturns({ clientId }: { clientId: number }): ReactElement {
     const controller = new AbortController();
     setFailed(false);
     taxPracticeApi.listClientReturns(clientId, controller.signal)
-      .then((response) => setReturns(response.returns))
+      .then((response) => { if (!controller.signal.aborted) setReturns(response.returns); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [clientId, attempt]);
@@ -53,33 +55,52 @@ function ClientReturns({ clientId }: { clientId: number }): ReactElement {
 
   return (
     <section aria-labelledby="tax-returns-title" className="space-y-3">
-      <div>
-        <h2 id="tax-returns-title" className="text-base font-bold text-neutral-950">Returns</h2>
-        <p className="text-sm text-neutral-600">Every return and notice response your practice has for this client, newest first.</p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 id="tax-returns-title" className="text-base font-bold text-neutral-950">Returns</h2>
+          <p className="text-sm text-neutral-600">Every return and notice response your practice has for this client, newest first. Due dates are Guam time (ChST).</p>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Link to={clientReturnsPipelinePath(clientId, 'notice')} className={secondaryLink}>
+            <Mail aria-hidden="true" className="mr-2 h-4 w-4" />New notice response
+          </Link>
+          <Link to={clientReturnsPipelinePath(clientId, 'return')} className={secondaryLink}>
+            <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return
+          </Link>
+        </div>
       </div>
       {returns.length === 0 ? (
         <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-6 text-center text-sm text-neutral-600">No returns for this client yet.</p>
       ) : (
-        <ul className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
-          {returns.map((item) => (
-            <li key={item.id} className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-              <span className="min-w-0">
-                <span className="block font-semibold text-neutral-950">
-                  {item.tax_year} {RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}{item.form_type ? ` · Form ${item.form_type}` : ''}
-                </span>
-                <span className="block text-sm text-neutral-600">
-                  {JURISDICTION_LABELS[item.jurisdiction] ?? 'Agency'}{item.due_on ? ` · due ${formatGuamDate(item.due_on)}` : ''}
-                  {item.filed_at ? ` · filed ${formatGuamDate(item.filed_at)}` : ''}
-                </span>
-              </span>
-              <Badge variant={item.stage?.is_terminal ? 'success' : 'info'}>{item.stage?.name ?? 'No stage yet'}</Badge>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
+            {returns.map((item) => (
+              <li key={item.id}>
+                <Link to={taxReturnPath(item.id)} className="flex flex-col gap-1 px-4 py-3 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:flex-row sm:items-center sm:justify-between">
+                  <span className="min-w-0">
+                    <span className="block font-semibold text-primary-800">
+                      {item.tax_year} {RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}{item.form_type && item.form_type !== 'general' ? ` · Form ${item.form_type}` : ''}
+                    </span>
+                    <span className="block text-sm text-neutral-600">
+                      {JURISDICTION_LABELS[item.jurisdiction] ?? 'Agency'}{item.due_on ? ` · due ${guamDueLabel(item.due_on)}` : ''}
+                      {item.filed_at ? ` · filed ${formatGuamDate(item.filed_at)}` : ''}
+                    </span>
+                  </span>
+                  <Badge variant={item.stage?.is_terminal ? 'success' : 'info'}>{item.stage?.name ?? 'No stage yet'}</Badge>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <Link to={clientReturnsPipelinePath(clientId)} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-4 sm:min-h-0">
+            Open these in the returns list
+          </Link>
+        </>
       )}
     </section>
   );
 }
+
+const secondaryLink = 'inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10';
 
 export function TaxClientDetail(): ReactElement {
   const { clientId: rawId, tab: rawTab } = useParams();
@@ -151,6 +172,7 @@ export function TaxClientDetail(): ReactElement {
     { id: 'services', label: 'Services', href: taxClientPath(client.id, 'services'), icon: Tags },
     ...(business ? [{ id: 'payroll', label: 'Payroll link', mobileLabel: 'Payroll', href: taxClientPath(client.id, 'payroll'), icon: Link2 }] : []),
     { id: 'returns', label: 'Returns', href: taxClientPath(client.id, 'returns'), icon: FileText },
+    { id: 'consents', label: '§7216 consents', mobileLabel: 'Consents', href: taxClientPath(client.id, 'consents'), icon: FileSignature },
   ];
 
   async function toggleArchive(): Promise<void> {
@@ -251,10 +273,12 @@ export function TaxClientDetail(): ReactElement {
       )}
 
       {tab === 'payroll' && (
-        <TaxPayrollLinkPanel clientId={client.id} clientName={client.display_name} organizationId={context.organization_id} />
+        <TaxPayrollLinkPanel key={client.id} clientId={client.id} clientName={client.display_name} organizationId={context.organization_id} />
       )}
 
-      {tab === 'returns' && <ClientReturns clientId={client.id} />}
+      {tab === 'returns' && <ClientReturns key={client.id} clientId={client.id} />}
+
+      {tab === 'consents' && <TaxConsentManager key={client.id} clientId={client.id} />}
 
       <TaxClientFormDialog
         open={editing}

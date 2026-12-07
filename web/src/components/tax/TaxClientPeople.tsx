@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useState, type FormEvent, type ReactElement } from 'react';
 import { Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -9,24 +9,7 @@ import {
   taxPracticeApi, type TaxClientContact, type TaxClientContactInput, type TaxDependent, type TaxDependentInput,
 } from '@/services/tax-practice';
 import { CheckboxRow, ConfirmDialog, TaxDialog } from './TaxFormParts';
-
-/** One save at a time per form, so a second tap never sends the change twice (UI-07). */
-function useSingleFlight(): [boolean, (task: () => Promise<void>) => Promise<void>] {
-  const [busy, setBusy] = useState(false);
-  const running = useRef(false);
-  const run = async (task: () => Promise<void>) => {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    try {
-      await task();
-    } finally {
-      running.current = false;
-      setBusy(false);
-    }
-  };
-  return [busy, run];
-}
+import { useSingleFlight } from './useSingleFlight';
 
 function EmptyRow({ children }: { children: string }): ReactElement {
   return <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-6 text-center text-sm text-neutral-600">{children}</p>;

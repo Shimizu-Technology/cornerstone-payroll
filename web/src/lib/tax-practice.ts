@@ -1,9 +1,20 @@
 import { ApiError } from '@/services/api';
-import type { TaxClientType, TaxFilingStatus, TaxImportMode } from '@/services/tax-practice';
+import { formatDate } from '@/lib/display-date';
+import type {
+  TaxClientType, TaxConsentPurpose, TaxCopyDeliveryChannel, TaxDocumentCategory, TaxFilingStatus, TaxImportMode, TaxJurisdiction,
+  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnFilingStatus, TaxReturnType,
+  TaxScanStatus, TaxSignatureStatus,
+} from '@/services/tax-practice';
 
 export const TAX_HOME_PATH = '/tax/clients';
 export const taxClientPath = (id: number, tab?: string) => `/tax/clients/${id}${tab ? `/${tab}` : ''}`;
 export const TAX_SETUP_PATH = '/settings/tax-practice';
+export const TAX_RETURNS_PATH = '/tax/returns';
+export const TAX_STAGES_PATH = '/tax/stages';
+export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/${id}${tab ? `/${tab}` : ''}`;
+/** The returns pipeline filtered to one client, optionally opening a new return for them. */
+export const clientReturnsPipelinePath = (clientId: number, create?: 'return' | 'notice') =>
+  `${TAX_RETURNS_PATH}?client=${clientId}${create ? `&new=${create}` : ''}`;
 /**
  * Every Tax Practice sessionStorage key starts with "tax-practice:" (sign-out
  * clears them all) and names the user and organization, so another sign-in
@@ -18,6 +29,36 @@ export const clientListReturnKey = (scope: TaxStorageScope) => storageKey(scope,
 
 /** The unsaved new-client draft. It never holds a date of birth or bank number. */
 export const newClientDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-client-draft');
+
+/** Where "All returns" goes back to, so a return page returns to the same filters (UX-05). */
+export const returnListReturnKey = (scope: TaxStorageScope) => storageKey(scope, 'return-list-search');
+
+/** The unsaved new-return draft. */
+export const newReturnDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-return-draft');
+
+/** The financial book chosen for invoicing tax returns, when the organization has more than one. */
+export const invoiceBookKey = (scope: TaxStorageScope) => storageKey(scope, 'invoice-finance-book');
+
+export function readTaxSession(key: string): string | null {
+  try {
+    return globalThis.sessionStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeTaxSession(key: string, value: string | null): void {
+  try {
+    if (value === null) globalThis.sessionStorage?.removeItem(key);
+    else globalThis.sessionStorage?.setItem(key, value);
+  } catch {
+    // Storage can be unavailable (private mode); the page still works without it.
+  }
+}
+
+export function returnListReturnPath(scope: TaxStorageScope): string {
+  return `${TAX_RETURNS_PATH}${readTaxSession(returnListReturnKey(scope)) ?? ''}`;
+}
 
 export function clientListReturnPath(scope: TaxStorageScope): string {
   try {
@@ -49,14 +90,136 @@ export const IMPORT_MODE_LABELS: Record<TaxImportMode, { label: string; detail: 
   },
 };
 
-export const RETURN_TYPE_LABELS: Record<string, string> = {
+export const RETURN_TYPE_LABELS: Record<TaxReturnType | string, string> = {
   individual: 'Individual', business: 'Business', amended: 'Amended', prior_year: 'Prior year',
   extension: 'Extension', notice: 'Notice response', other: 'Other',
 };
 
-export const JURISDICTION_LABELS: Record<string, string> = {
+export const JURISDICTION_LABELS: Record<TaxJurisdiction | string, string> = {
   guam: 'Guam (DRT)', federal: 'Federal (IRS)', both: 'Guam and federal', other: 'Other agency',
 };
+
+export const PRIORITY_LABELS: Record<TaxPriority, string> = { normal: 'Normal', high: 'High', urgent: 'Urgent' };
+
+export const RETURN_FILING_STATUS_LABELS: Record<TaxReturnFilingStatus, string> = {
+  not_filed: 'Not filed', ready_to_file: 'Ready to file', filed_drt: 'Filed with Guam DRT', filed_irs: 'Filed with the IRS',
+  paper_filed: 'Paper filed', accepted: 'Accepted', rejected: 'Rejected',
+};
+/** Recording one of these needs a signed or waived signature first. */
+export const FILED_STATUSES: TaxReturnFilingStatus[] = ['filed_drt', 'filed_irs', 'paper_filed', 'accepted', 'rejected'];
+
+export const SIGNATURE_STATUS_LABELS: Record<TaxSignatureStatus, string> = {
+  not_needed: 'Not needed yet', requested: 'Requested', signed: 'Signed', waived: 'Waived',
+};
+
+export const signatureComplete = (status?: TaxSignatureStatus | null) => status === 'signed' || status === 'waived';
+
+export const OUTCOME_LABELS: Record<TaxOutcomeStatus, string> = {
+  unknown: 'Not known yet', refund: 'Refund', tax_due: 'Tax due', no_balance: 'No balance',
+};
+
+export const PAYMENT_STATUS_LABELS: Record<TaxPaymentStatus, string> = {
+  unpaid: 'Unpaid', partially_paid: 'Partly paid', paid: 'Paid', waived: 'Fee waived',
+};
+
+export const NOTICE_CATEGORY_LABELS: Record<TaxNoticeCategory, string> = {
+  income_tax: 'Income tax', guam_grt: 'Guam GRT', other: 'Other tax notice',
+};
+
+export const INCOME_SOURCE_LABELS: Record<string, string> = {
+  w2: 'W-2 wages', '1099': '1099', '1099_misc': '1099-MISC', '1099_int': '1099-INT (interest)', '1099_div': '1099-DIV (dividends)',
+  '1099_nec': '1099-NEC (contract work)', '1099_r': '1099-R (retirement)', '1099_ssa': 'SSA-1099 (Social Security)',
+  business: 'Business income', rental: 'Rental income', investment: 'Investment income', retirement: 'Retirement income',
+  social_security: 'Social Security', other: 'Other income',
+};
+
+export const DOCUMENT_CATEGORY_LABELS: Record<TaxDocumentCategory, string> = {
+  w2: 'W-2', '1099': '1099', id: 'Photo ID', prior_return: 'Prior-year return', draft_return: 'Draft return',
+  final_return: 'Final return', tax_notice: 'Tax notice', organizer: 'Organizer', supporting_statement: 'Supporting statement',
+  other: 'Other',
+};
+
+export const SCAN_STATUS_LABELS: Record<TaxScanStatus, { label: string; detail: string; variant: 'success' | 'warning' | 'danger' | 'default' }> = {
+  clean: { label: 'Safe to open', detail: 'The malware scan found it clean.', variant: 'success' },
+  pending: { label: 'Checking for viruses', detail: 'It opens once the malware scan finds it clean, usually within a minute.', variant: 'warning' },
+  not_scanned: { label: 'Waiting for scan', detail: 'It opens once the malware scan finds it clean.', variant: 'warning' },
+  infected: { label: 'Blocked: virus found', detail: 'The malware scan found a threat, so nobody can open it. Delete it and ask for a clean copy.', variant: 'danger' },
+  error: { label: 'Scan failed', detail: 'The malware scan couldn’t finish, so it can’t be opened. Delete it and upload it again.', variant: 'danger' },
+};
+
+export const PORTAL_ACTION_LABELS: Record<TaxPortalActionKind, string> = {
+  none: 'Nothing for the client to do', documents_needed: 'Client sends documents', ready_to_sign: 'Client signs',
+  ready_for_pickup: 'Ready for client pickup',
+};
+
+export const CONSENT_PURPOSES: Record<TaxConsentPurpose, { kind: 'use' | 'disclosure'; label: string; detail: string; clientWide: boolean }> = {
+  payroll_entity_link: {
+    kind: 'use', label: 'Link this business to its Payroll company', clientWide: true,
+    detail: 'Lets your team see this business’s tax returns next to its payroll. Covers the whole client.',
+  },
+  advisory_cross_service: {
+    kind: 'use', label: 'Use tax information for other firm services', clientWide: false,
+    detail: 'For example, billing a return through Invoice Center to an existing customer, or advisory work.',
+  },
+  third_party_disclosure: {
+    kind: 'disclosure', label: 'Share tax information with a named third party', clientWide: false,
+    detail: 'For example, a lender or another adviser the taxpayer names.',
+  },
+  portal_third_party_access: {
+    kind: 'disclosure', label: 'Let someone else see the return in the client portal', clientWide: false,
+    detail: 'For a person without their own legal authority over this return.',
+  },
+};
+
+export const COPY_DELIVERY_LABELS: Record<TaxCopyDeliveryChannel, string> = {
+  email: 'By email', portal: 'In the client portal', in_person: 'In person', mail: 'By mail',
+};
+
+/** A due date is a calendar day in Guam (ChST); say so wherever it shows (UX-05). */
+export function guamDueLabel(day?: string | null): string {
+  const label = formatDate(day);
+  return label ? `${label} (Guam, ChST)` : 'No due date';
+}
+
+/** Today's calendar date in Guam (ChST), as YYYY-MM-DD. */
+export function guamToday(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+/** The start of a Guam calendar day, as an ISO timestamp the server reads unambiguously. */
+export function guamDayStart(day: string): string {
+  return `${day}T00:00:00+10:00`;
+}
+
+const MONEY = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+export function formatCents(cents?: number | null): string {
+  return MONEY.format((cents ?? 0) / 100);
+}
+
+/** "1,234.50" or "$12" to whole cents; null for anything that isn't a non-negative amount with at most two decimals. */
+export function parseDollarsToCents(value: string): number | null {
+  const text = value.replace(/[$,\s]/g, '');
+  if (text === '') return 0;
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return null;
+  const [whole, fraction = ''] = text.split('.');
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+export function centsToDollarsInput(cents?: number | null): string {
+  if (!cents) return '';
+  return (cents / 100).toFixed(2);
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Staff uploads to the Tax Documents Vault: 50 MB per file (TaxReturnDocument::MAX_BYTES). */
+export const TAX_DOCUMENT_MAX_BYTES = 50 * 1024 * 1024;
 
 /** Columns the importer accepts, in template order. */
 export const IMPORT_TEMPLATE_COLUMNS = [

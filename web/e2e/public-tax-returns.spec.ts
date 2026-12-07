@@ -1,0 +1,452 @@
+import { expect, test, type Page } from '@playwright/test';
+
+// Tax returns, Notice Responses, workflow stages, the document vault, §7216
+// consents and the Invoice Center link against a mocked API, at a phone and a
+// desktop width (Phase 2 journeys J1 and J3). Every person, business and
+// number here is fictional.
+
+const VIEWPORTS = [
+  { name: 'phone', width: 390, height: 844 },
+  { name: 'desktop', width: 1280, height: 800 },
+] as const;
+
+type Json = Record<string, unknown>;
+
+const stage = (id: number, name: string, slug: string, position: number, extra: Json = {}) => ({
+  id, name, slug, description: null, color: '#3B82F6', position, notify_client: false, is_active: true,
+  requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none',
+  platform_default_key: slug, ...extra,
+});
+
+const individual = {
+  id: 11, client_type: 'individual', display_name: 'Sample Taxpayer', first_name: 'Sample', last_name: 'Taxpayer', business_name: null,
+  email: 'sample.taxpayer@example.com', phone: '671-555-0100', filing_status: 'single', system_kind: null, internal: false,
+  archived: false, archived_at: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+};
+const business = {
+  ...individual, id: 12, client_type: 'business', display_name: 'Example Trading LLC', first_name: null, last_name: null,
+  business_name: 'Example Trading LLC', email: 'office@example.com', filing_status: null,
+};
+const clientDetail = (summary: typeof individual) => ({
+  ...summary, date_of_birth: null, has_date_of_birth: false, spouse_name: null, spouse_dob: null, has_spouse_dob: false,
+  mailing_address: null, notification_preference: 'email', has_tax_returns: true, is_new_client: false, has_prior_year_return: true,
+  changes_from_prior_year: null, denied_eic_actc: false, denied_eic_actc_year: null, has_crypto_transactions: false, other_income: null,
+  comments: null, wants_direct_deposit: false, bank_account_type: null, bank_routing_number: null, bank_account_number: null,
+  has_bank_details: false, legacy_source_id: null, contacts: [], dependents: [], service_types: [],
+});
+
+const NOTICE_ROUTING = {
+  handled_in_tax_practice: ['income_tax', 'guam_grt'], payroll_agency_notice_forms: ['941', 'W-1', 'SSA', 'W-2'],
+  payroll_destination: 'Payroll Agency Notices', message: 'Employer payroll notices belong in Payroll Agency Notices.',
+  cross_reference_fields: ['payroll_notice_reference', 'related_tax_return_id'],
+};
+
+function taxReturn(id: number, client: typeof individual, overrides: Json = {}): Json {
+  return {
+    id, tax_client_id: client.id, client_display_name: client.display_name, tax_year: 2026, return_type: 'individual', form_type: '1040',
+    jurisdiction: 'guam', source: 'admin_created', priority: 'normal', due_on: '2027-04-15',
+    stage: { id: 1, name: 'In Preparation', slug: 'in_preparation', color: '#3B82F6', is_terminal: false, portal_action_kind: 'none' },
+    assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: null, filing_status: 'not_filed', filed_at: null,
+    signature_status: 'requested', tax_outcome_status: 'unknown', tax_outcome_amount_cents: 0, payment_status: 'unpaid',
+    final_fee_cents: 25000, balance_due_cents: 25000, portal_visible: false, documents_enabled: true, notice_category: null,
+    received_at: '2026-12-01T00:00:00Z', completed_at: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+    drt_confirmation: null, irs_confirmation: null, signature_requested_at: '2026-12-02T00:00:00Z', signed_at: null,
+    tax_outcome_notes: null, base_fee_cents: 25000, fee_line_items: [], fee_line_items_total_cents: 0, gross_fee_cents: 25000,
+    discount_amount_cents: 0, discount_reason: null, amount_paid_cents: 0, credit_cents: 0, paid_at: null, payment_notes: null,
+    linked_invoice_id: null, notes: null, notice_number: null, notice_received_on: null, payroll_notice_reference: null,
+    related_tax_return_id: null, income_sources: [], events: [
+      { id: 1, event_type: 'created', description: 'Return created', old_value: null, new_value: null, metadata: {}, actor_type: 'staff', actor_user_id: 3, actor_name: 'Example Preparer', occurred_at: '2026-12-01T00:00:00Z' },
+    ],
+    ...overrides,
+  };
+}
+
+interface MockState {
+  stages: Json[];
+  returns: Json[];
+  consents: Json[];
+  linkedCompany: boolean;
+  invoice: Json | null;
+  requests: string[];
+}
+
+async function mockApi(page: Page, options: { firmOps?: boolean } = {}): Promise<MockState> {
+  const state: MockState = {
+    stages: [
+      stage(1, 'In Preparation', 'in_preparation', 0),
+      stage(2, 'Filing', 'filing', 10, { requires_signature_before_entry: true }),
+      stage(3, 'Complete', 'complete', 20, { requires_signature_before_entry: true, is_terminal: true }),
+    ],
+    returns: [taxReturn(71, individual), taxReturn(72, business, { return_type: 'business', form_type: '1120', jurisdiction: 'federal', signature_status: 'not_needed' })],
+    consents: [],
+    linkedCompany: false,
+    invoice: null,
+    requests: [],
+  };
+  const findReturn = (id: number) => state.returns.find((item) => item.id === id) as Json;
+
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace(/^\/api\/v1/, '');
+    const method = request.method();
+    const body = (): Json => (request.postData() ? JSON.parse(request.postData() as string) as Json : {});
+    const json = (payload: unknown, status = 200) => route.fulfill({ status, json: payload });
+    if (path.startsWith('/tax_practice/')) state.requests.push(`${method} ${path}`);
+
+    if (path === '/auth/me') {
+      return json({
+        user: {
+          id: 3, email: 'preparer@example.test', name: 'Example Preparer', role: 'org_admin', organization_id: 1, organization_name: 'Example Firm',
+          company_id: 7, company_name: 'Example Client', home_company_id: null, assigned_company_ids: [7],
+          capabilities: ['payroll_operations', 'manage_organization'], company_capabilities: {},
+        },
+        roles: { staff: true, client: false, employee_links_count: 0, tax_staff: true, tax_workspace_active: true },
+        entitlements: { organization_modules: options.firmOps ? ['org.tax_practice', 'org.firm_ops'] : ['org.tax_practice'] },
+      });
+    }
+    if (path === '/companies') {
+      return json({ companies: [{ id: 7, name: 'Example Trading Payroll', organization_id: 1, active: true, pay_frequency: 'biweekly' }], current_company_id: 7, can_switch_company: false, can_manage_clients: true });
+    }
+    if (path === '/tax_practice/context') {
+      return json({ organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin' });
+    }
+    if (path === '/tax_practice/clients') {
+      return json({ clients: [individual, business], meta: { page: 1, per_page: 50, total: 2 } });
+    }
+    if (path === '/tax_practice/clients/11') return json({ client: clientDetail(individual) });
+    if (path === '/tax_practice/clients/12') return json({ client: clientDetail(business) });
+
+    // Workflow stages.
+    if (path === '/tax_practice/workflow_stages' && method === 'GET') return json({ workflow_stages: state.stages });
+    const stageMatch = path.match(/^\/tax_practice\/workflow_stages\/(\d+)$/);
+    if (stageMatch && method === 'PATCH') {
+      const target = state.stages.find((item) => item.id === Number(stageMatch[1])) as Json;
+      Object.assign(target, (body().workflow_stage as Json));
+      return json({ workflow_stage: target });
+    }
+
+    // Returns.
+    if (path === '/tax_practice/returns' && method === 'GET') {
+      const type = url.searchParams.get('return_type');
+      const clientId = Number(url.searchParams.get('tax_client_id'));
+      const items = state.returns.filter((item) => (!type || item.return_type === type) && (!clientId || item.tax_client_id === clientId));
+      return json({ returns: items, meta: { page: 1, per_page: 50, total: items.length } });
+    }
+    if (path === '/tax_practice/returns' && method === 'POST') {
+      const input = body().tax_return as Json;
+      const client = input.tax_client_id === 12 ? business : individual;
+      const created = taxReturn(70 + state.returns.length + 1, client, {
+        ...input, stage: null, signature_status: 'not_needed', notice_routing: input.return_type === 'notice' ? NOTICE_ROUTING : undefined,
+      });
+      state.returns.push(created);
+      return json({ return: created }, 201);
+    }
+    const returnMatch = path.match(/^\/tax_practice\/returns\/(\d+)(\/.*)?$/);
+    if (returnMatch) {
+      const record = findReturn(Number(returnMatch[1]));
+      const rest = returnMatch[2] ?? '';
+      if (!record) return json({ error: 'Not found' }, 404);
+      if (rest === '' && method === 'GET') return json({ return: record });
+      if (rest === '' && method === 'PATCH') {
+        const input = body().tax_return as Json;
+        if (typeof input.filing_status === 'string' && input.filing_status.startsWith('filed') && !['signed', 'waived'].includes(String(input.signature_status ?? record.signature_status))) {
+          return json({ error: 'The return needs a signed or waived signature before it can be filed or enter this stage', code: 'signature_required_before_filing' }, 422);
+        }
+        Object.assign(record, input);
+        if ('amount_paid_cents' in input) {
+          const paid = Number(input.amount_paid_cents);
+          record.balance_due_cents = Math.max(Number(record.final_fee_cents) - paid, 0);
+          record.payment_status = paid === 0 ? 'unpaid' : paid < Number(record.final_fee_cents) ? 'partially_paid' : 'paid';
+        }
+        return json({ return: record });
+      }
+      if (rest === '/transition') {
+        const target = state.stages.find((item) => item.id === body().tax_workflow_stage_id) as Json;
+        if (target.requires_signature_before_entry && !['signed', 'waived'].includes(String(record.signature_status))) {
+          return json({ error: 'The return needs a signed or waived signature before it can be filed or enter this stage', code: 'signature_required_before_filing' }, 422);
+        }
+        record.stage = { id: target.id, name: target.name, slug: target.slug, color: target.color, is_terminal: target.is_terminal, portal_action_kind: 'none' };
+        return json({ return: record, previous_stage_id: 1 });
+      }
+      if (rest === '/events') return json({ events: record.events });
+      if (rest === '/documents' && method === 'GET') {
+        return json({
+          documents: [{
+            id: 81, tax_return_id: record.id, tax_client_id: record.tax_client_id, category: 'other', filename: 'signed-consent-form.pdf',
+            content_type: 'application/pdf', byte_size: 20480, checksum_sha256: 'a'.repeat(64), description: 'Signed consent', client_visible: false,
+            scan_status: 'clean', scanned_at: '2026-12-02T00:00:00Z', downloadable: true, upload_source: 'staff',
+            uploaded_by: { id: 3, name: 'Example Preparer' }, created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+          }, {
+            id: 82, tax_return_id: record.id, tax_client_id: record.tax_client_id, category: 'w2', filename: 'w2-still-scanning.pdf',
+            content_type: 'application/pdf', byte_size: 10240, checksum_sha256: 'b'.repeat(64), description: null, client_visible: false,
+            scan_status: 'pending', scanned_at: null, downloadable: false, upload_source: 'staff', uploaded_by: null,
+            created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z',
+          }],
+          meta: { per_page: 50, next_after_id: null },
+        });
+      }
+      if (rest === '/documents/81' && method === 'DELETE') {
+        return json({ error: 'This file is the signed copy of a §7216 consent and is kept.', code: 'tax_document_is_consent_evidence' }, 409);
+      }
+      if (rest === '/invoice_link' && method === 'GET') return json({ invoice_link: state.invoice ?? { tax_return_id: record.id, linked: false } });
+      if (rest === '/invoice_link' && method === 'POST') {
+        state.invoice = {
+          tax_return_id: record.id, linked: true, invoice_id: 401, invoice_number: 'INV-0042', status: 'draft', total: '250.0',
+          amount_paid: '0.0', balance_due: '250.0', paid: false, invoice_recipient_id: 501, recipient_tax_practice_origin: true, finance_book_id: 9,
+        };
+        return json({ invoice_link: state.invoice }, 201);
+      }
+      if (rest === '/invoice_link/sync_payment') {
+        state.invoice = { ...(state.invoice as Json), status: 'paid', amount_paid: '250.0', balance_due: '0.0', paid: true };
+        Object.assign(record, { amount_paid_cents: 25000, payment_status: 'paid', balance_due_cents: 0, paid_at: '2026-12-08T00:00:00Z' });
+        return json({ return: { ...record }, invoice_link: state.invoice });
+      }
+    }
+
+    // §7216 consents and the Payroll company link.
+    const consentMatch = path.match(/^\/tax_practice\/clients\/(\d+)\/consents(?:\/(\d+)\/revoke)?$/);
+    if (consentMatch) {
+      const clientId = Number(consentMatch[1]);
+      if (consentMatch[2]) {
+        const consent = state.consents.find((item) => item.id === Number(consentMatch[2])) as Json;
+        Object.assign(consent, { status: 'revoked', active: false, revoked_at: '2026-12-08T00:00:00Z' });
+        return json({ consent });
+      }
+      if (method === 'GET') {
+        return json({ consents: state.consents.filter((item) => item.tax_client_id === clientId), meta: { per_page: 100, next_after_id: null } });
+      }
+      const input = body().consent as Json;
+      const consent = {
+        id: 60 + state.consents.length + 1, tax_client_id: clientId, tax_return_id: input.tax_return_id ?? null, tax_year: input.tax_year ?? null,
+        consent_kind: input.consent_kind, purpose_key: input.purpose_key, recipient_name: input.recipient_name ?? null,
+        signature_method: 'staff_offline', signer_name: input.signer_name, signature_evidence_document_id: input.signature_evidence_document_id,
+        granted_at: '2026-12-08T00:00:00Z', expires_at: '2027-12-08T00:00:00Z', status: 'active', active: true, revoked_at: null, revocation_reason: null,
+      };
+      state.consents.push(consent);
+      return json({ consent }, 201);
+    }
+    if (path === '/tax_practice/clients/12/payroll_link') {
+      const active = state.consents.some((item) => item.purpose_key === 'payroll_entity_link' && item.active);
+      if (method === 'PUT') {
+        if (!active) return json({ error: 'Refused', code: 'tax_consent_required' }, 403);
+        state.linkedCompany = true;
+        return json({ payroll_link: { tax_client_id: 12, linked: true, company: { id: 7, name: 'Example Trading Payroll' } } });
+      }
+      if (!state.linkedCompany) return json({ error: 'Not linked', code: 'payroll_link_missing' }, 404);
+      if (!active) return json({ error: 'Refused', code: 'tax_consent_required' }, 403);
+      return json({
+        payroll_link: {
+          tax_client_id: 12, linked: true, display_name: 'Example Trading LLC', company: { id: 7, name: 'Example Trading Payroll' },
+          consent: { id: 61, purpose_key: 'payroll_entity_link', consent_kind: 'use', granted_at: '2026-12-08T00:00:00Z', expires_at: '2027-12-08T00:00:00Z' },
+          returns: [],
+        },
+      });
+    }
+    return json({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
+  });
+  return state;
+}
+
+async function horizontalOverflow(page: Page): Promise<number> {
+  return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+}
+
+/** Visible buttons, links and radios in main shorter than 44px (phone tap targets). */
+async function smallTargets(page: Page, selector = 'main button, main [role="radio"], main a[href], nav[aria-label] a'): Promise<string[]> {
+  return page.locator(selector).evaluateAll((elements) => elements
+    .filter((element) => (element as HTMLElement).offsetParent !== null)
+    .filter((element) => getComputedStyle(element).display !== 'inline')
+    // Layout height, not the transformed box, so an opening dialog's scale-in doesn't count.
+    .filter((element) => (element as HTMLElement).offsetHeight < 44)
+    .map((element) => `${element.textContent?.trim() || element.getAttribute('aria-label')} (${(element as HTMLElement).offsetHeight}px)`));
+}
+
+async function expectFooterOnScreen(page: Page, dialogName: string, buttonName: string, viewportHeight: number): Promise<void> {
+  const dialog = page.getByRole('dialog', { name: dialogName });
+  await expect(dialog).toBeVisible();
+  const box = await dialog.getByRole('button', { name: buttonName }).boundingBox();
+  expect(box && box.y + box.height).toBeLessThanOrEqual(viewportHeight);
+  const dialogBox = await dialog.boundingBox();
+  expect(dialogBox && dialogBox.height).toBeLessThanOrEqual(viewportHeight - 32);
+}
+
+for (const viewport of VIEWPORTS) {
+  const phone = viewport.width < 640;
+
+  test.describe(`Tax returns at ${viewport.width}px`, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    });
+
+    test('J1: the returns list keeps its filters, a sticky table and Guam due dates', async ({ page }) => {
+      await mockApi(page);
+      await page.goto('/tax/returns');
+      await expect(page.getByRole('heading', { name: 'Returns and notices' })).toBeVisible();
+      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: /Returns/ })).toHaveAttribute('aria-current', 'page');
+      await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
+      expect(await horizontalOverflow(page)).toBe(0);
+      if (phone) {
+        await expect(page.getByRole('list', { name: 'Returns' }).getByText('Due Apr 15, 2027 (Guam, ChST)').first()).toBeVisible();
+        expect(await smallTargets(page)).toEqual([]);
+      } else {
+        const table = page.getByRole('table', { name: 'Returns' });
+        await expect(table.getByRole('columnheader', { name: 'Due (Guam, ChST)' })).toBeVisible();
+        const sticky = await table.evaluate((element) => ({
+          head: getComputedStyle(element.querySelector('thead th') as Element).position,
+          first: getComputedStyle(element.querySelector('tbody td') as Element).position,
+        }));
+        expect(sticky).toEqual({ head: 'sticky', first: 'sticky' });
+      }
+
+      await page.getByLabel('Type', { exact: true }).selectOption('individual');
+      await expect(page).toHaveURL(/type=individual/);
+      await page.getByRole('link', { name: /Sample Taxpayer/ }).first().click();
+      await expect(page.getByRole('heading', { name: /2026 Individual/ })).toBeVisible();
+      await page.reload();
+      await expect(page.getByRole('heading', { name: /2026 Individual/ })).toBeVisible();
+      await page.getByRole('link', { name: 'All returns' }).click();
+      await expect(page).toHaveURL(/\/tax\/returns\?type=individual$/);
+      await expect(page.getByLabel('Type', { exact: true })).toHaveValue('individual');
+    });
+
+    test('J1: a Notice Response shows the Payroll-notice routing cue, and the create form keeps its footer on screen', async ({ page }) => {
+      await mockApi(page);
+      await page.goto('/tax/returns');
+      await page.getByRole('button', { name: 'New notice response' }).click();
+      await expectFooterOnScreen(page, 'New notice response', 'Create notice response', viewport.height);
+      const dialog = page.getByRole('dialog', { name: 'New notice response' });
+      await expect(dialog.getByRole('region', { name: 'Where this notice belongs' })).toContainText('941, W-1, SSA, W-2');
+      if (phone) expect(await smallTargets(page, '[role="dialog"] button')).toEqual([]);
+      await dialog.getByRole('button', { name: 'Sample Taxpayer' }).click();
+      await dialog.getByLabel('Tax year').fill('2026');
+      await dialog.getByLabel('Notice number (optional)').fill('CP2000');
+      await dialog.getByRole('button', { name: 'Create notice response' }).click();
+      await expect(page.getByRole('heading', { name: /2026 Notice response/ })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Where this notice belongs' })).toContainText('Log it in Payroll Agency Notices, not here');
+      expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('J1: a renamed filing stage still needs a signature; staff mark it signed, file, and record the fee payment', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/tax/stages');
+      await page.getByRole('button', { name: 'Edit Filing' }).click();
+      await expectFooterOnScreen(page, 'Edit Filing', 'Save stage', viewport.height);
+      const stageDialog = page.getByRole('dialog', { name: 'Edit Filing' });
+      await stageDialog.getByLabel('Code (optional)').fill('file_with_agency');
+      await expect(stageDialog.getByRole('checkbox', { name: /Needs the taxpayer’s signature before a return can enter/ })).toBeChecked();
+      await stageDialog.getByRole('button', { name: 'Save stage' }).click();
+      await expect(page.getByText('Filing was saved.')).toBeVisible();
+      expect(state.stages[1]).toMatchObject({ slug: 'file_with_agency', requires_signature_before_entry: true });
+      if (phone) expect(await smallTargets(page)).toEqual([]);
+
+      await page.goto('/tax/returns/71');
+      await page.getByLabel('Move to').selectOption({ label: 'Filing (needs signature)' });
+      await page.getByRole('button', { name: 'Move return' }).click();
+      await expect(page.getByText('The taxpayer’s signature comes first.')).toBeVisible();
+      await expect(page.getByText(/signed or waived signature before it can be filed/)).toHaveCount(0);
+      await page.getByRole('button', { name: 'Mark as signed' }).click();
+      await expect(page.getByText(/Marked as signed/)).toBeVisible();
+      await page.getByLabel('Move to').selectOption({ label: 'Filing (needs signature)' });
+      await page.getByRole('button', { name: 'Move return' }).click();
+      await expect(page.getByText('Moved to Filing.')).toBeVisible();
+
+      await page.getByLabel('Filing', { exact: true }).selectOption('filed_drt');
+      await page.getByLabel('Guam DRT confirmation number').fill('DRT-2026-0001');
+      await page.getByRole('button', { name: 'Save filing details' }).click();
+      await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+      expect(state.returns[0]).toMatchObject({ drt_confirmation: 'DRT-2026-0001', filing_status: 'filed_drt' });
+
+      await page.getByRole('navigation', { name: 'Return sections' }).getByRole('link', { name: /Fees/ }).click();
+      await page.getByLabel('Amount paid so far ($)').fill('250');
+      await page.getByRole('button', { name: 'Save fees' }).click();
+      await expect(page.getByRole('region', { name: 'Fees and payments' }).getByText('Paid', { exact: true }).first()).toBeVisible();
+      expect(state.returns[0]).toMatchObject({ amount_paid_cents: 25000, payment_status: 'paid' });
+      expect(await horizontalOverflow(page)).toBe(0);
+      if (phone) expect(await smallTargets(page)).toEqual([]);
+    });
+
+    test('J1: dual-authorized staff invoice a return through Invoice Center and sync its payment in one click', async ({ page }) => {
+      const state = await mockApi(page, { firmOps: true });
+      await page.goto('/tax/returns/71/fees');
+      const panel = page.getByRole('region', { name: 'Invoice Center' });
+      await expect(panel.getByText(/marked as tax work/)).toBeVisible();
+      await panel.getByRole('button', { name: 'Create invoice' }).click();
+      await expect(panel.getByText(/Draft invoice INV-0042 was created and linked/)).toBeVisible();
+      await panel.getByRole('button', { name: 'Sync payments now' }).click();
+      await expect(panel.getByText('Payments synced: $250.00 paid on this return.')).toBeVisible();
+      expect(state.requests).toContain('POST /tax_practice/returns/71/invoice_link/sync_payment');
+      expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('J1: the vault blocks unscanned downloads and keeps a consent’s signed copy', async ({ page }) => {
+      await mockApi(page);
+      await page.goto('/tax/returns/71/documents');
+      const list = page.getByRole('list', { name: 'Documents on this return' });
+      await expect(list.getByText('Checking for viruses')).toBeVisible();
+      await expect(list.locator('li').filter({ hasText: 'w2-still-scanning.pdf' }).getByRole('button', { name: 'Download' })).toBeDisabled();
+      await expect(page.getByRole('checkbox', { name: /Show to the client in their portal/ })).not.toBeChecked();
+      await page.getByRole('button', { name: 'Delete signed-consent-form.pdf' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Delete signed-consent-form.pdf?' });
+      await dialog.getByRole('button', { name: 'Delete file' }).click();
+      await expect(dialog.getByText(/signed copy of a §7216 consent, so it’s kept for the record/)).toBeVisible();
+      expect(await horizontalOverflow(page)).toBe(0);
+      if (phone) expect(await smallTargets(page, 'main button:not([disabled]), main [role="radio"]')).toEqual([]);
+    });
+
+    test('J3: a signed Use consent opens the Payroll link, and revoking it blocks the link at once', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/tax/clients/12/payroll');
+      await expect(page.getByText('Not linked.')).toBeVisible();
+      await page.getByRole('button', { name: 'Record a signed consent' }).click();
+      await expectFooterOnScreen(page, 'Record a signed §7216 consent', 'Record consent', viewport.height);
+      const dialog = page.getByRole('dialog', { name: 'Record a signed §7216 consent' });
+      // One kind per record: the Payroll link is a Use consent, never combined with a Disclosure.
+      await expect(dialog.getByRole('radio', { name: 'Disclosure consent' })).toHaveCount(0);
+      await dialog.getByLabel('Taxpayer who signed').fill('Sample Owner');
+      await dialog.getByLabel('Form version').fill('2026-1');
+      await dialog.getByLabel('Consent wording the taxpayer signed').fill('I consent to my tax information being used with my payroll provider.');
+      // Without signature evidence nothing is sent.
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(dialog.getByText('Choose the signed copy.')).toBeVisible();
+      expect(state.consents).toHaveLength(0);
+      await dialog.getByLabel('Signed copy in the client’s documents').selectOption({ index: 1 });
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(page.getByText(/The Use consent is recorded and active/)).toBeVisible();
+      expect(state.consents[0]).toMatchObject({ consent_kind: 'use', purpose_key: 'payroll_entity_link', signature_evidence_document_id: 81 });
+
+      await expect(page.getByText('Ready to link.')).toBeVisible();
+      await page.getByLabel('Payroll company', { exact: true }).selectOption('7');
+      await page.getByRole('button', { name: 'Link company' }).click();
+      await expect(page.getByText('Linked to Example Trading Payroll.')).toBeVisible();
+
+      await page.getByRole('button', { name: 'Revoke' }).click();
+      await page.getByRole('dialog', { name: 'Revoke this consent?' }).getByRole('button', { name: 'Revoke consent' }).click();
+      await expect(page.getByText('Linked, but blocked.')).toBeVisible();
+      expect(await horizontalOverflow(page)).toBe(0);
+      if (phone) expect(await smallTargets(page)).toEqual([]);
+    });
+
+    test('J3: a Disclosure consent needs a named recipient and stays separate from Use consents', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/tax/returns/71/consents');
+      await page.getByRole('button', { name: 'Record a signed consent' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Record a signed §7216 consent' });
+      await dialog.getByRole('radio', { name: 'Disclosure consent' }).click();
+      await expect(dialog.getByRole('radio', { name: 'Use consent' })).toHaveAttribute('aria-checked', 'false');
+      await dialog.getByLabel('Taxpayer who signed').fill('Sample Taxpayer');
+      await dialog.getByLabel('Form version').fill('2026-1');
+      await dialog.getByLabel('Consent wording the taxpayer signed').fill('I consent to disclosure of my return to my lender.');
+      await dialog.getByLabel('Signed copy in the client’s documents').selectOption({ index: 1 });
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(dialog.getByText('Name who the information goes to.')).toBeVisible();
+      await dialog.getByLabel('Who receives the information').fill('Example Lender');
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(page.getByText(/The Disclosure consent is recorded/)).toBeVisible();
+      expect(state.consents[0]).toMatchObject({ consent_kind: 'disclosure', recipient_name: 'Example Lender', tax_return_id: 71 });
+      await expect(page.getByRole('list', { name: 'Disclosure consents' }).getByText(/shared with Example Lender/)).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Use consents' })).toHaveCount(0);
+      expect(await horizontalOverflow(page)).toBe(0);
+    });
+  });
+}

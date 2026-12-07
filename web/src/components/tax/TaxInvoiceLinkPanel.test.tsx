@@ -1,0 +1,116 @@
+// @vitest-environment jsdom
+
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TaxPracticeContextProvider } from './TaxPracticeContext';
+import { ApiError } from '@/services/api';
+import type { TaxReturnDetail } from '@/services/tax-practice';
+import { TaxInvoiceLinkPanel } from './TaxInvoiceLinkPanel';
+
+const mocks = vi.hoisted(() => ({
+  api: { getInvoiceLink: vi.fn(), createInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), unlinkInvoice: vi.fn() },
+  books: vi.fn(),
+  recipients: vi.fn(),
+  user: { id: 3, role: 'org_admin', organization_modules: ['org.tax_practice', 'org.firm_ops'], capabilities: ['manage_organization'] },
+}));
+vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.api }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user }) }));
+vi.mock('@/services/api', async (original) => ({
+  ...(await original<typeof import('@/services/api')>()),
+  financeBooksApi: { list: mocks.books },
+  invoiceRecipientsApi: { list: mocks.recipients },
+}));
+
+const context = { organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'employee' as const };
+const taxReturn = { id: 71, tax_client_id: 5, final_fee_cents: 25000 } as TaxReturnDetail;
+const linked = {
+  tax_return_id: 71, linked: true, invoice_id: 401, invoice_number: 'INV-0042', status: 'sent', total: '250.0', amount_paid: '100.0',
+  balance_due: '150.0', paid: false, invoice_recipient_id: 501, recipient_tax_practice_origin: true, finance_book_id: 9,
+};
+
+function renderPanel(onReturnChanged = vi.fn()) {
+  render(
+    <MemoryRouter>
+      <TaxPracticeContextProvider value={context}>
+        <TaxInvoiceLinkPanel taxReturn={taxReturn} onReturnChanged={onReturnChanged} />
+      </TaxPracticeContextProvider>
+    </MemoryRouter>,
+  );
+  return onReturnChanged;
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  sessionStorage.clear();
+  mocks.user.organization_modules = ['org.tax_practice', 'org.firm_ops'];
+  mocks.user.capabilities = ['manage_organization'];
+});
+afterEach(cleanup);
+
+describe('Invoice Center link', () => {
+  it('creates a tax-originated invoice billed to the tax client', async () => {
+    mocks.api.getInvoiceLink.mockResolvedValue({ tax_return_id: 71, linked: false });
+    mocks.api.createInvoiceLink.mockResolvedValue({ ...linked, status: 'draft', amount_paid: '0.0', balance_due: '250.0' });
+    const changed = renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: /Create invoice/ }));
+    await waitFor(() => expect(mocks.api.createInvoiceLink).toHaveBeenCalledWith(71, expect.objectContaining({ invoice_recipient_id: undefined })));
+    expect(await screen.findByText(/Draft invoice INV-0042 was created and linked/)).toBeTruthy();
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('explains the §7216 consent needed to bill an existing customer', async () => {
+    mocks.api.getInvoiceLink.mockResolvedValue({ tax_return_id: 71, linked: false });
+    mocks.recipients.mockResolvedValue({ invoice_recipients: [{ id: 601, name: 'Example Holdings' }] });
+    mocks.api.createInvoiceLink.mockRejectedValue(new ApiError('Refused', 403, undefined, { code: 'tax_consent_required' }));
+    renderPanel();
+    await userEvent.click(await screen.findByRole('radio', { name: 'An existing customer' }));
+    await userEvent.selectOptions(await screen.findByLabelText('Invoice Center customer'), '601');
+    await userEvent.click(screen.getByRole('button', { name: /Create invoice/ }));
+    expect(await screen.findByText(/needs their signed Use consent for other firm services covering this return/)).toBeTruthy();
+    expect(mocks.api.createInvoiceLink).toHaveBeenCalledWith(71, expect.objectContaining({ invoice_recipient_id: 601 }));
+  });
+
+  it('syncs payments in one click and unlinks cleanly', async () => {
+    mocks.api.getInvoiceLink.mockResolvedValue(linked);
+    mocks.api.syncInvoicePayment.mockResolvedValue({ return: { id: 71, amount_paid_cents: 10000, paid_at: null }, invoice_link: linked });
+    mocks.api.unlinkInvoice.mockResolvedValue({ tax_return_id: 71, linked: false });
+    const changed = renderPanel();
+    expect(await screen.findByText('INV-0042')).toBeTruthy();
+    expect(screen.getByText('$150.00')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /Sync payments now/ }));
+    expect(await screen.findByText('Payments synced: $100.00 paid on this return.')).toBeTruthy();
+    expect(changed).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: /Unlink invoice/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Unlink the invoice?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Unlink invoice' }));
+    expect(await screen.findByText(/The invoice is unlinked/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Create invoice/ })).toBeTruthy();
+  });
+
+  it('explains missing firm billing access without asking the server', async () => {
+    mocks.user.capabilities = [];
+    renderPanel();
+    expect(screen.getByText(/needs firm billing access as well as Tax access/)).toBeTruthy();
+    expect(mocks.api.getInvoiceLink).not.toHaveBeenCalled();
+  });
+
+  it('asks which financial book bills tax clients when there’s more than one', async () => {
+    mocks.api.getInvoiceLink.mockRejectedValueOnce(new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' }));
+    mocks.books.mockResolvedValue({ finance_books: [{ id: 9, name: 'Firm book', active: true }, { id: 10, name: 'Second book', active: true }], effective_finance_book_id: 9 });
+    mocks.api.getInvoiceLink.mockResolvedValue({ tax_return_id: 71, linked: false });
+    renderPanel();
+    await userEvent.selectOptions(await screen.findByLabelText('Financial book for tax invoices'), '10');
+    await waitFor(() => expect(mocks.api.getInvoiceLink).toHaveBeenLastCalledWith(71, 10, expect.any(AbortSignal)));
+    expect(sessionStorage.getItem('tax-practice:3:1:invoice-finance-book')).toBe('10');
+    expect(await screen.findByRole('button', { name: /Create invoice/ })).toBeTruthy();
+  });
+
+  it('shows nothing for an organization without Firm Operations', () => {
+    mocks.user.organization_modules = ['org.tax_practice'];
+    renderPanel();
+    expect(screen.queryByRole('heading', { name: 'Invoice Center' })).toBeNull();
+    expect(mocks.api.getInvoiceLink).not.toHaveBeenCalled();
+  });
+});

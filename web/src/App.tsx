@@ -113,6 +113,9 @@ const TaxClients = lazy(() => import('@/pages/tax/TaxClients').then((module) => 
 const TaxClientDetail = lazy(() => import('@/pages/tax/TaxClientDetail').then((module) => ({ default: module.TaxClientDetail })));
 const TaxClientImport = lazy(() => import('@/pages/tax/TaxClientImport').then((module) => ({ default: module.TaxClientImport })));
 const TaxServiceTypes = lazy(() => import('@/pages/tax/TaxServiceTypes').then((module) => ({ default: module.TaxServiceTypes })));
+const TaxReturns = lazy(() => import('@/pages/tax/TaxReturns').then((module) => ({ default: module.TaxReturns })));
+const TaxReturnDetail = lazy(() => import('@/pages/tax/TaxReturnDetail').then((module) => ({ default: module.TaxReturnDetail })));
+const TaxWorkflowStages = lazy(() => import('@/pages/tax/TaxWorkflowStages').then((module) => ({ default: module.TaxWorkflowStages })));
 const TaxPracticeSetup = lazy(() => import('@/pages/TaxPracticeSetup').then((module) => ({ default: module.TaxPracticeSetup })));
 const Login = lazy(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
 const Invite = lazy(() => import('@/pages/Invite').then((module) => ({ default: module.Invite })));
@@ -410,6 +413,9 @@ const taxPracticeRoutes = (
     <Route index element={<Navigate to="/tax/clients" replace />} />
     <Route path="clients" element={<TaxClients />} />
     <Route path="clients/:clientId/:tab?" element={<TaxClientDetail />} />
+    <Route path="returns" element={<TaxReturns />} />
+    <Route path="returns/:returnId/:tab?" element={<TaxReturnDetail />} />
+    <Route path="stages" element={<TaxWorkflowStages />} />
     <Route path="import" element={<TaxAdminRoute><TaxClientImport /></TaxAdminRoute>} />
     <Route path="service-types" element={<TaxAdminRoute><TaxServiceTypes /></TaxAdminRoute>} />
     <Route path="*" element={<Navigate to="/tax/clients" replace />} />

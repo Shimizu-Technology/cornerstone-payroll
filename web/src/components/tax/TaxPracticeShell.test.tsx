@@ -62,6 +62,8 @@ describe('Tax Practice shell access', () => {
     const nav = screen.getByRole('navigation', { name: 'Tax Practice' });
     expect(nav.textContent).toContain('Clients');
     expect(nav.textContent).toContain('Import clients');
+    expect(nav.textContent).toContain('Returns and notices');
+    expect(nav.textContent).toContain('Workflow stages');
     expect(screen.getByText('Demo')).toBeTruthy();
     expect(screen.getByRole('link', { name: /Payroll/ }).getAttribute('href')).toBe('/app');
   });

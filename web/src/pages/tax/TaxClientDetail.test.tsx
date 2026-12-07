@@ -219,7 +219,22 @@ describe('Client sections', () => {
     renderDetail('/tax/clients/5/returns');
     expect(await screen.findByText('2026 Individual · Form 1040')).toBeTruthy();
     expect(screen.getByText('In preparation')).toBeTruthy();
+    expect(screen.getByText(/due Apr 15, 2027 \(Guam, ChST\)/)).toBeTruthy();
     expect(mocks.api.listClientReturns).toHaveBeenCalledWith(5, expect.any(AbortSignal));
+    // Two-way links (UX-04): each return opens its page, and new returns start for this client.
+    expect(screen.getByRole('link', { name: /2026 Individual · Form 1040/ }).getAttribute('href')).toBe('/tax/returns/71');
+    expect(screen.getByRole('link', { name: /New return/ }).getAttribute('href')).toBe('/tax/returns?client=5&new=return');
+    expect(screen.getByRole('link', { name: /New notice response/ }).getAttribute('href')).toBe('/tax/returns?client=5&new=notice');
+    expect(screen.getByRole('link', { name: 'Open these in the returns list' }).getAttribute('href')).toBe('/tax/returns?client=5');
+  });
+
+  it('manages §7216 consents on their own tab', async () => {
+    mocks.api.listConsents.mockResolvedValue([]);
+    renderDetail('/tax/clients/5/consents');
+    expect(await screen.findByRole('heading', { name: '§7216 consents' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Record a signed consent/ })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Use consents' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Disclosure consents' })).toBeTruthy();
   });
 
   it('explains a client outside the practice instead of a raw error', async () => {

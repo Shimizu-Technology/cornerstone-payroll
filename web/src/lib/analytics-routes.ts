@@ -139,6 +139,9 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/tax/clients/:clientId/:tab?' },
   { path: '/tax/import' },
   { path: '/tax/service-types' },
+  { path: '/tax/returns' },
+  { path: '/tax/returns/:returnId/:tab?' },
+  { path: '/tax/stages' },
 ];
 
 /**

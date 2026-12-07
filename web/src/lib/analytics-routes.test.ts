@@ -180,4 +180,10 @@ describe('Tax Practice analytics routes', () => {
     expect(resolveRouteTemplate('/tax/clients/42/payroll', 'staff')).toBe('/tax/clients/:clientId/:tab?');
     expect(resolveRouteTemplate('/settings/tax-practice', 'staff')).toBe('/settings/tax-practice');
   });
+
+  it('reports a tax return page by its template, never the return ID', () => {
+    expect(resolveRouteTemplate('/tax/returns/71', 'staff')).toBe('/tax/returns/:returnId/:tab?');
+    expect(resolveRouteTemplate('/tax/returns/71/documents', 'staff')).toBe('/tax/returns/:returnId/:tab?');
+    expect(resolveRouteTemplate('/tax/stages', 'staff')).toBe('/tax/stages');
+  });
 });

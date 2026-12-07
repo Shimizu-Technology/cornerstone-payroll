@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { CircleAlert, CircleCheck, Link2, Link2Off } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -11,6 +10,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { errorCode, validationMessage } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { taxPracticeApi, type TaxConsent, type TaxPayrollLink } from '@/services/tax-practice';
+import { TaxConsentManager } from './TaxConsentManager';
 import { ConfirmDialog } from './TaxFormParts';
 
 const PAYROLL_LINK_PURPOSE = 'payroll_entity_link';
@@ -19,12 +19,6 @@ type LinkState =
   | { kind: 'linked'; link: TaxPayrollLink }
   | { kind: 'blocked' }
   | { kind: 'unlinked' };
-
-const CONSENT_STATUS: Record<TaxConsent['status'], { label: string; variant: 'success' | 'warning' | 'default' }> = {
-  active: { label: 'Active', variant: 'success' },
-  expired: { label: 'Expired', variant: 'warning' },
-  revoked: { label: 'Revoked', variant: 'default' },
-};
 
 interface TaxPayrollLinkPanelProps {
   clientId: number;
@@ -36,7 +30,8 @@ interface TaxPayrollLinkPanelProps {
  * A business client's link to its Payroll company. Payroll can read the
  * client's tax information only while the taxpayer's signed IRS §7216 Use
  * consent for that link is active; the server checks it on every request,
- * so a revoked or expired consent blocks the link immediately.
+ * so a revoked or expired consent blocks the link immediately. Recording or
+ * revoking a consent below reloads the link at once.
  */
 export function TaxPayrollLinkPanel({ clientId, clientName, organizationId }: TaxPayrollLinkPanelProps): ReactElement {
   const { user } = useAuth();
@@ -63,6 +58,7 @@ export function TaxPayrollLinkPanel({ clientId, clientName, organizationId }: Ta
       });
     Promise.all([linkRequest, taxPracticeApi.listConsents(clientId, signal)])
       .then(([nextState, nextConsents]) => {
+        if (signal.aborted) return;
         setState(nextState);
         setConsents(nextConsents.filter((consent) => consent.purpose_key === PAYROLL_LINK_PURPOSE));
       })
@@ -150,7 +146,7 @@ export function TaxPayrollLinkPanel({ clientId, clientName, organizationId }: Ta
               so Payroll stopped reading this client’s tax information right away.
             </span>
           </p>
-          <p>Next step: record a new signed consent for linking to Payroll, or unlink the company.</p>
+          <p>Next step: record a new signed consent for linking to Payroll below, or unlink the company.</p>
           <Button type="button" variant="outline" onClick={() => { setFailure(undefined); setUnlinking(true); }}>
             <Link2Off aria-hidden="true" className="mr-2 h-4 w-4" />Unlink
           </Button>
@@ -160,8 +156,8 @@ export function TaxPayrollLinkPanel({ clientId, clientName, organizationId }: Ta
       {state.kind === 'unlinked' && !activeConsent && (
         <Alert tone="info">
           <strong className="font-semibold">Not linked.</strong> Before linking, the taxpayer must sign a consent to let your
-          practice use their tax information with Payroll. Record the signed consent, with the signed form saved in the client’s
-          tax documents, then come back here to link.
+          practice use their tax information with Payroll. Save the signed form in the client’s tax documents, then record the
+          consent below. Linking opens here as soon as it’s recorded.
         </Alert>
       )}
 
@@ -202,25 +198,13 @@ export function TaxPayrollLinkPanel({ clientId, clientName, organizationId }: Ta
 
       {failure && !unlinking && <Alert tone="error">{failure}</Alert>}
 
-      <div>
-        <h3 className="text-sm font-bold text-neutral-950">Consents for this link</h3>
-        {consents.length === 0 ? (
-          <p className="mt-1 text-sm text-neutral-600">No consent for linking to Payroll is on file.</p>
-        ) : (
-          <ul className="mt-2 divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
-            {consents.map((consent) => (
-              <li key={consent.id} className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                <span className="text-sm text-neutral-800">
-                  Signed by <span className="font-semibold">{consent.signer_name}</span> on {formatGuamDate(consent.granted_at)}
-                  {consent.status === 'revoked' && consent.revoked_at
-                    ? ` · revoked ${formatGuamDate(consent.revoked_at)}`
-                    : ` · ${consent.status === 'expired' ? 'expired' : 'expires'} ${formatGuamDate(consent.expires_at)}`}
-                </span>
-                <Badge variant={CONSENT_STATUS[consent.status].variant}>{CONSENT_STATUS[consent.status].label}</Badge>
-              </li>
-            ))}
-          </ul>
-        )}
+      <div className="border-t border-neutral-200 pt-4">
+        <TaxConsentManager
+          clientId={clientId}
+          purpose={PAYROLL_LINK_PURPOSE}
+          title="Consents for this link"
+          onChanged={() => setAttempt((value) => value + 1)}
+        />
       </div>
 
       <ConfirmDialog

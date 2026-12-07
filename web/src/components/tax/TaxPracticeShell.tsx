@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link, Navigate, Outlet, useNavigate } from 'react-router';
-import { ArrowLeft, FileSpreadsheet, Landmark, LogOut, Settings2, Tags, Users } from 'lucide-react';
+import { ArrowLeft, FileSpreadsheet, FileStack, Landmark, ListOrdered, LogOut, Settings2, Tags, Users } from 'lucide-react';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { WorkspaceTabs, type WorkspaceTab } from '@/components/records/WorkspaceTabs';
 import { DemoBadge } from '@/components/ui/demo-badge';
@@ -8,7 +8,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ApiError } from '@/services/api';
 import { supportToken } from '@/support/grant';
 import { taxPracticeApi, type TaxPracticeContext } from '@/services/tax-practice';
-import { localTaxAccessProblem, supportViewProblem, taxAccessProblem, TAX_HOME_PATH, taxSetupPath, type TaxAccessProblem } from '@/lib/tax-practice';
+import {
+  localTaxAccessProblem, supportViewProblem, taxAccessProblem, TAX_HOME_PATH, TAX_RETURNS_PATH, TAX_STAGES_PATH, taxSetupPath, type TaxAccessProblem,
+} from '@/lib/tax-practice';
 import { TaxAccessNotice } from './TaxAccessNotice';
 import { TaxPracticeContextProvider, useIsTaxAdmin } from './TaxPracticeContext';
 
@@ -76,6 +78,8 @@ export function TaxPracticeShell(): ReactElement {
   const isAdmin = context?.tax_role === 'admin';
   const tabs: WorkspaceTab[] = [
     { id: 'clients', label: 'Clients', href: TAX_HOME_PATH, icon: Users },
+    { id: 'returns', label: 'Returns and notices', mobileLabel: 'Returns', href: TAX_RETURNS_PATH, icon: FileStack },
+    { id: 'stages', label: 'Workflow stages', mobileLabel: 'Stages', href: TAX_STAGES_PATH, icon: ListOrdered },
     ...(isAdmin ? [
       { id: 'import', label: 'Import clients', mobileLabel: 'Import', href: '/tax/import', icon: FileSpreadsheet },
       { id: 'service-types', label: 'Service types', mobileLabel: 'Services', href: '/tax/service-types', icon: Tags },
