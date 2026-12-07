@@ -148,14 +148,14 @@ export function OperationTaskItem({ task, siblings, readOnly = false, context, o
             </p>
           )}
           {task.status === 'done' && (task.evidence_note || task.proof_url) && (
-            <p className="break-words text-sm text-neutral-700">
-              Proof: {task.evidence_note}
+            <div className="text-sm text-neutral-700">
+              {task.evidence_note && <p className="break-words">Proof: {task.evidence_note}</p>}
               {task.proof_url && (
-                <> {' '}<a href={task.proof_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-primary-800 underline underline-offset-4">
+                <a href={task.proof_url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-1 font-semibold text-primary-800 underline underline-offset-4 sm:min-h-0">
                   <Link2 aria-hidden="true" className="h-3.5 w-3.5" />Open proof link
-                </a></>
+                </a>
               )}
-            </p>
+            </div>
           )}
           {(task.linked_time_entry_id || task.legacy_time_entry_id) && (
             <p className="flex items-center gap-1.5 text-sm text-neutral-600">
