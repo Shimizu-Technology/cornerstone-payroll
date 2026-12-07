@@ -18,16 +18,20 @@ module Api
 
         audit_actions :approve, :commit, :run_payroll, :record_client_approval,
                       :create_correction_run, :refresh_setup, :generate_fit_check,
-                      :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours
+                      :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours,
+                      :discard_worksheet_draft
         before_action :set_pay_period, only: [
           :show, :review_wage_warning, :update, :destroy, :run_payroll, :adopt_confirmed_workweek, :approve, :unapprove, :commit,
           :promoted_payment_preview, :prepare_promoted_payment,
           :correct_pay_date, :void, :create_correction_run, :reopen_unpaid, :refresh_setup, :correction_preflight, :correction_history, :generate_fit_check, :complete_rollback_review,
           :corrective_paycheck_preview, :corrective_paychecks, :supplemental_pay_periods,
           :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours,
-          :supplemental_withholding_method
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft
         ]
-        around_action :with_financial_pay_period_lock, only: [ :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check, :supplemental_withholding_method ]
+        around_action :with_financial_pay_period_lock, only: [
+          :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check,
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft
+        ]
 
         # GET /api/v1/admin/pay_periods
         def index
@@ -152,10 +156,13 @@ module Api
           unless @pay_period.can_edit? && %w[draft calculated approved].include?(@pay_period.status)
             raise ArgumentError, "Only draft, calculated, or approved payroll can refresh setup"
           end
+          @worksheet_drafts.ensure_no_pending!("Refresh setup")
           scope_attributes = refresh_scope_attributes
           ids = @pay_period.payroll_items.pluck(:employee_id)
           return unless ids.empty? || source_coverage_acknowledged?
 
+          @worksheet_drafts.guard_pending!("Refresh setup")
+          @refreshing_setup = true
           @pay_period.invalidate_calculation!(reason: "Employee/client setup refreshed; previous approval is no longer valid")
           @pay_period.update!(scope_attributes)
           if ids.empty?
@@ -285,6 +292,7 @@ module Api
               if @pay_period.source_pay_period_id.blank?
                 return render json: { error: "Cannot delete orphaned correction run without source linkage" }, status: :unprocessable_entity
               end
+              @worksheet_drafts.before_delete!(worksheet_expectation)
 
               deleted_run_id = @pay_period.id
               source_period  = nil
@@ -364,6 +372,7 @@ module Api
             return render json: { error: "Cannot delete a committed pay period" }, status: :unprocessable_entity
           end
 
+          @worksheet_drafts.before_delete!(worksheet_expectation)
           # The action rescues below, inside the financial-lock transaction. A
           # savepoint must roll back child deletes before that rescue renders 422.
           @pay_period.with_lock(requires_new: true) do
@@ -388,6 +397,8 @@ module Api
           unless @pay_period.draft? || @pay_period.calculated?
             return render json: { error: "Can only run payroll on draft or calculated pay periods" }, status: :unprocessable_entity
           end
+          # refresh_setup already refused pending draft edits and passes no worksheet.
+          @worksheet_drafts.before_calculate!(worksheet_expectation) unless @refreshing_setup
           return unless source_coverage_acknowledged?
 
           if params.key?(:named_loan_payments) && !params[:named_loan_payments].respond_to?(:to_unsafe_h)
@@ -682,6 +693,7 @@ module Api
               reason: "Payroll calculation returned employee errors. Resolve them and calculate again before approval."
             )
           end
+          @worksheet_drafts.after_calculate!(failed_employee_ids: results[:errors].map { |error| error[:employee_id] })
 
           # Preserve the request outcome for the after-action audit hook. The
           # review revision service reloads the pay period, so saved_changes is
@@ -694,6 +706,24 @@ module Api
           }
         rescue PayrollGoLiveGate::BlockedError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # PATCH /api/v1/admin/pay_periods/:id/worksheet_draft
+        # Autosave and Save draft. Both expected_lock_version (blank when no
+        # draft exists yet) and expected_worksheet_revision must match.
+        def save_worksheet_draft
+          return render_worksheet_drafts_off unless @worksheet_drafts.firm_ops_on?
+
+          @worksheet_drafts.save!(params[:payload], worksheet_expectation)
+          render json: PayPeriodWorksheetDrafts.json(@pay_period, firm_ops_on: true)
+        end
+
+        # DELETE /api/v1/admin/pay_periods/:id/worksheet_draft
+        def discard_worksheet_draft
+          return render_worksheet_drafts_off unless @worksheet_drafts.firm_ops_on?
+
+          @worksheet_drafts.discard!(worksheet_expectation)
+          render json: PayPeriodWorksheetDrafts.json(@pay_period, firm_ops_on: true)
         end
 
         # GET /api/v1/admin/pay_periods/:id/comparison
@@ -1238,7 +1268,18 @@ module Api
         end
 
         def with_financial_pay_period_lock
-          @pay_period.with_financial_lock(requires_new: true) { yield }
+          PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: current_user, requires_new: true) do |drafts|
+            @worksheet_drafts = drafts
+            yield
+          end
+        end
+
+        def worksheet_expectation
+          PayPeriodWorksheetDrafts.expectation(params)
+        end
+
+        def render_worksheet_drafts_off
+          render json: { error: "Saved worksheet drafts are not turned on for this client.", code: "module_off" }, status: :forbidden
         end
 
         def lifecycle_service
@@ -1723,6 +1764,7 @@ module Api
           elsif !list
             json[:wage_warnings] = wage_warnings_for(pay_period)
           end
+          json.merge!(PayPeriodWorksheetDrafts.json(pay_period, firm_ops_on: ModuleSwitch.on?(pay_period.company, ModuleSwitch::FIRM_OPS_KEY))) unless list
 
           json
         end

@@ -144,6 +144,7 @@ module Parity
           payroll_field_inputs prepare_promoted_payment promoted_payment_preview
           record_client_approval refresh_setup reopen_unpaid retry_stuck_job
           review_wage_warning supplemental_pay_periods supplemental_withholding_method
+          save_worksheet_draft discard_worksheet_draft
         ]
       }),
       exempt_actions("app/controllers/api/v1/admin/reports_controller.rb", {

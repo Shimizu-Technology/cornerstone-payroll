@@ -429,7 +429,7 @@ RSpec.describe "Exact work correction after accepted financial succession" do
     legacy["version"] = 1
     legacy.delete("target_tax_year")
     legacy["target"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(current.attributes)))
-    legacy["target_period"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(period.attributes.except("rollback_review_required"))))
+    legacy["target_period"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(period.attributes.except("rollback_review_required", "worksheet_revision"))))
     retained = legacy.deep_dup
     period.update_columns(tax_sync_status: "synced", tax_sync_attempts: 1, tax_synced_at: Time.current, tax_sync_idempotency_key: "cpr-legacy-#{period.id}")
     expect(resolver.matches_saved_evidence?(legacy)).to be(true)

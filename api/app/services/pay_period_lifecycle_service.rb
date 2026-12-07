@@ -39,6 +39,7 @@ class PayPeriodLifecycleService
         unless pay_period.calculated?
           raise InvalidTransitionError, "Can only approve a calculated pay period"
         end
+        worksheet_drafts.guard_pending!("Approval")
 
         validate_go_live_gate!
         validate_run_eligibility!
@@ -75,6 +76,8 @@ class PayPeriodLifecycleService
       unless pay_period.approved?
         raise InvalidTransitionError, "Can only unapprove an approved pay period"
       end
+      # Unapprove writes no worksheet inputs, so saved draft edits never overlap.
+      worksheet_drafts.preserve_through_change!(touched: {})
 
       PayrollReview::RevisionService.new(pay_period: pay_period, actor: actor).withdraw!
       pay_period.update!(
@@ -106,6 +109,7 @@ class PayPeriodLifecycleService
         unless pay_period.approved?
           raise InvalidTransitionError, "Can only commit an approved pay period"
         end
+        worksheet_drafts.guard_pending!("Commit")
         if pay_period.parallel_run? || pay_period.payroll_parallel_run_review.present?
           raise InvalidTransitionError, "Parallel comparison payroll cannot be committed. Create a new live payroll after go-live approval."
         end
@@ -291,10 +295,12 @@ class PayPeriodLifecycleService
     end
   end
 
+  # payroll.firm_ops joins the lifecycle keys here only, so the worksheet
+  # draft guards read the switch under the same canonical lock chain.
   def with_financial_pay_period_lock
     ModuleSwitch.with_open_locks(
       pay_period.company,
-      ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+      ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS + [ ModuleSwitch::FIRM_OPS_KEY ],
       organization_lock: "FOR SHARE"
     ) do |locked|
       @locked_company = locked.fetch(:company)
@@ -302,6 +308,11 @@ class PayPeriodLifecycleService
       pay_period.lock!
       yield
     end
+  end
+
+  def worksheet_drafts
+    @worksheet_drafts ||= PayPeriodWorksheetDrafts.new(pay_period: pay_period,
+      firm_ops_on: @open_module_switches.key?(ModuleSwitch::FIRM_OPS_KEY), actor: actor)
   end
 
   def validate_variable_period_pay!

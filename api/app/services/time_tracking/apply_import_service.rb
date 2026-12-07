@@ -2,8 +2,13 @@
 
 module TimeTracking
   class ApplyImportService
-    def initialize(import:, mappings:, applied_by:, acknowledge_negative_adjustments: false, negative_adjustment_note: nil, hours_write: nil)
+    def initialize(import:, mappings:, applied_by:, acknowledge_negative_adjustments: false, negative_adjustment_note: nil, hours_write: nil,
+      worksheet_expectation: nil)
       @import = import
+      # Staff applying an import answer draft overlap prompts. The late-hours
+      # service applies a verified batch with nobody to ask, so it confirms.
+      @worksheet_expectation = worksheet_expectation
+      @confirm_worksheet_overlap = hours_write.nil?
       @mappings = Array(mappings)
       @applied_by = applied_by
       # Interactive finalized imports supply a writer. The late-hours service
@@ -18,7 +23,11 @@ module TimeTracking
 
     def call
       acknowledgement_ids = { batch: [], entries: [] }
-      results = @pay_period.with_financial_lock(lock: "FOR NO KEY UPDATE") { apply_locked!(acknowledgement_ids) }
+      results = PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: @applied_by, lock: "FOR NO KEY UPDATE") do |drafts|
+        @worksheet_drafts = drafts
+        @worksheet_expectation = @worksheet_drafts.confirmed_expectation if @confirm_worksheet_overlap
+        apply_locked!(acknowledgement_ids)
+      end
       AirePayrollAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:batch]) if acknowledgement_ids[:batch].any?
       AirePayrollEntryAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:entries]) if acknowledgement_ids[:entries].any?
       results
@@ -62,6 +71,8 @@ module TimeTracking
           override = mapping_by_source_id[source_user_id] || {}
           (override[:employee_id] || override["employee_id"] || row["employee_id"]).presence&.to_i
         end.uniq
+        worksheet_touched = employee_ids.to_h { |employee_id| [ employee_id, PayPeriodWorksheetDrafts::HOURS_FIELDS ] }
+        @worksheet_drafts.check_change!(touched: worksheet_touched, expectation: @worksheet_expectation)
         results = { applied: [], skipped: [], errors: [] }
         seen_employee_ids = Set.new
         current_import_source = import_source_key
@@ -234,6 +245,7 @@ module TimeTracking
           applied_by: @applied_by,
           negative_adjustment_acknowledgement: finalized_batch? && negative_adjustment_count.positive? ? @negative_adjustment_note : nil
         )
+        @worksheet_drafts.preserve_through_change!(touched: worksheet_touched, expectation: @worksheet_expectation)
         if finalized_batch?
           acknowledgement = AirePayrollAcknowledgement.record!(
             time_tracking_import: @import,

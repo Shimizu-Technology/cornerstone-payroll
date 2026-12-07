@@ -15,6 +15,10 @@ class PayPeriod < ApplicationRecord
   # checksums hash full PayPeriod attributes; drop them in a dedicated
   # migration that accounts for that.
 
+  # Operational columns added after evidence checksums were first stored. They
+  # change without changing payroll, so every full-attribute digest skips them.
+  EVIDENCE_EXCLUDED_COLUMNS = %w[rollback_review_required worksheet_revision].freeze
+
   # CPR-71: correction lifecycle
   CORRECTION_STATUSES = %w[voided correction].freeze
 
@@ -94,6 +98,7 @@ class PayPeriod < ApplicationRecord
   has_many :payroll_liability_postings, dependent: :restrict_with_error
   has_many :payroll_liability_obligation_due_dates, dependent: :restrict_with_error
   has_one :payroll_parallel_run_review, dependent: :restrict_with_error
+  has_one :worksheet_draft, class_name: "PayPeriodWorksheetDraft", inverse_of: :pay_period, dependent: :delete
 
   # Corrective paycheck linkage — original ←──── supplemental
   # A regular period may have many supplementals (one per correction).
@@ -486,6 +491,14 @@ class PayPeriod < ApplicationRecord
       lock!(lock)
       yield
     end
+  end
+
+  # Only call while holding this run's row lock (PayPeriodWorksheetDrafts.with_lock).
+  def bump_worksheet_revision!
+    self.class.where(id: id).update_all("worksheet_revision = worksheet_revision + 1")
+    self.worksheet_revision = self.class.where(id: id).pick(:worksheet_revision)
+    clear_attribute_change(:worksheet_revision)
+    worksheet_revision
   end
 
   def can_edit?

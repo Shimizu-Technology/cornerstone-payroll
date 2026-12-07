@@ -419,6 +419,10 @@ module Api
             # list names no one, so force_overwrite only covers the people
             # staff confirmed.
             overwrite_employee_ids = Array(params.permit(overwrite_employee_ids: [])[:overwrite_employee_ids]).map(&:to_i)
+            # Check before applying: a refused import changes nothing.
+            worksheet_touched = matched_data.to_h { |row| [ row[:employee_id].to_i, PayPeriodWorksheetDrafts::INTAKE_IMPORT_FIELDS ] }
+            worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
+            @worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
             tips_paid_out_from_tips = tip_treatment_for!(source_package, import_record)
             outcome = PayrollIntake::ApplyService.new(
               session: source_package,
@@ -449,6 +453,7 @@ module Api
               }, status: :unprocessable_entity
             end
 
+            @worksheet_drafts.preserve_through_change!(touched: worksheet_touched, expectation: worksheet_expectation)
             @audit_import_record = import_record
             @audit_import_results = results
             render json: {
@@ -460,7 +465,7 @@ module Api
           rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError, ClientDocumentScanner::Blocked => e
             import_record&.update(status: "previewed", validation_errors: [ e.message ])
             render json: { error: e.message }, status: :unprocessable_entity
-          rescue HoursSources::Write::Conflict
+          rescue HoursSources::Write::Conflict, PayPeriodWorksheetDrafts::Error
             raise
           rescue StandardError => e
             Rails.logger.error("[PayrollImportsController#apply] #{e.class}: #{e.message}")
@@ -833,10 +838,11 @@ module Api
           }
         end
 
+        # Organization -> Company -> payroll.firm_ops switch -> pay run, so
+        # worksheet draft checks read the switch under the same lock chain.
         def with_import_lock
-          ApplicationRecord.transaction do
-            Company.lock.find(@pay_period.company_id)
-            @pay_period.lock!
+          PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: current_user) do |drafts|
+            @worksheet_drafts = drafts
             revalidate_current_company_write_access!
             yield
           end

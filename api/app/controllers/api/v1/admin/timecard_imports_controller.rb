@@ -56,6 +56,10 @@ module Api
 
           results = { applied: [], skipped: [], errors: [] }
           excluded_employee_ids = @pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
+          worksheet_touched = mappings.filter_map { |mapping| mapping[:employee_id].to_i.nonzero? }
+            .to_h { |employee_id| [ employee_id, PayPeriodWorksheetDrafts::HOURS_FIELDS ] }
+          worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
+          @worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
 
           ActiveRecord::Base.transaction do
             mappings.each do |mapping|
@@ -111,6 +115,9 @@ module Api
               }
             end
           end
+          if results[:applied].any?
+            @worksheet_drafts.preserve_through_change!(touched: worksheet_touched, expectation: worksheet_expectation)
+          end
 
           render json: results
         rescue ActiveRecord::RecordInvalid => e
@@ -120,7 +127,10 @@ module Api
         private
 
         def with_financial_pay_period_lock
-          @pay_period.with_financial_lock(requires_new: true) { yield }
+          PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: current_user, requires_new: true) do |drafts|
+            @worksheet_drafts = drafts
+            yield
+          end
         end
 
         def set_pay_period
