@@ -1917,7 +1917,7 @@ export function EmployeeForm() {
         </div>
       )}
 
-      <form id="employee-form" noValidate onSubmit={handleSubmit} className={`max-w-4xl p-4 pb-32 sm:p-6 sm:pb-32 lg:p-8 lg:pb-32${clientManaged ? ' [&_input]:min-w-0 [&_button]:min-h-11' : ''}${verifyItemId ? ' [&_input]:text-base! [&_select]:text-base! [&_textarea]:text-base!' : ''}`}>
+      <form id="employee-form" noValidate onSubmit={handleSubmit} className={`max-w-4xl p-4 pb-[calc(8rem+env(safe-area-inset-bottom))] sm:p-6 sm:pb-[calc(8rem+env(safe-area-inset-bottom))] lg:p-8 lg:pb-32${clientManaged ? ' [&_input]:min-w-0 [&_button]:min-h-11' : ''}${verifyItemId ? ' [&_input]:text-base! [&_select]:text-base! [&_textarea]:text-base!' : ''}`}>
         {generalError && (
           <ActionFeedback retryKey={generalErrorFeedbackAttempt} tone="error" message={generalError}><AlertCircle className="w-5 h-5 text-danger-600 shrink-0 mt-0.5" />
             <p className="text-danger-700">
@@ -3293,7 +3293,7 @@ export function EmployeeForm() {
 
       {isEditing && id && (
         <Dialog open={employeeDocumentsOpen} onOpenChange={setEmployeeDocumentsOpen}>
-          <DialogContent className="dialog-wide dialog-top mx-auto max-h-[calc(100vh-4rem)] max-w-5xl overflow-y-auto p-0">
+          <DialogContent className="dialog-wide dialog-top mx-auto max-h-[calc(100dvh-4rem)] max-w-5xl overflow-y-auto p-0">
             <EmployeeDocumentsPanel
               employeeId={parseInt(id, 10)}
               isClient={isClient}

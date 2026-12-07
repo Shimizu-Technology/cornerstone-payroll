@@ -32,6 +32,8 @@ body,
 html,
 body {
   overflow-x: hidden;
+  /* clip, not hidden: hidden makes body a scroll box, and sticky bars then stop sticking to the scrolling document. */
+  overflow-x: clip;
 }
 
 html {
@@ -46,6 +48,55 @@ body {
   min-height: 100vh;
   color: #0f172a;
   background: #f8fafc;
+}
+
+/*
+ * The signed-in app shell. Below lg the document scrolls: a fixed-height shell
+ * with its own scroller ended short of iOS Safari's toolbar and left a dead
+ * strip, and it kept the toolbars from collapsing. From lg the sidebar stays
+ * put and <main> scrolls inside a viewport-high shell.
+ */
+:root {
+  --app-sticky-top: 0px;
+}
+
+.app-shell-viewport {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+html:has([data-testid="app-shell"]) {
+  /* scrollIntoView and window.scrollTo inside the app jump, as they did in <main>. */
+  scroll-behavior: auto;
+}
+
+@media (max-width: 63.999rem) {
+  /* Page-level sticky bars and scrollIntoView targets sit below the sticky mobile top bar (Layout.tsx). */
+  html:has([data-testid="app-shell"]) {
+    --app-sticky-top: calc(4.25rem + 1px + env(safe-area-inset-top, 0px));
+    scroll-padding-top: var(--app-sticky-top);
+  }
+}
+
+@media (max-width: 63.999rem) {
+  /* While a dialog or the navigation drawer is open, the page behind it holds still. */
+  html:has([data-testid="app-shell"]):has([data-dialog-portal]) {
+    overflow: hidden;
+  }
+}
+
+/* Clerk's account modal (openUserProfile) sizes to 100vh, which runs under the
+   browser toolbar on phones; the visible viewport keeps its last row reachable. */
+.cl-modalBackdrop {
+  height: 100dvh !important;
+  overscroll-behavior: contain;
+}
+
+@media (min-width: 64rem) {
+  .app-shell-viewport {
+    height: 100vh;
+    height: 100dvh;
+  }
 }
 
 * {

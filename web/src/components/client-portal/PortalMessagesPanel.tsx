@@ -20,6 +20,7 @@ import { hasDraft } from './messageDrafts';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { subscribeToClientPortalThreads } from '@/services/clientPortalCable';
+import { appScroller } from '@/lib/app-scroll';
 import type { BoundedListMeta, ClientDocument, ClientPortalMessage, ClientPortalThread, PortalReadDisplay } from '@/services/api';
 
 type PortalThreadsApi = ResourceActivityApi & {
@@ -166,7 +167,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     query.addEventListener('change', update);
     return () => query.removeEventListener('change', update);
   }, []);
-  const scrollContainer = (): HTMLElement | null => panelRef.current?.closest('main') ?? null;
+  const scrollContainer = (): HTMLElement => appScroller(panelRef.current);
 
   const openConversation = useCallback((id: number): void => {
     setSelectedId(id);
@@ -182,7 +183,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
       setSearchParams(next, { replace: true });
       return;
     }
-    listScroll.current = scrollContainer()?.scrollTop ?? window.scrollY;
+    listScroll.current = scrollContainer().scrollTop;
     restoreListFocus.current = id;
     if (Number(searchParams.get('thread_id')) === id && !hasPeriodParam) return;
     const next = new URLSearchParams(searchParams);
@@ -267,8 +268,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // Back on a phone restores the list's scroll position and focus.
   useLayoutEffect(() => {
     if (desktop || mobileConversationOpen) return;
-    const container = scrollContainer();
-    if (container) container.scrollTop = listScroll.current; else if (listScroll.current) window.scrollTo(0, listScroll.current);
+    scrollContainer().scrollTop = listScroll.current;
     const id = restoreListFocus.current;
     restoreListFocus.current = null;
     if (id) rowRefs.current.get(id)?.focus({ preventScroll: true });

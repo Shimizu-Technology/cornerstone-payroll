@@ -58,6 +58,12 @@ export default defineConfig({
       use: { ...devices['iPhone 14'] },
       testMatch: /employee-mobile-.*\.spec\.ts/,
     },
+    // The signed-in app and employee shells on an iPhone: the document scrolls below lg.
+    {
+      name: 'app-shell-mobile-webkit',
+      use: { ...devices['iPhone 14'], viewport: { width: 390, height: 844 } },
+      testMatch: /app-shell-mobile-.*\.spec\.ts/,
+    },
     {
       name: 'gate0-release',
       use: { ...devices['Desktop Chrome'], timezoneId: 'Pacific/Guam' },

@@ -30,7 +30,7 @@ export function ClientGrant({ getToken, children }: { getToken: () => Promise<st
   );
 
   return (
-    <div className="flex h-dvh min-h-0 flex-col [&>div:last-child]:min-h-0 [&>div:last-child]:flex-1">
+    <div className="app-shell-viewport flex flex-col [&>div:last-child]:flex-1 lg:[&>div:last-child]:min-h-0">
       <section aria-label="View only" className="relative z-40 shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-2 text-amber-950">
         <div className="flex items-center justify-between gap-3">
           <p className="min-w-0 break-words text-sm font-semibold">Viewing as {grant.name}, view only</p>

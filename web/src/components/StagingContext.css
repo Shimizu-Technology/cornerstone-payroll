@@ -18,8 +18,14 @@
 .staging-context strong { color: #ffffff; letter-spacing: .12em; }
 .staging-context-meta, .staging-context-note { font-weight: 400; }
 html[data-staging] body { padding-bottom: var(--staging-context-height, 100px); }
+/* Below lg the document scrolls and body's padding keeps content above the bar. */
 html[data-staging] [data-testid="app-shell"] {
-  height: calc(100dvh - var(--staging-context-height, 100px));
+  min-height: calc(100dvh - var(--staging-context-height, 100px));
+}
+@media (min-width: 64rem) {
+  html[data-staging] [data-testid="app-shell"] {
+    height: calc(100dvh - var(--staging-context-height, 100px));
+  }
 }
 @media (max-width: 600px) {
   .staging-context { gap: 3px 8px; padding-inline: 10px; font-size: 11px; }
@@ -37,7 +43,7 @@ html[data-staging] [data-testid="app-shell"] {
 @media print {
   html[data-staging] { page: staging; }
   html[data-staging] body { padding-bottom: 0; margin: 0; }
-  html[data-staging] [data-testid="app-shell"] { height: auto; }
+  html[data-staging] [data-testid="app-shell"] { height: auto; min-height: 0; }
   /* Margin-box warnings repeat without covering the page content. Keep a
      normal-flow warning too for print engines without margin-box support. */
   .staging-context {

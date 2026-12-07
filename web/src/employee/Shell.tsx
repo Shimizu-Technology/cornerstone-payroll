@@ -152,33 +152,35 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
   const signOut = useSignOut();
   return (
     <div className="emp-shell" data-banner={viewAs ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'}>
-      {viewAs && <ViewOnlyBanner {...viewAs} />}
-      <header className="emp-header">
-        <div className="emp-header-inner">
-          <span className="emp-brand">
-            <BrandMark />
-            <span className="emp-brand-text">
-              <span className="emp-brand-name-row">
-                <span className="emp-brand-name">{brand.appName ?? brand.name}</span>
-                {brand.demo && <DemoPill />}
+      <div className="emp-top">
+        {viewAs && <ViewOnlyBanner {...viewAs} />}
+        <header className="emp-header">
+          <div className="emp-header-inner">
+            <span className="emp-brand">
+              <BrandMark />
+              <span className="emp-brand-text">
+                <span className="emp-brand-name-row">
+                  <span className="emp-brand-name">{brand.appName ?? brand.name}</span>
+                  {brand.demo && <DemoPill />}
+                </span>
+                <span className="emp-brand-sub">{brand.appName ? brand.name : 'Employee pay'}</span>
               </span>
-              <span className="emp-brand-sub">{brand.appName ? brand.name : 'Employee pay'}</span>
             </span>
-          </span>
-          {showNav && <MainNav />}
-          <PhoneAccountMenu />
-          <button type="button" className="emp-btn emp-btn-quiet emp-header-signout" onClick={() => { void signOut(); }}>
-            Sign out
-          </button>
-        </div>
-      </header>
-      {!online && (
-        <div className="emp-offline-bar" role="status">
-          <WifiOff aria-hidden="true" className="size-5 shrink-0" />
-          You're offline
-        </div>
-      )}
-      {switchFailure && <div className="emp-offline-bar" role="alert">We couldn’t clear this employer’s W-4 draft. Try switching employers again.</div>}
+            {showNav && <MainNav />}
+            <PhoneAccountMenu />
+            <button type="button" className="emp-btn emp-btn-quiet emp-header-signout" onClick={() => { void signOut(); }}>
+              Sign out
+            </button>
+          </div>
+        </header>
+        {!online && (
+          <div className="emp-offline-bar" role="status">
+            <WifiOff aria-hidden="true" className="size-5 shrink-0" />
+            You're offline
+          </div>
+        )}
+        {switchFailure && <div className="emp-offline-bar" role="alert">We couldn’t clear this employer’s W-4 draft. Try switching employers again.</div>}
+      </div>
       <main id="emp-main" className="emp-main">
         <div className="emp-container">{children}</div>
       </main>

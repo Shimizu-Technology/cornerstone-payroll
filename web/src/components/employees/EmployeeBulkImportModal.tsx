@@ -271,7 +271,7 @@ export function EmployeeBulkImportModal({ open, readOnly = false, onClose, onCom
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="fixed inset-0 bg-black/50" onClick={step !== 'importing' ? handleClose : undefined} />
-      <div className="relative z-50 bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col mx-4">
+      <div className="relative z-50 bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[92dvh] flex flex-col mx-4">
         {/* Header */}
         <div className="flex items-center justify-between border-b px-6 py-4 shrink-0">
           <div>
