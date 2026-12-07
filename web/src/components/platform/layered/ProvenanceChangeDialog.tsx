@@ -35,7 +35,8 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
   // A pay change, or one after a scheduled version, has to start at a draft pay period; with none open there is no date to offer.
   const needsDraft = !todayAllowed || pay;
   const noDate = needsDraft && drafts.length === 0;
-  const pick = (on: string) => (needsDraft ? drafts.find((date) => date >= on) ?? '' : on);
+  // Draft dates are open draft pay periods' start dates, which can be before today and are still valid; only Today depends on the clock.
+  const pick = (on: string) => (needsDraft ? drafts[0] ?? '' : on);
   const [effectiveOn, setEffectiveOn] = useState(() => pick(today));
   const previousToday = useRef(today);
   const [reason, setReason] = useState('');
@@ -44,15 +45,15 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
   const reasonId = useId();
   const dateId = useId();
   const dateHelpId = useId();
-  const dates = [...new Set([...(todayAllowed ? [today] : []), ...drafts, ...(error?.nextDraft ? [error.nextDraft] : [])])].filter((date) => date >= today).sort();
+  const dates = [...new Set([...(todayAllowed ? [today] : []), ...drafts, ...(error?.nextDraft ? [error.nextDraft] : [])])].sort();
 
-  // Left open past Guam midnight, a date that was today moves to the new today (or the next draft period).
+  // Left open past Guam midnight, a date that was Today moves to the new today (or the first open draft). A chosen draft date stays.
   useEffect(() => {
     if (previousToday.current === today) return;
-    const advanced = today > previousToday.current;
+    const previous = previousToday.current;
     previousToday.current = today;
-    if (advanced && effectiveOn && effectiveOn < today) setEffectiveOn(todayAllowed && !pay ? today : drafts.find((date) => date >= today) ?? '');
-  }, [drafts, effectiveOn, pay, today, todayAllowed]);
+    if (today > previous && effectiveOn === previous && !drafts.includes(previous)) setEffectiveOn(needsDraft ? drafts[0] ?? '' : today);
+  }, [drafts, effectiveOn, needsDraft, today]);
   const title = change.kind === 'adopt' ? `Adopt firm defaults for ${profile.client_name}?` : `Reset ${rows.length > 1 ? 'overtime and workweek alignment' : rows[0]?.label ?? 'this setting'} to inherited?`;
 
   async function confirm() {

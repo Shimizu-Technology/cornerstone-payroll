@@ -51,6 +51,28 @@ describe('Reset to inherited and Adopt firm defaults dialog', () => {
     expect(screen.getByRole('button', { name: 'Reset to inherited' })).toHaveProperty('disabled', true);
   });
 
+  it('offers and submits an open draft pay period that started before today', async () => {
+    // On Dec 7 the open Dec 1–14 draft starts Dec 1, and payroll accepts that date.
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...profile(), saved: version } as never);
+    open('tips.default', profile({ available_effective_dates: ['2026-12-01', '2026-12-15'] }));
+    const date = screen.getByLabelText('Effective date · Guam (ChST)');
+    expect(date).toHaveProperty('value', '2026-12-01');
+    expect(screen.getByRole('option', { name: 'Draft pay period starting Dec 1, 2026' })).toBeTruthy();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Reason for this change'), 'Follow the firm');
+    await user.click(screen.getByRole('button', { name: 'Reset to inherited' }));
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({ effective_on: '2026-12-01', reset_override_keys: ['tips.default'] }));
+  });
+
+  it('keeps a chosen past-start draft date across Guam midnight', async () => {
+    open('tips.default', profile({ available_effective_dates: ['2026-12-01'] }));
+    const date = screen.getByLabelText('Effective date · Guam (ChST)');
+    clock.today = '2026-12-08';
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(screen.queryByRole('option', { name: /^Today/ })).toBeTruthy());
+    expect(date).toHaveProperty('value', '2026-12-01');
+  });
+
   it('does not claim nothing was saved when the request never got an answer', async () => {
     vi.mocked(operatingProfileApi.update).mockRejectedValue(new TypeError('Failed to fetch'));
     open('client_portal.sensitive_documents_visible');

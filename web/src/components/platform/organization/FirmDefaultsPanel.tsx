@@ -19,7 +19,7 @@ import { useGuamToday } from '@/lib/useGuamToday';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  FIRM_DEFAULTS_REASON_MAX_LENGTH, firmConfigDefaultsApi, incompatibleOvertimePair, isPayPeriodImmutableError,
+  FIRM_DEFAULTS_REASON_MAX_LENGTH, OVERTIME_PAIR, firmConfigDefaultsApi, incompatibleOvertimePair, isPayPeriodImmutableError,
   type FirmConfigDefaults, type FirmDefaultOption, type FirmDefaultOptions, type FirmDefaultSetting, type FirmDefaultValue,
   type PayPeriodImmutableError,
 } from '@/services/firm-config-defaults';
@@ -273,8 +273,10 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
   const draftOptions = useMemo(() => applyEdits(baseOptions, draft.edits), [baseOptions, draft.edits]);
   const optionsChanged = sorted(draftOptions) !== sorted(baseOptions);
   const supersedes = data.scheduled.filter((version) => version.effective_on >= draft.effectiveOn);
+  // A version starting on the chosen date is the baseline itself, so only later ones make an unchanged save meaningful (it cancels them).
+  const cancels = data.scheduled.filter((version) => version.effective_on > draft.effectiveOn);
   const edited = Object.keys(draft.edits).length > 0 || draft.effectiveOn !== today;
-  const changed = optionsChanged || supersedes.length > 0;
+  const changed = optionsChanged || cancels.length > 0;
   const pairBroken = incompatibleOvertimePair(draftOptions['overtime.mode'], draftOptions['workweek.alignment']);
   const fieldErrors = options.flatMap((option) => option.settings.map((setting) => settingError(setting, draftOptions[setting.key]))).filter(Boolean);
   const dateError = !/^\d{4}-\d{2}-\d{2}$/.test(draft.effectiveOn) ? 'Choose an effective date.'
@@ -312,7 +314,10 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
   }
 
   function setValue(settingKey: string, value: FirmDefaultValue) {
-    update({ edits: { ...draft.edits, [settingKey]: value } });
+    // The overtime pair is one setting: editing half records the other half as it stands, so moving the date never splits the pair.
+    const partner = OVERTIME_PAIR.find((key) => key !== settingKey && OVERTIME_PAIR.includes(settingKey as typeof OVERTIME_PAIR[number]));
+    const partnerValue = partner ? draft.edits[partner] ?? draftOptions[partner] : undefined;
+    update({ edits: { ...draft.edits, [settingKey]: value, ...(partner && partnerValue !== undefined && partnerValue !== null ? { [partner]: partnerValue } : {}) } });
   }
 
   function discard() {
@@ -396,7 +401,7 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
 
             <div aria-live="polite" className="text-sm text-neutral-700">
               {changes.length ? <ul className="list-disc space-y-1 pl-5">{changes.map((line) => <li key={line} className="break-words">{line}</li>)}</ul>
-                : supersedes.length ? <p>No values change; saving cancels the scheduled change.</p>
+                : cancels.length ? <p>No values change; saving cancels the scheduled change.</p>
                   : <p>Change a default above to save.</p>}
             </div>
 

@@ -215,6 +215,38 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     expect(within(form).getByText('Former employee portal access window (years): 3 years → 7 years')).toBeTruthy();
   });
 
+  it('does not offer an unchanged save on the exact date of a scheduled version', async () => {
+    const scheduled = version({ id: 42, version: 4, effective_on: '2027-01-01', options: { 'tips.default': 'already_paid_out' } });
+    vi.mocked(firmConfigDefaultsApi.get).mockResolvedValue(defaults({ current_version: 4, scheduled: [scheduled] }));
+    open();
+    const form = await screen.findByRole('form', { name: 'Change firm defaults' });
+    fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2027-01-01' } });
+    fireEvent.change(within(form).getByLabelText('Reason for this change'), { target: { value: 'Nothing new' } });
+    expect(within(form).getByText('Change a default above to save.')).toBeTruthy();
+    expect(within(form).getByRole('button', { name: 'Save firm defaults' })).toHaveProperty('disabled', true);
+    // A date before it still offers to cancel it.
+    fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2026-12-20' } });
+    expect(within(form).getByText('No values change; saving cancels the scheduled change.')).toBeTruthy();
+  });
+
+  it('records both halves of the overtime pair when one is edited, so moving the date never splits it', async () => {
+    const scheduled = version({ id: 42, version: 4, effective_on: '2027-01-01', options: { 'tips.default': 'paid_in_check', 'overtime.mode': 'weekly_split', 'workweek.alignment': 'aligned' } });
+    vi.mocked(firmConfigDefaultsApi.get).mockResolvedValue(defaults({ current_version: 4, scheduled: [scheduled] }));
+    vi.mocked(firmConfigDefaultsApi.update).mockResolvedValue(defaults({ current_version: 5, saved: version({ version: 5, effective_on: '2026-12-20' }) }));
+    open();
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: 'Change firm defaults' });
+    fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2027-02-01' } });
+    const overtime = within(form).getByRole('region', { name: 'Overtime and workweek alignment' });
+    // Only the mode changes; alignment is recorded as it stands (Aligned).
+    await user.selectOptions(within(overtime).getByRole('combobox', { name: 'Overtime calculation mode' }), 'daily_records');
+    // Back before the scheduled version, where the firm sets no overtime pair: the pair goes out whole, not half.
+    fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2026-12-20' } });
+    fireEvent.change(within(form).getByLabelText('Reason for this change'), { target: { value: 'Daily records' } });
+    await user.click(within(form).getByRole('button', { name: 'Save firm defaults' }));
+    expect(vi.mocked(firmConfigDefaultsApi.update).mock.calls[0][1].options).toMatchObject({ 'overtime.mode': 'daily_records', 'workweek.alignment': 'aligned' });
+  });
+
   it('never treats typing in the date box as Guam’s date changing', async () => {
     open();
     const input = await screen.findByLabelText('Effective date · Guam (ChST)');
