@@ -82,6 +82,9 @@ const KNOWN_FINDINGS: Record<string, string[]> = {
   // key's bottom edge (spec 5: every label wraps to 2 lines without clipping).
   '390x844 +40%': ERASE_ALL_SPILLS,
   '375x667 +40%': ERASE_ALL_SPILLS,
+  // The clock-in-not-saved notice makes the portrait worker screen 2 px taller than the screen
+  // (spec 5: worker screens on tablets never scroll, at +40% text too).
+  '820x1180 +40%': ['worker: clock-in not saved | main overflows'],
 };
 
 const AXE_RULES = ['color-contrast', 'button-name', 'label', 'target-size', 'nested-interactive'];
@@ -103,8 +106,8 @@ async function axeScan(page: Page) {
 }
 
 /** Checks 1–6 in the page; each finding is one line, `check | detail`. */
-async function layoutFindings(page: Page, opts: { strictMain: boolean; min: { control: number; key: number; tile: number } }): Promise<string[]> {
-  return page.evaluate(({ strictMain, min }) => {
+async function layoutFindings(page: Page, opts: { strictMain: boolean; phone: boolean; min: { control: number; key: number; tile: number } }): Promise<string[]> {
+  return page.evaluate(({ strictMain, phone, min }) => {
     const out: string[] = [];
     const label = (el: Element) => (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 40);
     const visible = (el: Element) => {
@@ -129,7 +132,8 @@ async function layoutFindings(page: Page, opts: { strictMain: boolean; min: { co
     // 2. main doesn't overflow on worker screens; elsewhere overflow must scroll.
     const main = document.querySelector<HTMLElement>('main[data-kiosk-screen]');
     if (main && main.scrollHeight > main.clientHeight + 1) {
-      if (strictMain && !scrollable(main)) out.push(`main overflows | ${main.scrollHeight} > ${main.clientHeight}`);
+      // On phones, .k-body.k-wk-actions intentionally scrolls; skip strictMain only there.
+      if (strictMain && !(phone && scrollable(main))) out.push(`main overflows | ${main.scrollHeight} > ${main.clientHeight}`);
       else if (!strictMain && !scrollable(main) && !inScroller(main)) out.push(`main overflows without scrolling | ${main.scrollHeight} > ${main.clientHeight}`);
     }
 
@@ -206,6 +210,7 @@ for (const vp of VIEWPORTS) {
 
           const findings = (await layoutFindings(page, {
             strictMain: !s.manager && !shortPhone(vp),
+            phone: !vp.tablet,
             min: MINIMUMS[vp.name],
           })).map((f) => `${s.name} | ${f}`);
           const axe = await axeScan(page);
