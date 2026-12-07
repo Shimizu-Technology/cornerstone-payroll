@@ -15,6 +15,7 @@ import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverag
 import { PayRunRecordHeader } from './pay-periods/pay-run/PayRunRecordHeader';
 import { usePayRunController } from './pay-periods/pay-run/usePayRunController';
 import type { PayPeriodDetailProps } from './pay-periods/pay-run/payRunSupport';
+import { applySavedPayPeriodMetadata } from './pay-periods/pay-run/payRunSupport';
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
 import { payRunNextStep } from './pay-periods/pay-run/payRunWorkflow';
 import { SourceCoverageDialog } from './pay-periods/pay-run/SourceCoverageDialog';
@@ -170,7 +171,11 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
         <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)} />
         <PayRunSupplementalWithholding key={`${payPeriod.id}:${payPeriod.supplemental_withholding?.resolution.method}:${payPeriod.supplemental_withholding?.resolution.source}`}
           payPeriod={payPeriod} canEdit={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)}
-          onChanged={() => sections.corrections.loadPayPeriod(payPeriod.id, true, true)} />
+          onChanged={(saved) => {
+            // The run is back in draft even if the reload below fails.
+            if (saved) sections.corrections.setPayPeriod(previous => applySavedPayPeriodMetadata(previous, saved));
+            return sections.corrections.loadPayPeriod(payPeriod.id, true, true);
+          }} />
         <PayRunSteps sections={sections} />
         {payPeriod.status === 'committed' && (
           <PayrollCommitReceiptCard

@@ -10,8 +10,9 @@ import type { PayPeriod, SupplementalWithholdingMethod } from '@/types';
 type Props = {
   payPeriod: PayPeriod;
   canEdit: boolean;
-  // Reloads the pay run; 'failed' when the reload didn't complete.
-  onChanged: () => Promise<unknown> | void;
+  // Applies the saved run (when given) and reloads the pay run; 'failed'
+  // when the reload didn't complete.
+  onChanged: (saved?: PayPeriod) => Promise<unknown> | void;
 };
 
 const purposeTitles: Record<string, string> = {
@@ -63,8 +64,8 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
   }
   const title = purposeTitles[info.run_purpose] ?? 'Supplemental withholding';
 
-  async function reload() {
-    const result = await onChanged();
+  async function reload(saved?: PayPeriod) {
+    const result = await onChanged(saved);
     setReloadFailed(result === 'failed');
   }
 
@@ -80,7 +81,7 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
       setSavedInfo(response.pay_period?.supplemental_withholding ?? null);
       setEditing(false);
       setReason('');
-      await reload();
+      await reload(response.pay_period);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not change the withholding method.');
     } finally {

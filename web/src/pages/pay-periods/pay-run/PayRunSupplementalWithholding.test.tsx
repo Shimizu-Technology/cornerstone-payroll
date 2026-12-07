@@ -38,7 +38,7 @@ it('shows the method, where it came from, the Guam note and each employee line',
 });
 
 it('changes the run method with a required reason and reloads', async () => {
-  mocks.setMethod.mockResolvedValue({});
+  mocks.setMethod.mockResolvedValue({ pay_period: { id: 9, status: 'draft' } });
   const onChanged = vi.fn();
   render(<PayRunSupplementalWithholding payPeriod={bonusRun()} canEdit onChanged={onChanged} />);
 
@@ -51,6 +51,8 @@ it('changes the run method with a required reason and reloads', async () => {
 
   await waitFor(() => expect(onChanged).toHaveBeenCalled());
   expect(mocks.setMethod).toHaveBeenCalledWith(9, 3, 'aggregate', 'Closer to actual for low-wage staff');
+  // The saved run is handed back so the workspace leaves calculated status.
+  expect(onChanged).toHaveBeenCalledWith({ id: 9, status: 'draft' });
 });
 
 it('keeps the saved method and offers a retry when the reload after saving fails', async () => {

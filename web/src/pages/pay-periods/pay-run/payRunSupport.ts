@@ -337,3 +337,10 @@ export type EmploymentGroup = 'w2' | 'contractor';
 export function preservesWorksheetJobHours(employee: Employee | undefined, rows: PayrollItemWageRateHours[]) {
   return rows.length > 1 || (employee?.wage_rates || []).filter(rate => rate.active !== false).length > 1;
 }
+
+// A pay-period response without paychecks (such as a run-method change)
+// updates the run's status and settings; the loaded paychecks stay.
+export function applySavedPayPeriodMetadata(previous: PayPeriod | null, saved: PayPeriod): PayPeriod | null {
+  if (!previous || previous.id !== saved.id) return previous;
+  return { ...previous, ...saved, payroll_items: saved.payroll_items ?? previous.payroll_items };
+}
