@@ -375,7 +375,7 @@ module Timekeeping
           at: cursor[:at], source: cursor[:source], id: cursor[:id])
       end
       query += " ORDER BY history.occurred_at DESC, history.source DESC, history.source_id DESC LIMIT #{limit.to_i}"
-      ActiveRecord::Base.connection.select_all(query).to_a
+      ActiveRecord::Base.connection.select_all(Arel.sql(query)).to_a
     end
 
     def filter_options
@@ -398,7 +398,7 @@ module Timekeeping
         WHERE #{sql('u.occurred_at >= :from AND u.occurred_at < :to', from: from_start, to: to_end)}
         ORDER BY au.name, au.id LIMIT 200
       SQL
-      ActiveRecord::Base.connection.select_all(query).to_a.map { |row| { "id" => row["id"], "name" => row["name"] } }
+      ActiveRecord::Base.connection.select_all(Arel.sql(query)).to_a.map { |row| { "id" => row["id"], "name" => row["name"] } }
     end
 
     # Workers with shift time during the requested dates.
@@ -409,7 +409,7 @@ module Timekeeping
         JOIN employees em ON em.id = ws.employee_id AND em.company_id = #{@company.id.to_i}
         ORDER BY em.last_name, em.first_name, em.id LIMIT 500
       SQL
-      ActiveRecord::Base.connection.select_all(query).to_a.map do |row|
+      ActiveRecord::Base.connection.select_all(Arel.sql(query)).to_a.map do |row|
         { "id" => row["id"], "name" => [ row["first_name"], row["middle_name"], row["last_name"] ].compact_blank.join(" ") }
       end
     end
