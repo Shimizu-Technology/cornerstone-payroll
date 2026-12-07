@@ -235,6 +235,41 @@ RSpec.describe Rack::Attack do
       end
     end
 
+    describe "kiosk sign-in" do
+      def sign_in(token:, address: "203.0.113.1", path: "/api/v1/kiosk/sessions")
+        client.post(path, "REMOTE_ADDR" => address, "CONTENT_TYPE" => "application/json",
+          "HTTP_X_KIOSK_DEVICE_TOKEN" => token, input: { worker_code: "1101", pin: "0000" }.to_json)
+      end
+
+      it "throttles the 13th sign-in in a minute from one device token, from any address" do
+        12.times { |i| expect(sign_in(token: "kiosk_dev_one", address: "203.0.113.#{i + 1}").status).to eq(200) }
+        response = sign_in(token: "kiosk_dev_one", address: "198.51.100.7", path: "/api//v1/kiosk/sessions/")
+        expect(response.status).to eq(429)
+        expect(response["Retry-After"]).to eq("60")
+        expect(sign_in(token: "kiosk_dev_two").status).to eq(200)
+        # Other kiosk paths keep only the shared kiosk/ip limit.
+        expect(client.get("/api/v1/kiosk/status", "REMOTE_ADDR" => "203.0.113.1", "HTTP_X_KIOSK_DEVICE_TOKEN" => "kiosk_dev_one").status)
+          .to eq(200)
+      end
+
+      it "throttles the 31st sign-in in a minute from one address across device tokens" do
+        30.times { |i| expect(sign_in(token: "kiosk_dev_#{i}").status).to eq(200) }
+        expect(sign_in(token: "kiosk_dev_extra").status).to eq(429)
+        expect(sign_in(token: "kiosk_dev_extra", address: "203.0.113.99").status).to eq(200)
+      end
+
+      it "keys the device throttle on a digest, never the raw token" do
+        request = Rack::Attack::Request.new(
+          Rack::MockRequest.env_for("/api/v1/kiosk/sessions", method: :post, "HTTP_X_KIOSK_DEVICE_TOKEN" => " kiosk_dev_secret ")
+        )
+        key = described_class.kiosk_device_digest(request)
+        expect(key).to eq("kiosk-device:#{Digest::SHA256.hexdigest('kiosk_dev_secret')}")
+        expect(key).not_to include("kiosk_dev_secret")
+        expect(described_class.kiosk_device_digest(Rack::Attack::Request.new(Rack::MockRequest.env_for("/api/v1/kiosk/sessions"))))
+          .to be_nil
+      end
+    end
+
     it "counts encoded API prefixes against the existing API limit" do
       limit = described_class.throttles.fetch("api/ip").limit
       address = { "REMOTE_ADDR" => "203.0.113.1" }

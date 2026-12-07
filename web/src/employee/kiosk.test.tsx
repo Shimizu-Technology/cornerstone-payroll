@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KioskScreen } from './kiosk';
 import {
@@ -73,6 +73,19 @@ const fixtureClockIn: KioskClockActionResponse = {
   },
 };
 
+function typeDigits(digits: string) {
+  for (const digit of digits) fireEvent.click(screen.getByRole('button', { name: digit }));
+}
+
+// Today's server has no identification setting, so the tablet asks for the
+// worker number, then the PIN, on its own keypad.
+function enterCodeAndPin(code: string, pin: string) {
+  typeDigits(code);
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  typeDigits(pin);
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+}
+
 async function renderPairedKiosk() {
   window.localStorage.setItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY, 'kiosk_dev_fixture');
   vi.spyOn(kioskApi, 'status').mockResolvedValue({
@@ -82,15 +95,11 @@ async function renderPairedKiosk() {
     local_date: '2026-12-05',
   });
   render(<KioskScreen />);
-  await waitFor(() => {
-    expect(screen.getByLabelText('Worker code')).toBeTruthy();
-  });
+  await screen.findByRole('heading', { name: 'Enter your worker number' });
 }
 
 async function signIn(code: string, displayName: string) {
-  fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: code } });
-  fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  enterCodeAndPin(code, '2468');
   await waitFor(() => {
     expect(screen.getByText(displayName)).toBeTruthy();
   });
@@ -223,21 +232,20 @@ describe('KioskScreen', () => {
     fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: 'K7M9P-2Q4WX' } });
     fireEvent.click(screen.getByRole('button', { name: 'Pair kiosk' }));
 
-    await screen.findByText('Checking kiosk pairing…');
+    await screen.findByText('Starting the time clock…');
     pairingStatus.resolve({
       device: fixtureDevice,
       timezone: 'Pacific/Guam',
       server_now: '2026-12-05T08:01:00+10:00',
       local_date: '2026-12-05',
     });
-    const workerCodeInput = await screen.findByLabelText('Worker code');
-    expect(screen.getByText('Lobby Tablet')).toBeTruthy();
+    await screen.findByRole('heading', { name: 'Enter your worker number' });
+    expect(screen.getByText('Harbor Demo Co')).toBeTruthy();
+    expect(screen.getByText('Tamuning Clinic')).toBeTruthy();
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_test_token');
 
     // Worker 1 signs in, clocks in, and clears screen
-    fireEvent.change(workerCodeInput, { target: { value: 'W101' } });
-    fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    enterCodeAndPin('101', '2468');
 
     await waitFor(() => {
       expect(screen.getByText('Ana C.')).toBeTruthy();
@@ -251,14 +259,12 @@ describe('KioskScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Done — Clear screen' }));
     await waitFor(() => {
       expect(screen.queryByText('Ana C.')).toBeNull();
-      expect(screen.getByLabelText('Worker code')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
     });
     expect(endSpy).toHaveBeenCalledWith('kiosk_dev_test_token', 'kiosk_ses_ana');
 
     // Worker 2 signs in and sees only Ben S. (zero trace of Ana C.)
-    fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W102' } });
-    fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '1357' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    enterCodeAndPin('102', '1357');
 
     await waitFor(() => {
       expect(screen.getByText('Ben S.')).toBeTruthy();
@@ -267,7 +273,7 @@ describe('KioskScreen', () => {
     expect(startSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('clears stored device token and returns to pairing screen when revoked', async () => {
+  it('clears the stored device token and shows the turned-off stop screen, with setup only for managers, when revoked', async () => {
     window.localStorage.setItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY, 'kiosk_dev_revoked');
     vi.spyOn(kioskApi, 'status').mockRejectedValue(
       new KioskApiError('This kiosk is not paired or has been revoked.', 401, 'kiosk_device_unauthorized'),
@@ -275,11 +281,14 @@ describe('KioskScreen', () => {
 
     render(<KioskScreen />);
 
-    await waitFor(() => {
-      expect(screen.getByText('Pair this kiosk')).toBeTruthy();
-    });
-    expect(screen.getByRole('alert').textContent).toContain('revoked');
+    await screen.findByText('This time clock was turned off in Payroll.');
+    expect(screen.queryByText(/not paired or has been revoked/)).toBeNull();
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBeNull();
+    expect(screen.queryByLabelText('Pairing code')).toBeNull();
+
+    fireEvent.click(screen.getByText('For managers'));
+    fireEvent.click(screen.getByRole('button', { name: 'Set up this time clock' }));
+    expect(screen.getByText('Pair this kiosk')).toBeTruthy();
   });
 
   it('offers a status retry instead of a new pairing when a stored pairing cannot be checked', async () => {
@@ -301,10 +310,9 @@ describe('KioskScreen', () => {
     expect(screen.queryByLabelText('Pairing code')).toBeNull();
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_fixture');
 
+    expect(screen.getByText("This time clock can't reach the internet.")).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await waitFor(() => {
-      expect(screen.getByLabelText('Worker code')).toBeTruthy();
-    });
+    await screen.findByRole('heading', { name: 'Enter your worker number' });
     expect(statusSpy).toHaveBeenCalledTimes(2);
   });
 
@@ -314,7 +322,7 @@ describe('KioskScreen', () => {
     const inFlight = deferred<KioskClockActionResponse>();
     vi.spyOn(kioskApi, 'clockIn').mockReturnValueOnce(inFlight.promise);
 
-    await signIn('W101', 'Ana C.');
+    await signIn('101', 'Ana C.');
     const select = screen.getByLabelText('Work category') as HTMLSelectElement;
     expect(select.disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
@@ -334,16 +342,17 @@ describe('KioskScreen', () => {
     await renderPairedKiosk();
     vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
       server_now: '2026-12-05T08:01:00.000+10:00',
-      expires_at: '2026-12-05T08:01:00.050+10:00',
+      expires_at: '2026-12-05T08:01:00.500+10:00',
     }));
 
-    await signIn('W101', 'Ana C.');
+    await signIn('101', 'Ana C.');
 
     await waitFor(() => {
       expect(screen.queryByText('Ana C.')).toBeNull();
     });
-    expect(screen.getByLabelText('Worker code')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain('expired');
+    expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
+    expect(screen.getByText('The screen closed to keep your information private.')).toBeTruthy();
+    expect(screen.getByText("Nothing was changed. You're still clocked out.")).toBeTruthy();
   });
 
   it('counts a delayed sign-in response against the session from request start', async () => {
@@ -355,9 +364,7 @@ describe('KioskScreen', () => {
     vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
     const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
 
-    fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
-    fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    enterCodeAndPin('101', '2468');
 
     // 90 of the 120 server seconds spent in transit and processing.
     monotonic += 90_000;
@@ -379,19 +386,17 @@ describe('KioskScreen', () => {
     vi.spyOn(kioskApi, 'startSession').mockReturnValue(pending.promise);
     const endSpy = vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
 
-    fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
-    fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    enterCodeAndPin('101', '2468');
 
     monotonic += 120_001;
     pending.resolve(fixtureSession('Ana C.', 'kiosk_ses_ana'));
     await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).toContain('expired');
+      expect(screen.getByRole('alert').textContent).toContain('Please sign in again.');
     });
     expect(screen.queryByText('Ana C.')).toBeNull();
     expect(screen.queryByText('Front desk')).toBeNull();
-    expect(screen.getByLabelText('Worker code')).toBeTruthy();
-    expect((screen.getByLabelText('PIN') as HTMLInputElement).value).toBe('');
+    expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
+    expect(screen.getByText('0 digits entered')).toBeTruthy();
     expect(endSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana');
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_fixture');
     expect(JSON.stringify({ ...window.localStorage })).not.toContain('kiosk_ses_ana');
@@ -409,9 +414,7 @@ describe('KioskScreen', () => {
     }));
     const endSpy = vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
 
-    fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
-    fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    enterCodeAndPin('101', '2468');
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toBeTruthy();
@@ -432,10 +435,10 @@ describe('KioskScreen', () => {
       .mockReturnValueOnce(anaFailure.promise)
       .mockReturnValueOnce(anaSuccess.promise);
 
-    await signIn('W101', 'Ana C.');
+    await signIn('101', 'Ana C.');
     fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    await signIn('W102', 'Ben S.');
+    await signIn('102', 'Ben S.');
 
     anaFailure.reject(new KioskApiError('Your kiosk session is no longer active. Sign in again.', 401, 'kiosk_session_unauthorized'));
     await Promise.resolve();
@@ -452,7 +455,7 @@ describe('KioskScreen', () => {
     anaSuccess.resolve(fixtureClockIn);
     await Promise.resolve();
     await waitFor(() => {
-      expect(screen.getByLabelText('Worker code')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
     });
     expect(screen.queryByText(/Clocked in at/)).toBeNull();
   });
@@ -468,11 +471,11 @@ describe('KioskScreen', () => {
       .mockRejectedValueOnce(new TypeError('Network request failed'))
       .mockResolvedValueOnce(fixtureClockIn);
 
-    await signIn('W101', 'Ana C.');
+    await signIn('101', 'Ana C.');
     fireEvent.change(screen.getByLabelText('Work category'), { target: { value: '42' } });
     fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
     await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).toContain('Network request failed');
+      expect(screen.getByRole('alert').textContent).toContain("We don't know if your clock-in was saved.");
     });
     expect((screen.getByLabelText('Work category') as HTMLSelectElement).disabled).toBe(true);
 
@@ -492,7 +495,7 @@ describe('KioskScreen', () => {
       expect(screen.getByRole('button', { name: 'Clock in' })).toBeTruthy();
     });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    await signIn('W101', 'Ana C.');
+    await signIn('101', 'Ana C.');
     expect((screen.getByLabelText('Work category') as HTMLSelectElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
     await waitFor(() => {
@@ -502,5 +505,248 @@ describe('KioskScreen', () => {
     expect(freshSession).toBe('kiosk_ses_ana_2');
     expect(freshParams.actionKey).not.toBe(firstParams.actionKey);
     expect(freshParams.workCategoryId).toBe('41');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// W1a: the new idle screen, waits, pauses, stop screens and exits (11.2).
+// ---------------------------------------------------------------------------
+
+const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] };
+
+function statusFixture(overrides: Partial<Awaited<ReturnType<typeof kioskApi.status>>> = {}): Awaited<ReturnType<typeof kioskApi.status>> {
+  return {
+    device: fixtureDevice,
+    timezone: 'Pacific/Guam',
+    server_now: '2026-12-05T08:01:00+10:00',
+    local_date: '2026-12-05',
+    identification: { mode: 'pin_only', pin_length: 6 },
+    lock: { state: 'open' },
+    renew_by: fixtureDevice.expires_at,
+    phone_clock_allowed: true,
+    ...overrides,
+  };
+}
+
+async function flush(ms = 0) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
+async function bootWithFakeTimers(status = statusFixture()) {
+  vi.useFakeTimers(FAKE_TIMERS);
+  window.localStorage.setItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY, 'kiosk_dev_fixture');
+  const statusSpy = vi.spyOn(kioskApi, 'status').mockResolvedValue(status);
+  render(<KioskScreen />);
+  await flush();
+  return statusSpy;
+}
+
+function typeSpaced(digits: string) {
+  // 200 ms apart, like a person, so a repeated digit isn't a glove bounce.
+  for (const digit of digits) {
+    fireEvent.click(screen.getByRole('button', { name: digit }));
+    vi.advanceTimersByTime(200);
+  }
+}
+
+describe('KioskScreen W1a', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it('PIN only: 6 dots, Continue at 6 digits, and the body is {pin} with no worker_code (11.2 #1)', async () => {
+    await bootWithFakeTimers();
+    expect(screen.getByRole('heading', { name: 'Enter your PIN' })).toBeTruthy();
+    expect(document.querySelectorAll('[data-dot]')).toHaveLength(6);
+    const start = vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
+      server_now: '2026-12-05T08:01:00+10:00', expires_at: '2026-12-05T08:03:00+10:00',
+    }));
+    typeSpaced('24681');
+    const cont = screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement;
+    expect(cont.disabled).toBe(true);
+    typeSpaced('3');
+    expect(screen.getByText('6 of 6 digits entered. Tap Continue.')).toBeTruthy();
+    expect(screen.getByText('Now tap Continue')).toBeTruthy();
+    fireEvent.click(cont);
+    await flush();
+    expect(start).toHaveBeenCalledWith('kiosk_dev_fixture', null, '246813');
+    expect(screen.getByText('Ana C.')).toBeTruthy();
+
+    // The request body itself: {pin} only.
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+    start.mockRestore();
+    await kioskApi.startSession('kiosk_dev_fixture', null, '246813', 'https://api.example.test/api/v1');
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({ pin: '246813' });
+  });
+
+  it('number + PIN in two steps; Change goes back; a 24-digit number fits (11.2 #2)', async () => {
+    await bootWithFakeTimers(statusFixture({
+      identification: { mode: 'worker_code_and_pin', pin_min: 4, pin_max: 8, code_max: 24, code_digits_only: true },
+    }));
+    expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
+    typeSpaced('1042');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await flush();
+    expect(screen.getByRole('heading', { name: 'Enter your PIN' })).toBeTruthy();
+    expect(screen.getByText('Worker number 1042')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    await flush();
+    expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
+    expect(document.querySelector('[data-kiosk-code]')?.textContent).toBe('1042');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Erase all digits' }));
+    const long = '123456789012345678901234';
+    typeSpaced(`${long}5`);
+    expect(document.querySelector('[data-kiosk-code]')?.textContent).toBe(long);
+    expect(document.querySelector('[data-kiosk-code]')?.classList.contains('k-long')).toBe(true);
+    const start = vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana'));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await flush();
+    typeSpaced('2468');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await flush();
+    expect(start).toHaveBeenCalledWith('kiosk_dev_fixture', long, '2468');
+  });
+
+  it('pin_retry_delay counts down in words, disables the keys, and re-enables them at 0 (11.2 #3)', async () => {
+    await bootWithFakeTimers();
+    vi.spyOn(kioskApi, 'startSession').mockRejectedValue(new KioskApiError('raw', 429, 'pin_retry_delay', 10, { retry_after_seconds: 10 }));
+    typeSpaced('135792');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await flush();
+    expect(screen.getByText('Please wait 10 seconds')).toBeTruthy();
+    expect(screen.getByText(/The next person can try when the timer ends/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Wait 10 seconds' })).toBeTruthy();
+    expect((screen.getByRole('button', { name: '5' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText('raw')).toBeNull();
+    await flush(9_000);
+    expect(screen.getByRole('button', { name: 'Wait 1 second' })).toBeTruthy();
+    await flush(1_000);
+    expect(screen.queryByText(/Please wait/)).toBeNull();
+    expect((screen.getByRole('button', { name: '5' }) as HTMLButtonElement).disabled).toBe(false);
+    typeSpaced('5');
+    expect(screen.getByText('1 of 6 digits entered')).toBeTruthy();
+  });
+
+  it('kiosk_paused shows the paused stop screen with the clock; requires_manager shows the manager copy; an open lock returns to idle (11.2 #4)', async () => {
+    const statusSpy = await bootWithFakeTimers();
+    const start = vi.spyOn(kioskApi, 'startSession').mockRejectedValueOnce(new KioskApiError('raw', 429, 'kiosk_paused', 2_140, {
+      paused_until: '2026-12-05T13:05:00+10:00', requires_manager: false, scope: 'device', trigger: 'hourly_device',
+    }));
+    typeSpaced('135792');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await flush();
+    expect(screen.getByRole('heading', { name: 'This time clock is paused' })).toBeTruthy();
+    expect(screen.getByText("You can't clock in or out here right now.")).toBeTruthy();
+    expect(screen.getByText('Too many wrong PINs were typed here. It opens again at 1:05 PM, or sooner if a manager unlocks it.')).toBeTruthy();
+    expect(document.querySelector('[data-kiosk-clock]')?.textContent).toMatch(/^8:0\d AM$/);
+    expect(screen.getByText(/You can use your phone instead/)).toBeTruthy();
+
+    // The re-check every 10 s sees a manager-only hold, then the unlock.
+    statusSpy.mockResolvedValueOnce(statusFixture({
+      lock: { state: 'paused', scope: 'company', paused_until: null, retry_after_seconds: null, requires_manager: true },
+    }));
+    await flush(10_000);
+    expect(screen.getByText('Too many wrong PINs were typed here today. It stays paused until a manager unlocks it.')).toBeTruthy();
+    statusSpy.mockResolvedValueOnce(statusFixture());
+    await flush(10_000);
+    expect(screen.getByRole('heading', { name: 'Enter your PIN' })).toBeTruthy();
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('heartbeat: /status every 5 minutes; one failure retries at 10 s; two show the offline screen (11.2 #15)', async () => {
+    const statusSpy = await bootWithFakeTimers();
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+    await flush(299_000);
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+    await flush(1_000);
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    await flush(300_000);
+    expect(statusSpy).toHaveBeenCalledTimes(3);
+
+    statusSpy.mockRejectedValueOnce(new TypeError('Network request failed'));
+    await flush(300_000);
+    expect(statusSpy).toHaveBeenCalledTimes(4);
+    expect(screen.getByRole('heading', { name: 'Enter your PIN' })).toBeTruthy();
+    statusSpy.mockRejectedValueOnce(new TypeError('Network request failed'));
+    await flush(10_000);
+    expect(statusSpy).toHaveBeenCalledTimes(5);
+    expect(screen.getByRole('heading', { name: "You can't clock in or out here right now" })).toBeTruthy();
+    expect(screen.getByText("This time clock can't reach the internet.")).toBeTruthy();
+    expect(screen.getByText('Trying again in 5 seconds')).toBeTruthy();
+    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_fixture');
+
+    // Offline retries on its own and comes back to idle.
+    await flush(5_000);
+    expect(statusSpy).toHaveBeenCalledTimes(6);
+    expect(screen.getByRole('heading', { name: 'Enter your PIN' })).toBeTruthy();
+  });
+
+  it('an exit shows its idle message for 15 s and the next digit clears it; Exit is neutral (11.2 #16)', async () => {
+    await bootWithFakeTimers();
+    vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
+      server_now: '2026-12-05T08:01:00+10:00', expires_at: '2026-12-05T08:03:00+10:00',
+    }));
+    const end = vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
+    const signInAna = async () => {
+      typeSpaced('246813');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      await flush();
+      expect(screen.getByText('Ana C.')).toBeTruthy();
+    };
+
+    await signInAna();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await flush();
+    expect(end).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana');
+    const panel = document.querySelector('.k-panel') as HTMLElement;
+    expect(panel.textContent).toContain('Nothing was changed.');
+    expect(panel.textContent).toContain("You're still clocked out.");
+    expect(panel.classList.contains('k-p-neutral')).toBe(true);
+    expect(panel.classList.contains('k-p-ok')).toBe(false);
+    expect(panel.querySelector('svg[data-icon="check"]')).toBeNull();
+    await flush(14_000);
+    expect(screen.getByText('Nothing was changed.')).toBeTruthy();
+    await flush(1_000);
+    expect(screen.queryByText('Nothing was changed.')).toBeNull();
+
+    await signInAna();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear screen' }));
+    await flush();
+    expect(screen.getByText('Screen cleared. Nothing was saved.')).toBeTruthy();
+    typeSpaced('7');
+    expect(screen.queryByText('Screen cleared. Nothing was saved.')).toBeNull();
+  });
+
+  it('clears a partial PIN 10 s after the last key (4.2, CU4-S2)', async () => {
+    await bootWithFakeTimers();
+    typeSpaced('24');
+    expect(screen.getByText('2 of 6 digits entered')).toBeTruthy();
+    await flush(9_000);
+    expect(screen.getByText('2 of 6 digits entered')).toBeTruthy();
+    await flush(1_000);
+    expect(screen.getByText('0 of 6 digits entered')).toBeTruthy();
+  });
+
+  it('shows the 3rd-wrong-PIN warning and the same words for every cause (4.3)', async () => {
+    await bootWithFakeTimers();
+    vi.spyOn(kioskApi, 'startSession').mockRejectedValue(new KioskApiError('No such worker at this site', 401, 'invalid_credentials'));
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      typeSpaced('135792');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      await flush();
+      expect(screen.getByRole('alert').textContent).toContain("That PIN didn't work.");
+      expect(screen.getByText('0 of 6 digits entered')).toBeTruthy();
+    }
+    expect(screen.getByRole('alert').textContent).toContain('One more wrong PIN and the keypad waits 5 seconds.');
+    expect(screen.queryByText(/No such worker/)).toBeNull();
   });
 });

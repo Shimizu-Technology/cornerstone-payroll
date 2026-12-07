@@ -203,11 +203,12 @@ module Api
 
         def transfer_company
           input = params.require(:transfer).permit(:company_id, :billing_profile_id, :name, :slug, :issuer_legal_name,
-                                                   :source_organization_id)
+                                                   :source_organization_id, :enforcement_mode)
           transfer = company_transfer_for(input[:company_id], input[:billing_profile_id])
           destination = transfer.transfer!(name: input[:name], slug: input[:slug],
                                            expected_source_organization_id: input[:source_organization_id],
-                                           actor: current_user, issuer_legal_name: input[:issuer_legal_name])
+                                           actor: current_user, issuer_legal_name: input[:issuer_legal_name],
+                                           enforcement_mode: input[:enforcement_mode])
           render json: { data: serialize_organizations([ destination.reload ], detailed: true).first }, status: :created
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Company or billing profile not found" }, status: :not_found
