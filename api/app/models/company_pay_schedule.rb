@@ -36,6 +36,11 @@ class CompanyPaySchedule < ApplicationRecord
   validates :time_tracking_cutoff_rule, inclusion: { in: TIME_TRACKING_CUTOFF_RULES }
   validates :time_tracking_cutoff_days,
             numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: 31 }
+  # C-01 firm deadlines (payroll.firm_ops); nil uses PayrollOperationalDeadlines' defaults.
+  validates :client_files_due_days_before_payday, :client_approval_due_days_before_payday,
+            numericality: { only_integer: true, greater_than_or_equal_to: 0,
+                            less_than_or_equal_to: PayrollOperationalDeadlines::MAX_DAYS_BEFORE_PAYDAY },
+            allow_nil: true
   validate :ends_on_not_before_effective_on
   validate :automatic_period_rule_has_weekday
   validate :biweekly_rule_has_aligned_anchor
@@ -43,6 +48,7 @@ class CompanyPaySchedule < ApplicationRecord
   validate :aire_pay_date_offset_is_supported
   validate :new_pay_date_configuration_is_supported
   validate :fixed_semimonthly_paydays_require_semimonthly_periods
+  validate :firm_deadline_offsets_ordered
 
   scope :effective_on, ->(date) {
     where("effective_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", date, date)
@@ -81,6 +87,14 @@ class CompanyPaySchedule < ApplicationRecord
   end
 
   private
+
+  def firm_deadline_offsets_ordered
+    return if client_files_due_days_before_payday.nil? && client_approval_due_days_before_payday.nil?
+    return unless [ client_files_due_days_before_payday, client_approval_due_days_before_payday ].compact.all?(Integer)
+    return if PayrollOperationalDeadlines.files_due_offset(self) >= PayrollOperationalDeadlines.approval_due_offset(self)
+
+    errors.add(:client_files_due_days_before_payday, "must be at least as many days before payday as client approval")
+  end
 
   def aire_pay_date_offset_is_supported
     return unless pay_date_rule == "days_after_period_end" && pay_date_offset_days &&

@@ -995,11 +995,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying::text, 'hr.checklists.client_view'::character varying::text, 'hr.i9_dates'::character varying::text, 'hr.new_hire_report'::character varying::text, 'hr.policies'::character varying::text, 'hr.credentials'::character varying::text, 'hr.final_pay_proof'::character varying::text, 'hr.w4_summary'::character varying::text, 'hr.w4_digital'::character varying::text, 'hr.pto_handoff'::character varying::text, 'payroll.remittance_estimates'::character varying::text, 'payroll.remittance_recording'::character varying::text, 'payroll.remittance_tax_dates'::character varying::text, 'payroll.remittance_client_view'::character varying::text, 'payroll.remittance_queue'::character varying::text, 'hr.signed_form_uploads'::character varying::text, 'hr.w9_digital'::character varying::text, 'hr.w4_assisted_signing'::character varying::text, 'payroll.filing_corrections_and_notices'::character varying::text, 'timekeeping.phone_clock'::character varying::text])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying::text, 'hr.checklists.client_view'::character varying::text, 'hr.i9_dates'::character varying::text, 'hr.new_hire_report'::character varying::text, 'hr.policies'::character varying::text, 'hr.credentials'::character varying::text, 'hr.final_pay_proof'::character varying::text, 'hr.w4_summary'::character varying::text, 'hr.w4_digital'::character varying::text, 'hr.pto_handoff'::character varying::text, 'payroll.remittance_estimates'::character varying::text, 'payroll.remittance_recording'::character varying::text, 'payroll.remittance_tax_dates'::character varying::text, 'payroll.remittance_client_view'::character varying::text, 'payroll.remittance_queue'::character varying::text, 'hr.signed_form_uploads'::character varying::text, 'hr.w9_digital'::character varying::text, 'hr.w4_assisted_signing'::character varying::text, 'payroll.filing_corrections_and_notices'::character varying::text, 'timekeeping.phone_clock'::character varying::text, 'payroll.firm_ops'::character varying::text])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
   create_table "company_pay_schedules", force: :cascade do |t|
+    t.integer "client_approval_due_days_before_payday"
+    t.integer "client_files_due_days_before_payday"
     t.bigint "company_id", null: false
     t.string "confirmation_status", default: "needs_confirmation", null: false
     t.datetime "confirmed_at"
@@ -1027,6 +1029,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.index ["company_id"], name: "idx_company_pay_schedules_one_current", unique: true, where: "(ends_on IS NULL)"
     t.index ["company_id"], name: "index_company_pay_schedules_on_company_id"
     t.index ["confirmed_by_id"], name: "index_company_pay_schedules_on_confirmed_by_id"
+    t.check_constraint "client_approval_due_days_before_payday IS NULL OR client_approval_due_days_before_payday >= 0 AND client_approval_due_days_before_payday <= 31", name: "company_pay_schedules_approval_due_offset_check"
+    t.check_constraint "client_files_due_days_before_payday IS NULL OR client_approval_due_days_before_payday IS NULL OR client_files_due_days_before_payday >= client_approval_due_days_before_payday", name: "company_pay_schedules_deadline_offsets_ordered"
+    t.check_constraint "client_files_due_days_before_payday IS NULL OR client_files_due_days_before_payday >= 0 AND client_files_due_days_before_payday <= 31", name: "company_pay_schedules_files_due_offset_check"
     t.check_constraint "confirmation_status::text = ANY (ARRAY['confirmed'::character varying::text, 'needs_confirmation'::character varying::text])", name: "company_pay_schedules_confirmation_check"
     t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "company_pay_schedules_dates_check"
     t.check_constraint "frequency::text = ANY (ARRAY['weekly'::character varying::text, 'biweekly'::character varying::text, 'semimonthly'::character varying::text, 'monthly'::character varying::text])", name: "company_pay_schedules_frequency_check"
@@ -5258,7 +5263,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.string "reminder_type", null: false
     t.datetime "sent_at", null: false
     t.datetime "updated_at", null: false
+    t.date "cycle_start_date"
+    t.date "cycle_end_date"
+    t.date "scheduled_pay_date"
     t.index ["company_id", "pay_period_id", "reminder_type"], name: "idx_reminder_logs_period_unique", unique: true, where: "(pay_period_id IS NOT NULL)"
+    t.index ["company_id", "reminder_type", "cycle_start_date", "cycle_end_date"], name: "idx_reminder_logs_cycle_unique", unique: true, where: "(((reminder_type)::text = ANY ((ARRAY['files_due'::character varying, 'approval_due'::character varying])::text[])) AND (cycle_start_date IS NOT NULL) AND (cycle_end_date IS NOT NULL))"
     t.index ["company_id", "reminder_type", "expected_pay_date"], name: "idx_reminder_logs_create_unique", unique: true, where: "((pay_period_id IS NULL) AND (expected_pay_date IS NOT NULL))"
     t.index ["company_id"], name: "index_payroll_reminder_logs_on_company_id"
     t.index ["pay_period_id"], name: "index_payroll_reminder_logs_on_pay_period_id"
@@ -5451,6 +5460,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.date "files_due_on"
+    t.date "approval_due_on"
     t.index ["client_portal_thread_id"], name: "idx_payroll_submission_periods_thread", unique: true, where: "(client_portal_thread_id IS NOT NULL)"
     t.index ["company_id", "start_date", "end_date"], name: "idx_payroll_submission_periods_dates", unique: true
     t.index ["company_id"], name: "index_payroll_submission_periods_on_company_id"
@@ -5458,6 +5469,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.index ["id", "company_id"], name: "idx_payroll_submission_periods_tenant_key", unique: true
     t.index ["pay_period_id"], name: "idx_payroll_submission_periods_pay_period", unique: true, where: "(pay_period_id IS NOT NULL)"
     t.index ["status_changed_by_id"], name: "index_payroll_submission_periods_on_status_changed_by_id"
+    t.check_constraint "(files_due_on IS NULL OR files_due_on >= end_date AND (pay_date IS NULL OR files_due_on <= pay_date)) AND (approval_due_on IS NULL OR approval_due_on >= end_date AND (pay_date IS NULL OR approval_due_on <= pay_date)) AND (files_due_on IS NULL OR approval_due_on IS NULL OR files_due_on <= approval_due_on)", name: "payroll_submission_periods_deadlines_ordered"
     t.check_constraint "end_date >= start_date", name: "payroll_submission_periods_dates_ordered"
     t.check_constraint "source::text = ANY (ARRAY['pay_period'::character varying::text, 'schedule'::character varying::text])", name: "payroll_submission_periods_source"
     t.check_constraint "status::text = ANY (ARRAY['waiting_for_files'::character varying::text, 'submitted'::character varying::text, 'received'::character varying::text, 'in_review'::character varying::text, 'draft_ready'::character varying::text, 'approved'::character varying::text, 'changes_requested'::character varying::text, 'paid'::character varying::text])", name: "payroll_submission_periods_status"

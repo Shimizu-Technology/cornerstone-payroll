@@ -25,6 +25,8 @@ require Rails.root.join("db/migrate/20261205211000_create_timekeeping_assignment
 require Rails.root.join("db/migrate/20261205212000_create_timekeeping_kiosk_tables")
 require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_kiosk")
 require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
+require Rails.root.join("db/migrate/20261207040000_add_payroll_firm_ops_module_switch_key")
+require Rails.root.join("db/migrate/20261207040050_validate_payroll_firm_ops_module_switch_key")
 require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock_events")
 
 RSpec.describe CreateCompanyModuleSwitches do
@@ -62,7 +64,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_tables = CreateTimekeepingKioskTables.new
         kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
         kiosk_lock_events = CreateTimekeepingKioskLockEvents.new
+        firm_ops_key = AddPayrollFirmOpsModuleSwitchKey.new
+        validate_firm_ops_key = ValidatePayrollFirmOpsModuleSwitchKey.new
         kiosk_lock_events.suppress_messages { kiosk_lock_events.down }
+        firm_ops_key.suppress_messages { firm_ops_key.down }
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.down }
         kiosk_tables.suppress_messages { kiosk_tables.down }
         assignments_tables.suppress_messages { assignments_tables.down }
@@ -136,6 +141,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.up }
         kiosk_lock_events.suppress_messages { kiosk_lock_events.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
+        firm_ops_key.suppress_messages { firm_ops_key.up }
+        validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
