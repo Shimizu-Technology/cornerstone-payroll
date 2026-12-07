@@ -48,6 +48,7 @@ module Api
               device_id: device_id,
               device_token: device_token,
               worker_code: input["worker_code"],
+              worker_code_present: input.key?("worker_code"),
               pin: input["pin"]
             )
             render json: payload, status: :created
