@@ -54,9 +54,11 @@ function response(overrides: Partial<TimekeepingPolicySettingsResponse> = {}): T
       approved: false,
       approved_at: null,
       approved_by: null,
+      approved_revision: null,
       note: null,
       revision: 'revision-5',
       required_for_switch_on: true,
+      can_manage: true,
     },
     ...overrides,
   };
@@ -176,7 +178,10 @@ describe('TimekeepingPolicySettingsCard', () => {
   });
 
   it('records and withdraws the client wording approval without reshaping the buttons', async () => {
-    await renderCard();
+    const onChange = vi.fn();
+    vi.mocked(timekeepingPolicySettingsApi.get).mockResolvedValueOnce(response());
+    render(<TimekeepingPolicySettingsCard companyId={7} onWordingApprovalChange={onChange} />);
+    await waitFor(() => expect(screen.getByText('When a break runs past its limit')).toBeTruthy());
     expect(screen.getByText('Needed')).toBeTruthy();
     expect(screen.getByTestId('wording-approval-status').textContent).toContain('Needed before this company’s kiosk or phone clock can be turned on');
     const record = screen.getByRole('button', { name: 'Record client approval' });
@@ -190,9 +195,11 @@ describe('TimekeepingPolicySettingsCard', () => {
         approved: true,
         approved_at: '2026-12-07T05:00:00Z',
         approved_by: { id: 3, name: 'Dafne Reyes' },
+        approved_revision: 'revision-5',
         note: 'Confirmed by phone',
         revision: 'revision-5',
         required_for_switch_on: true,
+        can_manage: true,
       },
     }));
     fireEvent.change(screen.getByLabelText('Approval note (optional)'), { target: { value: '  Confirmed by phone ' } });
@@ -204,6 +211,7 @@ describe('TimekeepingPolicySettingsCard', () => {
       7,
     );
     expect(screen.getByTestId('wording-approval-status').textContent).toContain('Approved by Dafne Reyes');
+    expect(onChange).toHaveBeenCalledTimes(1);
     // Same label, same element: the tapped control keeps its size.
     expect(screen.getByRole('button', { name: 'Record client approval' })).toBe(record);
     expect(withdraw.disabled).toBe(false);
@@ -215,17 +223,110 @@ describe('TimekeepingPolicySettingsCard', () => {
       { approved: false, note: undefined, expectedVersion: 2 },
       7,
     );
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the approval readout below the buttons, so tapping them never moves them', async () => {
+    await renderCard();
+    const record = screen.getByRole('button', { name: 'Record client approval' });
+    const withdraw = screen.getByRole('button', { name: 'Withdraw approval' });
+    const readout = screen.getByTestId('wording-approval-status');
+
+    expect(record.compareDocumentPosition(readout) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(withdraw.compareDocumentPosition(readout) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(/doesn’t turn off a phone clock that is already on/)).toBeTruthy();
+    expect(screen.getByText(/doesn’t turn off a phone clock that is already on/)
+      .compareDocumentPosition(record) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows the approval read-only to staff who can’t record it', async () => {
+    await renderCard(response({
+      kiosk_wording: {
+        approved: true,
+        approved_at: '2026-12-07T05:00:00Z',
+        approved_by: { id: 3, name: 'Dafne Reyes' },
+        approved_revision: 'revision-5',
+        note: null,
+        revision: 'revision-5',
+        required_for_switch_on: true,
+        can_manage: false,
+      },
+    }));
+
+    expect(screen.getByText('Approved')).toBeTruthy();
+    expect(screen.getByTestId('wording-approval-status').textContent).toContain('Approved by Dafne Reyes');
+    expect(screen.getByTestId('wording-approval-read-only').textContent).toContain('Only an organization admin');
+    expect(screen.queryByRole('button', { name: 'Record client approval' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Withdraw approval' })).toBeNull();
+    expect(screen.queryByLabelText('Approval note (optional)')).toBeNull();
+  });
+
+  it('lets the caller narrow the approval to read-only with canApprove', async () => {
+    vi.mocked(timekeepingPolicySettingsApi.get).mockResolvedValueOnce(response());
+    render(<TimekeepingPolicySettingsCard companyId={7} canApprove={false} />);
+    await waitFor(() => expect(screen.getByText('When a break runs past its limit')).toBeTruthy());
+
+    expect(screen.queryByRole('button', { name: 'Record client approval' })).toBeNull();
+    expect(screen.getByTestId('wording-approval-read-only')).toBeTruthy();
+  });
+
+  it('says an approval of an earlier wording no longer counts, and still lets it be withdrawn', async () => {
+    await renderCard(response({
+      version: 2,
+      persisted: true,
+      kiosk_wording: {
+        approved: false,
+        approved_at: '2026-12-07T05:00:00Z',
+        approved_by: { id: 3, name: 'Dafne Reyes' },
+        approved_revision: 'revision-5',
+        note: 'Confirmed by phone',
+        revision: 'revision-6',
+        required_for_switch_on: true,
+        can_manage: true,
+      },
+    }));
+
+    expect(screen.getByText('Needed')).toBeTruthy();
+    const status = screen.getByTestId('wording-approval-status').textContent ?? '';
+    expect(status).toContain('was for wording revision-5');
+    expect(status).toContain('The wording is now revision-6');
+    expect(status).toContain('Record it again');
+    expect((screen.getByRole('button', { name: 'Withdraw approval' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows the server’s per-field messages beside the fields after a 422', async () => {
+    await renderCard();
+    vi.mocked(timekeepingPolicySettingsApi.update).mockRejectedValueOnce(
+      new ApiError('Stale shift hours must be less than 25.', 422, undefined, {
+        code: 'invalid_policy_settings',
+        error: 'Stale shift hours must be less than 25.',
+        errors: { stale_shift_hours: [ 'must be in 13..24' ], long_break_pay_policy: [ UNAVAILABLE ] },
+      }),
+    );
+
+    fireEvent.change(field(/Are you still working/i), { target: { value: '20' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
+
+    await waitFor(() => expect(screen.getByText('must be in 13..24')).toBeTruthy());
+    expect(screen.getByTestId('policy-settings-status').textContent).toContain('Stale shift hours must be less than 25.');
+    expect(screen.getByRole('alert').textContent).toBe(UNAVAILABLE);
+    expect(field(/Are you still working/i).getAttribute('aria-invalid')).toBe('true');
+
+    // Editing the field clears its server message.
+    fireEvent.change(field(/Are you still working/i), { target: { value: '21' } });
+    expect(screen.queryByText('must be in 13..24')).toBeNull();
   });
 
   it('tells a demo company the approval is not required to switch on', async () => {
     await renderCard(response({
       kiosk_wording: {
-        approved: false, approved_at: null, approved_by: null, note: null, revision: 'revision-5', required_for_switch_on: false,
+        approved: false, approved_at: null, approved_by: null, approved_revision: null, note: null, revision: 'revision-5',
+        required_for_switch_on: false, can_manage: true,
       },
     }));
 
     expect(screen.getByText('Not required')).toBeTruthy();
-    expect(screen.getByTestId('wording-approval-status').textContent).toContain('Demo company');
+    expect(screen.getByTestId('wording-approval-status').textContent).toContain('Not needed for this company');
   });
 
   it('shows a retry when the policy cannot load', async () => {

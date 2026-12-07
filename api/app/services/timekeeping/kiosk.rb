@@ -114,13 +114,10 @@ module Timekeeping
           intent: intent, queued_ms: queued_ms)
       end
 
-      def late?
-        !arrival.nil? && KioskDelivery.late?(arrival: arrival, recorded_at: recorded_at, threshold_seconds: late_review_seconds)
-      end
-
-      # The company's setting, read once, in the action's transaction.
-      def late_review_seconds
-        @late_review_seconds ||= PolicySettings.for(session.company_id).late_delivery_review_seconds
+      # threshold_seconds is the company's setting, read by the action in its
+      # own transaction.
+      def late?(threshold_seconds)
+        !arrival.nil? && KioskDelivery.late?(arrival: arrival, recorded_at: recorded_at, threshold_seconds: threshold_seconds)
       end
     end
 
@@ -1505,7 +1502,8 @@ module Timekeeping
             action_key: key,
             channel: kiosk_review_channel(device, session)
           ),
-          record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: nil, device: device, session: session)
+          record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: nil, device: device, session: session,
+            policy: policy)
         ].compact
 
         result = record_kiosk_clock_evidence!(
@@ -1658,7 +1656,8 @@ module Timekeeping
             action_key: key,
             channel: kiosk_review_channel(device, session)
           ),
-          record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: brk, device: device, session: session)
+          record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: brk, device: device, session: session,
+            policy: policy)
         ].compact
 
         payload = {
@@ -1944,7 +1943,7 @@ module Timekeeping
         )
         reviews << stale_review if stale_review
         late_review = record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: brk, device: device,
-          session: session)
+          session: session, policy: policy)
         reviews << late_review if late_review
 
         payload = {
@@ -2933,12 +2932,14 @@ module Timekeeping
     # (2 minutes by default) before it arrived (spec 8.10), in the action's
     # transaction, under the derived child key. The review keeps the
     # threshold it used.
-    def record_late_delivery_review!(delivery, shift:, employee:, brk:, device:, session:)
-      return nil unless delivery.late?
+    # policy is the one the action already read; clock-in reads it here.
+    def record_late_delivery_review!(delivery, shift:, employee:, brk:, device:, session:,
+                                     policy: PolicySettings.for(shift.company_id))
+      threshold_seconds = policy.late_delivery_review_seconds
+      return nil unless delivery.late?(threshold_seconds)
 
       timezone = shift.timezone
       late_seconds = (delivery.arrival.to_r - delivery.recorded_at.to_r).floor
-      threshold_seconds = delivery.late_review_seconds
       metadata = {
         "action_kind" => delivery.kind,
         "threshold_seconds" => threshold_seconds,

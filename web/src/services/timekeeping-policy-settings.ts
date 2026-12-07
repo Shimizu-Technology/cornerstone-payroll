@@ -44,13 +44,19 @@ export interface PolicyUserRef {
 }
 
 export interface KioskWordingApproval {
+  // For the wording revision below; an approval of an earlier one is false.
   approved: boolean;
   approved_at: string | null;
   approved_by: PolicyUserRef | null;
+  // The revision the approval on record was for, so a superseded one shows.
+  approved_revision: string | null;
   note: string | null;
+  // The wording revision the kiosk shows now.
   revision: string;
-  // False for demo companies: they can turn the clock on without it.
+  // False for demo companies and practice copies: no approval is needed.
   required_for_switch_on: boolean;
+  // Whether the caller may record or withdraw it (organization admins).
+  can_manage: boolean;
 }
 
 export interface TimekeepingPolicySettingsResponse {

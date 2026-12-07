@@ -6912,6 +6912,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_150100) do
     t.string "meal_pay_reporting_mode", default: "separate", null: false
     t.datetime "kiosk_wording_approved_at"
     t.bigint "kiosk_wording_approved_by_user_id"
+    t.string "kiosk_wording_approved_revision"
     t.text "kiosk_wording_approval_note"
     t.bigint "updated_by_user_id"
     t.integer "version", default: 1, null: false
@@ -6920,7 +6921,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_150100) do
     t.index [ "company_id" ], name: "idx_tk_policy_settings_company", unique: true
     t.index [ "kiosk_wording_approved_by_user_id" ], name: "idx_tk_policy_settings_wording_approver", where: "(kiosk_wording_approved_by_user_id IS NOT NULL)"
     t.index [ "updated_by_user_id" ], name: "idx_tk_policy_settings_updated_by", where: "(updated_by_user_id IS NOT NULL)"
-    t.check_constraint "(kiosk_wording_approved_at IS NULL) = (kiosk_wording_approved_by_user_id IS NULL)", name: "tk_policy_settings_wording_approval_pair_check"
+    t.check_constraint "kiosk_wording_approved_at IS NULL AND kiosk_wording_approved_by_user_id IS NULL AND kiosk_wording_approved_revision IS NULL OR kiosk_wording_approved_at IS NOT NULL AND kiosk_wording_approved_by_user_id IS NOT NULL AND kiosk_wording_approved_revision IS NOT NULL AND length(btrim(kiosk_wording_approved_revision::text)) > 0", name: "tk_policy_settings_wording_approval_pair_check"
     t.check_constraint "kiosk_wording_approval_note IS NULL OR char_length(kiosk_wording_approval_note) <= 500", name: "tk_policy_settings_wording_note_check"
     t.check_constraint "late_delivery_review_seconds >= 60 AND late_delivery_review_seconds <= 600", name: "tk_policy_settings_late_delivery_check"
     t.check_constraint "long_break_pay_policy::text = ANY (ARRAY['paid_until_reviewed'::character varying, 'unpaid_until_reviewed'::character varying]::text[])", name: "tk_policy_settings_long_break_pay_policy_check"

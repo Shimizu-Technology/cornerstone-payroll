@@ -4,6 +4,8 @@ require "rails_helper"
 
 # p1.08 B5: the company timekeeping policy API (defaults-policy-research-memo 3, 5.2).
 RSpec.describe "Timekeeping policy settings", type: :request do
+  include EmployeeLinkHelpers
+
   let(:company) { create(:company) }
   let(:org_admin) { create(:user, company: company, role: "org_admin") }
   let(:manager) { create(:user, company: company, organization: company.organization, role: "manager") }
@@ -38,7 +40,19 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     expect(body.fetch("long_break_pay_policy_options").map { |option| option.values_at("value", "available") })
       .to eq([ [ "paid_until_reviewed", true ], [ "unpaid_until_reviewed", false ] ])
     expect(body).to include("version" => 1, "persisted" => false)
-    expect(body.fetch("kiosk_wording")).to include("approved" => false, "required_for_switch_on" => true, "revision" => "revision-5")
+    expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_revision" => nil, "required_for_switch_on" => true,
+      "revision" => "revision-5", "can_manage" => true)
+  end
+
+  it "tells a manager they can read the wording approval but not record it" do
+    sign_in(manager)
+    get path, headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(body.fetch("kiosk_wording")).to include("can_manage" => false)
+
+    sign_in(org_admin)
+    get path, headers: headers
+    expect(body.fetch("kiosk_wording")).to include("can_manage" => true)
   end
 
   it "saves a change, audits it and answers 409 to a stale version" do
@@ -98,13 +112,29 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     post "#{path}/wording_approval", params: { expected_version: 1, note: "Dafne confirmed by email" }, headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(body.fetch("kiosk_wording")).to include("approved" => true, "note" => "Dafne confirmed by email",
+      "approved_revision" => "revision-5", "can_manage" => true,
       "approved_by" => { "id" => org_admin.id, "name" => org_admin.name })
     expect(AuditLog.where(company_id: company.id, action: "timekeeping_policy#kiosk_wording_approved").count).to eq(1)
 
     post "#{path}/wording_approval", params: { expected_version: 2, approved: false }, headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body
-    expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_by" => nil)
+    expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_by" => nil, "approved_revision" => nil)
     expect(body.fetch("version")).to eq(3)
+  end
+
+  it "shows an approval of an earlier wording revision as not approved, and lets it be withdrawn" do
+    sign_in(org_admin)
+    post "#{path}/wording_approval", params: { expected_version: 1 }, headers: headers, as: :json
+    expect(response).to have_http_status(:ok), response.body
+
+    stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+    get path, headers: headers
+    expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_revision" => "revision-5",
+      "revision" => "revision-6", "required_for_switch_on" => true)
+
+    post "#{path}/wording_approval", params: { expected_version: 2, approved: false }, headers: headers, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_revision" => nil)
   end
 
   it "refuses staff without client administration access" do
@@ -114,5 +144,54 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     put_settings({ stale_shift_hours: 20 })
     expect(response).to have_http_status(:forbidden)
     expect(TimekeepingPolicySetting.where(company_id: company.id)).to be_empty
+  end
+  it "refuses a company the signed-in staff member can't access, whatever the header says" do
+    other_company = create(:company)
+    sign_in(create(:user, company: other_company, role: "org_admin"))
+
+    get path, headers: { "X-Company-Id" => company.id.to_s }
+    expect(response).to have_http_status(:forbidden)
+    put path, params: { settings: { stale_shift_hours: 20 }, expected_version: 1 },
+      headers: { "X-Company-Id" => company.id.to_s }, as: :json
+    expect(response).to have_http_status(:forbidden)
+    post "#{path}/wording_approval", params: { expected_version: 1 }, headers: { "X-Company-Id" => company.id.to_s }, as: :json
+    expect(response).to have_http_status(:forbidden)
+    expect(TimekeepingPolicySetting.where(company_id: [ company.id, other_company.id ])).to be_empty
+    expect(AuditLog.where(action: [ "timekeeping_policy#settings_updated", "timekeeping_policy#kiosk_wording_approved" ])).to be_empty
+  end
+
+  describe "while viewing as another user" do
+    let(:staff) { create(:user, company: company, role: :super_admin, view_as_allowed: true, clerk_id: "user_policy_support") }
+    let(:client) { create(:user, :with_client_assignment, company: company, role: :client, clerk_id: "user_policy_client") }
+
+    def authenticated(user)
+      bearer(user.clerk_id, fva: [ 1, 1 ], two_factor_enabled: true).merge("X-Company-Id" => company.id.to_s)
+    end
+
+    around do |example|
+      saved = ENV["REQUIRE_MFA"]
+      ENV["REQUIRE_MFA"] = "true"
+      example.run
+    ensure
+      ENV["REQUIRE_MFA"] = saved
+    end
+
+    it "never writes the policy or the wording approval, and writes nothing to the audit log" do
+      post "/api/v1/auth/view_as", params: { target_type: "client", target_id: client.id, reason: "Check the timekeeping policy" },
+        headers: authenticated(staff), as: :json
+      expect(response).to have_http_status(:created)
+      view_headers = authenticated(staff).merge(ViewAsGrant::HEADER => body.fetch("token"))
+
+      put path, params: { settings: { stale_shift_hours: 20 }, expected_version: 1 }, headers: view_headers, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(body).to include("code" => "view_as_read_only")
+      post "#{path}/wording_approval", params: { expected_version: 1 }, headers: view_headers, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(body).to include("code" => "view_as_read_only")
+
+      expect(TimekeepingPolicySetting.where(company_id: company.id)).to be_empty
+      expect(AuditLog.where(company_id: company.id,
+        action: [ "timekeeping_policy#settings_updated", "timekeeping_policy#kiosk_wording_approved" ])).to be_empty
+    end
   end
 end

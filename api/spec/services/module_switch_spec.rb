@@ -657,6 +657,17 @@ RSpec.describe ModuleSwitch do
         expect(described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil)).to be_open
       end
 
+      it "refuses once the wording revision changes after the approval, until the new revision is approved" do
+        approve!(company)
+        stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+        expect { described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil) }
+          .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+        expect(CompanyModuleSwitch.where(company: company, key: phone_clock)).to be_empty
+
+        approve!(company)
+        expect(described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil)).to be_open
+      end
+
       it "refuses again after the approval is withdrawn" do
         approve!(company)
         Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, approved: false,

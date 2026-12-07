@@ -299,7 +299,12 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
           {status.modules.some(item => item.key === 'hr.checklists' && item.on) &&
             <HrOffboardingOptions key={companyId} companyId={companyId} />}
           {canManage && !status.practice_copy && status.modules.some(item => item.key === 'timekeeping.phone_clock') &&
-            <TimekeepingPolicySettingsCard key={`timekeeping-policy-${companyId}`} companyId={companyId} />}
+            <TimekeepingPolicySettingsCard
+              key={`timekeeping-policy-${companyId}`}
+              companyId={companyId}
+              // Recording or withdrawing the approval changes whether Phone clock can be turned on.
+              onWordingApprovalChange={() => setAttempt(value => value + 1)}
+            />}
         </>}
       </CardContent>
     </Card>

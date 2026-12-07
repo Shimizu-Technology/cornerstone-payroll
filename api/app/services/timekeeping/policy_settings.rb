@@ -39,7 +39,7 @@ module Timekeeping
     Value = Data.define(
       *TimekeepingPolicySetting::SETTING_FIELDS.map(&:to_sym),
       :version, :persisted, :kiosk_wording_approved_at, :kiosk_wording_approved_by_user_id,
-      :kiosk_wording_approval_note, :updated_by_user_id, :updated_at
+      :kiosk_wording_approved_revision, :kiosk_wording_approval_note, :updated_by_user_id, :updated_at
     ) do
       # The long-break limit for a break type (memo 3.3). Meals share one.
       def break_limit_seconds(break_type)
@@ -51,8 +51,16 @@ module Timekeeping
         minutes * 60
       end
 
-      def kiosk_wording_approved?
+      # An approval is on record, for whichever wording revision it names.
+      def kiosk_wording_approval_recorded?
         !kiosk_wording_approved_at.nil?
+      end
+
+      # Approved for the wording the kiosk shows now. A changed
+      # KIOSK_WORDING_REVISION supersedes an earlier approval until the
+      # client confirms the new wording.
+      def kiosk_wording_approved?
+        kiosk_wording_approval_recorded? && kiosk_wording_approved_revision == KIOSK_WORDING_REVISION
       end
 
       def settings
@@ -72,7 +80,7 @@ module Timekeeping
       Value.new(
         **TimekeepingPolicySetting::DEFAULTS.transform_keys(&:to_sym),
         version: 1, persisted: false, kiosk_wording_approved_at: nil, kiosk_wording_approved_by_user_id: nil,
-        kiosk_wording_approval_note: nil, updated_by_user_id: nil, updated_at: nil
+        kiosk_wording_approved_revision: nil, kiosk_wording_approval_note: nil, updated_by_user_id: nil, updated_at: nil
       )
     end
 
@@ -81,6 +89,7 @@ module Timekeeping
         **TimekeepingPolicySetting::SETTING_FIELDS.to_h { |field| [ field.to_sym, row.public_send(field) ] },
         version: row.version, persisted: true, kiosk_wording_approved_at: row.kiosk_wording_approved_at,
         kiosk_wording_approved_by_user_id: row.kiosk_wording_approved_by_user_id,
+        kiosk_wording_approved_revision: row.kiosk_wording_approved_revision,
         kiosk_wording_approval_note: row.kiosk_wording_approval_note, updated_by_user_id: row.updated_by_user_id,
         updated_at: row.updated_at
       )
@@ -88,10 +97,11 @@ module Timekeeping
 
     # The readiness check ModuleSwitch runs under its switch locks. FOR SHARE
     # waits for a revocation in flight, so a switch-on can't pass on an
-    # approval that is being withdrawn.
+    # approval that is being withdrawn. Only an approval of the current
+    # wording revision counts.
     def kiosk_wording_approved_for_switch_on?(company)
-      TimekeepingPolicySetting.where(company_id: company.id).where.not(kiosk_wording_approved_at: nil)
-        .lock("FOR SHARE").exists?
+      TimekeepingPolicySetting.where(company_id: company.id, kiosk_wording_approved_revision: KIOSK_WORDING_REVISION)
+        .where.not(kiosk_wording_approved_at: nil).lock("FOR SHARE").exists?
     end
 
     # Changes the company's settings. expected_version is the version the
@@ -142,15 +152,18 @@ module Timekeeping
 
       with_locked_row(company, actor: actor, authorize: authorize) do |locked_company, row, acting|
         assert_version!(row, expected)
+        # A superseded revision's approval can be withdrawn too.
         if !approved && !row&.kiosk_wording_approved?
           raise Error.new("wording_not_approved", "There is no recorded approval to withdraw.")
         end
 
         previous = row&.kiosk_wording_approved_at
+        previous_revision = row&.kiosk_wording_approved_revision
         row ||= TimekeepingPolicySetting.new(company: locked_company)
         row.assign_attributes(
           "kiosk_wording_approved_at" => approved ? Time.current : nil,
           "kiosk_wording_approved_by_user" => approved ? acting : nil,
+          "kiosk_wording_approved_revision" => approved ? KIOSK_WORDING_REVISION : nil,
           "kiosk_wording_approval_note" => approved ? clean_note : nil,
           "updated_by_user" => acting,
           "version" => expected + 1
@@ -169,6 +182,7 @@ module Timekeeping
             wording_revision: KIOSK_WORDING_REVISION,
             note: clean_note,
             previously_approved_at: previous&.iso8601(6),
+            previously_approved_revision: previous_revision,
             settings: value_of(row).settings,
             version_from: expected,
             version_to: row.version
@@ -180,6 +194,10 @@ module Timekeeping
 
     # What Payroll's settings card draws: every value with its default and
     # range, the version to send back, and whether the wording is approved.
+    # approved is for the current wording revision; approved_revision names
+    # the revision on record, so the card can say an earlier one was
+    # superseded. The controller adds can_manage, whether the caller may
+    # record or withdraw the approval.
     def payload(value, company:)
       approver = value.kiosk_wording_approved_by_user_id && User.find_by(id: value.kiosk_wording_approved_by_user_id)
       editor = value.updated_by_user_id && User.find_by(id: value.updated_by_user_id)
@@ -206,9 +224,11 @@ module Timekeeping
           approved: value.kiosk_wording_approved?,
           approved_at: value.kiosk_wording_approved_at&.iso8601,
           approved_by: approver && { id: approver.id, name: approver.name },
+          approved_revision: value.kiosk_wording_approved_revision,
           note: value.kiosk_wording_approval_note,
           revision: KIOSK_WORDING_REVISION,
-          required_for_switch_on: !company.demo?
+          # Practice copies can't turn any module on, so nothing waits on it.
+          required_for_switch_on: !company.demo? && !company.practice_copy?
         }
       }
     end
@@ -241,8 +261,6 @@ module Timekeeping
           end
         end
       end
-    rescue ActiveRecord::RecordNotUnique
-      raise conflict_error
     end
 
     def assert_version!(row, expected)
@@ -254,14 +272,23 @@ module Timekeeping
         status: :conflict)
     end
 
+    # Two first saves at once meet the unique company index; the loser's
+    # insert is the only place that can raise RecordNotUnique, so only the
+    # insert is rescued (never the audit write after it).
     def save_row!(row)
-      return row.save! if row.valid?
+      return save_or_conflict!(row) if row.valid?
 
       raise Error.new(
         row.errors.added?(:long_break_pay_policy, TimekeepingPolicySetting::UNPAID_UNTIL_REVIEWED_UNAVAILABLE) ? "long_break_pay_policy_unavailable" : "invalid_policy_settings",
         row.errors.full_messages.join(" "),
         details: { "errors" => row.errors.to_hash.transform_keys(&:to_s) }
       )
+    end
+
+    def save_or_conflict!(row)
+      row.save!
+    rescue ActiveRecord::RecordNotUnique
+      raise conflict_error
     end
 
     def normalize_attributes!(attributes)

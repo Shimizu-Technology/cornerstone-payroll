@@ -6,7 +6,12 @@ require_relative "support/timekeeping_policy_settings_guards"
 # One row per company; a company without one reads the defaults in
 # Timekeeping::PolicySettings.for. The database allows both long-break pay
 # policies, and the model and API refuse unpaid_until_reviewed until the
-# long-break correction follow-up ships (memo 2.3, 2.4).
+# long-break correction follow-up ships (memo 2.3, 2.4). The model checks it
+# on a new row and whenever long_break_pay_policy changes, so a row set to
+# unpaid_until_reviewed by hand in the database still saves other fields;
+# repair it to paid_until_reviewed before changing long_break_pay_policy.
+# The client's wording approval is the time, the user and the wording
+# revision together: all three or none (memo 5.2).
 class CreateTimekeepingPolicySettings < ActiveRecord::Migration[8.1]
   TABLE = :timekeeping_policy_settings
 
@@ -25,6 +30,7 @@ class CreateTimekeepingPolicySettings < ActiveRecord::Migration[8.1]
       t.string :meal_pay_reporting_mode, null: false, default: "separate"
       t.datetime :kiosk_wording_approved_at
       t.bigint :kiosk_wording_approved_by_user_id
+      t.string :kiosk_wording_approved_revision
       t.text :kiosk_wording_approval_note
       t.bigint :updated_by_user_id
       t.integer :version, null: false, default: 1
@@ -45,7 +51,10 @@ class CreateTimekeepingPolicySettings < ActiveRecord::Migration[8.1]
         name: :tk_policy_settings_unscheduled_long_shift_check
       t.check_constraint "late_delivery_review_seconds BETWEEN 60 AND 600", name: :tk_policy_settings_late_delivery_check
       t.check_constraint "meal_pay_reporting_mode IN ('separate', 'combined')", name: :tk_policy_settings_meal_reporting_check
-      t.check_constraint "(kiosk_wording_approved_at IS NULL) = (kiosk_wording_approved_by_user_id IS NULL)",
+      t.check_constraint "(kiosk_wording_approved_at IS NULL AND kiosk_wording_approved_by_user_id IS NULL " \
+        "AND kiosk_wording_approved_revision IS NULL) OR (kiosk_wording_approved_at IS NOT NULL " \
+        "AND kiosk_wording_approved_by_user_id IS NOT NULL AND kiosk_wording_approved_revision IS NOT NULL " \
+        "AND length(btrim(kiosk_wording_approved_revision)) > 0)",
         name: :tk_policy_settings_wording_approval_pair_check
       t.check_constraint "kiosk_wording_approval_note IS NULL OR char_length(kiosk_wording_approval_note) <= 500",
         name: :tk_policy_settings_wording_note_check

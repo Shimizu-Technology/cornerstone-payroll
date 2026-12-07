@@ -69,9 +69,12 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
   const [projecting, setProjecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedEmployeeIds, setExpandedEmployeeIds] = useState<Record<number, boolean>>({});
-  // Per view and never saved: starts at the company's setting (memo 4.3).
-  const [mealViewChoice, setMealViewChoice] = useState<MealView | null>(null);
-  const mealView: MealView = mealViewChoice ?? data?.meal_pay_reporting_mode ?? 'separate';
+  // Per view and never saved: starts at the company's setting (memo 4.3). A
+  // choice belongs to the pay period it was made on, so switching periods
+  // starts again from the setting.
+  const [mealViewChoice, setMealViewChoice] = useState<{ payPeriodId: number; view: MealView } | null>(null);
+  const mealView: MealView =
+    (mealViewChoice?.payPeriodId === payPeriodId ? mealViewChoice.view : null) ?? data?.meal_pay_reporting_mode ?? 'separate';
 
   // Safe read-only GET on mount; never mutates DailyTimeRecord.
   const loadPreview = useCallback(async () => {
@@ -149,7 +152,7 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                     key={view.value}
                     type="button"
                     aria-pressed={mealView === view.value}
-                    onClick={() => setMealViewChoice(view.value)}
+                    onClick={() => setMealViewChoice({ payPeriodId, view: view.value })}
                     className={`min-h-9 min-w-[5.5rem] rounded-md px-3 text-xs font-medium transition-colors ${
                       mealView === view.value ? 'bg-indigo-700 text-white' : 'text-indigo-800 hover:bg-indigo-50'
                     }`}

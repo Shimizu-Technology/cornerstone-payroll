@@ -12,31 +12,33 @@ module Api
         before_action :set_no_store_headers!
 
         def show
-          render json: Timekeeping::PolicySettings.payload(Timekeeping::PolicySettings.for(current_company), company: current_company)
+          render json: with_manage_flag(
+            Timekeeping::PolicySettings.payload(Timekeeping::PolicySettings.for(current_company), company: current_company)
+          )
         end
 
         def update
           skip_default_audit_log!
           input = request.request_parameters
-          render json: Timekeeping::PolicySettings.update!(
+          render json: with_manage_flag(Timekeeping::PolicySettings.update!(
             company: current_company,
             attributes: input["settings"],
             expected_version: input["expected_version"],
             authorize: write_authorizer
-          )
+          ))
         end
 
         # approved: false withdraws a recorded approval.
         def wording_approval
           skip_default_audit_log!
           input = request.request_parameters
-          render json: Timekeeping::PolicySettings.record_wording_approval!(
+          render json: with_manage_flag(Timekeeping::PolicySettings.record_wording_approval!(
             company: current_company,
             expected_version: input["expected_version"],
             note: input["note"],
             approved: input.key?("approved") ? input["approved"] : true,
             authorize: write_authorizer
-          )
+          ))
         end
 
         private
@@ -44,6 +46,13 @@ module Api
         def set_no_store_headers!
           response.headers["Cache-Control"] = "private, no-store"
           response.headers["Pragma"] = "no-cache"
+        end
+
+        # Recording or withdrawing the wording approval needs the same access
+        # as turning a module on (manage_organization); managers can read it.
+        def with_manage_flag(payload)
+          can_manage = StaffRolePolicy.allowed?(current_user, :manage_organization, company: current_company)
+          payload.deep_merge(kiosk_wording: { can_manage: can_manage })
         end
 
         def write_authorizer

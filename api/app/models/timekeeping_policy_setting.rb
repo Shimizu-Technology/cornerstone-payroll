@@ -47,10 +47,13 @@ class TimekeepingPolicySetting < ApplicationRecord
   end
   validates :kiosk_wording_approval_note, length: { maximum: WORDING_NOTE_MAX }
   validates :version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
-  validate :long_break_pay_policy_enabled
+  validate :long_break_pay_policy_enabled, if: -> { new_record? || will_save_change_to_long_break_pay_policy? }
   validate :unscheduled_below_stale
   validate :wording_approval_complete
 
+  # An approval is on record, for whichever wording revision it names.
+  # Whether it covers the current wording is Timekeeping::PolicySettings'
+  # question.
   def kiosk_wording_approved?
     kiosk_wording_approved_at.present?
   end
@@ -73,9 +76,15 @@ class TimekeepingPolicySetting < ApplicationRecord
     errors.add(:unscheduled_long_shift_hours, "must be less than the stale-shift hours")
   end
 
+  # When, who and which wording revision are recorded together or not at all.
   def wording_approval_complete
-    return if kiosk_wording_approved_at.nil? == kiosk_wording_approved_by_user_id.nil?
+    parts = [ kiosk_wording_approved_at, kiosk_wording_approved_by_user_id, kiosk_wording_approved_revision ]
+    return if parts.all?(&:nil?)
 
-    errors.add(:kiosk_wording_approved_at, "needs both who approved and when")
+    if parts.any?(&:nil?)
+      errors.add(:kiosk_wording_approved_at, "needs who approved, when and which wording revision")
+    elsif kiosk_wording_approved_revision.strip.empty?
+      errors.add(:kiosk_wording_approved_revision, "can't be blank")
+    end
   end
 end

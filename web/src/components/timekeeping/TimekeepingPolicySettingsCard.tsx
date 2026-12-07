@@ -19,8 +19,8 @@ import {
 // the server, the long-break pay policy (unpaid stays off until the
 // long-break correction update), the report label for paid meals, and the
 // client's wording approval that a real company needs before switch-on.
-// Feedback after Save, Record or Withdraw goes to a toast and to a status
-// line that keeps its space below the buttons, so no tapped control moves.
+// Feedback after Save, Record or Withdraw goes to a toast and to readouts
+// that sit below the buttons they follow, so no tapped control moves.
 
 const guamTime = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', dateStyle: 'medium', timeStyle: 'short' });
 const displayTime = (at: string) => guamTime.format(new Date(at));
@@ -51,6 +51,22 @@ const MEAL_MODE_LABELS: Record<MealPayReportingMode, { title: string; detail: st
 
 type Draft = Record<PolicyNumberField, string> & Pick<TimekeepingPolicyValues, 'long_break_pay_policy' | 'meal_pay_reporting_mode'>;
 type Status = { tone: 'success' | 'error'; message: string; conflict?: boolean } | null;
+// The server's per-field 422 messages, by setting name.
+type ServerErrors = Partial<Record<keyof Draft, string>>;
+
+const DRAFT_FIELDS: (keyof Draft)[] = [...NUMBER_FIELDS.map(({ field }) => field), 'long_break_pay_policy', 'meal_pay_reporting_mode'];
+
+function serverFieldErrors(error: unknown): ServerErrors {
+  if (!(error instanceof ApiError) || error.status !== 422) return {};
+  const raw = (error.data as { errors?: unknown } | undefined)?.errors;
+  if (!raw || typeof raw !== 'object') return {};
+  const result: ServerErrors = {};
+  for (const field of DRAFT_FIELDS) {
+    const messages = (raw as Record<string, unknown>)[field];
+    if (Array.isArray(messages) && messages.length > 0) result[field] = messages.map(String).join(' ');
+  }
+  return result;
+}
 
 function unitWord(unit: PolicyBound['unit'], value: number): string {
   const singular = { minutes: 'minute', hours: 'hour', seconds: 'second' }[unit];
@@ -72,9 +88,15 @@ function errorMessage(error: unknown, fallback: string): string {
 export interface TimekeepingPolicySettingsCardProps {
   // Omit to use the active company.
   companyId?: number;
+  // False shows the approval as read-only. The server's can_manage decides
+  // too, so this only narrows it.
+  canApprove?: boolean;
+  // Called after a client approval is recorded or withdrawn, so the page can
+  // refresh what depends on it (the module switches' readiness).
+  onWordingApprovalChange?: () => void;
 }
 
-export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySettingsCardProps) {
+export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, onWordingApprovalChange }: TimekeepingPolicySettingsCardProps) {
   const headingId = useId();
   const { notify } = useFeedback();
   const [data, setData] = useState<TimekeepingPolicySettingsResponse | null>(null);
@@ -83,6 +105,7 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState<'save' | 'approve' | 'withdraw' | null>(null);
   const [status, setStatus] = useState<Status>(null);
+  const [serverErrors, setServerErrors] = useState<ServerErrors>({});
   const [note, setNote] = useState('');
 
   useEffect(() => {
@@ -93,6 +116,7 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
         if (controller.signal.aborted) return;
         setData(response);
         setDraft(draftFrom(response.settings));
+        setServerErrors({});
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) setLoadError(errorMessage(error, 'The timekeeping policy could not be loaded.'));
@@ -140,12 +164,22 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
   }, [notify]);
 
   const fail = useCallback((error: unknown, fallback: string) => {
+    setServerErrors(serverFieldErrors(error));
     report({
       tone: 'error',
       message: errorMessage(error, fallback),
       conflict: error instanceof ApiError && error.status === 409,
     });
   }, [report]);
+
+  function edit(next: Draft, field: keyof Draft) {
+    setDraft(next);
+    setServerErrors((current) => {
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+  }
 
   async function save() {
     if (!data || !hasChanges || hasErrors) return;
@@ -154,6 +188,7 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
       const response = await timekeepingPolicySettingsApi.update(changes, data.version, companyId);
       setData(response);
       setDraft(draftFrom(response.settings));
+      setServerErrors({});
       report({ tone: 'success', message: 'Timekeeping policy saved. It applies from the next break end or clock-out.' });
     } catch (error) {
       fail(error, 'The timekeeping policy could not be saved.');
@@ -173,6 +208,7 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
       setData(response);
       if (approved) setNote('');
       report({ tone: 'success', message: approved ? 'Client approval recorded.' : 'Client approval withdrawn.' });
+      onWordingApprovalChange?.();
     } catch (error) {
       fail(error, approved ? 'The approval could not be recorded.' : 'The approval could not be withdrawn.');
     } finally {
@@ -182,6 +218,10 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
 
   const disabled = busy !== null;
   const wording = data?.kiosk_wording;
+  const mayApprove = canApprove && !!wording?.can_manage;
+  // An approval is on record, though maybe for an earlier wording.
+  const approvalOnRecord = !!wording?.approved_at;
+  const superseded = !!wording && !wording.approved && approvalOnRecord;
 
   return (
     <Card aria-labelledby={headingId}>
@@ -209,44 +249,58 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
                   {wording.approved ? 'Approved' : wording.required_for_switch_on ? 'Needed' : 'Not required'}
                 </Badge>
               </div>
-              <p className="min-h-10 text-sm text-neutral-700" data-testid="wording-approval-status">
-                {wording.approved
-                  ? `Approved${wording.approved_by ? ` by ${wording.approved_by.name}` : ''}${wording.approved_at ? ` on ${displayTime(wording.approved_at)}` : ''} (wording ${wording.revision}).${wording.note ? ` Note: ${wording.note}` : ''}`
-                  : wording.required_for_switch_on
-                    ? 'Needed before this company’s kiosk or phone clock can be turned on. Record it once the client has confirmed the defaults and the worker wording.'
-                    : 'Demo company: the time clock can be turned on without it.'}
+              <p className="text-sm text-neutral-600">
+                Withdrawing an approval stops the phone clock from being turned on. It doesn’t turn off a phone clock that is already on.
               </p>
-              <Textarea
-                aria-label="Approval note (optional)"
-                placeholder="Optional note, for example who confirmed and how"
-                maxLength={500}
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-                disabled={disabled}
-                className="min-h-[64px]"
-              />
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => void recordApproval(true)}
-                  disabled={disabled}
-                  loading={busy === 'approve'}
-                  loadingLabel="Recording…"
-                >
-                  Record client approval
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => void recordApproval(false)}
-                  disabled={disabled || !wording.approved}
-                  loading={busy === 'withdraw'}
-                  loadingLabel="Withdrawing…"
-                >
-                  Withdraw approval
-                </Button>
-              </div>
+              {mayApprove ? (
+                <>
+                  <Textarea
+                    aria-label="Approval note (optional)"
+                    placeholder="Optional note, for example who confirmed and how"
+                    maxLength={500}
+                    value={note}
+                    onChange={(event) => setNote(event.target.value)}
+                    disabled={disabled}
+                    className="min-h-[64px]"
+                  />
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void recordApproval(true)}
+                      disabled={disabled}
+                      loading={busy === 'approve'}
+                      loadingLabel="Recording…"
+                    >
+                      Record client approval
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => void recordApproval(false)}
+                      disabled={disabled || !approvalOnRecord}
+                      loading={busy === 'withdraw'}
+                      loadingLabel="Withdrawing…"
+                    >
+                      Withdraw approval
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm text-neutral-600" data-testid="wording-approval-read-only">
+                  Only an organization admin can record or withdraw this approval.
+                </p>
+              )}
+              {/* After the buttons, so a status that grows never moves them. */}
+              <p className="text-sm text-neutral-700" data-testid="wording-approval-status" aria-live="polite">
+                {wording.approved
+                  ? `Approved${wording.approved_by ? ` by ${wording.approved_by.name}` : ''}${wording.approved_at ? ` on ${displayTime(wording.approved_at)}` : ''} (wording ${wording.approved_revision ?? wording.revision}).${wording.note ? ` Note: ${wording.note}` : ''}`
+                  : superseded
+                    ? `The approval on record${wording.approved_by ? ` from ${wording.approved_by.name}` : ''}${wording.approved_at ? ` on ${displayTime(wording.approved_at)}` : ''} was for wording ${wording.approved_revision ?? 'an earlier revision'}. The wording is now ${wording.revision}, so it no longer counts. Record it again once the client has confirmed the new wording.`
+                    : wording.required_for_switch_on
+                      ? 'Needed before this company’s kiosk or phone clock can be turned on. Record it once the client has confirmed the defaults and the worker wording.'
+                      : 'Not needed for this company: the time clock can be turned on without it.'}
+              </p>
             </section>
 
             <fieldset className="space-y-2">
@@ -259,7 +313,7 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
                     value={option.value}
                     checked={draft.long_break_pay_policy === option.value}
                     disabled={!option.available || disabled}
-                    onChange={() => setDraft({ ...draft, long_break_pay_policy: option.value })}
+                    onChange={() => edit({ ...draft, long_break_pay_policy: option.value }, 'long_break_pay_policy')}
                     className="mt-1"
                   />
                   <span>
@@ -271,6 +325,9 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
                   </span>
                 </label>
               ))}
+              {serverErrors.long_break_pay_policy && (
+                <p role="alert" className="text-sm text-danger-600">{serverErrors.long_break_pay_policy}</p>
+              )}
             </fieldset>
 
             <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
@@ -289,9 +346,9 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
                       step={1}
                       value={draft[field]}
                       disabled={disabled}
-                      error={fieldErrors[field]}
+                      error={fieldErrors[field] ?? serverErrors[field]}
                       helperText={helper}
-                      onChange={(event) => setDraft({ ...draft, [field]: event.target.value })}
+                      onChange={(event) => edit({ ...draft, [field]: event.target.value }, field)}
                     />
                   </div>
                 );
@@ -308,7 +365,7 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
                     value={mode}
                     checked={draft.meal_pay_reporting_mode === mode}
                     disabled={disabled}
-                    onChange={() => setDraft({ ...draft, meal_pay_reporting_mode: mode })}
+                    onChange={() => edit({ ...draft, meal_pay_reporting_mode: mode }, 'meal_pay_reporting_mode')}
                     className="mt-1"
                   />
                   <span>
@@ -318,6 +375,9 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
                 </label>
               ))}
               <p className="text-xs text-neutral-600">Only the labels change. Pay and saved breaks are the same either way.</p>
+              {serverErrors.meal_pay_reporting_mode && (
+                <p role="alert" className="text-sm text-danger-600">{serverErrors.meal_pay_reporting_mode}</p>
+              )}
             </fieldset>
 
             <p className="rounded-xl bg-neutral-50 p-3 text-sm text-neutral-700">
@@ -337,7 +397,7 @@ export function TimekeepingPolicySettingsCard({ companyId }: TimekeepingPolicySe
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setDraft(draftFrom(data.defaults))}
+                onClick={() => { setDraft(draftFrom(data.defaults)); setServerErrors({}); }}
                 disabled={disabled || atDefaults}
               >
                 Use the defaults

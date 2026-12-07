@@ -52,10 +52,27 @@ RSpec.describe TimekeepingPolicySetting do
     expect(setting.errors[:unscheduled_long_shift_hours]).to include("must be less than the stale-shift hours")
   end
 
-  it "needs both who approved the wording and when, and a note of at most 500 characters" do
-    expect(build_setting(kiosk_wording_approved_at: Time.current)).not_to be_valid
-    expect(build_setting(kiosk_wording_approved_by_user: user)).not_to be_valid
-    expect(build_setting(kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user: user)).to be_valid
+  it "lets a row set to unpaid_until_reviewed by hand save other fields, but checks the value whenever it changes" do
+    described_class.insert_all!([ { company_id: company.id, long_break_pay_policy: "unpaid_until_reviewed" } ])
+    row = described_class.find_by!(company_id: company.id)
+    expect(row.update(long_meal_threshold_minutes: 120, version: 2)).to be(true)
+
+    row.assign_attributes(long_break_pay_policy: "paid_until_reviewed", version: 3)
+    expect(row).to be_valid
+    row.save!
+    row.long_break_pay_policy = "unpaid_until_reviewed"
+    expect(row).not_to be_valid
+    expect(row.errors[:long_break_pay_policy]).to eq([ described_class::UNPAID_UNTIL_REVIEWED_UNAVAILABLE ])
+  end
+
+  it "needs when, who and which wording revision together, and a note of at most 500 characters" do
+    approved = { kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user: user, kiosk_wording_approved_revision: "revision-5" }
+    expect(build_setting(**approved.slice(:kiosk_wording_approved_at))).not_to be_valid
+    expect(build_setting(**approved.slice(:kiosk_wording_approved_by_user))).not_to be_valid
+    expect(build_setting(**approved.slice(:kiosk_wording_approved_revision))).not_to be_valid
+    expect(build_setting(**approved.except(:kiosk_wording_approved_revision))).not_to be_valid
+    expect(build_setting(**approved.merge(kiosk_wording_approved_revision: "  "))).not_to be_valid
+    expect(build_setting(**approved)).to be_valid
     expect(build_setting(kiosk_wording_approval_note: "x" * 501)).not_to be_valid
     expect(build_setting(meal_pay_reporting_mode: "merged")).not_to be_valid
   end
@@ -92,6 +109,15 @@ RSpec.describe TimekeepingPolicySetting do
         .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_unscheduled_long_shift_check/)
       expect { insert!(kiosk_wording_approved_at: Time.current) }
         .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_approval_pair_check/)
+      expect { insert!(kiosk_wording_approved_revision: "revision-5") }
+        .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_approval_pair_check/)
+      expect { insert!(kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user_id: user.id) }
+        .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_approval_pair_check/)
+      expect { insert!(kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user_id: user.id,
+                       kiosk_wording_approved_revision: "  ") }
+        .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_approval_pair_check/)
+      expect { insert!(kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user_id: user.id,
+                       kiosk_wording_approved_revision: "revision-5") }.not_to raise_error
       expect { insert!(kiosk_wording_approval_note: "x" * 501) }
         .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_note_check/)
     end

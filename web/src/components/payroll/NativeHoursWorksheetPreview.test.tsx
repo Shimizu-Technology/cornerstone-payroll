@@ -917,4 +917,21 @@ describe('NativeHoursWorksheetPreview paid meal view', () => {
     expect(nativeHoursPreviewApi.getPreview).toHaveBeenCalledTimes(1);
     expect(nativeHoursPreviewApi.generatePreview).not.toHaveBeenCalled();
   });
+
+  it('starts again from the company setting when the pay period changes', async () => {
+    vi.mocked(nativeHoursPreviewApi.getPreview)
+      .mockResolvedValueOnce(samplePreviewResponse)
+      .mockResolvedValueOnce({ ...samplePreviewResponse, pay_period_id: 43 });
+    const { rerender } = render(<NativeHoursWorksheetPreview payPeriodId={42} />);
+    await waitFor(() => expect(screen.getByText('Ana Cruz')).toBeTruthy());
+    fireEvent.click(viewButton('Combined'));
+    expect(viewButton('Combined').getAttribute('aria-pressed')).toBe('true');
+
+    rerender(<NativeHoursWorksheetPreview payPeriodId={43} />);
+    await waitFor(() => expect(nativeHoursPreviewApi.getPreview).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByText('Ana Cruz')).toBeTruthy());
+
+    expect(viewButton('Separate').getAttribute('aria-pressed')).toBe('true');
+    expect(viewButton('Combined').getAttribute('aria-pressed')).toBe('false');
+  });
 });
