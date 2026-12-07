@@ -732,11 +732,13 @@ class OperatingProfileCatalog
       raw_options.is_a?(Hash) && fetch_nested_value(raw_options, OPTION_BY_ID.fetch(id.to_s).path).first
     end
 
-    def values_for(profile, on: profile.effective_on)
+    # default_on: the date an unset follows-default setting resolves on (its
+    # firm default is dated), so two versions compared on one date agree.
+    def values_for(profile, on: profile.effective_on, default_on: on)
       options = profile.inherits_legacy_workbook_defaults? ? profile.resolved_options(on: on) : profile.options
       ENTRIES.to_h do |entry|
         value = if entry.column? then profile.public_send(entry.id)
-        elsif FOLLOWS_DEFAULT_IDS.include?(entry.id) then profile.option_value(entry.id, on: on)
+        elsif FOLLOWS_DEFAULT_IDS.include?(entry.id) then profile.option_value(entry.id, on: default_on)
         else option_value(options, entry.id)
         end
         [ entry.id, value ]
@@ -744,14 +746,16 @@ class OperatingProfileCatalog
     end
 
     # previous: the version the values start from. A follows-default setting
-    # it left unset stays unset when the values keep what it resolved to.
-    def attributes_from(values, inherit_workbook_defaults: false, previous: nil, before: nil)
+    # it left unset stays unset when the values keep what it resolved to,
+    # unless the new version makes it an explicit override (explicit_keys):
+    # an override stores its value, so it no longer tracks firm defaults.
+    def attributes_from(values, inherit_workbook_defaults: false, previous: nil, before: nil, explicit_keys: [])
       columns = values.slice(*column_ids)
       options = {}
       OPTION_ENTRIES.each do |entry|
         value = values.fetch(entry.id)
         next if entry.id == BOX12_PROPOSALS_OPTION && value == false
-        next if FOLLOWS_DEFAULT_IDS.include?(entry.id) && previous && before &&
+        next if FOLLOWS_DEFAULT_IDS.include?(entry.id) && previous && before && !Array(explicit_keys).include?(entry.id) &&
           !option_stored?(previous.options, entry.id) && before[entry.id] == value
 
         write_nested_value(options, entry.path, value)

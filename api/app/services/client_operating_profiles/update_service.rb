@@ -233,11 +233,14 @@ module ClientOperatingProfiles
       provenance_changed = provenance != previous.carried_provenance.merge(explicit_override_keys: previous.explicit_override_keys.sort) ||
         (previous.inherits_legacy_workbook_defaults? && (@reset_keys & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS).any?)
       # A baseline split's own carried values aren't a change anyone asked for.
-      raise Invalid, "Change at least one setting before saving." if after == base && !provenance_changed
+      # Resetting the payday rule (or adopting firm defaults) on a company that
+      # predates it clears its stored baseline, so it inherits from then on.
+      clears_payday_baseline = @company.payday_rule_baseline.present? && @reset_keys.include?(PaydayRule::RULE_SETTING)
+      raise Invalid, "Change at least one setting before saving." if after == base && !provenance_changed && !clears_payday_baseline
 
       lifecycle_attrs = resolve_lifecycle_activation_attributes!(previous: previous, before: before, after: after)
       attributes = OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: inherit_workbook_defaults,
-        previous: previous, before: before)
+        previous: previous, before: before, explicit_keys: provenance[:legacy_pinned] ? [] : provenance[:explicit_override_keys])
         .merge(lifecycle_attrs)
         .merge(provenance)
       candidate = ResolvedSettings.candidate(previous, attributes.merge(
@@ -246,6 +249,9 @@ module ClientOperatingProfiles
       ))
       resolved = check_resolution!(previous, candidate, amend: amend, immediate: immediate, resolved_before: resolved_before)
       before_provenance = { legacy_pinned: previous.legacy_pinned, explicit_override_keys: Array(previous.explicit_override_keys).dup }
+      baseline_before = @company.payday_rule_baseline
+      # Recorded in this save's audit (payday_rule_baseline before/after).
+      @company.update_column(:payday_rule_baseline, nil) if clears_payday_baseline
       attributes.merge!(changed_by: @actor, reason: @reason.strip)
       profile = if amend
         previous.update!(**attributes)
@@ -260,6 +266,15 @@ module ClientOperatingProfiles
         amended: amend, changed_fields: changed_fields, before_values: before.slice(*changed_fields), after_values: after.slice(*changed_fields)
       }
       metadata[:parent_version] = previous.version unless amend || profile.version == previous.version + 1
+      materialized = OperatingProfileCatalog::FOLLOWS_DEFAULT_IDS.select do |key|
+        !OperatingProfileCatalog.option_stored?(previous.options, key) && OperatingProfileCatalog.option_stored?(profile.options, key)
+      end - changed_fields
+      metadata[:materialized_values] = after.slice(*materialized) if materialized.any?
+      if clears_payday_baseline
+        metadata[:payday_rule_baseline] = { before: baseline_before, after: nil }
+        # Stored options replay unchanged when nothing else moved.
+        metadata[:provenance_only] = true if changed_fields.empty? && !provenance_changed
+      end
       # Setting a value the baseline already stores, but the split would have
       # resolved differently (a workbook tip default, say), changes no stored
       # field. Record what it changed from the resolved values instead.

@@ -175,7 +175,7 @@ module EmployeeAppSwitch
       raise Invalid, errors.to_sentence if errors.present?
 
       OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: profile.inherits_legacy_workbook_defaults?,
-        previous: profile, before: before)
+        previous: profile, before: before, explicit_keys: profile.legacy_pinned ? [] : profile.explicit_override_keys)
     end
 
     def audit!(profile, before, after, amended:, parent_version: nil)

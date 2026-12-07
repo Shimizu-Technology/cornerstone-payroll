@@ -457,10 +457,12 @@ module PaydayRule
 
       @previous_payday_lock_floor = begin
         tracking = @tracking || PaydayRule.send(:tracking_for, @schedule.company)
-        if tracking.fetch(:any) && @schedule.time_tracking_cutoff_rule == "after_previous_regular_payday"
+        if tracking.fetch(:any) && @schedule.time_tracking_cutoff_rule == "after_previous_regular_payday" &&
+            @schedule.period_rule.in?(%w[weekly biweekly semimonthly])
           start = PaydayRule.send(:period_start, @schedule, @period_end)
           previous = PayPeriod.where(company_id: @schedule.company_id, end_date: start - 1, cycle: "regular", run_purpose: "regular",
-            correction_status: [ nil, "correction" ], parallel_run: false).order(id: :desc).pick(:pay_date)
+            correction_status: [ nil, "correction" ], parallel_run: false, test_workspace_role: nil)
+            .where.not(status: "retired_history").order(id: :desc).pick(:pay_date)
           previous && previous + @schedule.time_tracking_cutoff_days.to_i + 1
         end
       end

@@ -120,7 +120,7 @@ module PaydayRule
     def pay_counts
       years = [ decision.scheduled_on.year, pay_period.pay_date.year ].uniq
       years.index_with do |year|
-        PaydayRule.year_calendar(schedule, year, rule: decision.rule, calendar: decision.calendar).fetch(:count)
+        PaydayRule.year_calendar(schedule, year).fetch(:count)
       rescue BusinessCalendar::UnsupportedYearError
         nil
       end.transform_keys(&:to_s)

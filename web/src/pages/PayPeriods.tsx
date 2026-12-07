@@ -504,8 +504,10 @@ export function PayPeriods() {
       setEditError('Pay date must be on or after end date');
       return;
     }
+    // A draft that becomes a regular run is re-checked like a date change (PayPeriodGuard).
     const editDatesChanged = editFormData.start_date !== editingPayPeriod.start_date ||
-      editFormData.end_date !== editingPayPeriod.end_date || editFormData.pay_date !== editingPayPeriod.pay_date;
+      editFormData.end_date !== editingPayPeriod.end_date || editFormData.pay_date !== editingPayPeriod.pay_date ||
+      editFormData.run_purpose !== editingPayPeriod.run_purpose;
     if (editDatesChanged && paydayNeedsConfirmation(editPaydayDecision, editFormData.pay_date) && !editPayDateConfirmed) {
       setEditError('Confirm the pay date under Pay Date before saving.');
       return;

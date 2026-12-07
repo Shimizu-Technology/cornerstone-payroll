@@ -477,6 +477,89 @@ RSpec.describe "Layered firm configuration defaults" do
     end
   end
 
+  describe "payday rule layering" do
+    let(:rule) { PaydayRule::RULE_SETTING }
+
+    def payday_differences(on: today)
+      parity(on: on).differences.map(&:field).grep(/payday|profile\.audit/)
+    end
+
+    it "keeps parity for a new company whose unset rule follows a dated firm default, before and after later versions" do
+      expect(company.payday_rule_baseline).to be_nil
+      create_profile!
+      firm_default!({ rule => "previous_business_day" }, effective_on: today - 10)
+
+      expect(features.option(rule)).to eq("previous_business_day")
+      expect(payday_differences).to be_empty
+
+      period!(today)
+      update_profile!(changes: { "payday.calendar" => "fed_only" })
+      expect(payday_differences).to be_empty
+      period!(today + 14)
+      update_profile!(effective_on: today + 14, changes: { rule => "next_business_day" })
+      expect(payday_differences(on: today + 14)).to be_empty
+    end
+
+    it "stores the rule when unpinning makes it an explicit override, so later firm defaults don't move it" do
+      create_profile!
+      profile = update_profile!(reset: %w[tips.default])
+
+      expect(profile.explicit_override_keys).to include(rule)
+      expect(profile.options.dig("payday", "non_business_day_rule")).to eq("keep_in_calendar_year")
+      firm_default!({ rule => "previous_business_day" })
+      resolution = features.config_resolver.resolve(rule)
+      expect(resolution).to have_attributes(value: "keep_in_calendar_year", provenance: :client)
+      expect(payday_differences).to be_empty
+    end
+
+    it "keeps an untouched existing company on scheduled dates through an unrelated reset" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!
+      firm_default!({ rule => "previous_business_day" })
+      update_profile!(reset: %w[tips.default])
+
+      expect(company.reload.payday_rule_baseline).to eq("no_shift")
+      expect(features.option(rule)).to eq("no_shift")
+    end
+
+    it "lets an existing company inherit once staff adopt firm defaults, clearing the baseline in the audited save" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!
+      firm_default!({ rule => "previous_business_day" })
+
+      profile = update_profile!(adopt: true)
+      expect(company.reload.payday_rule_baseline).to be_nil
+      expect(features.option(rule)).to eq("previous_business_day")
+      expect(audit_for(profile).metadata).to include("payday_rule_baseline" => { "before" => "no_shift", "after" => nil })
+      expect(payday_differences).to be_empty
+    end
+
+    it "clears the baseline when staff reset just the rule on an unpinned profile, instead of refusing an empty change" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!(legacy_pinned: false, explicit_override_keys: [])
+      firm_default!({ rule => "next_business_day" })
+      expect(features.option(rule)).to eq("no_shift")
+
+      profile = update_profile!(reset: [ rule ])
+      expect(company.reload.payday_rule_baseline).to be_nil
+      expect(features.option(rule)).to eq("next_business_day")
+      expect(audit_for(profile).metadata).to include("provenance_only" => true)
+      expect(payday_differences).to be_empty
+    end
+
+    it "lets an explicit override be reset back to the firm default on an existing company" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!(legacy_pinned: false, explicit_override_keys: [ rule ],
+        options: { "payday" => { "non_business_day_rule" => "keep_in_calendar_year" } })
+      firm_default!({ rule => "previous_business_day" })
+      expect(features.option(rule)).to eq("keep_in_calendar_year")
+
+      update_profile!(reset: [ rule ])
+      expect(company.reload.payday_rule_baseline).to be_nil
+      expect(features.option(rule)).to eq("previous_business_day")
+    end
+  end
+
   describe "OrganizationConfigDefaults::UpdateService" do
     it "writes same-day and future-dated versions as one non-overlapping timeline with insert-only audits" do
       first = save_firm_defaults!({ "tips.default" => "already_paid_out" })

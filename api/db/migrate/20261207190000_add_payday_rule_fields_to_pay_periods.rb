@@ -15,12 +15,13 @@ class AddPaydayRuleFieldsToPayPeriods < ActiveRecord::Migration[8.1]
   def up
     execute "SET LOCAL lock_timeout = '5s'"
 
-    add_column :pay_periods, :scheduled_pay_date, :date
-    add_column :pay_periods, :pay_date_shift_reason, :text
+    # companies before pay_periods, the order payroll writers lock them in.
     add_column :companies, :payday_rule_baseline, :string
     add_check_constraint :companies, "payday_rule_baseline IS NULL OR payday_rule_baseline = 'no_shift'",
       name: "companies_payday_rule_baseline_allowed"
     execute "UPDATE companies SET payday_rule_baseline = 'no_shift'"
+    add_column :pay_periods, :scheduled_pay_date, :date
+    add_column :pay_periods, :pay_date_shift_reason, :text
   end
 
   def down
