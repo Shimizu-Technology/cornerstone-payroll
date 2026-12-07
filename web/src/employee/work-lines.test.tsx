@@ -1,0 +1,371 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EmployeeApiError, type EmployeeApi } from './api';
+import { EmployeeSessionContext, type EmployeeSessionValue } from './contexts';
+import { WorkLinesScreen } from './work-lines';
+import type { SavedWorkLog, WorkLinesState } from './work-lines-contracts';
+import { forgetWorkLineDrafts, readWorkLineDrafts } from './workLineDrafts';
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  vi.restoreAllMocks();
+});
+
+function makeState(overrides: Partial<WorkLinesState> = {}): WorkLinesState {
+  return {
+    enabled: true,
+    localDate: '2026-12-07',
+    earliestWorkDate: '2026-11-06',
+    latestWorkDate: '2026-12-07',
+    maxLines: 30,
+    rules: { requiredFrom: null, taskRequired: false },
+    catalog: {
+      clients: [
+        { id: '1', name: 'Internal – Cornerstone', internal: true },
+        { id: '2', name: 'Alpha Co', internal: false },
+        { id: '3', name: 'Gamma Co', internal: false },
+      ],
+      categories: [
+        { id: '10', name: 'Bookkeeping', internal: false, hasActiveTasks: true },
+        { id: '11', name: 'Meetings with Dafne', internal: true, hasActiveTasks: false },
+      ],
+      tasks: [{ id: '20', categoryId: '10', name: 'Bank reconciliation' }],
+    },
+    recentClientIds: ['3'],
+    recentDescriptions: ['November bank rec', 'Team sync'],
+    sessions: [],
+    dayLogs: [],
+    ...overrides,
+  };
+}
+
+function savedLog(overrides: Partial<SavedWorkLog> = {}): SavedWorkLog {
+  return { id: '900', kind: 'day_log', shiftId: null, workDate: '2026-12-07', totalMinutes: 90, reviewStatus: 'pending', corrected: false, lines: [], ...overrides };
+}
+
+function makeApi(state: WorkLinesState, extra: Partial<EmployeeApi> = {}): EmployeeApi {
+  return {
+    workLines: vi.fn().mockResolvedValue(state),
+    submitDayLog: vi.fn().mockResolvedValue({ workLog: savedLog(), replayed: false }),
+    splitSession: vi.fn(),
+    ...extra,
+  } as unknown as EmployeeApi;
+}
+
+function makeSession(api: EmployeeApi): EmployeeSessionValue {
+  return {
+    api,
+    state: {
+      status: 'ready',
+      link: { id: '1', companyName: 'Cornerstone Demo', subdomainSlug: 'cornerstone-demo', demo: true, status: 'active', formerAccessUntil: null, latestPayDate: null },
+      links: [],
+      info: {
+        firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, w2Delivery: null, demo: true,
+        features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true, withholding: false, w4Drafts: false, phoneClock: true },
+      },
+    },
+    isFormer: false,
+    isViewOnly: false,
+    readOnly: false,
+    memory: new Map<string, unknown>(),
+    retry: vi.fn(),
+    chooseLink: vi.fn(),
+    reportError: vi.fn(),
+  } as EmployeeSessionValue;
+}
+
+function renderScreen(api: EmployeeApi, path = '/clock/work') {
+  return render(
+    <EmployeeSessionContext.Provider value={makeSession(api)}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes><Route path="/clock/work" element={<WorkLinesScreen />} /></Routes>
+      </MemoryRouter>
+    </EmployeeSessionContext.Provider>,
+  );
+}
+
+function lineFields(index: number) {
+  const line = screen.getAllByTestId('work-line')[index];
+  const scoped = within(line);
+  return {
+    line,
+    hours: scoped.getByLabelText('Hours'),
+    minutes: scoped.getByLabelText('Minutes'),
+    client: scoped.getByLabelText(/^Client/),
+    category: scoped.getByLabelText(/^Category/),
+    task: scoped.getByLabelText('Task'),
+    period: scoped.getByLabelText('Service period'),
+    comments: scoped.getByLabelText('Comments (optional)'),
+    problem: scoped.getByTestId('work-line-problem'),
+  };
+}
+
+describe('Log my day', () => {
+  it('offers recent clients first and the last 90 days of comments', async () => {
+    renderScreen(makeApi(makeState()));
+    await screen.findByRole('form', { name: 'Log my day' });
+
+    const client = lineFields(0).client;
+    const recent = within(client).getByRole('group', { name: 'Recent clients' });
+    expect(within(recent).getAllByRole('option').map((option) => option.textContent)).toEqual(['Gamma Co']);
+    expect(within(client).getByRole('group', { name: 'All clients' })).toBeTruthy();
+    const datalist = document.getElementById(lineFields(0).comments.getAttribute('list') ?? '');
+    expect(Array.from(datalist?.querySelectorAll('option') ?? []).map((option) => option.getAttribute('value'))).toEqual(['November bank rec', 'Team sync']);
+  });
+
+  it('submits duration-only lines with month, quarter and year service periods', async () => {
+    const user = userEvent.setup();
+    const api = makeApi(makeState());
+    renderScreen(api);
+    await screen.findByRole('form', { name: 'Log my day' });
+
+    let fields = lineFields(0);
+    await user.type(fields.hours, '1');
+    await user.type(fields.minutes, '30');
+    await user.selectOptions(fields.client, '2');
+    await user.selectOptions(fields.category, '10');
+    await user.selectOptions(fields.task, '20');
+    await user.selectOptions(fields.period, 'month:2026-11-01');
+    await user.type(fields.comments, 'November bank rec');
+
+    await user.click(screen.getByRole('button', { name: 'Add line' }));
+    fields = lineFields(1);
+    await user.type(fields.minutes, '45');
+    await user.selectOptions(fields.client, '2');
+    await user.selectOptions(fields.category, '10');
+    await user.selectOptions(fields.period, 'quarter:2026-10-01');
+
+    await user.click(screen.getByRole('button', { name: 'Add line' }));
+    fields = lineFields(2);
+    await user.type(fields.minutes, '30');
+    await user.selectOptions(fields.client, '1');
+    await user.selectOptions(fields.category, '11');
+    await user.selectOptions(fields.period, 'year:2026-01-01');
+
+    expect(screen.getByTestId('day-summary').textContent).toBe('Total 2 h 45 min');
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+
+    await waitFor(() => expect(api.submitDayLog).toHaveBeenCalledTimes(1));
+    const [linkId, actionKey, body] = vi.mocked(api.submitDayLog).mock.calls[0];
+    expect(linkId).toBe('1');
+    expect(actionKey).toMatch(/^day_/);
+    expect(body).toEqual({
+      workDate: '2026-12-07',
+      lines: [
+        { minutes: 90, client_id: '2', category_id: '10', task_id: '20', period_type: 'month', period_start: '2026-11-01', description: 'November bank rec' },
+        { minutes: 45, client_id: '2', category_id: '10', task_id: null, period_type: 'quarter', period_start: '2026-10-01', description: null },
+        { minutes: 30, client_id: '1', category_id: '11', task_id: null, period_type: 'year', period_start: '2026-01-01', description: null },
+      ],
+    });
+    expect(await screen.findByText(/Submitted 1 h 30 min for Mon, Dec 7/)).toBeTruthy();
+  });
+
+  it('keeps an unsubmitted day after a refresh, then submits the restored lines once', async () => {
+    const user = userEvent.setup();
+    const api = makeApi(makeState());
+    const first = renderScreen(api);
+    await screen.findByRole('form', { name: 'Log my day' });
+    const fields = lineFields(0);
+    await user.type(fields.hours, '2');
+    await user.selectOptions(fields.client, '2');
+    await user.selectOptions(fields.period, 'year:2026-01-01');
+    await user.type(fields.comments, 'Year-end planning');
+    first.unmount();
+
+    // A reload: a fresh screen reads the tab's saved draft.
+    renderScreen(api);
+    await screen.findByRole('form', { name: 'Log my day' });
+    expect(screen.getByText("We kept the lines you hadn't submitted yet.")).toBeTruthy();
+    const restored = lineFields(0);
+    expect(restored.hours).toHaveProperty('value', '2');
+    expect(restored.client).toHaveProperty('value', '2');
+    expect(restored.period).toHaveProperty('value', 'year:2026-01-01');
+    expect(restored.comments).toHaveProperty('value', 'Year-end planning');
+
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    await waitFor(() => expect(api.submitDayLog).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submitDayLog).mock.calls[0][2].lines[0]).toMatchObject({ minutes: 120, client_id: '2', period_type: 'year', description: 'Year-end planning' });
+    await waitFor(() => expect(readWorkLineDrafts('1').day).toBeNull());
+  });
+
+  it('reuses the action key when a lost response is retried, and sign-out forgets the draft', async () => {
+    const user = userEvent.setup();
+    const submitDayLog = vi.fn()
+      .mockRejectedValueOnce(new EmployeeApiError('network'))
+      .mockResolvedValueOnce({ workLog: savedLog(), replayed: true });
+    renderScreen(makeApi(makeState(), { submitDayLog }));
+    await screen.findByRole('form', { name: 'Log my day' });
+    await user.type(lineFields(0).minutes, '20');
+
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    expect(await screen.findByText(/couldn't reach the server/)).toBeTruthy();
+    expect(readWorkLineDrafts('1').day?.actionKey).toBe(submitDayLog.mock.calls[0][1]);
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    await waitFor(() => expect(submitDayLog).toHaveBeenCalledTimes(2));
+    expect(submitDayLog.mock.calls[1][1]).toBe(submitDayLog.mock.calls[0][1]);
+
+    sessionStorage.setItem('emp-work-lines-draft:7', JSON.stringify({ day: { workDate: '2026-12-07', lines: [{ key: 'a', minutes: '5' }] }, splits: {} }));
+    forgetWorkLineDrafts();
+    expect(readWorkLineDrafts('7').day).toBeNull();
+  });
+});
+
+describe('required details on both sides of the cutover', () => {
+  const rules = { requiredFrom: '2026-12-07', taskRequired: true };
+
+  it('blocks a line without a client and category from the required date, and allows it the day before', async () => {
+    const user = userEvent.setup();
+    const api = makeApi(makeState({ rules }));
+    renderScreen(api);
+    await screen.findByRole('form', { name: 'Log my day' });
+    expect(screen.getByText(/every line needs a client and a category, and a task when the category has tasks/)).toBeTruthy();
+    await user.type(lineFields(0).minutes, '30');
+
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    expect(lineFields(0).problem.textContent).toBe('Needs a client and a category.');
+    expect(api.submitDayLog).not.toHaveBeenCalled();
+
+    const date = screen.getByLabelText('Work date');
+    await user.clear(date);
+    await user.type(date, '2026-12-06');
+    expect(lineFields(0).problem.textContent).toBe('');
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    await waitFor(() => expect(api.submitDayLog).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submitDayLog).mock.calls[0][2]).toMatchObject({ workDate: '2026-12-06', lines: [{ minutes: 30, client_id: null }] });
+  });
+
+  it('needs a task only for a category with active tasks', async () => {
+    const user = userEvent.setup();
+    const api = makeApi(makeState({ rules }));
+    renderScreen(api);
+    await screen.findByRole('form', { name: 'Log my day' });
+    let fields = lineFields(0);
+    await user.type(fields.minutes, '30');
+    await user.selectOptions(fields.client, '2');
+    await user.selectOptions(fields.category, '10');
+    await user.click(screen.getByRole('button', { name: 'Add line' }));
+    fields = lineFields(1);
+    await user.type(fields.minutes, '15');
+    await user.selectOptions(fields.client, '1');
+    await user.selectOptions(fields.category, '11');
+    expect(fields.task).toHaveProperty('disabled', true);
+
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    expect(lineFields(0).problem.textContent).toBe('Needs a task.');
+    expect(lineFields(1).problem.textContent).toBe('');
+    expect(api.submitDayLog).not.toHaveBeenCalled();
+
+    await user.selectOptions(lineFields(0).task, '20');
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    await waitFor(() => expect(api.submitDayLog).toHaveBeenCalledTimes(1));
+  });
+
+  it('marks the line the server refused when the rule changed since the screen loaded', async () => {
+    const user = userEvent.setup();
+    const error = new EmployeeApiError('work_details_required', 422, null, null, {
+      code: 'work_details_required', lines: [{ line: 2, missing: ['client', 'category'] }], required_from: '2026-12-07',
+    });
+    renderScreen(makeApi(makeState(), { submitDayLog: vi.fn().mockRejectedValue(error) }));
+    await screen.findByRole('form', { name: 'Log my day' });
+    await user.type(lineFields(0).minutes, '30');
+    await user.click(screen.getByRole('button', { name: 'Add line' }));
+    await user.type(lineFields(1).minutes, '10');
+
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    expect(await screen.findByText('Some lines need more details. Fix the lines marked below.')).toBeTruthy();
+    expect(lineFields(1).problem.textContent).toBe('Needs a client and a category.');
+    expect(lineFields(0).problem.textContent).toBe('');
+  });
+
+  it('shows feedback without moving the tapped button or the lines (UI-07)', async () => {
+    const user = userEvent.setup();
+    renderScreen(makeApi(makeState({ rules })));
+    const form = await screen.findByRole('form', { name: 'Log my day' });
+    await user.type(lineFields(0).minutes, '30');
+    const submit = screen.getByRole('button', { name: 'Submit for review' });
+    const problemSlot = lineFields(0).problem;
+    const messageSlot = form.querySelector('.emp-work-message-slot');
+    const before = Array.from(form.querySelectorAll('*')).indexOf(submit);
+    expect(problemSlot.textContent).toBe('');
+    expect(messageSlot?.childElementCount).toBe(0);
+
+    await user.click(submit);
+
+    // The same reserved slots now hold the feedback; nothing was inserted ahead of the button.
+    expect(lineFields(0).problem).toBe(problemSlot);
+    expect(problemSlot.textContent).toBe('Needs a client and a category.');
+    expect(Array.from(form.querySelectorAll('*')).indexOf(submit)).toBe(before);
+    expect(form.querySelector('.emp-work-message-slot')).toBe(messageSlot);
+    expect(within(messageSlot as HTMLElement).getByRole('alert').textContent).toBe('Fix the lines marked above, then submit.');
+  });
+});
+
+describe('Split a session', () => {
+  const session = {
+    shiftId: '501', workDate: '2026-12-07', clockedInAt: '2026-12-07T08:00:00+10:00', clockedOutAt: '2026-12-07T12:00:00+10:00',
+    workedMinutes: 240, splittable: true, workLog: null,
+    startedUnder: { clientId: '2', clientName: 'Alpha Co', categoryId: '10', categoryName: 'Bookkeeping', taskId: null, taskName: null },
+  };
+
+  it('starts from the clock-in choice, makes the lines add up to the session, and saves the split', async () => {
+    const user = userEvent.setup();
+    const splitSession = vi.fn().mockResolvedValue({
+      workLog: savedLog({ id: '901', kind: 'shift_split', shiftId: '501', totalMinutes: 240, reviewStatus: 'not_required' }), replayed: false,
+    });
+    renderScreen(makeApi(makeState({ sessions: [session] }), { splitSession }), '/clock/work?tab=split');
+    expect(await screen.findByText(/240|4 h worked/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Split' }));
+
+    let first = lineFields(0);
+    expect(first.hours).toHaveProperty('value', '4');
+    expect(first.client).toHaveProperty('value', '2');
+    expect(first.category).toHaveProperty('value', '10');
+    expect(screen.getByTestId('split-501-summary').textContent).toBe('All 4 h allocated');
+
+    await user.clear(first.hours);
+    await user.type(first.hours, '3');
+    expect(screen.getByTestId('split-501-summary').textContent).toBe('1 h left to allocate of 4 h');
+    await user.click(screen.getByRole('button', { name: 'Split across another client' }));
+    const second = lineFields(1);
+    expect(second.hours).toHaveProperty('value', '1');
+    await user.selectOptions(second.client, '1');
+    await user.selectOptions(second.category, '11');
+    await user.selectOptions(second.period, 'month:2026-11-01');
+    first = lineFields(0);
+    await user.selectOptions(first.task, '20');
+
+    await user.click(screen.getByRole('button', { name: 'Save split' }));
+    await waitFor(() => expect(splitSession).toHaveBeenCalledTimes(1));
+    expect(splitSession.mock.calls[0][2]).toEqual({
+      shiftId: '501',
+      lines: [
+        { minutes: 180, client_id: '2', category_id: '10', task_id: '20', period_type: null, period_start: null, description: null },
+        { minutes: 60, client_id: '1', category_id: '11', task_id: null, period_type: 'month', period_start: '2026-11-01', description: null },
+      ],
+    });
+    expect(await screen.findByText('Saved the split for Mon, Dec 7.')).toBeTruthy();
+    expect(screen.getByText('Split')).toBeTruthy();
+  });
+
+  it('refuses a split that leaves time over, and keeps the open session and lines after a refresh', async () => {
+    const user = userEvent.setup();
+    const api = makeApi(makeState({ sessions: [session] }));
+    const first = renderScreen(api, '/clock/work?tab=split&shift=501');
+    await screen.findByTestId('split-501-editor');
+    await user.clear(lineFields(0).hours);
+    await user.type(lineFields(0).hours, '2');
+    await user.click(screen.getByRole('button', { name: 'Save split' }));
+    expect(await screen.findByText("The lines must add up to the session's time.")).toBeTruthy();
+    expect(api.splitSession).not.toHaveBeenCalled();
+    first.unmount();
+
+    renderScreen(api, '/clock/work?tab=split&shift=501');
+    await screen.findByTestId('split-501-editor');
+    expect(lineFields(0).hours).toHaveProperty('value', '2');
+    expect(screen.getByText("We kept the split you hadn't saved yet.")).toBeTruthy();
+  });
+});
