@@ -229,7 +229,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                     </p>}
                     {notInPlan && <p className="text-sm text-neutral-700">
                       Not in {planOwner(item)}, so it can’t be turned on. It needs {neededModules(item)}.{' '}
-                      <AppLink to={companyPackagePath(companyId)} className="font-medium text-primary-700 underline">See company package</AppLink>
+                      <AppLink to={companyPackagePath(companyId)} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">See company package</AppLink>
                     </p>}
                     {outsideAdvisoryPlan && <p className="text-sm text-neutral-600">
                       {item.on
@@ -239,14 +239,14 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
                     {!status.practice_copy && item.key === 'hr.policies' && (
                       <p className="text-sm">
-                        <AppLink to={`/companies/${companyId}/policies`} className="font-medium text-primary-700 underline">
+                        <AppLink to={`/companies/${companyId}/policies`} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">
                           {item.on || item.history.length > 0 ? 'Open policies & compliance report' : 'Set up policies (not active yet)'}
                         </AppLink>
                       </p>
                     )}
                     {!status.practice_copy && item.key === 'hr.credentials' && (
                       <p className="text-sm">
-                        <AppLink to={`/companies/${companyId}/credentials`} className="font-medium text-primary-700 underline">
+                        <AppLink to={`/companies/${companyId}/credentials`} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">
                           {item.on || item.history.length > 0 ? 'Open credential types & overview' : 'Set up credential types (not active yet)'}
                         </AppLink>
                       </p>

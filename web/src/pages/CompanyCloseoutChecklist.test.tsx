@@ -63,7 +63,7 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     open();
     const table = await screen.findByRole('table');
     expect(within(within(table).getByRole('row', { name: /Confirm EFTPS deposit/ })).getByText('Firm default')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Firm close-out checklist defaults' }).getAttribute('href')).toBe('/settings/organization-package?tab=checklists');
+    expect(screen.getByRole('link', { name: 'Firm checklists' }).getAttribute('href')).toBe('/settings/organization-package?tab=checklists');
     expect(screen.getByRole('link', { name: 'How this client runs' }).getAttribute('href')).toBe('/companies/7/operating-profile');
     expect(closeoutChecklistsApi.getCompany).toHaveBeenCalledWith(7, expect.any(AbortSignal));
   });

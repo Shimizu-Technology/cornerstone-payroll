@@ -99,13 +99,19 @@ describe('Command menu entitlement adaptation', { timeout: 15_000 }, () => {
     expect(screen.queryByRole('button', { name: /^Close-out checklist/ })).toBeNull();
   });
 
-  it('finds Firm configuration defaults and Firm close-out checklists for those who manage organization modules', async () => {
+  it('finds Firm defaults and Firm close-out checklists for those who manage organization modules', async () => {
     actor.capabilities = ['manage_organization_modules'];
     renderPalette(staff());
     const user = userEvent.setup();
     const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    await user.type(input, 'Firm defaults');
+    // The page named Firm defaults comes first, ahead of Organization package (which mentions firm defaults).
+    const ranked = screen.getAllByRole('button', { name: /^(Firm defaults|Organization package)/ });
+    expect(ranked.map((button) => button.textContent?.startsWith('Firm defaults') ? 'Firm defaults' : 'Organization package'))
+      .toEqual(['Firm defaults', 'Organization package']);
+    await user.clear(input);
     await user.type(input, 'firm configuration defaults');
-    expect(screen.getByRole('button', { name: /^Firm configuration defaults/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Firm defaults/ })).toBeTruthy();
     await user.clear(input);
     await user.type(input, 'close-out checklists');
     expect(screen.getByRole('button', { name: /^Firm close-out checklists/ })).toBeTruthy();

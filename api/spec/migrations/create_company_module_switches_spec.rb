@@ -25,6 +25,8 @@ require Rails.root.join("db/migrate/20261205211000_create_timekeeping_assignment
 require Rails.root.join("db/migrate/20261205212000_create_timekeeping_kiosk_tables")
 require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_kiosk")
 require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
+require Rails.root.join("db/migrate/20261207040000_add_payroll_firm_ops_module_switch_key")
+require Rails.root.join("db/migrate/20261207040050_validate_payroll_firm_ops_module_switch_key")
 require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock_events")
 require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
 require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
@@ -86,6 +88,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         add_renewal_reminders = AddRenewalRemindersToKioskDevices.new
         add_renewal_reminders.suppress_messages { add_renewal_reminders.down }
         allow_kiosk_session_extension.suppress_messages { allow_kiosk_session_extension.down }
+        firm_ops_key = AddPayrollFirmOpsModuleSwitchKey.new
+        validate_firm_ops_key = ValidatePayrollFirmOpsModuleSwitchKey.new
         review_exceptions_validate.suppress_messages { review_exceptions_validate.down }
         review_exceptions_index.suppress_messages { review_exceptions_index.down }
         review_exceptions.suppress_messages { review_exceptions.down }
@@ -96,6 +100,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.down }
         kiosk_settings.suppress_messages { kiosk_settings.down }
         kiosk_lock_events.suppress_messages { kiosk_lock_events.down }
+        firm_ops_key.suppress_messages { firm_ops_key.down }
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.down }
         kiosk_tables.suppress_messages { kiosk_tables.down }
         assignments_tables.suppress_messages { assignments_tables.down }
@@ -178,6 +183,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         review_exceptions_index.suppress_messages { review_exceptions_index.up }
         review_exceptions_validate.suppress_messages { review_exceptions_validate.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
+        firm_ops_key.suppress_messages { firm_ops_key.up }
+        validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
         allow_kiosk_session_extension.suppress_messages { allow_kiosk_session_extension.up }
         add_renewal_reminders.suppress_messages { add_renewal_reminders.up }
 

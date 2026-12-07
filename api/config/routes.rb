@@ -642,6 +642,7 @@ Rails.application.routes.draw do
             post "drafts/:draft_id/post", action: :post_draft, as: :post_draft
             post :messages
             post :seen
+            patch :firm_deadlines
             get :activity
           end
         end
