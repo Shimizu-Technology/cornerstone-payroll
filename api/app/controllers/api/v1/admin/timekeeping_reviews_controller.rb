@@ -63,6 +63,7 @@ module Api
             corrected_clocked_out_at: input["corrected_clocked_out_at"],
             corrected_paid_break_seconds: input["corrected_paid_break_seconds"],
             corrected_unpaid_break_seconds: input["corrected_unpaid_break_seconds"],
+            unpaid_meal_intervals: input["unpaid_meal_intervals"],
             reason: input["reason"],
             expected_correction_revision: input["expected_correction_revision"],
             expected_decision_number: input["expected_decision_number"],
