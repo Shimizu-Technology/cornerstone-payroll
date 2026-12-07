@@ -17,7 +17,9 @@ import {
   HandCoins,
   LayoutDashboard,
   Link2,
+  ListChecks,
   Mail,
+  Package,
   Printer,
   ReceiptText,
   Route,
@@ -33,9 +35,10 @@ import {
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useEntitlements } from '@/hooks/useEntitlements';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, newEmployeePath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
+import { FIRM_CHECKLISTS_TAB, FIRM_DEFAULTS_TAB, ORGANIZATION_PACKAGE_PATH, companyCloseoutChecklistPath, companyPackagePath, organizationPackagePath, employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, newEmployeePath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 
 type CommandPaletteMode = 'all' | 'companies';
@@ -87,8 +90,13 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const { isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability } = useAuth();
-  const { companies, activeCompany, canSwitchCompany, switchCompany } = useCompany();
+  const { companies, activeCompany, activeOrganizationId, canSwitchCompany, switchCompany } = useCompany();
   const activeCompanyId = activeCompany?.id;
+  // Same /auth/me rules as the sidebar: shortcuts leave only when an enforced plan lacks the module.
+  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
+  const portalsAllowed = permitsCompanyModule('company.portals_and_hr', activeCompanyId);
+  const firmOperationsAllowed = permitsOrganizationModule('org.firm_ops', activeOrganizationId);
+  const showCompanyPackage = !isClient && Boolean(staffEntitlements) && Boolean(activeCompanyId);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -158,7 +166,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         ['Client Inbox', '/app/client-inbox'],
         ['Year-End Filing', '/year-end'],
       ];
-      if (activeCompanyId) {
+      if (activeCompanyId && portalsAllowed) {
         staffShortcuts.push(
           ['Employee app rollout', employeeAppRolloutPath(activeCompanyId)],
           ['Employee app status', employeeAppStatusPath(activeCompanyId)],
@@ -221,7 +229,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         href: '/tools/timecard-ocr',
       });
 
-      add({
+      if (firmOperationsAllowed) add({
         id: 'transmittals',
         label: 'Transmittal Builder',
         description: 'Build pay-period or standalone transmittals with preserved versions.',
@@ -257,7 +265,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         }
       }
 
-      if (isAdmin) {
+      if (isAdmin && firmOperationsAllowed) {
         add({
           id: 'invoice-center',
           label: 'Invoice Center',
@@ -304,6 +312,32 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
           icon: <Bell className="h-4 w-4" />,
           kind: 'navigation',
           href: '/payroll-reminders',
+        });
+      }
+
+      if (showCompanyPackage && activeCompanyId) {
+        add({
+          id: 'company-package',
+          label: 'Company package',
+          description: 'See the plan, add-ons, who pays, and whether the plan is enforced.',
+          group: 'Settings',
+          keywords: ['plan', 'package', 'add-ons', 'modules', 'tier', 'entitlements'],
+          icon: <Package className="h-4 w-4" />,
+          kind: 'navigation',
+          href: companyPackagePath(activeCompanyId),
+        });
+      }
+
+      if (canManageClientConfiguration && activeCompanyId) {
+        add({
+          id: 'company-closeout-checklist',
+          label: 'Close-out checklist',
+          description: 'This client’s pay-run close-out items: firm items, its changes to them, and its own.',
+          group: 'Settings',
+          keywords: ['close-out checklist', 'closeout', 'checklist', 'custom checklist', 'checklist overrides', 'fulfillment', 'eftps', 'remittance'],
+          icon: <ListChecks className="h-4 w-4" />,
+          kind: 'navigation',
+          href: companyCloseoutChecklistPath(activeCompanyId),
         });
       }
 
@@ -389,6 +423,39 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         icon: <Building2 className="h-4 w-4" />,
         kind: 'navigation',
         href: '/settings/organizations',
+      });
+    }
+
+    if (hasCapability('manage_organization_modules')) {
+      add({
+        id: 'organization-package',
+        label: 'Organization package',
+        description: 'Firm modules, client and staff limits, managed companies, and organization switches.',
+        group: 'Administration',
+        keywords: ['organization', 'firm', 'package', 'limits', 'seats', 'seasonal', 'switches', 'firm operations', 'tax practice', 'firm defaults'],
+        icon: <Package className="h-4 w-4" />,
+        kind: 'navigation',
+        href: ORGANIZATION_PACKAGE_PATH,
+      });
+      add({
+        id: 'firm-configuration-defaults',
+        label: 'Firm configuration defaults',
+        description: 'Tip, overtime and portal defaults every inheriting client follows, with Guam effective dates.',
+        group: 'Administration',
+        keywords: ['firm configuration defaults', 'firm defaults', 'organization defaults', 'tips default', 'overtime', 'workweek alignment', 'former employee access', 'sensitive documents'],
+        icon: <SlidersHorizontal className="h-4 w-4" />,
+        kind: 'navigation',
+        href: organizationPackagePath(FIRM_DEFAULTS_TAB),
+      });
+      add({
+        id: 'firm-closeout-checklists',
+        label: 'Firm close-out checklists',
+        description: 'Core close-out steps and the firm’s custom checklist items for every committed pay run.',
+        group: 'Administration',
+        keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'fulfillment steps', 'firm checklist', 'eftps'],
+        icon: <ListChecks className="h-4 w-4" />,
+        kind: 'navigation',
+        href: organizationPackagePath(FIRM_CHECKLISTS_TAB),
       });
     }
 
@@ -515,7 +582,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
     }
 
     return items;
-  }, [activeCompany, activeCompanyId, canSwitchCompany, companies, hasCapability, isAccountant, isAdmin, isClient, canManageClientAdministration, canManageClientConfiguration, isSuperAdmin]);
+  }, [activeCompany, activeCompanyId, canSwitchCompany, companies, hasCapability, isAccountant, isAdmin, isClient, canManageClientAdministration, canManageClientConfiguration, isSuperAdmin, portalsAllowed, firmOperationsAllowed, showCompanyPackage]);
 
   const visibleCommands = useMemo(
     () => mode === 'companies' ? commands.filter((command) => command.kind === 'company') : commands,

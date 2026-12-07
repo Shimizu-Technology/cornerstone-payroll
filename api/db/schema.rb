@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -372,6 +372,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
     t.text "source_references"
     t.decimal "ss_rate", precision: 6, scale: 5, default: "0.062", null: false
     t.decimal "ss_wage_base", precision: 12, scale: 2, null: false
+    t.decimal "supplemental_flat_rate", precision: 6, scale: 5, default: "0.22", null: false
+    t.decimal "supplemental_mandatory_rate", precision: 6, scale: 5, default: "0.37", null: false
+    t.decimal "supplemental_mandatory_threshold", precision: 14, scale: 2, default: "1000000.0", null: false
     t.integer "tax_year", null: false
     t.datetime "updated_at", null: false
     t.bigint "updated_by_id"
@@ -381,6 +384,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
     t.jsonb "withholding_source"
     t.index ["is_active"], name: "index_annual_tax_configs_on_is_active"
     t.index ["tax_year"], name: "index_annual_tax_configs_on_tax_year", unique: true
+    t.check_constraint "supplemental_flat_rate >= 0::numeric AND supplemental_flat_rate < 1::numeric AND supplemental_mandatory_rate >= 0::numeric AND supplemental_mandatory_rate < 1::numeric AND supplemental_mandatory_threshold > 0::numeric", name: "annual_tax_supplemental_rates"
     t.check_constraint "verification_status::text = ANY (ARRAY['draft'::character varying::text, 'verified'::character varying::text])", name: "annual_tax_verification_status"
   end
 
@@ -4177,6 +4181,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
     t.check_constraint "effect_count >= 0 AND effect_count <= 1", name: "operational_queue_probes_effect_count_range"
   end
 
+  create_table "organization_config_defaults", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.datetime "superseded_at"
+    t.integer "version", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.jsonb "options", default: {}, null: false
+    t.bigint "changed_by_id"
+    t.string "reason", limit: 500, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["changed_by_id"], name: "index_organization_config_defaults_on_changed_by_id"
+    t.index ["organization_id", "effective_on"], name: "idx_organization_config_defaults_timeline"
+    t.index ["organization_id", "version"], name: "idx_organization_config_defaults_org_version", unique: true
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 500", name: "organization_config_defaults_reason_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "organization_config_defaults_ends_on_check"
+    t.check_constraint "jsonb_typeof(options) = 'object'::text", name: "organization_config_defaults_options_object"
+    t.check_constraint "version > 0", name: "organization_config_defaults_version_check"
+    t.exclusion_constraint "organization_id WITH =, daterange(effective_on, ends_on, '[]'::text) WITH &&", where: "superseded_at IS NULL", using: :gist, name: "organization_config_defaults_no_overlap"
+  end
+
   create_table "organization_entitlements", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.date "effective_on", null: false
@@ -4400,6 +4426,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
     t.date "start_date", null: false
     t.string "status", default: "draft"
     t.bigint "superseded_by_id"
+    t.string "supplemental_withholding_method"
+    t.text "supplemental_withholding_method_reason"
+    t.datetime "supplemental_withholding_method_set_at"
+    t.bigint "supplemental_withholding_method_set_by_id"
     t.integer "tax_sync_attempts", default: 0, null: false, comment: "Retired: Cornerstone Tax payroll push was removed; not read or written."
     t.string "tax_sync_idempotency_key", comment: "Retired: Cornerstone Tax payroll push was removed; not read or written."
     t.text "tax_sync_last_error", comment: "Retired: Cornerstone Tax payroll push was removed; not read or written."
@@ -4457,6 +4487,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
     t.check_constraint "run_purpose::text <> 'off_cycle_tips'::text OR includes_base_salary = false", name: "pay_periods_off_cycle_tips_salary_check"
     t.check_constraint "run_purpose::text = ANY (ARRAY['regular'::character varying::text, 'off_cycle_tips'::character varying::text, 'bonus'::character varying::text, 'commission'::character varying::text, 'correction'::character varying::text, 'final'::character varying::text, 'adjustment'::character varying::text])", name: "pay_periods_run_purpose_check"
     t.check_constraint "run_purpose_source::text = ANY (ARRAY['operator_selected'::character varying::text, 'system_correction'::character varying::text, 'production_migration'::character varying::text, 'legacy_system_default'::character varying::text])", name: "pay_periods_run_purpose_source_check"
+    t.check_constraint "supplemental_withholding_method IS NULL AND supplemental_withholding_method_reason IS NULL OR supplemental_withholding_method IS NOT NULL AND length(btrim(supplemental_withholding_method_reason)) > 0", name: "pay_periods_supplemental_withholding_reason_check"
+    t.check_constraint "supplemental_withholding_method IS NULL OR (supplemental_withholding_method::text = ANY (ARRAY['flat_rate'::character varying, 'aggregate'::character varying]::text[]))", name: "pay_periods_supplemental_withholding_method_check"
     t.check_constraint "test_workspace_role IS NULL OR (test_workspace_role::text = ANY (ARRAY['baseline'::character varying::text, 'practice'::character varying::text]))", name: "pay_periods_test_workspace_role_check"
   end
 
@@ -6993,6 +7025,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
     t.datetime "recorded_at", null: false
     t.jsonb "metadata", default: {}, null: false
     t.datetime "created_at", null: false
+    t.jsonb "corrected_unpaid_meal_intervals", default: [], null: false
     t.index [ "actor_user_id" ], name: "index_timekeeping_shift_corrections_on_actor_user_id"
     t.index [ "company_id", "clock_subject_id", "action_key" ], name: "idx_tk_shift_corrections_action_key", unique: true
     t.index [ "company_id", "clock_subject_id", "corrected_workweek_started_on" ], name: "idx_tk_shift_corrections_subject_workweek"
@@ -7010,6 +7043,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
     t.check_constraint "corrected_paid_break_seconds >= 0 AND corrected_unpaid_break_seconds >= 0 AND corrected_worked_seconds >= 0", name: "tk_shift_corrections_non_negative_seconds_check"
     t.check_constraint "corrected_worked_seconds::numeric <= round(EXTRACT(epoch FROM corrected_clocked_out_at - corrected_clocked_in_at))", name: "tk_shift_corrections_worked_bound_check"
     t.check_constraint "corrected_workweek_started_on <= corrected_clock_in_work_date", name: "tk_shift_corrections_workweek_check"
+    t.check_constraint "jsonb_typeof(corrected_unpaid_meal_intervals) = 'array'::text", name: "tk_shift_corrections_meal_intervals_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_corrections_fingerprint_check"
     t.check_constraint "revision_number = 1 AND supersedes_correction_id IS NULL OR revision_number > 1 AND supersedes_correction_id IS NOT NULL", name: "tk_shift_corrections_supersedes_check"
     t.check_constraint "revision_number >= 1", name: "tk_shift_corrections_revision_check"
@@ -8312,6 +8346,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
   add_foreign_key "non_employee_checks", "pay_periods"
   add_foreign_key "non_employee_checks", "users", column: "created_by_id"
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
+  add_foreign_key "organization_config_defaults", "organizations", on_delete: :restrict
+  add_foreign_key "organization_config_defaults", "users", column: "changed_by_id", on_delete: :nullify
   add_foreign_key "organization_entitlements", "organizations", on_delete: :restrict
   add_foreign_key "organization_entitlements", "users", column: "changed_by_id", on_delete: :nullify
   add_foreign_key "organization_fulfillment_step_defaults", "organizations", on_delete: :restrict
@@ -8351,6 +8387,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
   add_foreign_key "pay_periods", "pay_periods", column: "test_workspace_source_pay_period_id", on_delete: :restrict
   add_foreign_key "pay_periods", "payroll_intake_sessions", column: "intake_stale_session_id", on_delete: :nullify
   add_foreign_key "pay_periods", "users", column: "promoted_payment_prepared_by_id"
+  add_foreign_key "pay_periods", "users", column: "supplemental_withholding_method_set_by_id"
   add_foreign_key "pay_periods", "users", column: "voided_by_id", on_delete: :nullify
   add_foreign_key "payroll_bridge_overlap_decisions", "companies", on_delete: :restrict
   add_foreign_key "payroll_bridge_overlap_decisions", "historical_paychecks", column: ["historical_paycheck_id", "company_id", "employee_id", "historical_import_batch_id"], primary_key: ["id", "company_id", "employee_id", "historical_import_batch_id"], name: "fk_bridge_overlap_import_identity", on_delete: :restrict

@@ -465,6 +465,7 @@ Rails.application.routes.draw do
             post "admin_users", to: "organizations#create_admin_user"
           end
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
+          resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
@@ -810,6 +811,7 @@ Rails.application.routes.draw do
         post "payroll_job_retry", to: "pay_periods#retry_stuck_job"
         resources :pay_periods do
           post :review_wage_warning, on: :member
+          patch :supplemental_withholding_method, on: :member
 
           resource :aire_payroll_calendar, only: [ :show ], controller: :aire_payroll_calendars do
             post :publish

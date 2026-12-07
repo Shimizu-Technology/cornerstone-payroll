@@ -11,10 +11,13 @@ class ClientDocumentUploadService
   class RetryConflict < StandardError; end
   class RequirementAlreadyReviewed < StandardError; end
 
-  def initialize(company_id:, current_user:, params:)
+  # for_link: the caller links the one uploaded file in its own transaction
+  # and then calls start_scan_after_link! (see ClientDocument.create_for_link!).
+  def initialize(company_id:, current_user:, params:, for_link: false)
     @company_id = company_id
     @current_user = current_user
     @params = params
+    @for_link = for_link
     @storage = R2StorageService.new
   end
 
@@ -23,6 +26,7 @@ class ClientDocumentUploadService
     raise ArgumentError, "at least one file is required" if files.empty?
 
     raise ArgumentError, "Choose no more than 10 files at a time." if files.size > MAX_FILES
+    raise ArgumentError, "Choose one file." if @for_link && files.size != 1
     unless files.all? { |file| file.respond_to?(:tempfile) && file.respond_to?(:original_filename) && file.respond_to?(:content_type) }
       raise ArgumentError, "Please choose files from your device and try again."
     end
@@ -71,7 +75,7 @@ class ClientDocumentUploadService
 
       prepared_uploads.each_with_index do |prepared_upload, position|
         file = prepared_upload.fetch(:file)
-        documents << ClientDocument.create!(
+        attributes = {
           company_id: @company_id,
           employee: employee,
           uploaded_by: @current_user,
@@ -81,7 +85,6 @@ class ClientDocumentUploadService
           file_key: prepared_upload.fetch(:file_key),
           content_type: prepared_upload.fetch(:content_type),
           file_size: file.size,
-          scan_status: ClientDocumentScanner.adapter.initial_status,
           notes: @params[:notes],
           preview_status: ClientDocument.initial_preview_status_for(file),
           visible_to_client: visible_to_client?,
@@ -90,7 +93,12 @@ class ClientDocumentUploadService
           upload_request_fingerprint: fingerprint,
           upload_position: (position if upload_key),
           uploaded_for_message: uploaded_for_message?
-        )
+        }
+        documents << if @for_link
+          ClientDocument.create_for_link!(**attributes)
+        else
+          ClientDocument.create!(**attributes, scan_status: ClientDocumentScanner.adapter.initial_status)
+        end
       end
 
       if document_requirement

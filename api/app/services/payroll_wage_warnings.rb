@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
-# Advisory only. Calculators and lifecycle checks do not consume these warnings.
+# Advisory only, except the supplemental "may be $0" warning: approval and
+# commit require it reviewed (PayPeriodLifecycleService). Calculators do not
+# consume these warnings.
 class PayrollWageWarnings
   REVIEW_ACTION = "review_wage_warning"
+  SUPPLEMENTAL_STANDALONE = "supplemental_standalone"
   MINIMUM_WAGES = Rails.application.config_for(:guam_minimum_wages).to_h
     .map { |date, amount| [ Date.iso8601(date.to_s), BigDecimal(amount) ] }.sort.freeze
 
@@ -24,6 +27,22 @@ class PayrollWageWarnings
     annual_salary / (52 * covered_hours.to_d) if annual_salary
   end
 
+  # Records a staff review of one current warning, as the pay run's Record
+  # review does. nil when the warning changed (reload and review again).
+  def self.record_review!(period:, warning_key:, reason:, user:, audit_logs: nil)
+    audit_logs ||= AuditLog.where(company_id: period.company_id, record_type: "pay_periods", record_id: period.id,
+      action: REVIEW_ACTION).to_a
+    warning = new(period).warnings(audit_logs: audit_logs).find { |entry| entry.fetch(:key) == warning_key }
+    return unless warning
+    return warning if warning[:review]
+
+    AuditLog.record!(
+      user: user, company_id: period.company_id,
+      action: REVIEW_ACTION, record_type: "pay_periods", record_id: period.id,
+      metadata: { warning_key: warning.fetch(:key), warning_code: warning.fetch(:code), reason: reason }
+    )
+  end
+
   def initialize(period)
     @period = period
   end
@@ -32,7 +51,7 @@ class PayrollWageWarnings
     reviews = audit_logs.select { |log| log.action == REVIEW_ACTION }
                         .sort_by { |log| [ log.created_at, log.id ] }
                         .index_by { |log| log.metadata["warning_key"] }
-    [ late_payday, *minimum_wage_warnings ].compact.map do |warning|
+    [ late_payday, *minimum_wage_warnings, *supplemental_standalone_warnings ].compact.map do |warning|
       log = reviews[warning.fetch(:key)]
       warning.merge(review: log && { reason: log.metadata.fetch("reason"), owner: log.actor_name, reviewed_at: log.created_at })
     end
@@ -73,6 +92,21 @@ class PayrollWageWarnings
                 "#{item.employee.full_name} (#{label}): \$#{money(rate)}/hr is below Guam’s \$#{money(floor)}/hr minimum (22 GCA § 3105). Tips do not count toward this floor.")
       end
     end.uniq { |entry| entry.fetch(:key) }
+  end
+
+  # A bonus, commission or back-pay payment with no regular paycheck this
+  # year to aggregate with, taxed on its own to $0 income tax.
+  def supplemental_standalone_warnings
+    return [] unless SupplementalWithholding.applies_to_run?(@period)
+
+    SupplementalWithholding.standalone_items(@period).map do |item|
+      snapshot = SupplementalWithholding.snapshot_for(item)
+      withheld = item.withholding_tax.to_d
+      warning(SUPPLEMENTAL_STANDALONE, [ @period.pay_date, item.employee_id, snapshot["method_wages"], snapshot["method_withholding"],
+        item.withholding_tax.to_d.to_s("F") ],
+        "#{item.employee.full_name}: no regular pay in #{@period.pay_date.year} to combine this payment with, so it was taxed " \
+        "on its own and withholds \$#{money(withheld)} income tax. Review the amount or enter a withholding override.")
+    end
   end
 
   def preload_salary_context(items)

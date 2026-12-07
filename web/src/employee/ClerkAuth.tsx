@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type C
 import { ClerkProvider, SignIn, SignUp, useAuth, useClerk, useUser, useReverification } from '@clerk/react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { beginStepUpOverlay } from '@/components/ui/dialog-overlay';
+import { reverificationCopy } from '@/lib/clerkReverificationCopy';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
 import { ui as clerkUi } from '@clerk/ui';
 import type { EmployeeBrand } from './brand';
@@ -88,6 +89,7 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
   const { isSignedIn, getToken, signOut } = useAuth();
   const { user } = useUser();
   const email = user?.primaryEmailAddress?.emailAddress ?? null;
+  const secondStepSetUp = user?.twoFactorEnabled === true;
   const clerk = useClerk();
   const { openUserProfile } = clerk;
   // Clerk shows its "confirm it's you" prompt when the fetcher returns the
@@ -147,13 +149,14 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
     isSignedIn: Boolean(isSignedIn),
     email,
     getToken: (options) => getToken(options?.fresh ? { skipCache: true } : undefined),
+    secondStepSetUp,
     signOut: (redirectUrl = '/') => signOut({ redirectUrl }),
     SignInForm: ClerkSignInForm,
     SignUpForm: ClerkSignUpForm,
     stepUp,
     openAccountSettings: () => openUserProfile(),
     AccountSecurityPanel: AccountSecurityProfile,
-  }), [isSignedIn, email, getToken, signOut, stepUp, openUserProfile]);
+  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile]);
   return <EmployeeAuthContext.Provider value={value}>{children}</EmployeeAuthContext.Provider>;
 }
 
@@ -203,6 +206,7 @@ export function ClerkAuthProvider({ publishableKey, brand, children }: { publish
         subtitle: 'Choose how you want to sign in.',
       },
     },
+    reverification: reverificationCopy,
   }), [brand]);
   return (
     <ClerkProvider

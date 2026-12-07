@@ -1001,7 +1001,8 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
   it "avoids deadlock when two admins concurrently update each other via UsersController#update with AuditLog writes" do
     admin_b = nil
     TenantScope.as_system(reason: "Create second admin for reciprocal update concurrency test") do
-      admin_b = create(:user, organization: @organization, company: @company, role: :org_admin, name: "Admin B Initial", email: "an-recip-#{@token}@example.test")
+      User.where(id: @actor.id).update_all(last_active_at: Time.current)
+      admin_b = create(:user, organization: @organization, company: @company, role: :org_admin, name: "Admin B Initial", email: "an-recip-#{@token}@example.test", last_active_at: Time.current)
     end
 
     allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:auth_disabled?).and_return(true)

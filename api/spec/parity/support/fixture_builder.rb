@@ -706,9 +706,26 @@ module Parity
         includes_recurring_items: false,
         status: "approved"
       )
-      build_and_calculate_item!(:same_period_bonus, period1_bonus, key: :same_period_bonus_p1_bonus,
-        bonus: BigDecimal("500.00"))
-      commit_period!(period1_bonus, committed_at: PERIOD1_PAY.to_time - 1.day)
+      # Production's existing bonus paychecks were calculated and committed
+      # before the supplemental withholding method (#1057): annualized ($0.00
+      # on this $500 bonus), with no supplemental snapshot. The base stub
+      # digests were posted from exactly that, so this one stays that way.
+      before_supplemental_withholding_rules do
+        build_and_calculate_item!(:same_period_bonus, period1_bonus, key: :same_period_bonus_p1_bonus,
+          bonus: BigDecimal("500.00"))
+        commit_period!(period1_bonus, committed_at: PERIOD1_PAY.to_time - 1.day)
+      end
+    end
+
+    # The base revision had neither the supplemental calculation nor its
+    # approval checks; both stand down inside this block only.
+    def before_supplemental_withholding_rules
+      RSpec::Mocks.with_temporary_scope do
+        annualized = Object.new.tap { |rules| rules.define_singleton_method(:call) { nil } }
+        RSpec::Mocks.allow_message(SupplementalWithholding, :new) { annualized }
+        RSpec::Mocks.allow_message(SupplementalWithholding, :calculated_without_rules) { [] }
+        yield
+      end
     end
 
     def setup_corrective_paycheck!

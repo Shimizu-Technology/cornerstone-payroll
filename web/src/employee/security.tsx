@@ -21,7 +21,7 @@ export function SecurityScreen(): ReactElement {
         <AccountSecurityPanel recovery={askManager(brand, 'Lost your phone? Use a backup code or ask your manager')} />
       </div>
       <p className="text-sm text-neutral-700">
-        When you finish, select Done. If asked to sign in again, use your new sign-in method.
+        When you finish, tap Done.
       </p>
       <EmpButtonLink block to="/">Done</EmpButtonLink>
     </main>

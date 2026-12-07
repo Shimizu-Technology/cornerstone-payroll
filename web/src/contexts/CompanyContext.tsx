@@ -6,6 +6,7 @@ import { isBillingClient } from '@/lib/company-write-access';
 import { analytics } from '@/lib/analytics';
 import { companiesApi, type CompanyListItem } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { isStaffEntitlements } from '@/services/platform-entitlements';
 
 interface CompanyContextValue {
   companies: CompanyListItem[];
@@ -80,7 +81,7 @@ function applyCompanyResponse(
 export function CompanyProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const [scopeChangeLocationKey, setScopeChangeLocationKey] = useState<string | null>(null);
-  const { isAuthenticated, isLoading: authLoading, user } = useAuth();
+  const { isAuthenticated, isLoading: authLoading, user, entitlements, refreshEntitlements } = useAuth();
   const userId = user?.id ?? null;
   const [companies, setCompanies] = useState<CompanyListItem[]>([]);
   const [billingCompanyIds, setBillingCompanyIds] = useState<number[] | null>(null);
@@ -193,6 +194,21 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     window.addEventListener('popstate', clearPendingSwitch);
     return () => window.removeEventListener('popstate', clearPendingSwitch);
   }, []);
+
+  // /auth/me answers entitlements for the client selected when it loaded. Re-read them
+  // when the selection changes so navigation never adapts to another client's plan.
+  const entitlementCompanyRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!isAuthenticated) { entitlementCompanyRef.current = null; return; }
+    if (!activeCompanyId || !refreshEntitlements) return;
+    const previous = entitlementCompanyRef.current;
+    entitlementCompanyRef.current = activeCompanyId;
+    if (previous === activeCompanyId) return;
+    const summaryCompanyId = isStaffEntitlements(entitlements) ? entitlements.company_id : undefined;
+    // On first load the summary already describes this client unless it says otherwise.
+    if (previous === null && (summaryCompanyId === undefined || summaryCompanyId === activeCompanyId)) return;
+    void refreshEntitlements(activeCompanyId);
+  }, [activeCompanyId, entitlements, isAuthenticated, refreshEntitlements]);
 
   const activeCompany = companies.find(c => c.id === activeCompanyId) || null;
   const activeOrganizationId = activeCompany?.organization_id ?? user?.organization_id ?? null;
