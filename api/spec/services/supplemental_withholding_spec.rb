@@ -776,14 +776,16 @@ RSpec.describe SupplementalWithholding do
       expect(snapshot(item).dig("aggregate", "prior_payroll_item_ids")).to eq([ committed.id ])
       expect(item.withholding_tax).to eq(60.00)
 
-      # The committed payment didn't count this one, but if it were
-      # recalculated it still wouldn't count it back.
-      later_created.update_columns(status: "calculated")
-      committed.update_columns(tax_rule_snapshot: committed.tax_rule_snapshot.merge(described_class::SNAPSHOT_KEY =>
-        snapshot(committed).merge("aggregate" => snapshot(committed)["aggregate"].merge("prior_payroll_item_ids" => [ item.id ]))))
+      # Recalculating the later-created payment (reopened, not committed):
+      # the earlier-created one now qualifies by creation order alone, but it
+      # already counted this payment, so it doesn't count back.
+      later_created.update_columns(status: "calculated", committed_at: nil)
       earlier_created.update_columns(status: "calculated")
-      expect(service_for(earlier_created).tap { |service| service.instance_variable_set(:@payroll_item, item) }
-        .send(:aggregate_inputs)["prior_payroll_item_ids"]).to eq([])
+      inputs = described_class.new(payroll_item: committed, employee: employee, pay_period: later_created,
+        tax_calculator: GuamTaxCalculatorV2.new(tax_year: 2026, filing_status: "single", pay_frequency: "biweekly"))
+        .send(:aggregate_inputs)
+      expect(inputs).to include("prior_payroll_item_ids" => [])
+      expect(snapshot(item).dig("aggregate", "prior_payroll_item_ids")).to include(committed.id)
     end
 
     it "labels a corrective paycheck's method lines as the corrected paycheck in full" do
