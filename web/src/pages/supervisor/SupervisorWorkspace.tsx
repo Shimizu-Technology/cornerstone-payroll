@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactElement } from 'react';
-import { Navigate, NavLink, Route, Routes } from 'react-router';
+import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
+import { KioskLockedBanner, KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { RolesAccessGuidePanel } from '@/components/timekeeping/RolesAccessGuidePanel';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -9,6 +10,7 @@ import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import TimekeepingWorkforceExports from '@/pages/TimekeepingWorkforceExports';
 import api from '@/services/api';
 import { supervisorActivityHistoryApi } from '@/services/timekeeping-activity-history';
+import { supervisorKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   supervisorTimekeepingReviewsApi,
   timekeepingRolesAccessApi,
@@ -51,14 +53,30 @@ function singleView(url: string | null | undefined): EmployeeViewLink[] {
 const navLinkClass = ({ isActive }: { isActive: boolean }): string =>
   `inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold ${isActive ? 'bg-primary-50 text-primary-800' : 'text-neutral-700 hover:bg-neutral-100'}`;
 
+const KIOSK_PINS_PATH = '/supervisor/kiosk-pins';
+
+function SupervisorKioskPins(): ReactElement {
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">Time clock PINs</h1>
+        <p className="text-sm text-muted-foreground">Unlock a team member&apos;s number or give them a new PIN, so they can clock in right away.</p>
+      </div>
+      <KioskPinHelpPanel helpApi={supervisorKioskPinHelpApi} audience="supervisor" />
+    </div>
+  );
+}
+
 /**
  * The company-scoped time supervisor workspace (#874): team time review,
- * team hours exports and activity history (#883), and the Roles & access
+ * team hours exports and activity history (#883), time clock PIN help for
+ * their review groups (#877), and the Roles & access
  * guide, nothing else. The API decides every company,
  * review group and self-review question; this shell only chooses a company.
  */
 export default function SupervisorWorkspace(): ReactElement {
   const { user, signOut } = useAuth();
+  const { pathname } = useLocation();
   const [context, setContext] = useState<SupervisorContext | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [companyId, setCompanyId] = useState<number | null>(null);
@@ -135,6 +153,7 @@ export default function SupervisorWorkspace(): ReactElement {
               <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
               <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
               <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
+              <NavLink to={KIOSK_PINS_PATH} className={navLinkClass}>Time clock PINs</NavLink>
               <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
             </nav>
             {context.companies.length > 1 && (
@@ -159,6 +178,9 @@ export default function SupervisorWorkspace(): ReactElement {
         {context && context.companies.length === 0 && (
           <Alert tone="info">No company has team time review switched on for you yet. Your firm administrator turns it on.</Alert>
         )}
+        {context && companyId !== null && pathname !== KIOSK_PINS_PATH && (
+          <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />
+        )}
         {context && companyId !== null && (
           <Routes>
             <Route
@@ -173,6 +195,7 @@ export default function SupervisorWorkspace(): ReactElement {
               path="/supervisor/activity"
               element={<TimekeepingActivityHistory key={companyId} audience="supervisor" historyApi={supervisorActivityHistoryApi} />}
             />
+            <Route path={KIOSK_PINS_PATH} element={<SupervisorKioskPins key={companyId} />} />
             <Route path="/supervisor/roles-access" element={<SupervisorRolesAccess key={companyId} />} />
             <Route path="*" element={<Navigate to="/supervisor" replace />} />
           </Routes>

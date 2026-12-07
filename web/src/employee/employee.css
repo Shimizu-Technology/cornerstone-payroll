@@ -33,6 +33,16 @@ body,
 html,
 body {
   overflow-x: hidden;
+  /* clip, not hidden: hidden makes body a scroll box, and the sticky header then scrolls away. */
+  overflow-x: clip;
+}
+
+/* The time clock is its own full-screen frame (.kiosk, 100dvh, overflow hidden) and
+   keeps the overflow it was built and tested with; the document-scroll shell is not
+   its layout. */
+html:has(.kiosk),
+html:has(.kiosk) body {
+  overflow-x: hidden;
 }
 
 body {
@@ -141,15 +151,42 @@ body {
  * Phone (under 600px): header, content, and the five tabs fixed at the bottom.
  * 600px and up: a top bar with the tabs and Sign out, content centered at 1120px.
  * 1024px and up: two-column Home and list-and-detail Pay.
+ * The document scrolls, not <main>: a fixed-height shell ended short of iOS
+ * Safari's toolbar and left a dead strip, and kept the toolbars from collapsing.
  */
 .emp-shell {
   --emp-tabbar-height: 56px;
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   background: var(--emp-bg);
+}
+
+/* The banner, header, and status bars stay on screen while the page scrolls. */
+.emp-top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+/* Anchor jumps and focused fields land below the sticky top (height set in Shell.tsx). */
+html:has(.emp-shell) {
+  scroll-padding-top: var(--emp-top-height, 0px);
+}
+
+/* While a dialog is open, the page behind it holds still (not in print, which paginates). */
+@media screen {
+  html:has(.emp-shell):has(.emp-dialog-backdrop, [data-dialog-portal], [aria-modal="true"], [data-scroll-lock]) {
+    overflow: hidden;
+  }
+}
+
+/* Clerk's account modal sizes to 100vh, which runs under the browser toolbar on phones. */
+.cl-modalBackdrop {
+  height: 100dvh !important;
+  overscroll-behavior: contain;
 }
 
 .emp-header {
@@ -294,10 +331,6 @@ body {
 
 .emp-main {
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
   padding: 0 env(safe-area-inset-right, 0px) calc(var(--emp-tabbar-height) + env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);
 }
 
@@ -1687,9 +1720,14 @@ select.emp-input {
     box-shadow: none !important;
   }
 
+  .emp-top {
+    position: static !important;
+  }
+
   .emp-shell,
   .emp-main {
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
     background: #fff !important;
     padding: 0 !important;

@@ -101,6 +101,7 @@ function ActivityHistoryPage({
       loadSeq.current += 1;
       setRefreshing(false);
       setLoadingMore(false);
+      setNextCursor(null);
       return;
     }
     const seq = ++loadSeq.current;
@@ -112,7 +113,11 @@ function ActivityHistoryPage({
     historyApi.list(filters).then(
       (page) => {
         if (seq !== loadSeq.current) return;
-        if (page.filters) setOptions(page.filters);
+        if (page.filters) {
+          setOptions(page.filters);
+          if (filters.actor_user_id && !page.filters.actors.some((a) => a.id === filters.actor_user_id)) setActorId('');
+          if (filters.employee_id && !page.filters.workers.some((w) => w.id === filters.employee_id)) setEmployeeId('');
+        }
         setEvents(page.events);
         setNextCursor(page.pagination.next_cursor);
         setState({ status: 'ready' });

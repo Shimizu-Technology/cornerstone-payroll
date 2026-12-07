@@ -65,6 +65,12 @@ export default defineConfig({
       use: { ...devices['iPhone 14'] },
       testMatch: /employee-mobile-.*\.spec\.ts/,
     },
+    // The signed-in app and employee shells on an iPhone: the document scrolls below lg.
+    {
+      name: 'app-shell-mobile-webkit',
+      use: { ...devices['iPhone 14'], viewport: { width: 390, height: 844 } },
+      testMatch: /app-shell-mobile-.*\.spec\.ts/,
+    },
     // The redesigned time clock (kiosk spec 11.4), every API call mocked. Each
     // spec sets its own viewport; the tags pick the five sizes per project:
     // tablets 1180×820, 820×1180 and 1024×672, phones 390×844 and 375×667.

@@ -93,7 +93,7 @@ module PlatformConfigCatalog
     plan: "Plan default",
     firm: "Firm default",
     client: "Client override",
-    legacy_pinned: "Legacy pinned"
+    legacy_pinned: "Pinned to client"
   }.freeze
 
   class << self

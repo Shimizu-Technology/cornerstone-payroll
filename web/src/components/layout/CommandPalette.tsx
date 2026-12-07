@@ -439,10 +439,10 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
       });
       add({
         id: 'firm-configuration-defaults',
-        label: 'Firm configuration defaults',
+        label: 'Firm defaults',
         description: 'Tip, overtime and portal defaults every inheriting client follows, with Guam effective dates.',
         group: 'Administration',
-        keywords: ['firm configuration defaults', 'firm defaults', 'organization defaults', 'tips default', 'overtime', 'workweek alignment', 'former employee access', 'sensitive documents'],
+        keywords: ['firm configuration defaults', 'organization defaults', 'tips default', 'overtime', 'workweek alignment', 'former employee access', 'sensitive documents'],
         icon: <SlidersHorizontal className="h-4 w-4" />,
         kind: 'navigation',
         href: organizationPackagePath(FIRM_DEFAULTS_TAB),
@@ -452,7 +452,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         label: 'Firm close-out checklists',
         description: 'Core close-out steps and the firm’s custom checklist items for every committed pay run.',
         group: 'Administration',
-        keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'fulfillment steps', 'firm checklist', 'eftps'],
+        keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'fulfillment steps', 'firm checklist', 'firm checklists', 'eftps'],
         icon: <ListChecks className="h-4 w-4" />,
         kind: 'navigation',
         href: organizationPackagePath(FIRM_CHECKLISTS_TAB),
@@ -618,15 +618,6 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
     return () => window.clearTimeout(focusTimer);
   }, [mode, open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previous;
-    };
-  }, [open]);
-
   const runCommand = (command: CommandItem) => {
     onOpenChange(false);
 
@@ -718,7 +709,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
             </div>
           </div>
 
-          <div className="max-h-[min(68vh,34rem)] overflow-y-auto p-2">
+          <div className="max-h-[min(68dvh,34rem)] overflow-y-auto p-2">
             {filteredCommands.length === 0 ? (
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>

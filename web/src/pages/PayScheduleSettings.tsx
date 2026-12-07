@@ -1,8 +1,9 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, History, Scale } from 'lucide-react';
+import { AlertTriangle, CalendarCheck, CalendarClock, CheckCircle2, History, Scale } from 'lucide-react';
 import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
+import { FIRM_SCHEDULE_NOTE, FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
 import { PaydayCalendarCard } from '@/components/payroll/PaydayCalendarCard';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
@@ -38,6 +39,9 @@ type FormState = {
   workweek_start_weekday: number;
   workweek_start_time: string;
   notes: string;
+  // C-01 firm deadlines (payroll.firm_ops); null uses the default.
+  client_files_due_days_before_payday: number | null;
+  client_approval_due_days_before_payday: number | null;
 };
 
 function minutesToTime(minutes: number) {
@@ -77,6 +81,8 @@ function buildForm(data: PayScheduleSettingsResponse): FormState {
     workweek_start_weekday: workweek.starts_on_weekday,
     workweek_start_time: minutesToTime(workweek.starts_at_minutes),
     notes: schedule.notes || '',
+    client_files_due_days_before_payday: schedule.client_files_due_days_before_payday ?? null,
+    client_approval_due_days_before_payday: schedule.client_approval_due_days_before_payday ?? null,
   };
 }
 
@@ -121,6 +127,8 @@ export function PayScheduleSettings() {
   const maximumOffset = isSuperAdmin ? 31 : MAX_PAY_DATE_OFFSET_DAYS;
   const requiresException = form?.pay_date_rule === 'days_after_period_end' && form.pay_date_offset_days > MAX_PAY_DATE_OFFSET_DAYS;
   const savedExceptions = [current?.pay_schedule, current?.upcoming_pay_schedule].filter(schedule => schedule?.payday_exception_reason);
+  const firmOps = current?.firm_ops_enabled === true;
+  const firmDefaults = current?.firm_deadline_defaults ?? { client_files_due_days_before_payday: 4, client_approval_due_days_before_payday: 2, max_days_before_payday: 31 };
   const needsConfirmation = current?.pay_schedule.confirmation_status !== 'confirmed' || current?.workweek.confirmation_status !== 'confirmed';
   const sourceLabel = useMemo(() => ({
     operator_confirmed: 'Operator confirmed',
@@ -213,6 +221,16 @@ export function PayScheduleSettings() {
       setError('Choose a time-tracking cutoff between zero and 31 calendar days.');
       return;
     }
+    const filesDueDays = form.client_files_due_days_before_payday ?? firmDefaults.client_files_due_days_before_payday;
+    const approvalDueDays = form.client_approval_due_days_before_payday ?? firmDefaults.client_approval_due_days_before_payday;
+    if (firmOps && [filesDueDays, approvalDueDays].some(days => !Number.isInteger(days) || days < 0 || days > firmDefaults.max_days_before_payday)) {
+      setError(`Choose Files due and Approve by between 0 and ${firmDefaults.max_days_before_payday} calendar days before payday.`);
+      return;
+    }
+    if (firmOps && filesDueDays < approvalDueDays) {
+      setError('Files due must be at least as many days before payday as Approve by.');
+      return;
+    }
     try {
       setSaving(true);
       setError(null);
@@ -236,6 +254,10 @@ export function PayScheduleSettings() {
           payroll_cutoff_at_minutes: cutoffMinutes,
           timezone: 'Pacific/Guam',
           notes: form.notes,
+          ...(firmOps ? {
+            client_files_due_days_before_payday: form.client_files_due_days_before_payday,
+            client_approval_due_days_before_payday: form.client_approval_due_days_before_payday,
+          } : {}),
         },
         workweek: {
           starts_on_weekday: form.workweek_start_weekday,
@@ -261,7 +283,7 @@ export function PayScheduleSettings() {
   return (
     <div>
       <Header title="Pay Schedule & Workweek" description="Define payroll cadence separately from the employer’s legal overtime workweek" />
-      <div className="space-y-6 p-4 pb-36 sm:p-6 sm:pb-32 lg:p-8">
+      <div className="space-y-6 p-4 pb-[calc(9rem+env(safe-area-inset-bottom))] sm:p-6 sm:pb-[calc(8rem+env(safe-area-inset-bottom))] lg:p-8 lg:pb-32">
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
         {success && <ActionFeedback tone="success" message={success} />}
 
@@ -360,6 +382,38 @@ export function PayScheduleSettings() {
               </div>
             </CardContent>
           </Card>
+          {firmOps && <Card className="xl:col-span-2">
+            <CardHeader>
+              <div className="flex items-center gap-3"><CalendarCheck className="h-5 w-5 text-primary-700" /><CardTitle>Firm schedule dates</CardTitle></div>
+              <CardDescription>When the client’s payroll files are due and when the client must approve, counted back from payday. A weekend or Guam holiday moves to the business day before, and no date falls before the period ends. These are not statutory tax deposit dates, and the locked 7-day payroll calendar cutoff does not change.</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-5 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="files-due-days">Files due (calendar days before payday)</Label>
+                <NumericInput id="files-due-days" inputMode="numeric" min={0} max={firmDefaults.max_days_before_payday} className="min-h-11"
+                  emptyValue={null} notifyEmptyOnChange
+                  placeholder={String(firmDefaults.client_files_due_days_before_payday)} value={form.client_files_due_days_before_payday}
+                  onValueChange={(days) => setForm({ ...form, client_files_due_days_before_payday: days })} />
+                <p className="text-xs leading-5 text-neutral-600">Leave blank to use {firmDefaults.client_files_due_days_before_payday} days.</p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="approval-due-days">Approve by (calendar days before payday)</Label>
+                <NumericInput id="approval-due-days" inputMode="numeric" min={0} max={firmDefaults.max_days_before_payday} className="min-h-11"
+                  emptyValue={null} notifyEmptyOnChange
+                  placeholder={String(firmDefaults.client_approval_due_days_before_payday)} value={form.client_approval_due_days_before_payday}
+                  onValueChange={(days) => setForm({ ...form, client_approval_due_days_before_payday: days })} />
+                <p className="text-xs leading-5 text-neutral-600">Leave blank to use {firmDefaults.client_approval_due_days_before_payday} days.</p>
+              </div>
+              <div className="space-y-2 sm:col-span-2">
+                <p className="text-sm font-semibold text-neutral-950">
+                  {current.next_firm_schedule ? `Next cycle, ${formatDate(current.next_firm_schedule.start_date)} – ${formatDate(current.next_firm_schedule.end_date)} (saved settings)` : 'Next cycle'}
+                </p>
+                {current.next_firm_schedule
+                  ? <FirmScheduleDatesList dates={current.next_firm_schedule} />
+                  : <p className="text-sm leading-6 text-neutral-600">Firm dates appear on each pay period once the schedule sets period boundaries and paydays. {FIRM_SCHEDULE_NOTE}</p>}
+              </div>
+            </CardContent>
+          </Card>}
         </fieldset>
 
         {activeCompanyId != null && current.pay_schedule.id != null && current.pay_schedule.pay_date_rule !== 'manual' && (
@@ -373,7 +427,7 @@ export function PayScheduleSettings() {
         </Card>
       </div>
 
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-neutral-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-16px_40px_-28px_rgba(15,23,42,0.6)] backdrop-blur sm:left-[var(--sidebar-width,0px)] sm:px-6">
+      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-neutral-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-16px_40px_-28px_rgba(15,23,42,0.6)] backdrop-blur sm:px-6 lg:left-[var(--sidebar-width,0px)]">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3"><p className="hidden text-sm text-neutral-500 sm:block">Existing payroll runs will not be recalculated.</p><div className="ml-auto grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex sm:w-auto"><Button type="button" variant="outline" onClick={reset} disabled={saving}>Cancel</Button><Button className="min-w-0" type="button" onClick={() => void save()} disabled={saving || !canConfigure}>{saving ? 'Saving…' : 'Confirm & save schedule'}</Button></div></div>
       </div>
     </div>

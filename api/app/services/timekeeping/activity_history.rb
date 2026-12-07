@@ -229,13 +229,13 @@ module Timekeeping
         SQL
         <<~SQL,
           SELECT b.started_at, 'break_start'::text, b.id, 'break'::text, 'break_started'::text, b.actor_user_id, ws.employee_id, b.shift_id,
-            ws.review_group_id, NULL::bigint, NULL::bigint, b.capture_channel::text,
+            ws.review_group_id, NULL::bigint, b.kiosk_device_id, b.capture_channel::text,
             concat_ws(' ', replace(b.break_type, '_', ' '), CASE WHEN b.paid THEN '(paid)' ELSE '(unpaid)' END, b.notes)
           FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id
         SQL
         <<~SQL,
           SELECT b.ended_at, 'break_end'::text, b.id, 'break'::text, 'break_ended'::text, b.actor_user_id, ws.employee_id, b.shift_id,
-            ws.review_group_id, NULL::bigint, NULL::bigint, b.capture_channel::text,
+            ws.review_group_id, NULL::bigint, b.kiosk_device_id, COALESCE(b.end_capture_channel, b.capture_channel)::text,
             concat_ws(' ', replace(b.break_type, '_', ' '), CASE WHEN b.paid THEN '(paid)' ELSE '(unpaid)' END)
           FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id AND b.ended_at IS NOT NULL
         SQL
@@ -456,6 +456,7 @@ module Timekeeping
       raise invalid unless raw.is_a?(String) && raw.length <= CURSOR_MAX_LENGTH
 
       decoded = JSON.parse(Base64.urlsafe_decode64(raw))
+      raise invalid unless decoded.is_a?(Hash)
       at = Time.iso8601(decoded["at"].to_s)
       source = decoded["source"].to_s
       id = decoded["id"]

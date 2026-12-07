@@ -42,6 +42,63 @@ module Api
           render_period
         end
 
+        # C-01 per-period overrides for Files due and Approve by, while
+        # payroll.firm_ops is on. A blank date returns to the computed date.
+        def firm_deadlines
+          skip_default_audit_log!
+          updates = {}
+          updates[:files_due_on] = deadline_param(:files_due_on) if params.key?(:files_due_on)
+          updates[:approval_due_on] = deadline_param(:approval_due_on) if params.key?(:approval_due_on)
+          ModuleSwitch.with_open_locks(payroll_catalog_company, [ ModuleSwitch::FIRM_OPS_KEY ],
+            expected_organization_id: authorized_company_organization_id) do |locked|
+            revalidate_current_company_write_access!(company: locked.fetch(:company), capability: :manage_client_configuration)
+            unless locked.fetch(:activations).key?(ModuleSwitch::FIRM_OPS_KEY)
+              raise ModuleSwitch::Off, "Turn on Run deadlines & cycle reminders for this company first."
+            end
+
+            period = payroll_catalog.materialize!(@entry)
+            period.lock!
+            fresh_catalog = PayrollSubmissions::Catalog.new(company: payroll_catalog_company)
+            live_pay_date = fresh_catalog.live_pay_period(fresh_catalog.resolve(period.id) || @entry)&.pay_date
+            before = {
+              files_due_on: period.files_due_on,
+              approval_due_on: period.approval_due_on,
+              pay_date: period.pay_date
+            }
+            # The live pay run's payday wins over the date saved when the period was offered.
+            # If the payday moved earlier than an untouched saved override, clamp that stale
+            # override into the live cycle so updating the other deadline still succeeds.
+            if live_pay_date
+              updates[:pay_date] = live_pay_date
+              floor = [ period.end_date, live_pay_date ].min
+              if !updates.key?(:files_due_on) && period.files_due_on && !period.files_due_on.between?(floor, live_pay_date)
+                updates[:files_due_on] = period.files_due_on.clamp(floor, live_pay_date)
+              end
+              if !updates.key?(:approval_due_on) && period.approval_due_on && !period.approval_due_on.between?(floor, live_pay_date)
+                updates[:approval_due_on] = period.approval_due_on.clamp(floor, live_pay_date)
+              end
+            end
+            period.update!(updates) if updates.any?
+            AuditLog.record!(user: current_user, company_id: period.company_id, action: "payroll_submission_period#firm_deadlines",
+              record_type: "PayrollSubmissionPeriod", record_id: period.id, event_category: "configuration",
+              metadata: {
+                before: before,
+                after: {
+                  files_due_on: period.files_due_on,
+                  approval_due_on: period.approval_due_on,
+                  pay_date: period.pay_date
+                }
+              })
+          end
+          render_period
+        rescue ModuleSwitch::Off => error
+          render json: { error: error.message }, status: :unprocessable_entity
+        rescue ArgumentError, Date::Error
+          render json: { error: "Enter dates as YYYY-MM-DD, or leave them blank to use the computed dates." }, status: :unprocessable_entity
+        rescue ActiveRecord::RecordInvalid => error
+          render json: { error: error.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
+        end
+
         # Sent by the page after it was shown in the foreground, with the
         # latest client update it displayed. Later updates stay unread.
         def seen
@@ -58,6 +115,16 @@ module Api
           head :no_content
         rescue ArgumentError, ActionController::ParameterMissing
           render json: { error: "A displayed update is required" }, status: :unprocessable_entity
+        end
+
+        private
+
+        def deadline_param(key)
+          raw = params[key]
+          return nil if raw.nil? || raw == ""
+          raise ArgumentError, "invalid date" unless raw.is_a?(String) && raw.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+
+          Date.iso8601(raw)
         end
       end
     end

@@ -89,6 +89,7 @@ function WorkforceExportsPage({
   const [groupId, setGroupId] = useState('');
   const [employeeId, setEmployeeId] = useState('');
   const [state, setState] = useState<LoadState>({ status: 'loading' });
+  const [reviewGroupOptions, setReviewGroupOptions] = useState<{ id: number; name: string }[]>([]);
   const [workerOptions, setWorkerOptions] = useState<{ id: number; name: string }[]>([]);
   const [downloading, setDownloading] = useState<WorkforceExportKind | null>(null);
   // Reserved line under the download buttons, so feedback never moves them (UI-07).
@@ -117,6 +118,7 @@ function WorkforceExportsPage({
       (preview) => {
         if (seq !== loadSeq.current) return;
         setState({ status: 'ready', preview, scopeKey });
+        setReviewGroupOptions(preview.review_group_options);
         if (!scope.employee_id) {
           setWorkerOptions(preview.workers.flatMap((worker) => (worker.employee_id ? [{ id: worker.employee_id, name: worker.name }] : [])));
         }
@@ -241,7 +243,7 @@ function WorkforceExportsPage({
               }}
             >
               <option value="">{audience === 'supervisor' ? 'All my review groups' : 'All review groups'}</option>
-              {preview?.review_group_options.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+              {reviewGroupOptions.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
             </Select>
             <Select label="Worker" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
               <option value="">All workers</option>

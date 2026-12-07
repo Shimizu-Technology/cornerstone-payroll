@@ -50,6 +50,71 @@ API_DEP_EXACT_PATHS = frozenset({
     ".bundler-audit.yml",
 })
 
+# Paths whose change can break the kiosk Playwright projects (kiosk-e2e): the kiosk specs and
+# their fonts, the Playwright and Vite config, the dependency manifests, this workflow and
+# detector, and everything the employee dev server loads at /kiosk (the import closure of
+# web/src/employee-main.tsx with App aliased to EmployeeApp.tsx, plus the kiosk specs'
+# own imports). Prefixes cover whole directories; the exact paths are the shared files
+# outside them. A test walks the real import graph, so a new shared import fails CI here
+# instead of silently skipping kiosk-e2e.
+KIOSK_PATH_PREFIXES = (
+    "web/src/employee/",
+    "web/src/support/",
+    "web/src/providers/",
+    "web/src/types/",
+    "web/src/components/ui/",
+    "web/src/components/account/",
+    "web/e2e/kiosk",
+    "web/e2e/fonts/",
+    "web/build/",
+    "web/public/",
+)
+KIOSK_EXACT_PATHS = frozenset({
+    ".github/workflows/quality.yml",
+    ".github/scripts/quality_changes.py",
+    ".github/scripts/check-playwright-container-version.sh",
+    ".node-version",
+    "web/playwright.config.ts",
+    "web/e2e/helpers/refresh-session.ts",
+    "web/vite.config.ts",
+    "web/tsconfig.json",
+    "web/tsconfig.app.json",
+    "web/tsconfig.node.json",
+    "web/package.json",
+    "web/package-lock.json",
+    "web/.npmrc",
+    "web/src/EmployeeApp.tsx",
+    "web/src/employee-main.tsx",
+    "web/src/theme.css",
+    "web/src/components/StagingContext.css",
+    "web/src/components/StagingContext.tsx",
+    "web/src/components/payroll/PayLateHours.tsx",
+    "web/src/lib/analytics-routes.ts",
+    "web/src/lib/analytics.ts",
+    "web/src/lib/clerkReverificationCopy.ts",
+    "web/src/lib/connector-health.ts",
+    "web/src/lib/display-date.ts",
+    "web/src/lib/display-phone.ts",
+    "web/src/lib/employee-hours-evidence.ts",
+    "web/src/lib/employee-profile.ts",
+    "web/src/lib/payrollBusinessDate.ts",
+    "web/src/lib/report-period.ts",
+    "web/src/lib/routes.ts",
+    "web/src/lib/secondFactorSession.ts",
+    "web/src/lib/staging.ts",
+    "web/src/lib/tenant-subdomain.ts",
+    "web/src/lib/utils.ts",
+    "web/src/lib/year-end.ts",
+    "web/src/services/api.ts",
+    "web/src/services/clientEmployeeLifecycle.ts",
+    "web/src/services/employee-intake-api.ts",
+    "web/src/services/hours-source-choice.ts",
+    "web/src/services/payrollSubmissions.ts",
+    "web/src/services/platform-entitlements.ts",
+    "web/src/services/w4-paper-entry.ts",
+    "web/src/services/write-maintenance.ts",
+})
+
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 ZERO_SHA = "0" * 40
 
@@ -60,11 +125,13 @@ def full_decision(
     *,
     web_deps_changed: bool = True,
     api_deps_changed: bool = True,
+    kiosk: bool = True,
 ) -> dict[str, object]:
     return {
         "backend": True,
         "frontend": True,
         "browser": True,
+        "kiosk": kiosk,
         "web_deps_changed": web_deps_changed,
         "api_deps_changed": api_deps_changed,
         "reason": reason,
@@ -109,6 +176,10 @@ def is_api_dep_path(path: str) -> bool:
     return path in API_DEP_EXACT_PATHS
 
 
+def is_kiosk_path(path: str) -> bool:
+    return path in KIOSK_EXACT_PATHS or path.startswith(KIOSK_PATH_PREFIXES)
+
+
 def classify_paths(paths: list[str]) -> dict[str, object]:
     if not paths:
         return full_decision("fail-closed:empty-diff")
@@ -119,12 +190,14 @@ def classify_paths(paths: list[str]) -> dict[str, object]:
 
     web_deps_changed = any(is_web_dep_path(path) for path in normalized)
     api_deps_changed = any(is_api_dep_path(path) for path in normalized)
+    kiosk_changed = any(is_kiosk_path(path) for path in normalized)
 
     if all(is_safe_doc_path(path) for path in normalized):
         return {
             "backend": False,
             "frontend": False,
             "browser": False,
+            "kiosk": False,
             "web_deps_changed": web_deps_changed,
             "api_deps_changed": api_deps_changed,
             "reason": "pr-docs-only",
@@ -136,6 +209,7 @@ def classify_paths(paths: list[str]) -> dict[str, object]:
             "backend": False,
             "frontend": True,
             "browser": True,
+            "kiosk": kiosk_changed,
             "web_deps_changed": web_deps_changed,
             "api_deps_changed": api_deps_changed,
             "reason": "pr-web-only",
@@ -150,6 +224,7 @@ def classify_paths(paths: list[str]) -> dict[str, object]:
         sample_paths=full_triggers[:5],
         web_deps_changed=web_deps_changed,
         api_deps_changed=api_deps_changed,
+        kiosk=kiosk_changed,
     )
 
 
@@ -280,6 +355,8 @@ def decide(
                     "backend": False,
                     "frontend": False,
                     "browser": False,
+                    # kiosk-e2e still needs frontend != false, so it skips with the rest.
+                    "kiosk": True,
                     "web_deps_changed": False,
                     "api_deps_changed": False,
                     "reason": "main-push-merge-queue",
@@ -355,6 +432,7 @@ def write_outputs(decision: dict[str, object], output_path: Path | None) -> None
         f"backend={_bool_str(bool(decision['backend']))}",
         f"frontend={_bool_str(bool(decision['frontend']))}",
         f"browser={_bool_str(bool(decision['browser']))}",
+        f"kiosk={_bool_str(bool(decision['kiosk']))}",
         f"web_deps_changed={_bool_str(bool(decision['web_deps_changed']))}",
         f"api_deps_changed={_bool_str(bool(decision['api_deps_changed']))}",
         f"reason={decision['reason']}",

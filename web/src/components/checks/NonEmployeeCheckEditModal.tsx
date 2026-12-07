@@ -303,11 +303,11 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
   };
 
   return createPortal(
-    <div className={`fixed inset-0 ${ACTION_OVERLAY_LAYERS.legacyDialog} flex items-center justify-center bg-gray-900/70 p-4`}>
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+    <div data-scroll-lock className={`fixed inset-0 ${ACTION_OVERLAY_LAYERS.legacyDialog} flex items-center justify-center bg-gray-900/70 p-4`}>
+      <div role="dialog" aria-modal="true" aria-labelledby="non-employee-check-edit-title" className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
         <div className="flex items-start justify-between border-b px-6 py-4">
           <div>
-            <h2 className="text-lg font-semibold text-gray-900">Edit Check</h2>
+            <h2 id="non-employee-check-edit-title" className="text-lg font-semibold text-gray-900">Edit Check</h2>
             <p className="mt-1 text-sm text-gray-500">
               {check.payable_to}
               {check.check_number && ` · #${check.check_number}`}

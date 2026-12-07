@@ -25,6 +25,7 @@ import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapabili
 import { canWriteCompany } from '@/lib/company-write-access';
 import { prepareDocumentPreview } from '@/lib/documentPreview';
 import { adminClientDocumentsApi, adminPortalThreadsApi, employeesApi } from '@/services/api';
+import { appScroller } from '@/lib/app-scroll';
 import type { ClientDocument } from '@/services/api';
 import type { Employee } from '@/types';
 
@@ -255,7 +256,7 @@ export function AdminClientDocumentsPage() {
 
   useEffect(() => {
     if (!deepDocumentId) return;
-    pageRef.current?.closest('main')?.scrollTo({ top: 0, behavior: 'instant' });
+    appScroller(pageRef.current).scrollTo?.({ top: 0, behavior: 'instant' });
     let active = true;
     const lookup = ++previewVersion.current;
     void adminClientDocumentsApi.get(deepDocumentId).then(response => {
