@@ -13,16 +13,26 @@ module ExternalWorkforceHistory
     AIRE_SOURCE_TYPE = "aire_services"
     REASON_RANGE = (3..2000)
 
-    def propose_for_snapshot!(company:, snapshot:)
-      mapped = ExternalWorkforceIdentityMapping.where(company_id: company.id, source_system: snapshot.source_system)
-        .pluck(:source_worker_id).to_set
+    # Creates a mapping for each worker not yet mapped. A worker already mapped
+    # keeps every operator decision; only the facts AIRE reports (name, email,
+    # current or former) are refreshed from the newest snapshot, so a worker
+    # who later separates can still be archived. The employees and AIRE
+    # time-tracking links are read once, not once per worker.
+    def propose_for_snapshot!(company:, snapshot:, actor: nil)
+      existing = ExternalWorkforceIdentityMapping.where(company_id: company.id, source_system: snapshot.source_system)
+        .index_by(&:source_worker_id)
+      refresh = !later_snapshot_finished?(company, snapshot)
+      context = proposal_context(company)
       created = 0
       ExternalWorkforceSnapshotRecord.where(snapshot_id: snapshot.id, company_id: company.id, record_type: "worker")
         .order(:id).find_each do |record|
-          next if mapped.include?(record.source_id)
+          if (mapping = existing[record.source_id])
+            refresh_worker_facts!(company, mapping, record.payload, actor) if refresh
+            next
+          end
 
           payload = record.payload
-          candidates, basis = candidates_for(company, record.source_id, payload)
+          candidates, basis = candidates_for(context, record.source_id, payload)
           disposition = if basis && candidates.one? then "proposed"
           elsif candidates.any? then "ambiguous"
           else "unmatched"
@@ -82,7 +92,7 @@ module ExternalWorkforceHistory
           decided_by_user_id: actor.id, decided_at: Time.current, decision_reason: reason
         )
         reset_login_link!(mapping) if mapping.employee_id_changed? || disposition != "matched"
-        mapping.save!
+        save_matched!(mapping, employee)
         audit!(actor, locked_company, mapping, "external_workforce_history#identity_disposition_recorded",
           before: before, after: snapshot_of(mapping), reason: reason)
         mapping
@@ -128,36 +138,111 @@ module ExternalWorkforceHistory
       end
     end
 
-    # Read only: whether the employee already has a Payroll employee-app login.
-    # Nothing here creates or changes one.
+    # Read only: whether the employee already has a Payroll employee-app login
+    # that can sign in today: an active link, held by an active user, that is
+    # not locked out of activation. Nothing here creates or changes one.
     def self.payroll_login_linked?(company, employee_id)
-      return false unless employee_id
+      employee_id.present? && payroll_login_employee_ids(company, [ employee_id ]).include?(employee_id)
+    end
 
-      EmployeeAccountLink.where(company_id: company.id, employee_id: employee_id, status: "active").exists?
+    def self.payroll_login_employee_ids(company, employee_ids)
+      ids = Array(employee_ids).compact.uniq
+      return Set.new if ids.empty?
+
+      EmployeeAccountLink.portal_eligible.where(company_id: company.id, employee_id: ids, status: "active")
+        .joins(:user).where(users: { active: true }).distinct.pluck(:employee_id).to_set
     end
 
     private
 
-    def candidates_for(company, source_worker_id, payload)
-      employees = Employee.where(company_id: company.id)
+    # Everything candidates_for needs, read once per snapshot.
+    ProposalContext = Data.define(:employee_ids, :by_email, :by_name, :tracked_by_user_id, :tracked_by_uuid)
+
+    def proposal_context(company)
+      employees = Employee.where(company_id: company.id).select(:id, :email, :first_name, :last_name, :status).to_a
+      by_email = employees.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |employee, index|
+        (key = normalize_email(employee.email)) && index[key] << employee.id
+      end
+      by_name = employees.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |employee, index|
+        first = normalize_name(employee.first_name)
+        last = normalize_name(employee.last_name)
+        index[[ first, last ]] << employee.id if first && last
+      end
       source_ids = TimeTrackingSource.where(company_id: company.id, source_type: AIRE_SOURCE_TYPE).pluck(:id)
-      if source_ids.any?
-        uuid = TimeTrackingEmployeeMapping.normalize_uuid(payload["payroll_integration_uuid"])
-        scope = TimeTrackingEmployeeMapping.where(company_id: company.id, time_tracking_source_id: source_ids)
-        by_identity = scope.where(source_user_id: source_worker_id)
-        by_identity = by_identity.or(scope.where(source_user_uuid: uuid)) if uuid
-        mapped = employees.where(id: by_identity.select(:employee_id)).order(:id).pluck(:id)
-        return [ mapped, "existing_time_tracking_mapping" ] if mapped.any?
+      tracked = if source_ids.empty? then []
+      else
+        TimeTrackingEmployeeMapping.where(company_id: company.id, time_tracking_source_id: source_ids)
+          .pluck(:source_user_id, :source_user_uuid, :employee_id)
+          .map { |user_id, uuid, employee_id| [ user_id.to_s, TimeTrackingEmployeeMapping.normalize_uuid(uuid), employee_id ] }
+      end
+      ProposalContext.new(
+        employee_ids: employees.to_set(&:id), by_email: by_email, by_name: by_name,
+        tracked_by_user_id: tracked.group_by(&:first), tracked_by_uuid: tracked.group_by { |row| row[1] }
+      )
+    end
+
+    def candidates_for(context, source_worker_id, payload)
+      uuid = TimeTrackingEmployeeMapping.normalize_uuid(payload["payroll_integration_uuid"])
+      by_user_id = context.tracked_by_user_id.fetch(source_worker_id.to_s, [])
+      tracked = (by_user_id + (uuid ? context.tracked_by_uuid.fetch(uuid, []) : [])).uniq
+      mapped = tracked.map(&:last).select { |employee_id| context.employee_ids.include?(employee_id) }.uniq.sort
+      if mapped.any?
+        # The same AIRE user ID saved with a different permanent identity is
+        # a conflict for an operator to settle, never an automatic match.
+        conflicting = uuid && by_user_id.any? { |_id, saved_uuid, _employee| saved_uuid && saved_uuid != uuid }
+        return [ mapped, conflicting ? nil : "existing_time_tracking_mapping" ]
       end
 
       email = normalize_email(payload["email"])
       first = normalize_name(payload["first_name"])
       last = normalize_name(payload["last_name"])
-      by_email = email ? employees.where("lower(btrim(email)) = ?", email).pluck(:id) : []
-      by_name = first && last ? employees.where("lower(btrim(first_name)) = ? AND lower(btrim(last_name)) = ?", first, last).pluck(:id) : []
+      by_email = email ? context.by_email.fetch(email, []) : []
+      by_name = first && last ? context.by_name.fetch([ first, last ], []) : []
       candidates = (by_email | by_name).sort
       basis = by_email.one? && by_name.one? && by_email == by_name ? "email_and_name" : nil
       [ candidates, basis ]
+    end
+
+    # True when a newer snapshot has already finished: an older snapshot
+    # completing late must not roll a worker's facts back.
+    def later_snapshot_finished?(company, snapshot)
+      ExternalWorkforceSnapshot.where(company_id: company.id, source_system: snapshot.source_system,
+        status: %w[completed verified]).where("id > ?", snapshot.id).exists?
+    end
+
+    # Name, email and current/former come from AIRE, not from an operator.
+    # A change that would contradict an operator's decision never applies:
+    # a worker decided "archive only" stays former, and a sign-in check that
+    # no longer fits the new status goes back to unverified.
+    def refresh_worker_facts!(company, mapping, payload, actor)
+      status = self.class.worker_status(payload)
+      before = mapping.slice(:worker_status, :source_display_name, :source_email, :login_link_status)
+      mapping.assign_attributes(source_display_name: display_name(payload), source_email: normalize_email(payload["email"]))
+      if status != mapping.worker_status && !(status == "current" && mapping.disposition == "former_worker_archive_only")
+        mapping.worker_status = status
+        clear_login_link!(mapping) if (status == "former" && mapping.login_link_status == "verified") ||
+          (status == "current" && mapping.login_link_status == "not_applicable_former")
+      end
+      return unless mapping.changed?
+
+      mapping.save!
+      return unless actor
+
+      audit!(actor, company, mapping, "external_workforce_history#worker_facts_refreshed",
+        before: before, after: mapping.slice(:worker_status, :source_display_name, :source_email, :login_link_status))
+    end
+
+    def save_matched!(mapping, employee)
+      mapping.save!
+    rescue ActiveRecord::RecordNotUnique => error
+      # Two operators matching the same employee at once: the database's
+      # one-worker-per-employee index decides, and the loser gets the same
+      # answer as the up-front check.
+      raise unless error.message.include?("idx_ext_workforce_mappings_employee")
+
+      raise Error.new("employee_already_mapped",
+        "#{employee&.full_name || 'This employee'} is already matched to another external worker. Defer this worker for resolution instead.",
+        status: :conflict)
     end
 
     def locked_mapping!(company, mapping_id, lock_version)
@@ -173,6 +258,10 @@ module ExternalWorkforceHistory
     def reset_login_link!(mapping)
       return if mapping.login_link_status.in?(%w[unverified not_applicable_former mismatch_flagged])
 
+      clear_login_link!(mapping)
+    end
+
+    def clear_login_link!(mapping)
       mapping.assign_attributes(login_link_status: "unverified", login_link_verified_by_user_id: nil,
         login_link_verified_at: nil, login_link_note: nil)
     end

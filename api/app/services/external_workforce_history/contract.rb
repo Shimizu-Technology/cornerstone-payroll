@@ -47,15 +47,23 @@ module ExternalWorkforceHistory
       "pay_document_request" => "pay_document_requests",
       "pay_document_delivery" => "pay_document_deliveries",
       "pay_document_item" => "pay_document_items",
+      "pay_document_download" => "pay_document_downloads",
+      "report_export" => "report_exports",
+      "payroll_lock_rollout" => "payroll_lock_rollouts",
+      "payroll_integration_command" => "payroll_integration_commands",
       "setting" => "settings",
       "audit_log" => "audit_logs"
     }.freeze
 
-    # Credential material never becomes evidence: a bundle carrying it is refused.
-    SECRET_FIELDS = {
-      "worker" => %w[kiosk_pin_digest kiosk_pin_lookup_hash],
-      "pay_document_delivery" => %w[token_digest]
-    }.freeze
+    # Credential material never becomes evidence: a bundle carrying it, at any
+    # depth of any record, is refused. This matches key names only (never
+    # values), and deliberately not every "_digest": request_digest and
+    # variation_digest are integrity checksums, not credentials.
+    SECRET_KEY_FORMAT = /
+      \Aencrypted_ |
+      (?:\A|_)(?:password|passwd|secret|credentials?|api_key|private_key|token_digest|pin_digest|pin_lookup_hash|
+        access_token|refresh_token|auth_token|session_token|bearer_token)(?:_|\z)
+    /x
 
     SNAPSHOT_KEY_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9._:-]{2,119}\z/
     SOURCE_ID_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z/
@@ -174,8 +182,8 @@ module ExternalWorkforceHistory
       payload = record["payload"]
       invalid!("payload_invalid", "#{where} payload must be a JSON object.") unless payload.is_a?(Hash)
       invalid!("payload_invalid", "#{where} payload id must equal its source_id.") unless payload["id"].to_s == source_id
-      secrets = SECRET_FIELDS.fetch(type, []) & payload.keys
-      invalid!("payload_secret_field", "#{where} (#{type} #{source_id}) includes #{secrets.join(', ')}. Leave credential fields out of the export.") if
+      secrets = secret_key_paths(payload)
+      invalid!("payload_secret_field", "#{where} (#{type} #{source_id}) includes #{secrets.first(5).join(', ')}. Leave credential fields out of the export.") if
         secrets.any?
 
       canonical = canonical_json(payload)
@@ -189,6 +197,26 @@ module ExternalWorkforceHistory
 
       Record.new(record_type: type, source_id: source_id, canonical_payload: canonical, payload_sha256: checksum,
         chunk_index: chunk_index)
+    end
+
+    # Paths of every credential-looking key, nested objects and arrays included.
+    # Depth-capped so a hostile payload cannot exhaust the stack before
+    # canonical_json reports its depth error.
+    def secret_key_paths(value, path = nil, depth = 0, found = [])
+      return found if depth > MAX_DEPTH + 1
+
+      case value
+      when Hash
+        value.each do |key, item|
+          name = key.to_s
+          child = path ? "#{path}.#{name}" : name
+          found << child if name.downcase.match?(SECRET_KEY_FORMAT)
+          secret_key_paths(item, child, depth + 1, found)
+        end
+      when Array
+        value.each_with_index { |item, index| secret_key_paths(item, "#{path}[#{index}]", depth + 1, found) }
+      end
+      found
     end
 
     def normalize(value, depth)

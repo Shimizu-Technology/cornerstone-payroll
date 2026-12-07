@@ -18,8 +18,8 @@ module ExternalWorkforceHistory
         record_types: Contract::RECORD_TYPES.keys,
         snapshots: snapshots.map { |snapshot| snapshot_summary(snapshot, stored.fetch(snapshot.id, 0)) },
         # Choices for a match decision, including former (terminated) employees.
-        employees: Employee.where(company_id: company.id).order(:last_name, :first_name, :id).limit(2000)
-          .map { |employee| employee_payload(employee) },
+        employees: Employee.where(company_id: company.id).select(:id, :first_name, :middle_name, :last_name, :status)
+          .order(:last_name, :first_name, :id).limit(2000).map { |employee| employee_payload(employee) },
         mapping_counts: {
           total: mappings.count,
           by_worker_status: mappings.group(:worker_status).count,
@@ -94,9 +94,8 @@ module ExternalWorkforceHistory
       total = scope.count
       rows = scope.order(:source_display_name, :id).offset((page - 1) * MAPPINGS_PER_PAGE).limit(MAPPINGS_PER_PAGE).to_a
       employee_ids = rows.flat_map { |row| [ row.employee_id, row.proposed_employee_id, *row.candidate_employee_ids ] }.compact.uniq
-      employees = Employee.where(company_id: company.id, id: employee_ids).index_by(&:id)
-      logins = EmployeeAccountLink.where(company_id: company.id, employee_id: rows.filter_map(&:employee_id), status: "active")
-        .distinct.pluck(:employee_id).to_set
+      employees = Employee.where(company_id: company.id, id: employee_ids).select(:id, :first_name, :middle_name, :last_name, :status).index_by(&:id)
+      logins = IdentityMapper.payroll_login_employee_ids(company, rows.filter_map(&:employee_id))
       users = User.where(id: rows.flat_map { |row| [ row.decided_by_user_id, row.login_link_verified_by_user_id ] }.compact.uniq)
         .index_by(&:id)
 
@@ -110,8 +109,8 @@ module ExternalWorkforceHistory
     end
 
     def mapping(company:, mapping:)
-      employees = Employee.where(company_id: company.id,
-        id: [ mapping.employee_id, mapping.proposed_employee_id, *mapping.candidate_employee_ids ].compact).index_by(&:id)
+      employees = Employee.where(company_id: company.id, id: [ mapping.employee_id, mapping.proposed_employee_id, *mapping.candidate_employee_ids ].compact)
+        .select(:id, :first_name, :middle_name, :last_name, :status).index_by(&:id)
       logins = IdentityMapper.payroll_login_linked?(company, mapping.employee_id) ? Set[mapping.employee_id] : Set.new
       users = User.where(id: [ mapping.decided_by_user_id, mapping.login_link_verified_by_user_id ].compact).index_by(&:id)
       mapping_payload(mapping, employees, logins, users)
@@ -143,9 +142,17 @@ module ExternalWorkforceHistory
         completed_at: snapshot.completed_at&.iso8601,
         verified_at: snapshot.verified_at&.iso8601,
         last_failure: snapshot.failure_code && {
-          code: snapshot.failure_code, detail: snapshot.failure_detail, failed_at: snapshot.failed_at&.iso8601
+          code: snapshot.failure_code, detail: failure_detail(snapshot), failed_at: snapshot.failed_at&.iso8601
         }
       }
+    end
+
+    # An interrupted or crashed import may carry a raw database or network
+    # message from before messages were screened; show a plain sentence.
+    def failure_detail(snapshot)
+      return snapshot.failure_detail unless snapshot.failure_code == "interrupted"
+
+      "The import stopped before it finished. Run the same import again to resume."
     end
 
     def mapping_payload(mapping, employees, logins, users)

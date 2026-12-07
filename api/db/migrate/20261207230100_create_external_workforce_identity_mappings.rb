@@ -40,7 +40,9 @@ class CreateExternalWorkforceIdentityMappings < ActiveRecord::Migration[8.1]
       t.index %i[company_id source_system source_worker_id], unique: true, name: :idx_ext_workforce_mappings_worker
       t.index %i[company_id disposition], name: :idx_ext_workforce_mappings_disposition
       t.index %i[company_id worker_status], name: :idx_ext_workforce_mappings_worker_status
-      t.index %i[employee_id company_id], where: "employee_id IS NOT NULL", name: :idx_ext_workforce_mappings_employee
+      # One Payroll employee can be matched to only one external worker per source.
+      t.index %i[company_id source_system employee_id], unique: true,
+        where: "disposition = 'matched' AND employee_id IS NOT NULL", name: :idx_ext_workforce_mappings_employee
       t.index %i[proposed_employee_id company_id], where: "proposed_employee_id IS NOT NULL", name: :idx_ext_workforce_mappings_proposed
       t.index %i[snapshot_id company_id source_system], name: :idx_ext_workforce_mappings_snapshot
       t.index %i[worker_record_id company_id], name: :idx_ext_workforce_mappings_record

@@ -2886,10 +2886,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_230100) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["company_id", "disposition"], name: "idx_ext_workforce_mappings_disposition"
+    t.index ["company_id", "source_system", "employee_id"], name: "idx_ext_workforce_mappings_employee", unique: true, where: "(((disposition)::text = 'matched'::text) AND (employee_id IS NOT NULL))"
     t.index ["company_id", "source_system", "source_worker_id"], name: "idx_ext_workforce_mappings_worker", unique: true
     t.index ["company_id", "worker_status"], name: "idx_ext_workforce_mappings_worker_status"
     t.index ["decided_by_user_id"], name: "idx_ext_workforce_mappings_decided_by", where: "(decided_by_user_id IS NOT NULL)"
-    t.index ["employee_id", "company_id"], name: "idx_ext_workforce_mappings_employee", where: "(employee_id IS NOT NULL)"
     t.index ["login_link_verified_by_user_id"], name: "idx_ext_workforce_mappings_login_verifier", where: "(login_link_verified_by_user_id IS NOT NULL)"
     t.index ["proposed_employee_id", "company_id"], name: "idx_ext_workforce_mappings_proposed", where: "(proposed_employee_id IS NOT NULL)"
     t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_workforce_mappings_snapshot"

@@ -44,6 +44,10 @@ RSpec.describe "External workforce history migrations" do
         tables.each { |table| expect(connection.table_exists?(table)).to be(true) }
         expect(connection.check_constraints(:external_workforce_snapshot_records).map(&:name))
           .to include("ext_workforce_records_payload_sha_check", "ext_workforce_records_bytesize_check")
+        # The database, not application code, keeps one worker per employee.
+        employee_index = connection.indexes(:external_workforce_identity_mappings).find { |index| index.name == "idx_ext_workforce_mappings_employee" }
+        expect(employee_index).to have_attributes(unique: true, columns: %w[company_id source_system employee_id])
+        expect(employee_index.where).to include("matched").and include("employee_id IS NOT NULL")
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         status = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }
         tables.each do |table|

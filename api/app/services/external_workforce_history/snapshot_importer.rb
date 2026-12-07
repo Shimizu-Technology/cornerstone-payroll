@@ -152,7 +152,7 @@ module ExternalWorkforceHistory
         end
 
         locked.update!(status: "completed", completed_at: Time.current)
-        proposed = @identity_mapper.propose_for_snapshot!(company: locked_company, snapshot: locked)
+        proposed = @identity_mapper.propose_for_snapshot!(company: locked_company, snapshot: locked, actor: actor)
         audit!(actor, locked_company, locked, "external_workforce_history#snapshot_completed",
           record_total: inventory[:record_total], bundle_sha256: inventory[:bundle_sha256], proposed_mappings: proposed)
         { snapshot: locked, proposed_mappings: proposed }
@@ -165,10 +165,13 @@ module ExternalWorkforceHistory
         details: mismatch)
     end
 
-    # Runs a whole bundle: begin or resume, every chunk, then completion. Any
-    # interruption after the snapshot starts marks it failed for a later retry.
+    # Runs a whole bundle: begin or resume, every chunk, then completion. The
+    # whole bundle is checked first, so a bad checksum, duplicate or secret
+    # field never leaves a snapshot or evidence rows behind. Any interruption
+    # after the snapshot starts marks it failed for a later retry.
     def import!(company:, reader:, authorize:)
       manifest = Contract.validate_manifest!(reader.manifest)
+      check_bundle!(preview(company: company, reader: reader))
       snapshot, state = begin!(company: company, manifest: manifest, authorize: authorize)
       return summary(snapshot, state, inserted: 0, already_present: 0, proposed_mappings: 0) if state == :already_finished
 
@@ -185,9 +188,20 @@ module ExternalWorkforceHistory
       rescue StandardError => error
         code = error.is_a?(Error) ? error.code : "interrupted"
         unless code.in?(%w[payload_conflict inventory_mismatch])
-          mark_failed!(company: company, snapshot: snapshot, code: code, detail: error.message.to_s.truncate(500),
-            authorize: authorize)
+          # Only our own messages are kept; a database or network error's text
+          # goes to the log, never to the operator's screen.
+          detail = if error.is_a?(Error) then error.message.to_s.truncate(500)
+          else
+            Rails.logger.error("[ExternalWorkforceHistory] snapshot #{snapshot.id} import failed: #{error.class}: #{error.message.to_s.truncate(500)}")
+            "The import stopped before it finished (#{error.class.name.demodulize}). Run the same import again to resume."
+          end
+          mark_failed!(company: company, snapshot: snapshot, code: code, detail: detail, authorize: authorize)
         end
+        raise
+      rescue Interrupt
+        # Ctrl-C is not a StandardError; the committed chunks stay and a retry resumes.
+        mark_failed!(company: company, snapshot: snapshot, code: "interrupted", detail: "The import was interrupted.",
+          authorize: authorize)
         raise
       end
 
@@ -210,6 +224,16 @@ module ExternalWorkforceHistory
     end
 
     private
+
+    def check_bundle!(preview)
+      return if preview[:bundle_matches]
+
+      raise Error.new("bundle_mismatch",
+        "The bundle's records do not match its manifest (counts or bundle_sha256). Nothing was imported.",
+        status: :unprocessable_content,
+        details: { bundle_sha256: preview[:bundle_sha256], record_total: preview[:record_total],
+                   record_counts: preview[:record_counts] })
+    end
 
     def dedupe!(records)
       by_key = {}

@@ -45,7 +45,8 @@ module Api
           skip_default_audit_log!
           payload = workspace.record(company: current_company, record_id: params[:id])
           AuditLog.record!(
-            user: current_user, company_id: current_company.id, action: "external_workforce_history#record_retrieved",
+            user: current_user, organization_id: current_company.organization_id, company_id: current_company.id,
+            action: "external_workforce_history#record_retrieved",
             record_type: "ExternalWorkforceSnapshotRecord", record_id: payload[:record_id], event_category: "document_access",
             metadata: { record_type: payload[:record_type], source_id: payload[:source_id], verified: payload[:verified] }
           )

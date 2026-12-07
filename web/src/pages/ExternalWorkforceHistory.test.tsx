@@ -166,7 +166,9 @@ describe('ExternalWorkforceHistory', () => {
       reason: 'Email and name match',
       lock_version: 0,
     }));
-    expect(await screen.findByText('Matched to Ana Cruz')).toBeTruthy();
+    const matched = await screen.findByText('Matched to Ana Cruz');
+    // The summary sits below the form, so saving never moves the Save button (UI-07).
+    expect(save.compareDocumentPosition(matched) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(loginSpy).not.toHaveBeenCalled();
 
     const benCard = screen.getByText('Ben Santos', { selector: 'p' }).closest('li') as HTMLElement;
@@ -174,7 +176,7 @@ describe('ExternalWorkforceHistory', () => {
     expect(within(benCard).getByRole('option', { name: 'Former worker, keep history only' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Former' }));
-    await waitFor(() => expect(mappingsSpy).toHaveBeenLastCalledWith({ filter: 'former', q: undefined }));
+    await waitFor(() => expect(mappingsSpy).toHaveBeenLastCalledWith({ filter: 'former', q: undefined, page: 1 }));
     expect(screen.getByRole('button', { name: 'Former' }).getAttribute('aria-pressed')).toBe('true');
   });
 
@@ -189,5 +191,46 @@ describe('ExternalWorkforceHistory', () => {
     fireEvent.click(within(benCard).getByRole('button', { name: 'Flag a problem' }));
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('Describe the mismatch');
+  });
+
+  it('pages through workers past the first 50 and shows the sign-in note', async () => {
+    const flagged: WorkforceMapping = {
+      ...ben,
+      login_link: { status: 'mismatch_flagged', payroll_login_linked: false, by: 'Rosa Admin', at: '2026-12-07T10:00:00Z', note: 'AIRE login belongs to a manager' },
+    };
+    const mappingsSpy = vi.spyOn(externalWorkforceHistoryApi, 'getMappings').mockImplementation(async ({ page = 1 }) => ({
+      filter: 'all', page, per_page: 50, total: 120, mappings: page === 1 ? [ana] : page === 2 ? [flagged] : [],
+    }));
+
+    render(<ExternalWorkforceHistory />);
+
+    expect(await screen.findByText('Showing 1–1 of 120')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Previous' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(mappingsSpy).toHaveBeenLastCalledWith({ filter: 'all', q: undefined, page: 2 }));
+    expect(await screen.findByText('Showing 51–51 of 120')).toBeTruthy();
+    expect(screen.getByText('AIRE login belongs to a manager')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Previous' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('keeps the newest records answer when an older request finishes last', async () => {
+    vi.spyOn(externalWorkforceHistoryApi, 'getMappings').mockResolvedValue(page([ana]));
+    const row = (id: number, sourceId: string) => ({
+      id, record_type: 'time_entry', source_id: sourceId, payload_sha256: 'c'.repeat(64), payload_bytesize: 40, chunk_index: 0, created_at: '2026-12-07T09:06:00Z',
+    });
+    const resolvers: Array<(value: Awaited<ReturnType<typeof externalWorkforceHistoryApi.getRecords>>) => void> = [];
+    vi.spyOn(externalWorkforceHistoryApi, 'getRecords').mockImplementation(() => new Promise((resolve) => { resolvers.push(resolve); }));
+
+    render(<ExternalWorkforceHistory />);
+    await screen.findByText('aire-full-2026-12-07');
+    fireEvent.click(screen.getByRole('button', { name: /Browse records/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Find records' }));
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+
+    resolvers[1]({ snapshot_id: 5, page: 1, per_page: 50, total: 1, records: [row(2, '222')] });
+    expect(await screen.findByText('#222')).toBeTruthy();
+    resolvers[0]({ snapshot_id: 5, page: 1, per_page: 50, total: 1, records: [row(1, '111')] });
+    await waitFor(() => expect(screen.queryByText('#111')).toBeNull());
+    expect(screen.getByText('#222')).toBeTruthy();
   });
 });

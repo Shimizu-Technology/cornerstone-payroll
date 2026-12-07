@@ -42,11 +42,14 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
     end
   end
 
-  # Raises on one chunk the first time it is read, like a dropped connection.
-  def interrupting_reader(dir, fail_on:)
+  # Raises on one chunk during the import, like a dropped connection. The
+  # first read of each chunk is the pre-write bundle check, which still passes.
+  def interrupting_reader(dir, fail_on:, error: IOError.new("connection reset while reading #{fail_on}"))
     reader = ExternalWorkforceHistory::BundleReader.new(dir)
+    reads = Hash.new(0)
     allow(reader).to receive(:chunk).and_wrap_original do |original, path|
-      raise IOError, "connection reset while reading #{path}" if path == fail_on
+      reads[path] += 1
+      raise error if path == fail_on && reads[path] > 1
 
       original.call(path)
     end
@@ -98,6 +101,10 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
 
       snapshot = in_company { ExternalWorkforceSnapshot.sole }
       expect(snapshot).to have_attributes(status: "failed", failure_code: "interrupted", attempt_count: 1)
+      # The raw error text stays in the log, never on the operator's screen.
+      expect(snapshot.failure_detail).not_to include("connection reset")
+      expect(in_company { ExternalWorkforceHistory::Workspace.new.index(company: company) }[:snapshots].first[:last_failure][:detail])
+        .not_to include("connection reset")
       partial = stored_evidence(snapshot.id)
       expect(partial.size).to eq(4)
 
@@ -145,11 +152,24 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
       File.write(File.join(bundle_dir, "chunk-0000.json"),
         JSON.generate({ "chunk_index" => 0, "records" => tampered.first(2) }))
 
-      expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error|
-        expect(error.code).to eq("payload_conflict")
-        expect(error.details[:conflicts]).to contain_exactly(include(record_type: "worker", source_id: "11",
-          stored_payload_sha256: records[0]["payload_sha256"], offered_payload_sha256: tampered[0]["payload_sha256"]))
-      }
+      # The bundle check catches it before anything is written: the tampered
+      # record no longer adds up to the manifest's bundle checksum.
+      expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("bundle_mismatch") }
+      expect(stored_evidence(snapshot.id)).to eq(original)
+
+      # Offered straight to the snapshot (a second operator, a bug), the stored bytes still win.
+      reader = ExternalWorkforceHistory::BundleReader.new(bundle_dir)
+      manifest = ExternalWorkforceHistory::Contract.validate_manifest!(reader.manifest)
+      offered = ExternalWorkforceHistory::Contract.validate_chunk!(reader.chunk("chunk-0000.json"), manifest, 0)
+      in_company do
+        resumed, = importer.begin!(company: company, manifest: manifest, authorize: authorize)
+        expect { importer.ingest_chunk!(company: company, snapshot: resumed, records: offered, authorize: authorize) }
+          .to raise_error(ExternalWorkforceHistory::Error) { |error|
+            expect(error.code).to eq("payload_conflict")
+            expect(error.details[:conflicts]).to contain_exactly(include(record_type: "worker", source_id: "11",
+              stored_payload_sha256: records[0]["payload_sha256"], offered_payload_sha256: tampered[0]["payload_sha256"]))
+          }
+      end
       expect(stored_evidence(snapshot.id)).to eq(original)
       expect(in_company { snapshot.reload }).to have_attributes(status: "failed", failure_code: "payload_conflict")
     end
@@ -163,15 +183,51 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
       expect(in_company { ExternalWorkforceSnapshotRecord.count }).to eq(6)
     end
 
-    it "marks the snapshot failed when the stored inventory does not match the declared bundle checksum" do
-      write_bundle(bundle_dir, records: records, overrides: { "bundle_sha256" => "0" * 64 })
+    it "marks the snapshot failed when the stored inventory no longer matches the manifest" do
+      write_bundle(bundle_dir, records: records, chunk_size: 2)
+      manifest = ExternalWorkforceHistory::BundleReader.new(bundle_dir).manifest
+      snapshot, = in_company { importer.begin!(company: company, manifest: manifest, authorize: authorize) }
+      first_chunk = ExternalWorkforceHistory::Contract.validate_chunk!(
+        ExternalWorkforceHistory::BundleReader.new(bundle_dir).chunk("chunk-0000.json"),
+        ExternalWorkforceHistory::Contract.validate_manifest!(manifest), 0
+      )
+      in_company { importer.ingest_chunk!(company: company, snapshot: snapshot, records: first_chunk, authorize: authorize) }
 
-      expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error|
-        expect(error.code).to eq("inventory_mismatch")
-        expect(error.details).to include(expected_bundle_sha256: "0" * 64)
-      }
+      expect { in_company { importer.finalize!(company: company, snapshot: snapshot, authorize: authorize) } }
+        .to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("inventory_mismatch") }
       expect(in_company { ExternalWorkforceSnapshot.sole }).to have_attributes(status: "failed", failure_code: "inventory_mismatch")
       expect(in_company { ExternalWorkforceIdentityMapping.count }).to eq(0)
+    end
+
+    it "checks the whole bundle before writing, so a bad checksum, duplicate or secret leaves nothing behind" do
+      write_bundle(bundle_dir, records: records, overrides: { "bundle_sha256" => "0" * 64 })
+      expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("bundle_mismatch") }
+
+      # Valid first chunk, conflicting duplicate in the last.
+      twin = bundle_record("worker", aire_worker(11, first_name: "Anna", last_name: "Cruz"))
+      write_bundle(bundle_dir, records: records + [ twin ], chunk_size: 2)
+      expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_conflict") }
+
+      # Valid first chunk, credential in a later chunk.
+      leaky = bundle_record("pay_document_delivery", { "id" => 3, "pay_document_request_id" => 1, "token_digest" => "abc" })
+      write_bundle(bundle_dir, records: records + [ leaky ], chunk_size: 2)
+      expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_secret_field") }
+
+      expect(in_company { ExternalWorkforceSnapshot.count }).to eq(0)
+      expect(in_company { ExternalWorkforceSnapshotRecord.count }).to eq(0)
+    end
+
+    it "marks the snapshot failed on Ctrl-C and resumes cleanly" do
+      write_bundle(bundle_dir, records: records, chunk_size: 2)
+
+      expect do
+        in_company do
+          importer.import!(company: company, reader: interrupting_reader(bundle_dir, fail_on: "chunk-0001.json", error: Interrupt.new), authorize: authorize)
+        end
+      end.to raise_error(Interrupt)
+      expect(in_company { ExternalWorkforceSnapshot.sole }).to have_attributes(status: "failed", failure_code: "interrupted", attempt_count: 1)
+
+      expect(import!).to include(status: "completed", state: :resumed, stored_record_count: 6)
     end
 
     it "keeps operator mappings and decisions intact across a later interrupted and retried snapshot" do
@@ -212,7 +268,13 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
       expect(import!(second_dir)).to include(status: "completed", state: :resumed, proposed_mappings: 1)
 
       in_company do
-        expect(ExternalWorkforceIdentityMapping.where(id: before.map { |row| row["id"] }).order(:id).map(&:attributes)).to eq(before)
+        # Decisions and sign-in checks are exactly as the operator left them;
+        # only what AIRE reports (name, email, current or former) may refresh.
+        decision_columns = %w[id disposition disposition_source employee_id proposed_employee_id decided_by_user_id decided_at decision_reason
+                              login_link_status login_link_verified_by_user_id login_link_verified_at login_link_note]
+        expect(ExternalWorkforceIdentityMapping.where(id: before.map { |row| row["id"] }).order(:id).map { |row| row.attributes.slice(*decision_columns) })
+          .to eq(before.map { |row| row.slice(*decision_columns) })
+        expect(ExternalWorkforceIdentityMapping.find_by!(source_worker_id: "11")).to have_attributes(source_email: "ana.new@harborfinch.test")
         expect(ExternalWorkforceIdentityMapping.find_by!(source_worker_id: "11")).to have_attributes(
           disposition: "matched", employee_id: ana.id, decided_by_user_id: admin.id, login_link_status: "verified"
         )
@@ -239,9 +301,51 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
       expect { ExternalWorkforceHistory::Contract.validate_record!(with_pin, 0, 0) }
         .to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_secret_field") }
 
+      mismatched_type = bundle_record("worker", aire_worker(19, first_name: "Kai", last_name: "Ada").merge("kiosk_pin_lookup_hash" => "ab"))
+      expect { ExternalWorkforceHistory::Contract.validate_record!(mismatched_type, 0, 0) }
+        .to raise_error(ExternalWorkforceHistory::Error, /kiosk_pin_lookup_hash/)
+
       mismatched = bundle_record("worker", aire_worker(16, first_name: "Kai", last_name: "Ada")).merge("source_id" => "17")
       expect { ExternalWorkforceHistory::Contract.validate_record!(mismatched, 0, 0) }
         .to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_invalid") }
+    end
+
+    it "refuses credential keys in any record type and at any depth, but not ordinary fields" do
+      delivery = bundle_record("pay_document_delivery", { "id" => 3, "pay_document_request_id" => 1, "token_digest" => "abc" })
+      expect { ExternalWorkforceHistory::Contract.validate_record!(delivery, 0, 0) }
+        .to raise_error(ExternalWorkforceHistory::Error, /token_digest/) { |error| expect(error.code).to eq("payload_secret_field") }
+
+      nested = bundle_record("setting", { "id" => 4, "value" => { "providers" => [ { "name" => "mail", "client_secret" => "x" } ] } })
+      expect { ExternalWorkforceHistory::Contract.validate_record!(nested, 0, 0) }
+        .to raise_error(ExternalWorkforceHistory::Error, /value\.providers\[0\]\.client_secret/)
+
+      %w[password_digest encrypted_ssn api_key Secret].each do |key|
+        record = bundle_record("audit_log", { "id" => 5, "metadata" => { key => "x" } })
+        expect { ExternalWorkforceHistory::Contract.validate_record!(record, 0, 0) }
+          .to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_secret_field") }
+      end
+
+      benign = bundle_record("payroll_obligation_correction", { "id" => 6, "request_digest" => "d" * 64, "kiosk_pin_last_rotated_at" => nil,
+                                                                 "payroll_integration_uuid" => SecureRandom.uuid, "token_hint" => "abcd" })
+      expect(ExternalWorkforceHistory::Contract.validate_record!(benign, 0, 0)).to be_a(ExternalWorkforceHistory::Contract::Record)
+    end
+
+    it "accepts every AIRE history table, including downloads, report exports, lock rollouts and integration commands" do
+      %w[pay_document_download report_export payroll_lock_rollout payroll_integration_command].each do |type|
+        expect(ExternalWorkforceHistory::Contract::RECORD_TYPES).to have_key(type)
+      end
+      expect(ExternalWorkforceHistory::Contract::RECORD_TYPES.values).not_to include("payroll_account_link_sessions", "payroll_integration_grants")
+
+      extra = [
+        bundle_record("pay_document_download", { "id" => 8, "pay_document_delivery_id" => 3, "pay_document_item_id" => 2, "bundled" => false,
+                                                 "ip_address" => "10.0.0.1", "created_at" => "2026-12-01T00:00:00.000Z" }),
+        bundle_record("payroll_lock_rollout", { "id" => 1, "cutoff_enforcement_starts_on" => "2026-11-16", "reason" => "Cutover" }),
+        bundle_record("payroll_integration_command", { "id" => 9, "command_id" => SecureRandom.uuid, "action" => "approve", "response_status" => 200,
+                                                       "result_metadata" => { "ok" => true } }),
+        bundle_record("report_export", { "id" => 10, "public_id" => "rx_1", "export_type" => "time", "entry_snapshot" => [] })
+      ]
+      write_bundle(bundle_dir, records: records + extra)
+      expect(import!).to include(status: "completed", inserted: 10)
     end
 
     it "computes the same bundle checksum however records are chunked" do
@@ -287,6 +391,29 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
           ActiveRecord::Base.transaction(requires_new: true) { ExternalWorkforceSnapshot.where(id: result[:snapshot_id]).delete_all }
         end.to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
       end
+    end
+  end
+
+  describe "verification" do
+    it "scans every record before taking the company lock, then flips the status under it" do
+      write_bundle(bundle_dir, records: records)
+      snapshot_id = import![:snapshot_id]
+      verifier = ExternalWorkforceHistory::SnapshotVerifier.new
+      events = []
+      allow(verifier).to receive(:check).and_wrap_original do |original, snapshot|
+        events << :scan
+        original.call(snapshot)
+      end
+      allow(ExternalWorkforceHistory::Gate).to receive(:with_locked_company).and_wrap_original do |original, *args, **kwargs, &block|
+        events << :lock
+        original.call(*args, **kwargs, &block)
+      end
+
+      result = in_company { verifier.verify!(company: company, snapshot_id: snapshot_id, authorize: authorize) }
+
+      expect(events).to eq(%i[scan lock])
+      expect(result).to include(verified: true, status: "verified")
+      expect(in_company { ExternalWorkforceSnapshot.find(snapshot_id) }).to have_attributes(status: "verified", verified_by_user_id: admin.id)
     end
   end
 

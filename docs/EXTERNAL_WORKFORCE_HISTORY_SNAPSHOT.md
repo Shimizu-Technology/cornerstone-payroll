@@ -103,11 +103,15 @@ Each type is one AIRE table (`aire-services/backend/db/structure.sql`):
 | `payroll_calendar_period` | `payroll_calendar_periods` | `pay_document_request` | `pay_document_requests` |
 | `payroll_calendar_period_revision` | `payroll_calendar_period_revisions` | `pay_document_delivery` | `pay_document_deliveries` |
 | `payroll_cutoff_acknowledgement` | `payroll_cutoff_acknowledgements` | `pay_document_item` | `pay_document_items` |
+| `pay_document_download` | `pay_document_downloads` | `report_export` | `report_exports` |
+| `payroll_lock_rollout` | `payroll_lock_rollouts` | `payroll_integration_command` | `payroll_integration_commands` |
 | `setting` | `settings` | `audit_log` | `audit_logs` |
 
 Approvals and corrections live in `time_entries` (approval and overtime columns), `review_batches`/`review_batch_items` and `payroll_time_entry_revisions`. Leave decision history is the `leave_requests` row (`reviewed_*`, `cancelled_*`) plus its `audit_logs` rows. AIRE has no sites table; its kiosk is one shared location, so v1 has no site type. Site media, Active Storage blobs, Solid Queue and the integration outbox are out of scope; public site content is Phase 5.
 
-Secrets do not belong in a bundle. Leave out `users.kiosk_pin_digest` and `users.kiosk_pin_lookup_hash`, and `pay_document_deliveries.token_digest`; the rest of the row is kept.
+Two AIRE tables are deliberately **not** record types because they hold only sign-in or access tokens, not history: `payroll_account_link_sessions` (one-time account-linking sessions) and `payroll_integration_grants` (integration access tokens). Neither is exported.
+
+Secrets do not belong in a bundle. Leave out `users.kiosk_pin_digest` and `users.kiosk_pin_lookup_hash`, and `pay_document_deliveries.token_digest`; the rest of the row is kept. Payroll refuses a record that carries a credential-looking key at any depth, in any record type: `password`, `secret`, `credential(s)`, `api_key`, `private_key`, `*_token_digest`, `*_pin_digest`, `*_pin_lookup_hash`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `bearer_token`, or a name starting `encrypted_`. Only key names are checked, so ordinary fields such as `request_digest` and `payroll_integration_uuid` are fine.
 
 ## Import, retry and verification
 
@@ -131,7 +135,8 @@ bin/rails workforce_history:verify_snapshot COMPANY_ID=14 SNAPSHOT_KEY=aire-full
 
 Each chunk is committed in its own transaction, under the canonical lock order (organization, company, phone clock switch, then the actor's access is checked again).
 
-- **Interrupted import.** Chunks already committed stay. The snapshot is marked `failed` with the reason (`interrupted` for a crash or lost connection). Run the same command again: the snapshot resumes (`attempt_count` goes up), records already stored with the same checksum are skipped, and the rest are added. The final counts, bytes and checksums equal an uninterrupted import.
+- **Checked before anything is written.** The import first reads the whole bundle: every checksum, duplicate, secret key, count and the bundle checksum. A bundle that fails any check stops with nothing stored, and no snapshot is created.
+- **Interrupted import.** Chunks already committed stay (this includes Ctrl-C). The snapshot is marked `failed` with the reason (`interrupted` for a crash or lost connection). Run the same command again: the snapshot resumes (`attempt_count` goes up), records already stored with the same checksum are skipped, and the rest are added. The final counts, bytes and checksums equal an uninterrupted import.
 - **Different bytes on retry.** If a chunk now carries different bytes for a `(record_type, source_id)` already stored, the import stops with `payload_conflict`, lists both checksums, and keeps the stored original. Nothing is overwritten.
 - **Different manifest.** Re-using a snapshot key with a different manifest stops with `manifest_conflict`.
 - **Completion.** The snapshot completes only when stored counts by type, the total and the recomputed bundle checksum all match the manifest. Otherwise it is marked `failed` with `inventory_mismatch` and the import can be retried.
@@ -139,21 +144,21 @@ Each chunk is committed in its own transaction, under the canonical lock order (
 
 ## Worker identity mapping
 
-When a snapshot completes, every `worker` record that has no mapping yet gets one. Workers already mapped are never touched by an import, so operator decisions survive every retry and every later snapshot.
+When a snapshot completes, every `worker` record that has no mapping yet gets one. Workers already mapped are never given a new proposal by an import, so operator decisions survive every retry and every later snapshot. A later snapshot does refresh what AIRE reports about an already mapped worker (name, email and current or former), so a worker who separates after the first import can be archived or marked not applicable. A refresh never changes a decision, and it is skipped if it would contradict one (a worker decided "archive only" stays former).
 
 - **Former or current.** A worker is former when AIRE has `terminated_at` or `termination_effective_on` set, or `is_active` is false.
-- **Suggested (`proposed`).** Only when exactly one Payroll employee is supported by either an existing AIRE time-tracking mapping (same AIRE user ID or `payroll_integration_uuid`) or by both the same email and the same first and last name.
+- **Suggested (`proposed`).** Only when exactly one Payroll employee is supported by either an existing AIRE time-tracking mapping (same AIRE user ID or `payroll_integration_uuid`) or by both the same email and the same first and last name. If the saved time-tracking mapping for that AIRE user ID names a different permanent `payroll_integration_uuid`, it is `ambiguous` instead.
 - **`ambiguous`.** More than one possible employee, or a name match without the email. The candidates are listed; nothing is merged.
 - **`unmatched`.** No possible employee.
 
-An operator then records `matched` (with an employee in the same company), `unmatched`, `former_worker_archive_only` (former workers only) or `deferred_for_resolution`. Every decision needs a reason of at least 3 characters and records who decided and when, plus an audit log entry with the before and after values. One Payroll employee can be matched to only one AIRE worker; a second candidate is deferred for resolution. Stale edits are refused (`lock_version`).
+An operator then records `matched` (with an employee in the same company), `unmatched`, `former_worker_archive_only` (former workers only) or `deferred_for_resolution`. Every decision needs a reason of at least 3 characters and records who decided and when, plus an audit log entry with the before and after values. One Payroll employee can be matched to only one AIRE worker, enforced by the database; a second worker for the same employee is deferred for resolution. Stale edits are refused (`lock_version`).
 
 ### Login links are separate
 
 Matching a worker to an employee never creates, binds or changes a sign-in. Login-link status is recorded on its own:
 
 - `unverified`: the default.
-- `verified`: only for a matched current worker whose Payroll employee already has an active employee-app sign-in. The operator confirms it belongs to the same person.
+- `verified`: only for a matched current worker whose Payroll employee already has an active employee-app sign-in held by an active user and not locked out of activation. The operator confirms it belongs to the same person.
 - `not_applicable_former`: former workers only.
 - `mismatch_flagged`: needs a note explaining the problem.
 
@@ -161,7 +166,7 @@ Changing the match of a verified worker returns the status to `unverified`.
 
 ## Admin page and API
 
-The page is **Workforce history** under client settings (`/companies/:companyId/workforce-history`). It shows only for a demo company, to firm admins (`manage_external_workforce_history`: super_admin, org_admin, admin). Managers, accountants and time supervisors get 403. Support view sessions get 403.
+The page is **Workforce history** under client settings (`/companies/:companyId/workforce-history`). The sidebar shows it only for a demo company and only to firm admins; the API also needs the phone clock switched on for the company (the same gate as the other timekeeping pages), and without it answers 404 and the page says it is switched off. It is for firm admins (`manage_external_workforce_history`: super_admin, org_admin, admin). Managers, accountants and time supervisors get 403. Support view sessions get 403.
 
 | Method | Path (`/api/v1/admin/external_workforce_history…`) | Purpose |
 |---|---|---|

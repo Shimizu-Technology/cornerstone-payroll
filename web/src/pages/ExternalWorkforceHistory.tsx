@@ -89,6 +89,10 @@ export default function ExternalWorkforceHistory() {
   const [query, setQuery] = useState('');
   const [mappings, setMappings] = useState<WorkforceMappingPage | null>(null);
 
+  const recordsSeqRef = useRef(0);
+  const originalSeqRef = useRef(0);
+  const verifySeqRef = useRef(0);
+  const appliedQueryRef = useRef('');
   const loadSeqRef = useRef(0);
   const loadIndex = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -107,10 +111,11 @@ export default function ExternalWorkforceHistory() {
   }, []);
 
   const mappingSeqRef = useRef(0);
-  const loadMappings = useCallback(async (nextFilter: MappingFilter, nextQuery: string) => {
+  const loadMappings = useCallback(async (nextFilter: MappingFilter, nextQuery: string, nextPage = 1) => {
     const seq = ++mappingSeqRef.current;
+    appliedQueryRef.current = nextQuery;
     try {
-      const data = await externalWorkforceHistoryApi.getMappings({ filter: nextFilter, q: nextQuery.trim() || undefined });
+      const data = await externalWorkforceHistoryApi.getMappings({ filter: nextFilter, q: nextQuery.trim() || undefined, page: nextPage });
       if (seq === mappingSeqRef.current) setMappings(data);
     } catch (err) {
       if (seq === mappingSeqRef.current) setToast({ tone: 'error', text: errorMessage(err, 'Workers could not be loaded.') });
@@ -133,40 +138,49 @@ export default function ExternalWorkforceHistory() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Each request keeps only its own answer: a slower, older response never
+  // replaces the records, original or result of a newer one.
   async function loadRecords(snapshotId: number, event?: FormEvent) {
     event?.preventDefault();
+    const seq = ++recordsSeqRef.current;
+    originalSeqRef.current += 1;
     setSelectedSnapshotId(snapshotId);
     setOriginal(null);
     try {
-      setRecords(await externalWorkforceHistoryApi.getRecords(snapshotId, {
+      const data = await externalWorkforceHistoryApi.getRecords(snapshotId, {
         record_type: recordType || undefined,
         source_id: sourceId.trim() || undefined,
-      }));
+      });
+      if (seq === recordsSeqRef.current) setRecords(data);
     } catch (err) {
-      setToast({ tone: 'error', text: errorMessage(err, 'Records could not be loaded.') });
+      if (seq === recordsSeqRef.current) setToast({ tone: 'error', text: errorMessage(err, 'Records could not be loaded.') });
     }
   }
 
   async function openOriginal(recordId: number) {
+    const seq = ++originalSeqRef.current;
     try {
-      setOriginal(await externalWorkforceHistoryApi.getRecord(recordId));
+      const data = await externalWorkforceHistoryApi.getRecord(recordId);
+      if (seq === originalSeqRef.current) setOriginal(data);
     } catch (err) {
-      setToast({ tone: 'error', text: errorMessage(err, 'The original record could not be opened.') });
+      if (seq === originalSeqRef.current) setToast({ tone: 'error', text: errorMessage(err, 'The original record could not be opened.') });
     }
   }
 
   async function verifySnapshot(snapshotId: number) {
+    const seq = ++verifySeqRef.current;
     setVerifyingId(snapshotId);
     try {
       const result = await externalWorkforceHistoryApi.verifySnapshot(snapshotId);
+      if (seq !== verifySeqRef.current) return;
       setToast(result.verified
         ? { tone: 'ok', text: `All ${result.record_total} records match their checksums.` }
         : { tone: 'error', text: `${result.record_failures.length} records or the bundle checksum did not match. The snapshot stays unverified.` });
       await loadIndex();
     } catch (err) {
-      setToast({ tone: 'error', text: errorMessage(err, 'Checksums could not be checked.') });
+      if (seq === verifySeqRef.current) setToast({ tone: 'error', text: errorMessage(err, 'Checksums could not be checked.') });
     } finally {
-      setVerifyingId(null);
+      if (seq === verifySeqRef.current) setVerifyingId(null);
     }
   }
 
@@ -176,6 +190,9 @@ export default function ExternalWorkforceHistory() {
       mappings: current.mappings.map((row) => (row.id === updated.id ? updated : row)),
     });
   }
+
+  const firstShown = mappings ? (mappings.page - 1) * mappings.per_page + 1 : 0;
+  const lastShown = mappings ? Math.min((mappings.page - 1) * mappings.per_page + mappings.mappings.length, mappings.total) : 0;
 
   if (loading && !index) {
     return (
@@ -205,7 +222,7 @@ export default function ExternalWorkforceHistory() {
         <h2 id="ewh-snapshots" className="text-lg font-semibold text-slate-900">Imported snapshots</h2>
         {!index || index.snapshots.length === 0 ? (
           <p className="mt-2 text-sm text-slate-600">
-            No AIRE history has been imported yet. A payroll operator imports it with the workforce history import task.
+            No AIRE history has been imported yet. Ask a Shimizu Technology operator to import the AIRE export, and it will appear here.
           </p>
         ) : (
           <ul className="mt-4 divide-y divide-slate-100">
@@ -219,7 +236,7 @@ export default function ExternalWorkforceHistory() {
                   </p>
                   {snapshot.last_failure && (
                     <p className="text-xs text-amber-800">
-                      {snapshot.status === 'failed' ? 'Stopped' : 'Earlier attempt stopped'}: {snapshot.last_failure.detail ?? snapshot.last_failure.code}
+                      {snapshot.status === 'failed' ? 'Stopped' : 'Earlier attempt stopped'}: {snapshot.last_failure.detail ?? 'The import did not finish. Run the same import again to resume.'}
                     </p>
                   )}
                   <p className="font-mono text-xs text-slate-500" title={snapshot.bundle_sha256}>
@@ -237,7 +254,7 @@ export default function ExternalWorkforceHistory() {
                   </button>
                   <button
                     type="button"
-                    disabled={verifyingId === snapshot.id || !['completed', 'verified'].includes(snapshot.status)}
+                    disabled={verifyingId !== null || !['completed', 'verified'].includes(snapshot.status)}
                     onClick={() => { void verifySnapshot(snapshot.id); }}
                     className="inline-flex min-h-10 w-40 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 text-sm font-semibold text-white disabled:opacity-50"
                   >
@@ -372,17 +389,44 @@ export default function ExternalWorkforceHistory() {
         ) : mappings.mappings.length === 0 ? (
           <p className="mt-4 text-sm text-slate-600">No workers in this view.</p>
         ) : (
-          <ul className="mt-4 space-y-4">
-            {mappings.mappings.map((mapping) => (
-              <MappingCard
-                key={mapping.id}
-                mapping={mapping}
-                employees={index?.employees ?? []}
-                onSaved={(updated, text) => { replaceMapping(updated); setToast({ tone: 'ok', text }); void loadIndex(); }}
-                onError={(text) => setToast({ tone: 'error', text })}
-              />
-            ))}
-          </ul>
+          <>
+            <ul className="mt-4 space-y-4">
+              {mappings.mappings.map((mapping) => (
+                <MappingCard
+                  key={mapping.id}
+                  mapping={mapping}
+                  employees={index?.employees ?? []}
+                  onSaved={(updated, text) => { replaceMapping(updated); setToast({ tone: 'ok', text }); }}
+                  onError={(text) => setToast({ tone: 'error', text })}
+                />
+              ))}
+            </ul>
+            <nav aria-label="Worker pages" className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-slate-600">
+                Showing {firstShown}–{lastShown} of {mappings.total}
+              </p>
+              {mappings.total > mappings.per_page && (
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={mappings.page <= 1}
+                    onClick={() => { void loadMappings(filter, appliedQueryRef.current, mappings.page - 1); }}
+                    className="min-h-10 flex-1 rounded-lg border border-slate-300 px-3 text-sm font-medium text-slate-800 disabled:opacity-50 sm:flex-none"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={lastShown >= mappings.total}
+                    onClick={() => { void loadMappings(filter, appliedQueryRef.current, mappings.page + 1); }}
+                    className="min-h-10 flex-1 rounded-lg border border-slate-300 px-3 text-sm font-medium text-slate-800 disabled:opacity-50 sm:flex-none"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </nav>
+          </>
         )}
       </section>
 
@@ -485,24 +529,6 @@ function MappingCard({
         <span className="shrink-0 text-sm font-medium text-slate-800">{DISPOSITION_LABEL[mapping.disposition]}</span>
       </div>
 
-      {mapping.disposition === 'proposed' && mapping.proposed_employee && (
-        <p className="mt-2 text-sm text-slate-700">
-          Suggested: {mapping.proposed_employee.name}
-          {mapping.proposal_basis === 'existing_time_tracking_mapping' ? ' (already linked for AIRE hours)' : ' (same email and name)'}
-        </p>
-      )}
-      {mapping.disposition === 'ambiguous' && (
-        <p className="mt-2 text-sm text-slate-700">
-          Possible employees: {mapping.candidates.map((candidate) => candidate.name).join(', ') || 'none listed'}
-        </p>
-      )}
-      {mapping.employee && <p className="mt-2 text-sm text-slate-700">Matched to {mapping.employee.name}</p>}
-      {mapping.decision && (
-        <p className="mt-1 text-xs text-slate-500">
-          Decided by {mapping.decision.by ?? 'an operator'} on {formatTime(mapping.decision.at)}: “{mapping.decision.reason}”
-        </p>
-      )}
-
       <form onSubmit={(event) => { void saveDecision(event); }} className="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
           <label htmlFor={`${id}-decision`} className="block text-sm font-medium text-slate-700">Decision</label>
@@ -554,6 +580,25 @@ function MappingCard({
         </div>
       </form>
 
+      {/* Below the form, so saving a decision never moves the Save button (UI-07). */}
+      {mapping.disposition === 'proposed' && mapping.proposed_employee && (
+        <p className="mt-3 text-sm text-slate-700">
+          Suggested: {mapping.proposed_employee.name}
+          {mapping.proposal_basis === 'existing_time_tracking_mapping' ? ' (already linked for AIRE hours)' : ' (same email and name)'}
+        </p>
+      )}
+      {mapping.disposition === 'ambiguous' && (
+        <p className="mt-2 text-sm text-slate-700">
+          Possible employees: {mapping.candidates.map((candidate) => candidate.name).join(', ') || 'none listed'}
+        </p>
+      )}
+      {mapping.employee && <p className="mt-2 text-sm text-slate-700">Matched to {mapping.employee.name}</p>}
+      {mapping.decision && (
+        <p className="mt-1 text-xs text-slate-500">
+          Decided by {mapping.decision.by ?? 'an operator'} on {formatTime(mapping.decision.at)}: “{mapping.decision.reason}”
+        </p>
+      )}
+
       <div className="mt-4 border-t border-slate-100 pt-3">
         <p className="text-sm font-medium text-slate-800">{LOGIN_LABEL[mapping.login_link.status]}</p>
         <p className="text-xs text-slate-600">
@@ -598,6 +643,11 @@ function MappingCard({
             Flag a problem
           </button>
         </div>
+        {mapping.login_link.note && (
+          <p className="mt-2 break-words text-sm text-slate-700">
+            <span className="font-medium">Note:</span> {mapping.login_link.note}
+          </p>
+        )}
       </div>
     </li>
   );

@@ -43,24 +43,37 @@ module ExternalWorkforceHistory
       }
     end
 
+    # The full record scan runs before the company lock is taken, so a large
+    # snapshot never holds the organization and company locks while hashing.
+    # The lock is then held only to confirm the snapshot is unchanged since the
+    # scan and to flip its status.
     def verify!(company:, snapshot_id:, authorize:)
+      snapshot = find_finished!(company, snapshot_id)
+      result = check(snapshot)
       Gate.with_locked_company(company, authorize: authorize) do |locked_company, actor|
-        snapshot = ExternalWorkforceSnapshot.lock.find_by(id: snapshot_id, company_id: locked_company.id)
-        raise Error.new("snapshot_not_found", "Snapshot not found.", status: :not_found) unless snapshot
-        unless snapshot.finished?
+        locked = ExternalWorkforceSnapshot.lock.find_by(id: snapshot_id, company_id: locked_company.id)
+        raise Error.new("snapshot_not_found", "Snapshot not found.", status: :not_found) unless locked
+        unless locked.finished?
           raise Error.new("snapshot_not_complete", "Only a completed snapshot can be verified.", status: :conflict)
         end
 
-        result = check(snapshot)
-        snapshot.update!(status: "verified", verified_at: Time.current, verified_by_user: actor) if result[:verified]
+        # Records are immutable once the snapshot is finished, so only the
+        # count can differ from the scan; compare it under the lock.
+        stored = ExternalWorkforceSnapshotRecord.where(snapshot_id: locked.id, company_id: locked_company.id).count
+        if result[:verified] && stored != result[:record_total]
+          raise Error.new("snapshot_changed", "The snapshot changed while it was being verified. Run verification again.",
+            status: :conflict)
+        end
+
+        locked.update!(status: "verified", verified_at: Time.current, verified_by_user: actor) if result[:verified]
         AuditLog.record!(
           user: actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
           action: "external_workforce_history#snapshot_#{result[:verified] ? 'verified' : 'verification_failed'}",
-          record_type: "ExternalWorkforceSnapshot", record_id: snapshot.id, event_category: "configuration",
-          metadata: { snapshot_key: snapshot.snapshot_key, record_total: result[:record_total],
+          record_type: "ExternalWorkforceSnapshot", record_id: locked.id, event_category: "configuration",
+          metadata: { snapshot_key: locked.snapshot_key, record_total: result[:record_total],
                       bundle_sha256: result[:bundle_sha256], record_failure_count: result[:record_failures].size }
         )
-        result.merge(status: snapshot.status)
+        result.merge(status: locked.status)
       end
     end
 
@@ -77,6 +90,14 @@ module ExternalWorkforceHistory
     end
 
     private
+
+    def find_finished!(company, snapshot_id)
+      snapshot = ExternalWorkforceSnapshot.find_by(id: snapshot_id.to_s[/\A[1-9]\d*\z/], company_id: company.id)
+      raise Error.new("snapshot_not_found", "Snapshot not found.", status: :not_found) unless snapshot
+      raise Error.new("snapshot_not_complete", "Only a completed snapshot can be verified.", status: :conflict) unless snapshot.finished?
+
+      snapshot
+    end
 
     def record_problem(record)
       return "checksum_mismatch" unless record.checksum_verified?
