@@ -272,9 +272,10 @@
   .k-mgr-act { width: 100%; max-width: 640px; justify-self: end; }
 }
 /* One column: Setup sits at the bottom on an auto margin, which collapses to 0 (never clips) once the
-   body scrolls. An error banner then grows into the free space above and Connect stays put (UI-07). */
+   body scrolls. Keeping the error banner sticky at top keeps it visible on short phones while Connect stays put (UI-07). */
 @media (max-width: 899px), (orientation: portrait) {
   .k-mgr-end > .k-mgr-info { margin-top: auto; }
+  .k-setup-banner { position: sticky; top: 0; z-index: 2; }
 }
 .k-mgr-h { margin: 0; font: 800 var(--k-fs-title)/1.15 var(--k-display); overflow-wrap: anywhere; }
 .k-setup-banner { margin-bottom: 16px; }
@@ -309,7 +310,7 @@
 .k-badchar-size { visibility: hidden; }
 .k-badchar-msg { color: var(--k-err-ink); }
 /* A fixed height that fits two lines, so "Connecting…" never resizes the button. */
-.k-connect { flex: none; height: var(--k-btn-h); min-height: var(--k-btn-h); padding-top: 6px; padding-bottom: 6px; }
+.k-connect { flex: none; height: var(--k-btn-h); min-height: var(--k-btn-h); padding-top: 6px; padding-bottom: 6px; overflow: hidden; }
 .k-setup-back { align-self: flex-start; }
 .k-ready-badge { display: inline-flex; align-items: center; gap: 10px; color: var(--k-in); }
 .k-ready-badge svg.k-i { width: 1em; height: 1em; stroke-width: 3; }

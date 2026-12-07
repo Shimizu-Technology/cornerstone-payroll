@@ -264,7 +264,7 @@ module AgencyNotices
           ensure_switch_on!(locked.fetch(:activations))
 
           fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
-          document = ClientDocument.create!(
+          document = ClientDocument.create_for_link!(
             company: locked_company,
             uploaded_by: locked_actor || @actor,
             title: title.to_s.strip.presence || "#{fresh.notice_code} — #{file.original_filename}",
@@ -273,14 +273,13 @@ module AgencyNotices
             file_key: file_key,
             content_type: content_type,
             file_size: file.size,
-            scan_status: ClientDocumentScanner.adapter.initial_status,
             notes: notes.to_s.strip.presence,
             preview_status: ClientDocument.initial_preview_status_for(file),
             visible_to_client: false,
             shared_by_staff: true,
             evidence_retained: true
           )
-          document.ensure_usable_for!(:download, staff_read: false)
+          document.ensure_linkable!
 
           attached_event = fresh.events.create!(
             company: locked_company,
@@ -304,6 +303,7 @@ module AgencyNotices
             attached_by: locked_actor || @actor,
             role: normalized_role
           )
+          document.start_scan_after_link!
 
           audit!(
             notice: fresh,

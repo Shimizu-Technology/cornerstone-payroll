@@ -237,5 +237,6 @@ export function setupErrorFrom(err: unknown): SetupError {
   if (classified.type === 'retryable') return 'offline';
   if (classified.code === 'pairing_code_expired') return 'codeExpired';
   if (classified.code === 'site_archived') return 'siteClosed';
+  if (classified.code === 'module_switched_off') return 'switchedOff';
   return 'codeInvalid';
 }

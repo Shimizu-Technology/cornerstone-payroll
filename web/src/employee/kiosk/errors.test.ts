@@ -83,6 +83,7 @@ describe('errors.ts', () => {
     expect(setupErrorFrom(new KioskApiError(RAW, 401, 'pairing_code_expired'))).toBe('codeExpired');
     expect(setupErrorFrom(new KioskApiError(RAW, 401, 'invalid_pairing_code'))).toBe('codeInvalid');
     expect(setupErrorFrom(new KioskApiError(RAW, 403, 'site_archived'))).toBe('siteClosed');
+    expect(setupErrorFrom(new KioskApiError(RAW, 403, 'module_switched_off'))).toBe('switchedOff');
     expect(setupErrorFrom(new KioskApiError(RAW, 422, 'brand_new_code'))).toBe('codeInvalid');
     expect(setupErrorFrom(new KioskApiError(RAW, 503, 'service_unavailable'))).toBe('offline');
     expect(setupErrorFrom(new KioskNetworkError(RAW, true))).toBe('offline');

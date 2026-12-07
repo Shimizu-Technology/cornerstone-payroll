@@ -13,6 +13,7 @@ import {
   isSessionInvalidCode,
   kioskApi,
   KioskApiError,
+  KioskNetworkError,
   type KioskActionKeyPrefix,
   type KioskBreakType,
   type KioskLastActionProblem,
@@ -202,10 +203,10 @@ export function buildSession(res: KioskSessionResponse, requestStartedAt: number
 
 /**
  * pair returns the same identification, break_types and lock blocks as status (8.2). Today's
- * server sends no clock with it, so paired_at, which the server stamped with its own clock in
- * this request, stands in for server_now until the first heartbeat. The device token stays out.
+ * server sends no clock with it, so paired_at (stamped by the server in that same request,
+ * ~1–2 s tolerance until the first heartbeat) stands in when server_now is omitted.
  */
-export function pairSnapshot(res: KioskPairResponse & { timezone?: string; server_now?: string }): DeviceSnapshot {
+export function pairSnapshot(res: KioskPairResponse): DeviceSnapshot {
   return {
     device: res.device,
     identification: res.identification,
@@ -405,13 +406,17 @@ export function useKioskController({
     send({ type: 'SETUP_SUBMIT' });
     try {
       const res = await kioskApi.pair(code);
-      // The server has paired the tablet, so its token is kept whatever the screen shows now.
+      if (typeof res?.device_token !== 'string' || res.device_token.length === 0 || !res.device || typeof res.device !== 'object') {
+        throw new KioskNetworkError('Invalid pairing response from server', false);
+      }
+      const snapshot = pairSnapshot(res);
+      // Persist only after validating the response shape, so a captive-portal 200 never wipes a stored token.
       persistToken(res.device_token);
       tokenRef.current = res.device_token;
       setDeviceToken(res.device_token);
       bootSeqRef.current += 1;
       heartbeatFailuresRef.current = 0;
-      send({ type: 'PAIRED', snapshot: pairSnapshot(res), now: monotonicNow() });
+      send({ type: 'PAIRED', snapshot, now: monotonicNow() });
     } catch (err) {
       send({ type: 'SETUP_FAILED', error: setupErrorFrom(err) });
     }

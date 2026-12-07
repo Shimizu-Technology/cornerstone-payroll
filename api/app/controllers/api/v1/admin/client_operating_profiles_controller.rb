@@ -23,7 +23,9 @@ module Api
             effective_on: params[:effective_on],
             changes: params[:changes].try(:to_unsafe_h),
             reason: params[:reason],
-            lock_version: params[:lock_version]
+            lock_version: params[:lock_version],
+            reset_override_keys: params[:reset_override_keys],
+            adopt_firm_defaults: adopt_firm_defaults_param
           ).call
 
           render json: profile_payload(PayrollBusinessClock.today).merge(saved: serialize_profile(profile))
@@ -68,6 +70,14 @@ module Api
 
         private
 
+        def adopt_firm_defaults_param
+          case params[:adopt_firm_defaults]
+          when nil, false, "false" then false
+          when true, "true" then true
+          else params[:adopt_firm_defaults]
+          end
+        end
+
         def update_primary_hours_source
           @target_company.with_lock(requires_new: true) do
             actor = revalidate_current_company_write_access!(company: @target_company, capability: :manage_organization)
@@ -75,7 +85,7 @@ module Api
             unless StaffRolePolicy.allowed?(actor, :payroll_operations) && editable.include?("hours_source")
               raise ClientOperatingProfiles::UpdateService::Forbidden, "You do not have permission to change the hours source."
             end
-            if params.key?(:changes)
+            if params.key?(:changes) || params.key?(:reset_override_keys) || params.key?(:adopt_firm_defaults)
               raise ClientOperatingProfiles::UpdateService::Invalid, "Save the primary hours source separately from payroll rules."
             end
 
@@ -137,7 +147,44 @@ module Api
             connected_source_active: @target_company.time_tracking_sources.active.where(source_type: "aire_services").exists?,
             payroll_intake_source_types: @target_company.payroll_intake_source_types,
             editable_keys: OperatingProfileCatalog.editable_keys_for(user: current_user, company: @target_company),
+            layered_settings: layered_settings(features, as_of),
             employee_lifecycle_preflight: lifecycle_mode_locked? ? nil : ClientOperatingProfiles::LifecycleModePreflight.summary_for(@target_company, as_of: as_of)
+          }
+        end
+
+        # The firm-defaultable settings with the layer each value comes from,
+        # matching what payroll resolves: the pay-calculation settings through
+        # the profile's intake format (PayrollIntake::EffectiveSettings), the
+        # portal preferences through CompanyFeatures.
+        def layered_settings(features, as_of)
+          resolver = features.config_resolver
+          format = features.profile.effective_intake_rules_format
+          intake = if format.present? && PayrollIntake::Registry.keys.include?(format)
+            PayrollIntake::EffectiveSettings.for(company: @target_company, source_type: format, on: as_of,
+              preloaded_profile: features.persisted? ? features.profile : nil)
+          end
+          firm_default = resolver.organization_default
+          {
+            legacy_pinned: !resolver.layered?,
+            intake_format: intake&.source_type,
+            firm_default: firm_default&.serialize,
+            settings: PlatformConfigCatalog::SETTING_KEYS.map do |key|
+              option = PlatformConfigCatalog.option_for(key)
+              resolution = resolver.resolve(key)
+              value, provenance = if option.pay_calc && intake
+                [ intake.public_send(ClientOperatingProfiles::ResolvedSettings::INTAKE_FIELDS.fetch(key)), intake.provenance.fetch(key) ]
+              else
+                [ resolution.value, resolution.provenance ]
+              end
+              {
+                key: key, label: OperatingProfileCatalog.fetch(key).label, option_key: option.key,
+                owning_module: option.owning_module, pay_calc: option.pay_calc, value: value,
+                provenance: PlatformConfigCatalog.label(provenance), provenance_key: provenance.to_s,
+                explicit_override: resolver.layered? && resolver.explicit?(key), inherits: resolver.inherits?(key),
+                firm_default_value: firm_default&.defines?(key) ? firm_default.value_for(key) : nil,
+                inherited_value: resolver.inherited(key).value
+              }
+            end
           }
         end
 
