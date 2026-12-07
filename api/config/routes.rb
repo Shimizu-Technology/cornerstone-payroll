@@ -173,6 +173,7 @@ Rails.application.routes.draw do
       end if payroll_routes
 
       namespace :client do
+        get "dashboard_summary", to: "dashboard_summaries#show"
         resources :support_access_logs, only: :index
         resource :employee_intake_settings, only: :show
         resource :intake_profile, only: :show, controller: :intake_profiles
