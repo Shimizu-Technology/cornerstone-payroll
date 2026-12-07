@@ -142,6 +142,19 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
         <DetailItem label="Account type" value={client.bank_account_type ? (client.bank_account_type === 'checking' ? 'Checking' : 'Savings') : 'Not on file'} />
         <DetailItem label="Routing number" value={shown(revealed?.bank_routing_number, client.bank_routing_number, Boolean(client.bank_routing_number))} />
         <DetailItem label="Account number" value={shown(revealed?.bank_account_number, client.bank_account_number, Boolean(client.bank_account_number))} />
+        {client.dependents.map((dependent) => {
+          // Matched by id; a dependent added after the reveal stays masked until the next one.
+          const revealedDependent = revealed?.dependents?.find((entry) => entry.id === dependent.id);
+          return (
+            <DetailItem
+              key={dependent.id}
+              label={`${dependent.name}’s date of birth`}
+              value={revealedDependent
+                ? (revealedDependent.date_of_birth || 'Not on file')
+                : dependent.has_date_of_birth ? dependent.date_of_birth ?? '••••' : 'Not on file'}
+            />
+          );
+        })}
       </dl>
       <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
         <Button type="button" variant="secondary" onClick={() => openEditor('bank')}>

@@ -105,6 +105,8 @@ export function TaxClientDetail(): ReactElement {
     setLoadError(undefined);
     setClient((current) => (current?.id === clientId ? current : undefined));
     setNotice(undefined);
+    setArchiving(false);
+    setArchiveError(undefined);
     taxPracticeApi.getClient(clientId, controller.signal)
       .then(setClient)
       .catch((error: unknown) => {
