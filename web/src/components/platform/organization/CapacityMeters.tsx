@@ -20,9 +20,10 @@ function seasonalBoostLapsed(seats: CapacitySummary['staff_seats']): boolean {
 function Meter({ label, count, limit, over }: { label: string; count: number; limit: number | null; over: boolean }) {
   const percent = limit ? Math.min(100, Math.round((count / limit) * 100)) : 0;
   return (
-    // Same height with or without a limit, so nothing moves when one is set (UI-07).
+    // Same height with or without a limit, so nothing moves when one is set (UI-07). aria-valuenow stays
+    // within aria-valuemax (aria-valuetext gives the real count); with no limit there's no maximum.
     <div className="h-2.5 w-full overflow-hidden rounded-full bg-neutral-200"
-      role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={limit ?? undefined} aria-valuenow={count}
+      role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={limit ?? undefined} aria-valuenow={limit === null ? count : Math.min(count, limit)}
       aria-valuetext={limit === null ? `${count}, no limit` : `${count} of ${limit}`}>
       {limit !== null && (
         <div className={cn('h-full rounded-full', over ? 'bg-danger-600' : percent >= 90 ? 'bg-warning-500' : 'bg-primary-600')}

@@ -30,7 +30,8 @@ vi.mock('@/services/organization-module-switches', async (importOriginal) => ({
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, contextValue }: { title: string; contextValue?: string }) => <><h1>{title}</h1><p>{contextValue}</p></>,
 }));
-vi.mock('@/lib/payrollBusinessDate', () => ({ guamBusinessDate: () => '2026-12-07' }));
+const clock = vi.hoisted(() => ({ today: '2026-12-07' }));
+vi.mock('@/lib/payrollBusinessDate', () => ({ guamBusinessDate: () => clock.today }));
 
 const actor = vi.hoisted(() => ({
   role: 'super_admin',
@@ -157,8 +158,8 @@ function Location() {
   const location = useLocation();
   return <output data-testid="location">{location.pathname + location.search}</output>;
 }
-function renderPage(path = '/settings/organization-package') {
-  return render(
+function tree(path = '/settings/organization-package') {
+  return (
     <ClerkInstanceContext.Provider value={{ value: clerk }}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
@@ -166,8 +167,13 @@ function renderPage(path = '/settings/organization-package') {
           <Route path="/companies/:companyId/package" element={<Location />} />
         </Routes>
       </MemoryRouter>
-    </ClerkInstanceContext.Provider>,
+    </ClerkInstanceContext.Provider>
   );
+}
+function renderPage(path = '/settings/organization-package') {
+  const view = render(tree(path));
+  // The router keeps its own history; rerendering only feeds the page new auth and company context.
+  return { ...view, refresh: () => view.rerender(tree(path)) };
 }
 const location = () => screen.getByTestId('location').textContent;
 const entitlementsApi = vi.mocked(platformEntitlementsApi);
@@ -181,6 +187,7 @@ beforeEach(() => {
   actor.viewAs = false;
   actor.activeOrganizationId = 1;
   actor.companyLoading = false;
+  clock.today = '2026-12-07';
   actor.activeCompany = { id: 7, name: 'Example Client', organization_id: 1, active: true, payroll_environment: 'live' };
   actor.companies = [actor.activeCompany];
   actor.refreshUser.mockResolvedValue(undefined);
@@ -581,13 +588,15 @@ describe('Organization package locked states', () => {
     expect(screen.queryByRole('button', { name: 'Change package' })).toBeNull();
   });
 
-  it('keeps a support view (View-As) read only and explains how to leave it', async () => {
+  it('explains a support view (View-As), even for a client login, without showing or fetching organization settings', async () => {
     actor.viewAs = true;
-    renderPage('/settings/organization-package?view=change');
-    expect(screen.getByText('You’re in a support view, so organization settings are read only.')).toBeTruthy();
+    actor.role = 'client';
+    renderPage('/settings/organization-package?view=change&tab=switches');
+    expect(screen.getByText('Organization settings aren’t available in a support view.')).toBeTruthy();
     expect(screen.getByText(/End the support view from the banner/)).toBeTruthy();
-    expect(screen.getByText(/isn’t available in a support view/)).toBeTruthy();
+    expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByRole('form')).toBeNull();
+    expect(screen.queryByText(/isn’t part of an organization/)).toBeNull();
     await act(async () => { await Promise.resolve(); });
     expect(entitlementsApi.organization).not.toHaveBeenCalled();
     expect(switchesApi.get).not.toHaveBeenCalled();
@@ -676,7 +685,7 @@ describe('Organization package R1 follow-ups', () => {
     getToken.mockResolvedValue('verified-token');
     entitlementsApi.sendOrganizationWithToken.mockResolvedValue(Response.json({ ...legacy, legacy: false, version: 1, conflicts: noConflicts }));
     renderPage();
-    expect(await screen.findByText(/doesn’t have a package yet\. Nothing is limited and nothing is enforced/)).toBeTruthy();
+    expect(await screen.findByText(/doesn’t have a package yet, so it’s advisory: firm modules and staff seats aren’t blocked\. A client limit set for the organization still applies\./)).toBeTruthy();
     expect(screen.getByText('No package assigned yet')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Change package' }));
     const form = within(screen.getByRole('form', { name: 'Change organization package' }));
@@ -741,5 +750,127 @@ describe('Organization package R1 follow-ups', () => {
     await user.click(card.getByRole('button', { name: 'Turn on Firm Operations' }));
     await user.click(within(card.getByRole('form')).getByRole('button', { name: 'Turn on Firm Operations' }));
     expect(await card.findByText(message)).toBeTruthy();
+  });
+});
+
+describe('Organization package CodeRabbit follow-ups', () => {
+  it('keeps meter values within their bounds and leaves out a maximum when there is no limit', async () => {
+    entitlementsApi.organization.mockResolvedValue({ ...firm, capacity: capacity({
+      clients: { count: 3, limit: 2, over_limit: true },
+      seats: { regular_limit: null, capacity: null, unlimited: true },
+    }) });
+    renderPage();
+    const clients = await screen.findByRole('meter', { name: 'Active live payroll clients' });
+    expect(clients.getAttribute('aria-valuenow')).toBe('2');
+    expect(clients.getAttribute('aria-valuemax')).toBe('2');
+    expect(clients.getAttribute('aria-valuetext')).toBe('3 of 2');
+    const seats = screen.getByRole('meter', { name: 'Active billable staff' });
+    expect(seats.getAttribute('aria-valuemax')).toBeNull();
+    expect(seats.getAttribute('aria-valuenow')).toBe('4');
+    expect(seats.getAttribute('aria-valuetext')).toBe('4, no limit');
+  });
+
+  it('says the client limit still applies while the package is advisory', async () => {
+    renderPage();
+    expect(await screen.findByText(/Advisory: firm modules outside the package still work.*The client limit still applies: once it’s reached, no more live payroll clients can be added or reactivated\./)).toBeTruthy();
+  });
+
+  it('forgets a discarded limit, so No limit off brings back the saved number', async () => {
+    const user = userEvent.setup();
+    entitlementsApi.previewOrganization.mockResolvedValue(dryRun(view(firm)));
+    const base = JSON.stringify([firm.version, [...firm.enabled_module_keys].sort(), firm.enforcement_mode, firm.limits, firm.seasonal_seats_active_until]);
+    window.sessionStorage.setItem('organization-package-draft:1:1', JSON.stringify({ base, reason: '', draft: {
+      enabled_module_keys: ['org.firm_ops'], enforcement_mode: 'advisory', client_limit: '20', staff_seat_limit: '5', seasonal_seat_limit: '0', seasonal_seats_active_until: '',
+    } }));
+    renderPage('/settings/organization-package?view=change');
+    const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
+    expect((form.getByLabelText('Client limit') as HTMLInputElement).value).toBe('20');
+    await user.click(form.getByRole('button', { name: 'Discard them' }));
+    expect((form.getByLabelText('Client limit') as HTMLInputElement).value).toBe('5');
+    const noLimit = form.getAllByRole('checkbox', { name: 'No limit' })[0];
+    await user.click(noLimit);
+    await user.click(noLimit);
+    expect((form.getByLabelText('Client limit') as HTMLInputElement).value).toBe('5');
+  });
+
+  it('sends the new Guam day when a form left open crosses midnight', async () => {
+    const user = userEvent.setup();
+    entitlementsApi.previewOrganization.mockImplementation(async (_id, changes) => dryRun({ ...view(firm), limits: { ...firm.limits, ...changes.limits } }));
+    getToken.mockResolvedValue('verified-token');
+    entitlementsApi.sendOrganizationWithToken.mockResolvedValue(Response.json({ ...firm, conflicts: noConflicts }));
+    renderPage('/settings/organization-package?view=change');
+    const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
+    await user.clear(form.getByLabelText('Client limit'));
+    await user.type(form.getByLabelText('Client limit'), '6');
+    await waitFor(() => expect(entitlementsApi.previewOrganization).toHaveBeenLastCalledWith(1, { effective_on: '2026-12-07', limits: { client_limit: 6 } }));
+    await user.type(form.getByLabelText('Reason for this change'), 'After midnight');
+    // Guam midnight passes with nothing re-rendering the form; Save itself must notice.
+    clock.today = '2026-12-08';
+    await user.click(form.getByRole('button', { name: 'Save package' }));
+    expect(await screen.findByText('Organization package saved. Nothing was turned on or off.')).toBeTruthy();
+    expect(entitlementsApi.previewOrganization).toHaveBeenCalledWith(1, { effective_on: '2026-12-08', limits: { client_limit: 6 } });
+    expect(entitlementsApi.sendOrganizationWithToken).toHaveBeenLastCalledWith('verified-token', 1, { effective_on: '2026-12-08', limits: { client_limit: 6 }, reason: 'After midnight' });
+  });
+
+  it('keeps Discard them unavailable while a save is in flight', async () => {
+    const user = userEvent.setup();
+    entitlementsApi.previewOrganization.mockResolvedValue(dryRun({ ...view(firm), enforcement_mode: 'enforced' }));
+    getToken.mockResolvedValue('verified-token');
+    entitlementsApi.sendOrganizationWithToken.mockReturnValue(new Promise<Response>(() => undefined));
+    window.sessionStorage.setItem('organization-package-draft:1:1', JSON.stringify({
+      base: JSON.stringify([firm.version, [...firm.enabled_module_keys].sort(), firm.enforcement_mode, firm.limits, firm.seasonal_seats_active_until]),
+      reason: 'Enforce now',
+      draft: { enabled_module_keys: ['org.firm_ops'], enforcement_mode: 'enforced', client_limit: '5', staff_seat_limit: '5', seasonal_seat_limit: '0', seasonal_seats_active_until: '' },
+    }));
+    renderPage('/settings/organization-package?view=change');
+    const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
+    expect((form.getByRole('button', { name: 'Discard them' }) as HTMLButtonElement).disabled).toBe(false);
+    await user.click(form.getByRole('button', { name: 'Save package' }));
+    await waitFor(() => expect(entitlementsApi.sendOrganizationWithToken).toHaveBeenCalled());
+    expect((form.getByRole('button', { name: 'Discard them' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('names the open switch toggle Cancel, and closes the form when a demo client takes management away', async () => {
+    const user = userEvent.setup();
+    actor.role = 'org_admin';
+    const page = renderPage('/settings/organization-package?tab=switches');
+    const card = within(await screen.findByRole('region', { name: 'Firm Operations' }));
+    await user.click(card.getByRole('button', { name: 'Turn on Firm Operations' }));
+    const cancel = card.getByRole('button', { name: 'Cancel turning on Firm Operations' });
+    expect(cancel.textContent).toBe('Cancel');
+    expect(card.getByRole('form', { name: 'Turn on Firm Operations' })).toBeTruthy();
+
+    actor.activeCompany = { id: 9, name: 'Demo Diner', organization_id: 1, active: true, payroll_environment: 'live', demo: true };
+    actor.companies = [actor.activeCompany, { id: 7, name: 'Example Client', organization_id: 1, active: true, payroll_environment: 'live' }];
+    page.refresh();
+    expect(screen.getByText('Demo Diner is a demo or practice company, so organization changes are turned off.')).toBeTruthy();
+    const after = within(screen.getByRole('region', { name: 'Firm Operations' }));
+    expect(after.queryByRole('form')).toBeNull();
+    expect(after.queryByRole('button', { name: /Turn on|Cancel/ })).toBeNull();
+  });
+
+  it('keeps the search and filter when the open tab is clicked or Home is pressed on it', async () => {
+    const user = userEvent.setup();
+    renderPage('/settings/organization-package?show=live&q=harbor');
+    await screen.findByRole('table');
+    await user.click(screen.getByRole('tab', { name: 'Organization package' }));
+    expect(location()).toBe('/settings/organization-package?show=live&q=harbor');
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Organization package' }), { key: 'Home' });
+    expect(location()).toBe('/settings/organization-package?show=live&q=harbor');
+    expect((screen.getByRole('searchbox', { name: 'Search companies' }) as HTMLInputElement).value).toBe('harbor');
+  });
+
+  it('clears the company search and filter when the organization changes under the page', async () => {
+    const page = renderPage('/settings/organization-package?show=live&q=harbor');
+    await screen.findByRole('table');
+    expect(location()).toBe('/settings/organization-package?show=live&q=harbor');
+    entitlementsApi.organization.mockResolvedValue({ ...firm, organization_id: 2, organization_name: 'Second Firm' });
+    actor.activeOrganizationId = 2;
+    actor.activeCompany = { id: 20, name: 'Second Client', organization_id: 2, active: true, payroll_environment: 'live' };
+    page.refresh();
+    await waitFor(() => expect(location()).toBe('/settings/organization-package'));
+    await waitFor(() => expect(entitlementsApi.organization).toHaveBeenLastCalledWith(2, expect.anything()));
+    expect((await screen.findByRole('searchbox', { name: 'Search companies' }) as HTMLInputElement).value).toBe('');
+    expect(screen.getByText('Showing 4 of 4 companies')).toBeTruthy();
   });
 });

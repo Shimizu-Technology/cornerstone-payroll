@@ -1,4 +1,4 @@
-import { type KeyboardEvent } from 'react';
+import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { organizationAccess, type OrganizationLock, type OrganizationRole } from '@/components/platform/organization/access';
@@ -15,6 +15,8 @@ import type { CompanyListItem } from '@/services/api';
 
 // Each tab keeps its own filters and views in the URL; switching tabs starts the next one clean.
 const TAB_SCOPED_PARAMS = ['view', 'q', 'show'];
+// One organization's company search and filter mean nothing for the next one.
+const ORGANIZATION_SCOPED_PARAMS = ['q', 'show'];
 
 const contained = (company: CompanyListItem | null | undefined) => Boolean(company && (company.demo || isTestWorkspaceCompany(company)));
 
@@ -39,11 +41,30 @@ export function OrganizationPackage() {
   const organizationName = (organizationId === activeOrganizationId ? activeOrganizationName : null)
     ?? organizations.find((item) => item.id === organizationId)?.name ?? user?.organization_name ?? 'This organization';
 
+  // When the organization changes under the page (a platform admin picks another organization's client), start its table unfiltered.
+  const seenOrganization = useRef<number | null>(null);
+  useEffect(() => {
+    if (companyLoading || !organizationId) return;
+    const previous = seenOrganization.current;
+    seenOrganization.current = organizationId;
+    if (previous === null || previous === organizationId) return;
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      ORGANIZATION_SCOPED_PARAMS.forEach((key) => next.delete(key));
+      return next;
+    }, { replace: true });
+  }, [companyLoading, organizationId, setParams]);
+
   const header = <Header title="Organization Package & Firm Defaults" organizationWide contextLabel="Organization" contextValue={companyLoading ? undefined : organizationName}
     description="The firm’s modules, limits, managed companies and organization switches." />;
 
   // Until the client list loads, the selected organization and any demo or practice lock aren't known yet.
   if (companyLoading) return <>{header}<WorkspaceLoader label="Loading organization workspace" /></>;
+
+  // A support view shows what a client sees; organization settings are explained, never shown.
+  if (viewAs) {
+    return <>{header}<div className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8"><OrganizationLockNotice lock={{ kind: 'view_as' }} /></div></>;
+  }
 
   if (!user || !organizationId) {
     return <>{header}<div className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8">
@@ -58,6 +79,8 @@ export function OrganizationPackage() {
   const access = organizationAccess({ organizationId, organizationName, role, userId: user.id, lock });
 
   function selectTab(id: string) {
+    // The tab already open keeps its search, filter and view.
+    if (id === tab.id) return;
     setParams((current) => {
       const next = new URLSearchParams(current);
       TAB_SCOPED_PARAMS.forEach((key) => next.delete(key));

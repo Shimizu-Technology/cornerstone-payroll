@@ -110,6 +110,8 @@ export function OrganizationSwitchesPanel({ access }: OrganizationPanelProps) {
   const [loadError, setLoadError] = useState<{ message: string; retry: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState<string>();
+  // Losing management (a demo or practice client selected) closes any open switch form.
+  useEffect(() => { if (!access.canManageSwitches) setEditing(undefined); }, [access.canManageSwitches]);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<SwitchFailure>();
   const [saved, setSaved] = useState<{ key: string; message: string }>();
@@ -202,7 +204,7 @@ export function OrganizationSwitchesPanel({ access }: OrganizationPanelProps) {
         what can be turned on; each switch’s checks must pass first. Times are Guam time (ChST).
       </p>
       {status.module_switches.map((item) => (
-        <SwitchCard key={item.key} item={item} canManage={access.canManageSwitches} open={editing === item.key} saving={saving}
+        <SwitchCard key={item.key} item={item} canManage={access.canManageSwitches} open={access.canManageSwitches && editing === item.key} saving={saving}
           failure={editing === item.key ? failure : undefined} saved={saved?.key === item.key ? saved.message : undefined}
           onToggle={() => { setEditing(editing === item.key ? undefined : item.key); setFailure(undefined); setSaved(undefined); }}
           onSubmit={(reason) => void change(item, reason)} onReload={reload} />
@@ -264,7 +266,7 @@ function SwitchCard({ item, canManage, open, saving, failure, saved, onToggle, o
             </div>
             {offered && (
               <Button type="button" variant="outline" className="w-full flex-none sm:w-32" aria-expanded={open}
-                aria-label={`Turn ${item.on ? 'off' : 'on'} ${item.label}`} disabled={saving} onClick={onToggle}>
+                aria-label={open ? `Cancel turning ${item.on ? 'off' : 'on'} ${item.label}` : `Turn ${item.on ? 'off' : 'on'} ${item.label}`} disabled={saving} onClick={onToggle}>
                 {open ? 'Cancel' : `Turn ${item.on ? 'off' : 'on'}`}
               </Button>
             )}

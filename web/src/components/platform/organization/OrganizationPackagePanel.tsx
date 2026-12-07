@@ -156,13 +156,13 @@ function PackageOverview({ access, entitlement, catalog, onChange }: Organizatio
           </dl>
           {entitlement.legacy
             ? <Alert tone="info">
-              This organization doesn’t have a package yet. Nothing is limited and nothing is enforced (advisory).
+              This organization doesn’t have a package yet, so it’s advisory: firm modules and staff seats aren’t blocked. A client limit set for the organization still applies.
               {access.canEditPackage ? ' Choose Change package to assign one.' : ' A platform administrator can assign one.'}
             </Alert>
             : <p className="text-sm leading-6 text-neutral-700">
               {enforced
-                ? 'Enforced: firm modules outside the package can’t be turned on, and the limits below block new clients and staff.'
-                : 'Advisory: limits and firm modules are shown, but nothing is blocked.'}
+                ? 'Enforced: firm modules outside the package can’t be turned on, and the limits below block new clients and new billable staff.'
+                : 'Advisory: firm modules outside the package still work, and staff seat limits are shown but don’t block anyone. The client limit still applies: once it’s reached, no more live payroll clients can be added or reactivated.'}
             </p>}
           <section aria-label="Firm modules">
             <h3 className="text-sm font-semibold text-neutral-950">Firm modules</h3>

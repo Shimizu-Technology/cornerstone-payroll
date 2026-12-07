@@ -148,12 +148,14 @@ function LimitField({ label, value, onChange, error, allowUnlimited, today, min 
   const errorId = useId();
   const [lastNumber, setLastNumber] = useState(value || String(Math.max(min, 1)));
   const unlimited = allowUnlimited && value === null;
+  // Follow the value however it changes (typing, a restored or discarded draft), so No limit off brings back the current number.
+  useEffect(() => { if (value) setLastNumber(value); }, [value]);
   return (
     <div className="min-w-0 space-y-1.5">
       <label htmlFor={inputId} className="text-sm font-semibold text-neutral-950">{label}</label>
       <input id={inputId} type="number" inputMode="numeric" min={min} step={1} value={value ?? ''} disabled={unlimited}
         aria-invalid={error ? true : undefined} aria-describedby={error ? `${noteId} ${errorId}` : noteId}
-        onChange={(event) => { onChange(event.target.value); if (event.target.value) setLastNumber(event.target.value); }}
+        onChange={(event) => onChange(event.target.value)}
         onWheel={(event) => event.currentTarget.blur()}
         className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base tabular-nums disabled:bg-neutral-100 disabled:text-neutral-500 focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:min-h-10" />
       {allowUnlimited && (
@@ -187,8 +189,10 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
   const reasonId = useId();
   const dateId = useId();
   const seasonalDateId = useId();
-  // Package changes take effect on Guam today only.
-  const today = guamBusinessDate();
+  // Package changes take effect on Guam today only. Re-read at every preview and save, so a form left open past Guam midnight sends the new day.
+  const [today, setToday] = useState(guamBusinessDate);
+  // Remounts the limit fields on Discard, so nothing they remember outlives the discarded draft.
+  const [discardCount, setDiscardCount] = useState(0);
   const edited = !sameDraft(draft, initial);
   const changed = edited || entitlement.legacy;
   const errors: Record<LimitKey, string | null> = {
@@ -226,9 +230,13 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
   // Live dry-run preview of a valid draft; a pending one is dropped on unmount or edit.
   useEffect(() => {
     if (!changed || !valid) { reset(); return; }
-    previewTimer.current = window.setTimeout(() => { void runPreview(changes); }, PREVIEW_DELAY_MS);
+    previewTimer.current = window.setTimeout(() => {
+      const now = guamBusinessDate();
+      // A new Guam day recomputes the changes, and this effect previews them.
+      if (now !== today) setToday(now); else void runPreview(changes);
+    }, PREVIEW_DELAY_MS);
     return () => window.clearTimeout(previewTimer.current);
-  }, [changed, changes, reset, runPreview, valid]);
+  }, [changed, changes, reset, runPreview, today, valid]);
 
   function update<K extends keyof Draft>(field: K, value: Draft[K]) {
     setDraft((current) => ({ ...current, [field]: value }));
@@ -240,6 +248,7 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
     setDraft(initial);
     setReason('');
     setShowRestored(false);
+    setDiscardCount((count) => count + 1);
     reset();
   }
 
@@ -249,7 +258,9 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
     // Save previews these exact changes itself; a pending live preview would only race it.
     window.clearTimeout(previewTimer.current);
     confirmedCount.current = 0;
-    void flow.save(changes, reason.trim());
+    const now = guamBusinessDate();
+    if (now !== today) setToday(now);
+    void flow.save(now === today ? changes : changesFor(draft, initial, entitlement.legacy, now), reason.trim());
   }
 
   const preview = flow.previewFor && JSON.stringify(flow.previewFor) === JSON.stringify(changes) ? flow.preview : null;
@@ -275,7 +286,8 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
       {showRestored && (
         <Alert tone="info" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>We kept your unsaved changes from before.</span>
-          <Button type="button" variant="ghost" size="sm" onClick={discard}>Discard them</Button>
+          {/* Not mid-save: discarding would drop the write a lock conflict needs to retry. */}
+          <Button type="button" variant="ghost" size="sm" disabled={flow.saving} onClick={discard}>Discard them</Button>
         </Alert>
       )}
       <fieldset disabled={flow.saving} className="min-w-0 space-y-5">
@@ -297,10 +309,10 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
           <CardHeader><CardTitle>Limits</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
-              <LimitField label="Client limit" value={draft.client_limit} onChange={(value) => update('client_limit', value)}
+              <LimitField key={`Client limit-${discardCount}`} label="Client limit" value={draft.client_limit} onChange={(value) => update('client_limit', value)}
                 error={errors.client_limit} allowUnlimited min={1}
                 today={`Today: ${capacity.live_payroll_clients.count} active live payroll ${capacity.live_payroll_clients.count === 1 ? 'client' : 'clients'}. Demo, practice and inactive companies aren’t counted.`} />
-              <LimitField label="Regular staff seats" value={draft.staff_seat_limit} onChange={(value) => update('staff_seat_limit', value)}
+              <LimitField key={`Regular staff seats-${discardCount}`} label="Regular staff seats" value={draft.staff_seat_limit} onChange={(value) => update('staff_seat_limit', value)}
                 error={errors.staff_seat_limit} allowUnlimited min={1}
                 today={`Today: ${capacity.staff_seats.count} active billable staff.`} />
             </div>
@@ -308,7 +320,7 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
               <p className="text-sm font-semibold text-neutral-950">Seasonal seat boost</p>
               <p className="mt-0.5 text-sm text-neutral-600">Extra staff seats for a busy season, such as tax season. They count only through the date below.</p>
               <div className="mt-3 grid gap-4 md:grid-cols-2">
-                <LimitField label="Extra seasonal seats" value={draft.seasonal_seat_limit}
+                <LimitField key={`Extra seasonal seats-${discardCount}`} label="Extra seasonal seats" value={draft.seasonal_seat_limit}
                   error={errors.seasonal_seat_limit} allowUnlimited={false} min={0} today="0 means no seasonal boost."
                   onChange={(value) => update('seasonal_seat_limit', value ?? '')} />
                 <div className="min-w-0 space-y-1.5">
@@ -331,9 +343,9 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
           <CardHeader><CardTitle>Package enforcement</CardTitle></CardHeader>
           <CardContent className="grid gap-3 sm:grid-cols-2">
             <ChoiceCard name="enforcement_mode" value="advisory" checked={draft.enforcement_mode === 'advisory'} title="Advisory"
-              detail="Limits and firm modules are shown, but nothing is blocked." onChange={() => update('enforcement_mode', 'advisory')} />
+              detail="Firm modules outside the package still work and staff seats aren’t blocked. The client limit still applies." onChange={() => update('enforcement_mode', 'advisory')} />
             <ChoiceCard name="enforcement_mode" value="enforced" checked={draft.enforcement_mode === 'enforced'} title="Enforced"
-              detail="Firm modules outside the package can’t be turned on, and limits block new clients and staff." onChange={() => update('enforcement_mode', 'enforced')} />
+              detail="Firm modules outside the package can’t be turned on, and staff seat limits block new billable staff. The client limit applies either way." onChange={() => update('enforcement_mode', 'enforced')} />
           </CardContent>
         </Card>
 

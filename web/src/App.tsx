@@ -508,7 +508,8 @@ function AppRoutes() {
         <Route path="tools/invoices/billing-profiles/:profileId/style" element={<AdminOnlyRoute><FinanceBookGate><InvoiceStyleSettings /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="settings/users" element={<AdminOnlyRoute><Users /></AdminOnlyRoute>} />
         <Route path="settings/organizations" element={<SuperAdminOnlyRoute><Organizations /></SuperAdminOnlyRoute>} />
-        <Route path="settings/organization-package" element={<AdminOnlyRoute><OrganizationPackage /></AdminOnlyRoute>} />
+        {/* A support view signs in as a client, so it skips the admin gate to show the page's explanation instead of a silent redirect. */}
+        <Route path="settings/organization-package" element={supportToken ? <OrganizationPackage /> : <AdminOnlyRoute><OrganizationPackage /></AdminOnlyRoute>} />
         <Route path="settings/tax-config" element={<AdminOnlyRoute><TaxConfigs /></AdminOnlyRoute>} />
         <Route path="settings/audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />
         <Route path="settings/activity" element={<AdminOnlyRoute><Activity /></AdminOnlyRoute>} />

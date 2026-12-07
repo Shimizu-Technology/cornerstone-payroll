@@ -16,8 +16,8 @@ export function OrganizationLockNotice({ lock }: { lock: OrganizationLock }) {
       <Alert tone="info" role="status" className="flex gap-3">
         <Eye aria-hidden="true" className="mt-1 h-4 w-4 flex-none" />
         <div className="min-w-0 space-y-1">
-          <p className="font-semibold text-neutral-950">You’re in a support view, so organization settings are read only.</p>
-          <p>Support views can’t change an organization’s package or switches. End the support view from the banner at the top of the page, then sign in as yourself to make changes.</p>
+          <p className="font-semibold text-neutral-950">Organization settings aren’t available in a support view.</p>
+          <p>A support view shows what the client sees, so it can’t open or change an organization’s package or switches. End the support view from the banner at the top of the page, then sign in as yourself to review them.</p>
         </div>
       </Alert>
     );

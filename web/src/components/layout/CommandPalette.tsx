@@ -418,7 +418,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         label: 'Organization package',
         description: 'Firm modules, client and staff limits, managed companies, and organization switches.',
         group: 'Administration',
-        keywords: ['organization', 'firm', 'package', 'limits', 'seats', 'seasonal', 'switches', 'firm operations', 'tax practice'],
+        keywords: ['organization', 'firm', 'package', 'limits', 'seats', 'seasonal', 'switches', 'firm operations', 'tax practice', 'firm defaults'],
         icon: <Package className="h-4 w-4" />,
         kind: 'navigation',
         href: ORGANIZATION_PACKAGE_PATH,

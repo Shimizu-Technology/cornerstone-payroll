@@ -297,7 +297,7 @@ test.describe('Organization package journeys (J5)', () => {
     await page.getByRole('button', { name: 'Change package' }).click();
     await expect(page).toHaveURL(/view=change/);
     await expect(page.getByText('Effective date · Guam (ChST)')).toBeVisible();
-    await page.getByLabel('Client limit').fill('2');
+    await page.getByLabel('Client limit', { exact: true }).fill('2');
     await expect(page.getByText(/3 live payroll clients are more than the new limit of 2/)).toBeVisible();
     await page.getByLabel('Reason for this change').fill('Firm downsized');
     await page.getByRole('button', { name: 'Save package' }).click();
@@ -474,6 +474,36 @@ test.describe('Organization package journeys (J5)', () => {
     expect(result.cornerHit).toBe(true);
     expect(result.headerHit).toBe('THEAD');
     expect(result.columnHit).toBe(true);
+    await expectNoHorizontalOverflow(page);
+  });
+
+  test('a support view (View-As) of a client reaches the page and gets an explanation, not a silent redirect', async ({ page }) => {
+    const calls: string[] = [];
+    await page.route('**/api/v1/**', async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      calls.push(path);
+      let body: unknown = { data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } };
+      if (path.endsWith('/auth/view_as')) {
+        body = { name: 'Example Client Manager', company_id: 7, expires_at: new Date(guamNow.getTime() + 25 * 60_000).toISOString(), employee_url: null };
+      } else if (path.endsWith('/auth/me')) {
+        body = {
+          user: { id: 3, email: 'client@example.test', name: 'Example Client Manager', role: 'client', client_access_level: 'manager',
+            organization_id: organizationId, company_id: 7, company_name: 'Example Client', assigned_company_ids: [7], capabilities: [], company_capabilities: {} },
+          entitlements: { company_modules: ['core.payroll'], enforcement_mode: 'advisory' },
+        };
+      } else if (path.endsWith('/companies')) {
+        body = { companies: [{ id: 7, name: 'Example Client', pay_frequency: 'biweekly', active: true, payroll_environment: 'live', organization_id: organizationId }],
+          current_company_id: 7, can_switch_company: false };
+      }
+      await route.fulfill({ json: body });
+    });
+    await page.goto(`/app#support-view=${'p'.repeat(43)}`);
+    await expect(page.getByRole('region', { name: 'View only' })).toContainText('Viewing as Example Client Manager');
+    await page.goto('/settings/organization-package');
+    await expect(page).toHaveURL(/\/settings\/organization-package$/);
+    await expect(page.getByText('Organization settings aren’t available in a support view.')).toBeVisible();
+    await expect(page.getByRole('tablist', { name: 'Organization settings' })).toHaveCount(0);
+    expect(calls.some((path) => path.includes('/admin/organizations/'))).toBe(false);
     await expectNoHorizontalOverflow(page);
   });
 
