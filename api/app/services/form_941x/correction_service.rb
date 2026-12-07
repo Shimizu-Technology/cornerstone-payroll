@@ -670,7 +670,7 @@ module Form941x
           document.with_lock do
             raise ValidationError, "Archived files cannot be used as Form 941-X proof." if document.archived?
 
-            document.ensure_usable_for!(:download, staff_read: false)
+            document.ensure_linkable!
             document.retain_as_evidence!
           end
 
@@ -697,6 +697,7 @@ module Form941x
           fresh.inputs_fingerprint = fresh.compute_inputs_fingerprint
           reset_review!(fresh)
           fresh.save!
+          document.start_scan_after_link!
           audit_evidence_link!(fresh, field, previous_id, document.id)
           fresh
         end
@@ -1235,7 +1236,7 @@ module Form941x
     def create_uploaded_document!(correction, upload, title, field)
       file = upload.fetch(:file)
       label = field == "external_original" ? "Original Form 941" : "Statute extension proof"
-      ClientDocument.create!(
+      ClientDocument.create_for_link!(
         company: correction.company,
         uploaded_by: @actor,
         title: title.to_s.strip.presence&.first(255) || "#{correction.label} — #{label}",
@@ -1244,7 +1245,6 @@ module Form941x
         file_key: upload.fetch(:key),
         content_type: upload.fetch(:content_type),
         file_size: file.size,
-        scan_status: ClientDocumentScanner.adapter.initial_status,
         preview_status: ClientDocument.initial_preview_status_for(file),
         visible_to_client: false,
         shared_by_staff: true,

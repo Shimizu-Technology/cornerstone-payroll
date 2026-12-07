@@ -142,6 +142,44 @@ class ClientDocument < ApplicationRecord
     ClientDocumentScanner.ensure_allowed!(self, purpose: purpose)
   end
 
+  # Upload-then-link flows. The link guards (validations and database
+  # triggers) refuse a pending file, which is right for a file picked by id.
+  # A file the request itself uploads is created not_scanned, linked, and then
+  # handed to the scanner by start_scan_after_link! in the same transaction,
+  # so it commits pending with its links and its scan queued. Every read still
+  # goes through ensure_usable_for!, which refuses it until the scan is clean.
+  def self.create_for_link!(**attributes)
+    create!(**attributes, scan_status: "not_scanned").tap { |document| document.send(:awaiting_link_scan=, true) }
+  end
+
+  # Set only on the in-memory record create_for_link! returned. A document
+  # loaded by id never carries it.
+  def awaiting_link_scan?
+    @awaiting_link_scan == true && scan_status == "not_scanned"
+  end
+
+  # The link-time scan check: this request's own upload before its scan
+  # starts, or a file that is usable now.
+  def linkable_scan_status?
+    awaiting_link_scan? || ClientDocumentScanner.usable_status?(scan_status)
+  end
+
+  def ensure_linkable!
+    raise ClientDocumentScanner::Blocked, "This file has been archived. Contact Cornerstone if you need it." if archived?
+    return if awaiting_link_scan?
+
+    ensure_usable_for!(:download, staff_read: false)
+  end
+
+  # The no-op scanner starts files not_scanned, so this changes nothing then.
+  def start_scan_after_link!
+    return unless awaiting_link_scan?
+
+    self.awaiting_link_scan = false
+    initial_status = ClientDocumentScanner.adapter.initial_status
+    update!(scan_status: initial_status) unless initial_status == scan_status
+  end
+
   def archive_or_destroy!(actor:)
     ModuleSwitch.with_open_locks(company, [], company_lock: "FOR NO KEY UPDATE") do
       with_lock do
@@ -166,7 +204,7 @@ class ClientDocument < ApplicationRecord
   def retain_as_evidence!
     ModuleSwitch.with_open_locks(company, [], company_lock: "FOR NO KEY UPDATE") do
       with_lock do
-        ensure_usable_for!(:download, staff_read: false)
+        ensure_linkable!
         update!(evidence_retained: true) unless evidence_retained?
         self
       end
@@ -217,6 +255,8 @@ class ClientDocument < ApplicationRecord
     "failed"
   end
   private
+
+  attr_writer :awaiting_link_scan
 
   def payroll_drafts_using_file
     PayrollSubmissionDraft.where(company_id: company_id).where("paycheck_document_id = :id OR direct_deposit_document_id = :id", id: id)

@@ -95,7 +95,7 @@ class PayrollFilingEvidenceRecorder
       identity_records = locked_records.select { |row| row.agency == agency }
       legacy_originals = pre_2026_w2_split ? locked_records.select { |row| row.agency == "legacy" && row.original? } : []
 
-      if amendment?
+      recorded = if amendment?
         call_amendment!(
           locked_company: locked_company,
           switch_on: switch_on,
@@ -109,6 +109,9 @@ class PayrollFilingEvidenceRecorder
           identity_records: identity_records
         )
       end
+      # The uploaded evidence is linked now, so its scan can start.
+      @built_evidence&.start_scan_after_link!
+      recorded
     end
   rescue ActiveRecord::RecordInvalid => e
     raise Error, e.record.errors.full_messages.join(", ")
@@ -1497,8 +1500,8 @@ class PayrollFilingEvidenceRecorder
     if evidence_document.nil? && evidence_document_builder.present?
       validate_external_original_document!(ext_doc, locked_company: locked_company) if ext_doc.present?
 
-      built_evidence = evidence_document_builder.call(locked_company)
-      retained_evidence = retain_evidence_document!(built_evidence, locked_company: locked_company)
+      @built_evidence = evidence_document_builder.call(locked_company)
+      retained_evidence = retain_evidence_document!(@built_evidence, locked_company: locked_company)
       ext_doc.update!(evidence_retained: true) if ext_doc && !ext_doc.evidence_retained?
       return [ retained_evidence, ext_doc ]
     end
@@ -1534,7 +1537,7 @@ class PayrollFilingEvidenceRecorder
     raise Error, "Choose a filing-evidence document" unless ev.category == "filing_evidence"
     raise Error, "Filing evidence must be retained as an internal document" if ev.visible_to_client?
 
-    ev.ensure_usable_for!(:download, staff_read: false)
+    ev.ensure_linkable!
     ev.update!(evidence_retained: true) unless ev.evidence_retained?
     ev
   end

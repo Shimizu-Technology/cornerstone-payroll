@@ -530,7 +530,7 @@ module W2c
         uploaded = true
         result = with_batch_write_locks(batch, lock_version: lock_version) do |fresh, locked_company|
           require_external_original!(fresh, agency)
-          document = ClientDocument.create!(
+          document = ClientDocument.create_for_link!(
             company: locked_company,
             uploaded_by: @actor,
             title: W2c::Fields.redact_ssn_text(title.to_s.strip).presence || "#{fresh.display_name} #{agency.upcase} original proof — #{file_name}",
@@ -539,13 +539,13 @@ module W2c
             file_key: file_key,
             content_type: content_type,
             file_size: file.size,
-            scan_status: ClientDocumentScanner.adapter.initial_status,
             preview_status: ClientDocument.initial_preview_status_for(file),
             visible_to_client: false,
             shared_by_staff: true,
             evidence_retained: true
           )
           link_locked_document!(fresh, agency, document, source: "upload")
+          document.start_scan_after_link!
           [ fresh, document ]
         end
         committed = true
@@ -628,7 +628,7 @@ module W2c
       document.with_lock do
         raise ValidationError, "This file is archived. Choose an active file." if document.archived?
 
-        document.ensure_usable_for!(:download, staff_read: false)
+        document.ensure_linkable!
         raise Conflict, "This file is already the #{agency.upcase} original proof" if previous_id == document.id
 
         document.retain_as_evidence!
