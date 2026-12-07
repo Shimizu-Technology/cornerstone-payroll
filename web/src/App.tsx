@@ -116,6 +116,12 @@ const TaxServiceTypes = lazy(() => import('@/pages/tax/TaxServiceTypes').then((m
 const TaxReturns = lazy(() => import('@/pages/tax/TaxReturns').then((module) => ({ default: module.TaxReturns })));
 const TaxReturnDetail = lazy(() => import('@/pages/tax/TaxReturnDetail').then((module) => ({ default: module.TaxReturnDetail })));
 const TaxWorkflowStages = lazy(() => import('@/pages/tax/TaxWorkflowStages').then((module) => ({ default: module.TaxWorkflowStages })));
+const TaxOperations = lazy(() => import('@/pages/tax/TaxOperations').then((module) => ({ default: module.TaxOperations })));
+const TaxDailyTasks = lazy(() => import('@/pages/tax/TaxDailyTasks').then((module) => ({ default: module.TaxDailyTasks })));
+const TaxTransmittals = lazy(() => import('@/pages/tax/TaxTransmittals').then((module) => ({ default: module.TaxTransmittals })));
+const TaxTransmittalDetail = lazy(() => import('@/pages/tax/TaxTransmittalDetail').then((module) => ({ default: module.TaxTransmittalDetail })));
+const TaxPracticeSettings = lazy(() => import('@/pages/tax/TaxPracticeSettings').then((module) => ({ default: module.TaxPracticeSettings })));
+const TaxAuditLogs = lazy(() => import('@/pages/tax/TaxAuditLogs').then((module) => ({ default: module.TaxAuditLogs })));
 const TaxPracticeSetup = lazy(() => import('@/pages/TaxPracticeSetup').then((module) => ({ default: module.TaxPracticeSetup })));
 const Login = lazy(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
 const Invite = lazy(() => import('@/pages/Invite').then((module) => ({ default: module.Invite })));
@@ -418,6 +424,12 @@ const taxPracticeRoutes = (
     <Route path="stages" element={<TaxWorkflowStages />} />
     <Route path="import" element={<TaxAdminRoute><TaxClientImport /></TaxAdminRoute>} />
     <Route path="service-types" element={<TaxAdminRoute><TaxServiceTypes /></TaxAdminRoute>} />
+    <Route path="operations" element={<TaxOperations />} />
+    <Route path="daily-tasks" element={<TaxDailyTasks />} />
+    <Route path="transmittals" element={<TaxTransmittals />} />
+    <Route path="transmittals/:transmittalId" element={<TaxTransmittalDetail />} />
+    <Route path="settings" element={<TaxAdminRoute><TaxPracticeSettings /></TaxAdminRoute>} />
+    <Route path="audit-logs" element={<TaxAdminRoute><TaxAuditLogs /></TaxAdminRoute>} />
     <Route path="*" element={<Navigate to="/tax/clients" replace />} />
   </>
 );

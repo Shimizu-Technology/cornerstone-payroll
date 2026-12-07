@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link, Navigate, Outlet, useNavigate } from 'react-router';
-import { ArrowLeft, FileSpreadsheet, FileStack, Landmark, ListOrdered, LogOut, Settings2, Tags, Users } from 'lucide-react';
+import {
+  ArrowLeft, CalendarCheck, ClipboardList, FileSpreadsheet, FileStack, Landmark, ListOrdered, LogOut, ScrollText, Send, Settings2, SlidersHorizontal, Tags,
+  Users,
+} from 'lucide-react';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { WorkspaceTabs, type WorkspaceTab } from '@/components/records/WorkspaceTabs';
 import { DemoBadge } from '@/components/ui/demo-badge';
@@ -9,7 +12,8 @@ import { ApiError } from '@/services/api';
 import { supportToken } from '@/support/grant';
 import { taxPracticeApi, type TaxPracticeContext } from '@/services/tax-practice';
 import {
-  localTaxAccessProblem, supportViewProblem, taxAccessProblem, TAX_HOME_PATH, TAX_RETURNS_PATH, TAX_STAGES_PATH, taxSetupPath, type TaxAccessProblem,
+  localTaxAccessProblem, supportViewProblem, taxAccessProblem, TAX_AUDIT_LOG_PATH, TAX_DAILY_TASKS_PATH, TAX_HOME_PATH, TAX_OPERATIONS_PATH,
+  TAX_RETURNS_PATH, TAX_SETTINGS_PATH, TAX_STAGES_PATH, TAX_TRANSMITTALS_PATH, taxSetupPath, type TaxAccessProblem,
 } from '@/lib/tax-practice';
 import { TaxAccessNotice } from './TaxAccessNotice';
 import { TaxPracticeContextProvider, useIsTaxAdmin } from './TaxPracticeContext';
@@ -79,10 +83,15 @@ export function TaxPracticeShell(): ReactElement {
   const tabs: WorkspaceTab[] = [
     { id: 'clients', label: 'Clients', href: TAX_HOME_PATH, icon: Users },
     { id: 'returns', label: 'Returns and notices', mobileLabel: 'Returns', href: TAX_RETURNS_PATH, icon: FileStack },
+    { id: 'daily-tasks', label: 'Daily tasks', mobileLabel: 'Daily', href: TAX_DAILY_TASKS_PATH, icon: CalendarCheck },
+    { id: 'operations', label: 'Operations', href: TAX_OPERATIONS_PATH, icon: ClipboardList },
+    { id: 'transmittals', label: 'Transmittals', href: TAX_TRANSMITTALS_PATH, icon: Send },
     { id: 'stages', label: 'Workflow stages', mobileLabel: 'Stages', href: TAX_STAGES_PATH, icon: ListOrdered },
     ...(isAdmin ? [
       { id: 'import', label: 'Import clients', mobileLabel: 'Import', href: '/tax/import', icon: FileSpreadsheet },
       { id: 'service-types', label: 'Service types', mobileLabel: 'Services', href: '/tax/service-types', icon: Tags },
+      { id: 'settings', label: 'Settings', href: TAX_SETTINGS_PATH, icon: SlidersHorizontal },
+      { id: 'audit-log', label: 'Audit log', href: TAX_AUDIT_LOG_PATH, icon: ScrollText },
     ] : []),
   ];
 

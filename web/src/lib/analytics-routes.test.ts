@@ -186,4 +186,11 @@ describe('Tax Practice analytics routes', () => {
     expect(resolveRouteTemplate('/tax/returns/71/documents', 'staff')).toBe('/tax/returns/:returnId/:tab?');
     expect(resolveRouteTemplate('/tax/stages', 'staff')).toBe('/tax/stages');
   });
+
+  it('reports a Tax transmittal by its template, never its ID, and the p2.13 work pages by path', () => {
+    expect(resolveRouteTemplate('/tax/transmittals/9', 'staff')).toBe('/tax/transmittals/:transmittalId');
+    expect(resolveRouteTemplate('/tax/daily-tasks', 'staff')).toBe('/tax/daily-tasks');
+    expect(resolveRouteTemplate('/tax/operations', 'staff')).toBe('/tax/operations');
+    expect(resolveRouteTemplate('/tax/audit-logs', 'staff')).toBe('/tax/audit-logs');
+  });
 });
