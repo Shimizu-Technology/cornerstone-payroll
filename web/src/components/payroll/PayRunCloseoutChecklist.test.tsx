@@ -153,6 +153,20 @@ describe('Pay-run close-out checklist', { timeout: 15_000 }, () => {
     error.mockRestore();
   });
 
+  it('asks to check rather than saying nothing was saved when the outcome is unknown', async () => {
+    for (const status of [0, 500]) {
+      vi.mocked(closeoutChecklistsApi.getRun).mockResolvedValue(run([item({ proof_required: false })]));
+      vi.mocked(closeoutChecklistsApi.updateRunItem).mockRejectedValueOnce(new ApiError('Failed to fetch', status));
+      open();
+      const user = userEvent.setup();
+      const row = await screen.findByRole('listitem', { name: 'Confirm EFTPS deposit' });
+      await user.click(within(row).getByRole('button', { name: 'Mark Confirm EFTPS deposit done' }));
+      await user.click(within(row).getByRole('button', { name: 'Confirm done' }));
+      expect((await within(row).findByRole('alert')).textContent).toBe('Payroll couldn’t confirm whether this saved. Reload the pay run to check before trying again.');
+      cleanup();
+    }
+  });
+
   it('renders nothing for a run without custom items', async () => {
     vi.mocked(closeoutChecklistsApi.getRun).mockResolvedValue(run([]));
     const { container } = open();

@@ -102,8 +102,9 @@ export interface OperatingProfileUpdate {
 }
 
 export const operatingProfileApi = {
-  get: (companyId: number, signal?: AbortSignal) =>
-    api.get<OperatingProfileResponse>(`/admin/companies/${companyId}/operating_profile`, undefined, { companyId, signal }),
+  /** on (YYYY-MM-DD) resolves the profile and its layered settings as of that date instead of today. */
+  get: (companyId: number, signal?: AbortSignal, on?: string) =>
+    api.get<OperatingProfileResponse>(`/admin/companies/${companyId}/operating_profile`, on ? { on } : undefined, { companyId, signal }),
   updatePrimaryHoursSource: (companyId: number, input: {
     primary_hours_source: string;
     expected_primary_hours_source: string;

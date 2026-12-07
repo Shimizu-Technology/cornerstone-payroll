@@ -84,7 +84,9 @@ function loadFailure(problem: unknown): { message: string; retry: boolean } {
 
 /** A refused save in plain English, with what to do next. Nothing is saved on any of these. */
 function saveFailure(problem: unknown): Failure {
-  if (!(problem instanceof ApiError)) return { kind: 'message', message: 'Payroll couldn’t confirm whether the firm defaults saved. Reload them to see where they stand before trying again.' };
+  const uncertain: Failure = { kind: 'message', message: 'Payroll couldn’t confirm whether the firm defaults saved. Reload them to see where they stand before trying again.' };
+  // No answer (status 0) or a server error: the save may have happened, so never say nothing was saved.
+  if (!(problem instanceof ApiError) || problem.status === 0 || (problem.status >= 500 && problem.status !== 503)) return uncertain;
   const data = problem.data && typeof problem.data === 'object' ? problem.data as Record<string, unknown> : {};
   const code = typeof data.code === 'string' ? data.code : undefined;
   if (problem.status === 422 && isPayPeriodImmutableError(data)) return { kind: 'overlap', detail: data };
@@ -131,6 +133,21 @@ export function FirmDefaultsPanel({ access }: OrganizationPanelProps) {
     );
     return () => controller.abort();
   }, [access.canReadFirmDefaults, organizationId, attempt]);
+
+  // At Guam midnight a scheduled version can take effect: fetch again in place, so the current defaults stay right while any
+  // unsaved draft (and the form holding it) stays on screen.
+  const today = useGuamToday();
+  const seenToday = useRef(today);
+  useEffect(() => {
+    if (seenToday.current === today || !access.canReadFirmDefaults) return;
+    seenToday.current = today;
+    const controller = new AbortController();
+    firmConfigDefaultsApi.get(organizationId, controller.signal).then(
+      (next) => { if (!controller.signal.aborted) setData(next); },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [access.canReadFirmDefaults, organizationId, today]);
 
   const reload = useCallback(() => {
     setData(undefined);

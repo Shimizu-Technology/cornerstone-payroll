@@ -171,6 +171,23 @@ export function itemKeyFor(label: string, taken: Iterable<string>, prefix = ''):
   return key;
 }
 
+/**
+ * A key for a brand-new firm item: the name's slug plus a short random suffix. A firm item archived
+ * earlier keeps its key in companies' saved changes, so a new item with the same name must never reuse
+ * it and silently pick those changes up. Fits the API's format: [a-z][a-z0-9_]{0,63}.
+ */
+export function newFirmItemKey(label: string, taken: Iterable<string>): string {
+  const used = new Set(taken);
+  const base = itemKeyFor(label, []).slice(0, 50).replace(/_+$/, '');
+  for (;;) {
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    const suffix = Array.from(bytes, (byte) => (byte % 36).toString(36)).join('');
+    const key = `${base}_${suffix}`;
+    if (!used.has(key)) return key;
+  }
+}
+
 const organizationPath = (organizationId: number) => `/admin/organizations/${organizationId}/checklist_defaults`;
 const companyPath = (companyId: number) => `/admin/companies/${companyId}/checklist_items`;
 const runPath = (payPeriodId: number) => `/admin/pay_periods/${payPeriodId}/custom_checklist_items`;

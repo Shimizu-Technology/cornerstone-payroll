@@ -129,6 +129,48 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     expect((await screen.findAllByText('Legacy pinned')).length).toBe(5);
   });
 
+  it('names the layers inherited settings come from in the summary', async () => {
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture({ layered_settings: { legacy_pinned: false, intake_format: 'cornerstone_workbook', firm_default: null, settings: [
+      layered('tips.default', 'paid_in_check', 'client'), layered('overtime.mode', 'source_reports', 'workbook'),
+      layered('workweek.alignment', 'warn_if_offset', 'workbook'), layered('client_portal.sensitive_documents_visible', false, 'plan'),
+      layered('employee_portal.former_access_years', 2, 'platform'),
+    ] } }));
+    open();
+    expect(await screen.findByText('1 firm-defaultable setting is this client’s own value (Client override); the rest are inherited (Workbook default, Plan default, Platform default).')).toBeTruthy();
+  });
+
+  it('drops an unsaved workbook overtime edit when the overtime pair is reset, so a later save can’t bring it back', async () => {
+    const hours = { ...entry, id: 'hours_source', label: 'Hours source', section: 'core', storage: 'column' as const, type: 'enum' as const, default: 'manual', allowed: ['manual', 'intake_adapter'] };
+    const adapter = { ...entry, id: 'intake_adapter', label: 'Intake adapter', section: 'core', storage: 'column' as const, type: 'nullable_enum' as const, default: null, allowed: ['cornerstone_workbook'] };
+    const withWorkbook = fixture({
+      catalog: [hours, adapter, ...catalog], editable_keys: ['hours_source', 'intake_adapter', ...catalog.map((field) => field.id)],
+      workbook_overtime_defaults: { '2026-12-14': { overtime_mode: 'source_reports', workweek_alignment: 'warn_if_offset' } },
+      layered_settings: { ...fixture().layered_settings!, settings: [
+        settings[0],
+        layered('overtime.mode', 'source_reports', 'client', { inherited_value: 'weekly_split' }),
+        layered('workweek.alignment', 'warn_if_offset', 'client', { inherited_value: 'aligned' }),
+        ...settings.slice(3),
+      ] },
+    });
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(withWorkbook);
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...withWorkbook, saved: version });
+    open();
+    const user = userEvent.setup();
+    // Switching to the hours workbook starts the pair from the workbook's defaults; then the user changes the mode.
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'cornerstone_workbook');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Overtime calculation mode' }), 'weekly_split');
+    expect(field('Overtime calculation mode')).toHaveProperty('value', 'weekly_split');
+
+    await user.click(screen.getByRole('button', { name: 'Reset Overtime calculation mode to inherited' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Reason for this change'), 'Follow the firm');
+    await user.click(within(dialog).getByRole('button', { name: 'Reset to inherited' }));
+    await screen.findByText(/reset to inherited/);
+    // The hours source edit is kept; the stale overtime edit is gone, so the workbook default shows again.
+    expect(field('Hours source')).toHaveProperty('value', 'cornerstone_workbook');
+    expect(field('Overtime calculation mode')).toHaveProperty('value', 'source_reports');
+  });
+
   it('lets a dormant portal preference be edited while its portal is off, saying when it applies', async () => {
     open();
     expect(await screen.findByText('The employee app is off. You can still set this now; it takes effect once the employee app is turned on.')).toBeTruthy();

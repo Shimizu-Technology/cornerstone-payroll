@@ -83,7 +83,7 @@ describe('Firm close-out checklist defaults', () => {
       core_step_defaults: { drop_tax_checks: { due_offset_days_from_payday: 2 }, prep_payroll_checks: { enabled: false } },
       custom_item_templates: [
         { item_key: 'send_client_summary', label: 'Email client the payroll summary', category: 'client_communication', default_enabled: true, auto_check_signal: 'none', proof_required: false },
-        { item_key: 'remit_garnishments', label: 'Remit garnishments', category: 'garnishment_remittance', default_enabled: true, auto_check_signal: 'none', proof_required: false },
+        { item_key: expect.stringMatching(/^remit_garnishments_[a-z0-9]{6}$/), label: 'Remit garnishments', category: 'garnishment_remittance', default_enabled: true, auto_check_signal: 'none', proof_required: false },
       ],
     });
     expect(await screen.findByText(/Close-out checklist defaults saved/)).toBeTruthy();
@@ -100,7 +100,7 @@ describe('Firm close-out checklist defaults', () => {
     await user.click(screen.getByRole('button', { name: 'Save checklist defaults' }));
     const sent = vi.mocked(closeoutChecklistsApi.updateOrganization).mock.calls[0][1];
     expect(sent.core_step_defaults).toBeUndefined();
-    expect(sent.custom_item_templates?.[0].item_key).toBe('firm_company_401k_check');
+    expect(sent.custom_item_templates?.[0].item_key).toMatch(/^firm_company_401k_check_[a-z0-9]{6}$/);
   });
 
   it('explains when new pay runs do not get the checklist yet, with a way to the switch', async () => {
@@ -177,6 +177,49 @@ describe('Firm close-out checklist defaults', () => {
     const [core] = await screen.findAllByRole('table');
     expect(within(within(core).getByRole('row', { name: /Drop off tax checks/ })).getByText('+1')).toBeTruthy();
   });
+
+  it('gives a re-added item a new key, so it never picks up an archived item’s client changes', async () => {
+    vi.mocked(closeoutChecklistsApi.updateOrganization).mockResolvedValue(status());
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Archive Confirm EFTPS deposit' }));
+    const add = screen.getByRole('group', { name: 'Add a firm item' });
+    fireEvent.change(within(add).getByLabelText('Item name'), { target: { value: 'Confirm EFTPS deposit' } });
+    await user.click(within(add).getByRole('button', { name: 'Add item' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist defaults' }));
+    const keys = vi.mocked(closeoutChecklistsApi.updateOrganization).mock.calls[0][1].custom_item_templates!.map((template) => template.item_key);
+    expect(keys[0]).toBe('send_client_summary');
+    expect(keys[1]).toMatch(/^confirm_eftps_deposit_[a-z0-9]{6}$/);
+  });
+
+  it('keeps another step’s stored override untouched when one step is edited', async () => {
+    // Drop off tax checks stores proof_required: true, the same as the platform; it stays stored.
+    vi.mocked(closeoutChecklistsApi.getOrganization).mockResolvedValue(status({ core_step_defaults: { drop_tax_checks: { proof_required: true } } }));
+    vi.mocked(closeoutChecklistsApi.updateOrganization).mockResolvedValue(status());
+    open();
+    const user = userEvent.setup();
+    const [core] = await screen.findAllByRole('table');
+    await user.click(within(core).getByRole('checkbox', { name: 'Include Prepare payroll checks' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist defaults' }));
+    expect(vi.mocked(closeoutChecklistsApi.updateOrganization).mock.calls[0][1].core_step_defaults).toEqual({
+      drop_tax_checks: { proof_required: true }, prep_payroll_checks: { enabled: false },
+    });
+  });
+
+  it('blocks Undo while the firm checklist is full, and says how to free a slot', async () => {
+    const templates = Array.from({ length: 50 }, (_, index) => ({ item_key: `item_${index}`, label: `Item ${index}`, category: 'other' as const, default_enabled: true, auto_check_signal: 'none' as const, proof_required: false }));
+    vi.mocked(closeoutChecklistsApi.getOrganization).mockResolvedValue(status({ custom_item_templates: templates }));
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Archive Item 0' }));
+    const add = screen.getByRole('group', { name: 'Add a firm item' });
+    fireEvent.change(within(add).getByLabelText('Item name'), { target: { value: 'Replacement' } });
+    await user.click(within(add).getByRole('button', { name: 'Add item' }));
+    expect(screen.getByText('The firm checklist is full (50 items). Archive another item to undo one of these.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Undo archiving Item 0' })).toHaveProperty('disabled', true);
+    await user.click(screen.getByRole('button', { name: 'Archive Item 1' }));
+    expect(screen.getByRole('button', { name: 'Undo archiving Item 0' })).toHaveProperty('disabled', false);
+  }, 60_000);
 
   it('shows read-only defaults to a contained workspace and explains plain admins', async () => {
     open({ lock: { kind: 'contained', companyName: 'Demo Diner', liveCompany: null } });

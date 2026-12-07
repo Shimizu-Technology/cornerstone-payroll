@@ -23,13 +23,15 @@ const STATUS: Record<RunChecklistItem['status'], { label: string; variant: 'defa
   cancelled: { label: 'Cancelled', variant: 'default' },
 };
 
+const UNCERTAIN = 'Payroll couldn’t confirm whether this saved. Reload the pay run to check before trying again.';
+
+/** Only a refusal payroll answered (a 4xx, or maintenance) means nothing was saved; a lost connection or server error might have saved. */
 function saveError(problem: unknown): string {
-  if (problem instanceof ApiError) {
-    if (problem.status === 401) return 'Your sign-in has ended, so nothing was saved. Sign in again, then try again.';
-    if (problem.status === 403) return `${problem.message || 'Your login can’t change this checklist.'} Nothing was saved.`;
-    if (problem.message) return `${problem.message} Nothing was saved.`;
-  }
-  return 'Payroll couldn’t confirm whether this saved. Reload the pay run to see where it stands.';
+  if (!(problem instanceof ApiError) || problem.status === 0 || (problem.status >= 500 && problem.status !== 503)) return UNCERTAIN;
+  if (problem.status === 401) return 'Your sign-in has ended, so nothing was saved. Sign in again, then try again.';
+  if (problem.status === 403) return `${problem.message || 'Your login can’t change this checklist.'} Nothing was saved.`;
+  if (problem.status === 503) return `${problem.message || 'Payroll is briefly paused for maintenance.'} Nothing was saved. Try again in a few minutes.`;
+  return `${problem.message || 'This item could not be changed.'} Nothing was saved.`;
 }
 
 /**

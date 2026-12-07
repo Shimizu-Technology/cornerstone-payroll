@@ -34,7 +34,12 @@ const companies = [
 ];
 
 interface FirmVersion { id: number; version: number; effective_on: string; ends_on: string | null; options: Record<string, Value>; reason: string }
-interface Profile { legacyPinned: boolean; explicit: Record<string, Value>; pinned: Record<string, Value>; clientPortal: boolean; lock: number; version: number }
+/** The settings a profile version holds. */
+interface ProfileState { legacyPinned: boolean; explicit: Record<string, Value>; pinned: Record<string, Value> }
+/** Today's version, plus a version scheduled for a later draft pay period (kept apart, as payroll does). */
+interface Profile extends ProfileState { clientPortal: boolean; lock: number; version: number; scheduled?: ProfileState & { effectiveOn: string; version: number } }
+
+const stateOn = (profile: Profile, on: string): ProfileState => (profile.scheduled && on >= profile.scheduled.effectiveOn ? profile.scheduled : profile);
 interface Override { item_key: string; enabled: boolean; label: string | null; category: string | null; auto_check_signal: string | null; proof_required: boolean | null; position: number }
 interface World {
   role: 'org_admin' | 'super_admin';
@@ -73,9 +78,9 @@ function firmPayload(world: World, saved?: FirmVersion) {
 }
 
 /** What a company resolves for each setting, and the layer it comes from (PlatformConfigResolver, simplified). */
-function layered(world: World, companyId: number) {
-  const profile = world.profiles[companyId];
-  const firm = firmNow(world);
+function layered(world: World, companyId: number, on = today) {
+  const profile = stateOn(world.profiles[companyId], on);
+  const firm = firmNow(world, on);
   return {
     legacy_pinned: profile.legacyPinned, intake_format: null,
     firm_default: firm ? { version: firm.version, effective_on: firm.effective_on, options: firm.options } : null,
@@ -91,16 +96,22 @@ function layered(world: World, companyId: number) {
   };
 }
 
-function profilePayload(world: World, companyId: number) {
-  const profile = world.profiles[companyId];
-  const name = companies.find((company) => company.id === companyId)!.name;
+function optionsOf(state: ProfileState) {
   const options: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(profile.legacyPinned ? profile.pinned : profile.explicit)) {
+  for (const [key, value] of Object.entries(state.legacyPinned ? state.pinned : state.explicit)) {
     const [group, leaf] = key.split('.');
     options[group] = { ...(options[group] as object), [leaf]: value };
   }
-  const version = { id: 100 + profile.version, effective_on: '2026-11-01', ends_on: null, version: profile.version, options, offering: 'payroll_service', hours_source: 'manual',
-    intake_adapter: null, client_portal_enabled: profile.clientPortal, employee_portal_enabled: false, persisted: true, reason: null };
+  return options;
+}
+
+function profilePayload(world: World, companyId: number, on = today) {
+  const profile = world.profiles[companyId];
+  const name = companies.find((company) => company.id === companyId)!.name;
+  const row = (state: ProfileState, number: number, effectiveOn: string) => ({ id: 100 + number, effective_on: effectiveOn, ends_on: null, version: number, options: optionsOf(state),
+    offering: 'payroll_service', hours_source: 'manual', intake_adapter: null, client_portal_enabled: profile.clientPortal, employee_portal_enabled: false, persisted: true, reason: null });
+  const version = row(profile, profile.version, '2026-11-01');
+  const scheduled = profile.scheduled ? row(profile.scheduled, profile.scheduled.version, profile.scheduled.effectiveOn) : null;
   const entry = (id: string, label: string, section: string, type: string, def: Value, allowed: unknown, extra: object = {}) => ({
     id, label, section, storage: id.includes('.') ? 'option' : 'column', type, default: def, allowed, what: `${label}.`, example: 'Example.', effect: 'Effect.', requires: [], ...extra,
   });
@@ -114,9 +125,10 @@ function profilePayload(world: World, companyId: number) {
     entry('employee_portal.former_access_years', LABELS['employee_portal.former_access_years'], 'employee_portal', 'integer', 2, { min: 1, max: 10 }),
   ];
   return {
-    as_of: today, client_name: name, lock_version: profile.lock, available_effective_dates: [nextDraft, '2026-12-28'], effective: version, history: [version], catalog,
+    as_of: on, client_name: name, lock_version: profile.lock, available_effective_dates: [nextDraft, '2026-12-28'],
+    effective: scheduled && on >= scheduled.effective_on ? scheduled : version, history: scheduled ? [scheduled, version] : [version], scheduled_row: scheduled, catalog,
     editable_keys: catalog.map((field) => field.id).filter((id) => id !== 'employee_portal_enabled'), locked_keys: ['employee_portal_enabled'],
-    offering_presets: {}, connected_source_active: false, layered_settings: layered(world, companyId),
+    offering_presets: {}, connected_source_active: false, layered_settings: layered(world, companyId, on),
   };
 }
 
@@ -177,7 +189,8 @@ function baseWorld(overrides: Partial<World> = {}): World {
     templates: [], coreStepDefaults: {},
     profiles: {
       7: { legacyPinned: false, explicit: {}, pinned: {}, clientPortal: true, lock: 2, version: 2 },
-      8: { legacyPinned: false, explicit: {}, pinned: {}, clientPortal: false, lock: 5, version: 3 },
+      // Already-effective client override, so Reset to inherited applies today.
+      8: { legacyPinned: false, explicit: { 'client_portal.sensitive_documents_visible': true }, pinned: {}, clientPortal: false, lock: 5, version: 3 },
       10: { legacyPinned: true, explicit: {}, pinned: { ...PLATFORM, 'tips.default': 'already_paid_out' }, clientPortal: false, lock: 1, version: 1 },
       9: { legacyPinned: false, explicit: {}, pinned: {}, clientPortal: false, lock: 1, version: 1 },
     },
@@ -275,22 +288,29 @@ async function mockApi(page: Page, world: World) {
         if (resetKeys.length && input.effective_on === today && moves) {
           status = 422; body = { error: `This would change pay settings payroll already uses from today. Choose the start of the next draft pay period (${nextDraft}).` };
         } else {
-          if (resetKeys.length && profile.legacyPinned) {
-            const resolved = Object.fromEntries(before.map((row) => [row.key, row.value]));
-            profile.legacyPinned = false;
-            profile.explicit = Object.fromEntries(Object.keys(PLATFORM).filter((key) => !resetKeys.includes(key)).map((key) => [key, resolved[key]]));
+          // A change dated after today becomes a scheduled version; today's version keeps resolving as before.
+          const effectiveOn = input.effective_on as string;
+          const base = stateOn(profile, effectiveOn);
+          const next: ProfileState = { legacyPinned: base.legacyPinned, explicit: { ...base.explicit }, pinned: { ...base.pinned } };
+          const resolvedBefore = layered(world, companyId, effectiveOn).settings;
+          if (resetKeys.length && next.legacyPinned) {
+            const resolved = Object.fromEntries(resolvedBefore.map((row) => [row.key, row.value]));
+            next.legacyPinned = false;
+            next.explicit = Object.fromEntries(Object.keys(PLATFORM).filter((key) => !resetKeys.includes(key)).map((key) => [key, resolved[key]]));
           }
-          for (const key of resetKeys) delete profile.explicit[key];
+          for (const key of resetKeys) delete next.explicit[key];
           for (const key of coupled(Object.keys(changes).filter((key) => key in PLATFORM))) {
-            if (profile.legacyPinned) profile.pinned[key] = changes[key] ?? profile.pinned[key];
-            else profile.explicit[key] = changes[key] ?? before.find((row) => row.key === key)!.value;
+            if (next.legacyPinned) next.pinned[key] = changes[key] ?? next.pinned[key];
+            else next.explicit[key] = changes[key] ?? resolvedBefore.find((row) => row.key === key)!.value;
           }
           profile.lock += 1;
-          profile.version += 1;
+          const number = Math.max(profile.version, profile.scheduled?.version ?? 0) + 1;
+          if (effectiveOn > today) profile.scheduled = { ...next, effectiveOn, version: number };
+          else Object.assign(profile, next, { version: number });
           const payload = profilePayload(world, companyId);
-          body = { ...payload, saved: { ...payload.effective, effective_on: input.effective_on } };
+          body = { ...payload, saved: effectiveOn > today ? payload.scheduled_row : payload.effective };
         }
-      } else body = profilePayload(world, companyId);
+      } else body = profilePayload(world, companyId, new URL(request.url()).searchParams.get('on') ?? today);
     } else if ((match = path.match(/^\/admin\/companies\/(\d+)\/checklist_items$/))) {
       const companyId = Number(match[1]);
       if (method === 'PATCH') {
@@ -325,29 +345,43 @@ async function expectNoHorizontalOverflow(page: Page) {
 async function expectNoPrices(page: Page) {
   expect(await page.locator('body').innerText()).not.toMatch(/\$\s?\d|USD|per month|per seat/i);
 }
-/** The corner over the header over the first column, each opaque and sticky; the first column stays put when the box scrolls sideways (UI-03). */
+/**
+ * The corner over the header over the first column, each opaque and sticky (UI-03). A table wider than its box
+ * must really scroll sideways: scrollLeft moves, an ordinary cell shifts, and the first column stays put. A table
+ * that fits only needs the sticky stacking.
+ */
 async function expectStickyTable(table: Locator) {
   const result = await table.evaluate((element) => {
     const corner = element.querySelector('thead th:first-child') as HTMLElement;
     const header = element.querySelectorAll('thead th')[1] as HTMLElement;
     const rowHeader = element.querySelector('tbody th[scope="row"]') as HTMLElement;
-    const style = (cell: HTMLElement) => getComputedStyle(cell);
+    const cell = element.querySelector('tbody td:last-child') as HTMLElement;
+    const style = (node: HTMLElement) => getComputedStyle(node);
     const box = element.parentElement!;
-    const before = rowHeader.getBoundingClientRect().left;
+    const scrollsAcross = box.scrollWidth > box.clientWidth;
+    const before = { pinned: rowHeader.getBoundingClientRect().left, cell: cell.getBoundingClientRect().left };
     box.scrollLeft = 400;
-    const after = rowHeader.getBoundingClientRect().left;
+    const scrolled = box.scrollLeft;
+    const after = { pinned: rowHeader.getBoundingClientRect().left, cell: cell.getBoundingClientRect().left };
     box.scrollLeft = 0;
     return {
       positions: [style(corner).position, style(header).position, style(rowHeader).position],
       zIndex: [style(corner).zIndex, style(header).zIndex, style(rowHeader).zIndex],
       backgrounds: [style(corner).backgroundColor, style(header).backgroundColor, style(rowHeader).backgroundColor],
-      pinned: Math.abs(before - after) < 1,
+      scrollsAcross, scrolled, cellShift: before.cell - after.cell, pinnedShift: Math.abs(before.pinned - after.pinned),
     };
   });
   expect(result.positions).toEqual(['sticky', 'sticky', 'sticky']);
   expect(result.zIndex).toEqual(['30', '20', '10']);
   for (const background of result.backgrounds) expect(background).not.toBe('rgba(0, 0, 0, 0)');
-  expect(result.pinned).toBe(true);
+  if (result.scrollsAcross) {
+    expect(result.scrolled).toBeGreaterThan(0);
+    expect(result.cellShift).toBeGreaterThan(0);
+    expect(result.pinnedShift).toBeLessThan(1);
+  } else {
+    expect(result.scrolled).toBe(0);
+  }
+  return result;
 }
 
 test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
@@ -422,8 +456,20 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await expect(metaA.getByText('Source: Firm default', { exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Firm configuration defaults' })).toHaveAttribute('href', '/settings/organization-package?tab=firm-defaults');
 
-    // Client B overrides it while its employee app is still off.
+    // Client B's own sensitive-documents value is already in effect: Reset to inherited changes no pay, so it applies today.
     await page.goto('/companies/8/operating-profile');
+    const sensitiveB = page.locator('[data-setting-meta="client_portal.sensitive_documents_visible"]');
+    await expect(sensitiveB.getByText('Source: Client override', { exact: true })).toBeVisible();
+    await sensitiveB.getByRole('button', { name: 'Reset Sensitive documents visible to client users to inherited' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Reset Sensitive documents visible to client users to inherited?' });
+    await expect(dialog.getByLabel('Effective date · Guam (ChST)')).toHaveValue(today);
+    await dialog.getByLabel('Reason for this change').fill('Follow the platform again');
+    await dialog.getByRole('button', { name: 'Reset to inherited' }).click();
+    await expect(page.getByText(/reset to inherited, in effect today\. Sensitive documents visible to client users: Hidden from client users \(Platform default\)/)).toBeVisible();
+    await expect(sensitiveB.getByText('Source: Platform default', { exact: true })).toBeVisible();
+    expect(world.writes.at(-1)!.body).toEqual({ effective_on: today, reason: 'Follow the platform again', lock_version: 5, reset_override_keys: ['client_portal.sensitive_documents_visible'] });
+
+    // Then Client B overrides its access window while its employee app is still off, from the next draft period.
     const yearsB = page.getByRole('spinbutton', { name: 'Former employee portal access window (years)' });
     await expect(yearsB).toHaveValue('5');
     await expect(page.getByText('The employee app is off. You can still set this now; it takes effect once the employee app is turned on.')).toBeVisible();
@@ -432,21 +478,15 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await page.getByLabel('Effective date', { exact: true }).selectOption(nextDraft);
     await page.getByLabel('Reason for change').fill('Client keeps a shorter window');
     await page.getByRole('button', { name: 'Save operating profile' }).click();
-    await expect(page.getByText(/Version 4 saved/)).toBeVisible();
-    expect(world.writes.at(-1)!.body).toMatchObject({ changes: { 'employee_portal.former_access_years': 3 } });
+    await expect(page.getByText('Version 5 saved, effective Dec 14, 2026.')).toBeVisible();
+    expect(world.writes.at(-1)!.body).toMatchObject({ effective_on: nextDraft, changes: { 'employee_portal.former_access_years': 3 } });
+    // The Dec 14 version is scheduled; on Dec 7 Client B still inherits the firm's 5 years.
     const metaB = page.locator('[data-setting-meta="employee_portal.former_access_years"]');
-    await expect(metaB.getByText('Source: Client override', { exact: true })).toBeVisible();
-    await expect(metaB.getByText('Inherited value: 5 years.')).toBeVisible();
-
-    // Reset to inherited: no pay changes, so it applies today.
-    await metaB.getByRole('button', { name: 'Reset Former employee portal access window (years) to inherited' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Reset Former employee portal access window (years) to inherited?' });
-    await expect(dialog.getByLabel('Effective date · Guam (ChST)')).toHaveValue(today);
-    await dialog.getByLabel('Reason for this change').fill('Follow the firm again');
-    await dialog.getByRole('button', { name: 'Reset to inherited' }).click();
-    await expect(page.getByText(/reset to inherited, in effect today\. Former employee portal access window \(years\): 5 years \(Firm default\)/)).toBeVisible();
-    await expect(yearsB).toHaveValue('5');
-    expect(world.writes.at(-1)!.body).toEqual({ effective_on: today, reason: 'Follow the firm again', lock_version: 6, reset_override_keys: ['employee_portal.former_access_years'] });
+    await expect(metaB.getByText('Source: Firm default', { exact: true })).toBeVisible();
+    await expect(page.getByText('Editing scheduled version 5')).toBeVisible();
+    await expect(yearsB).toHaveValue('3');
+    expect(world.profiles[8].explicit).toEqual({});
+    expect(world.profiles[8].scheduled).toMatchObject({ effectiveOn: nextDraft, explicit: { 'employee_portal.former_access_years': 3 } });
 
     // A legacy-pinned client adopts the firm defaults; its tip value moves, so it starts at the next draft period.
     await page.goto('/companies/10/operating-profile');
@@ -477,7 +517,8 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await add.getByRole('button', { name: 'Add item' }).click();
     await page.getByRole('button', { name: 'Save checklist defaults' }).click();
     await expect(page.getByText(/Close-out checklist defaults saved/)).toBeVisible();
-    expect(world.templates.map((template) => template.item_key)).toEqual(['confirm_eftps_deposit']);
+    // A new firm item gets a fresh key, so it never picks up an archived item's client changes.
+    expect(world.templates.map((template) => template.item_key)).toEqual([expect.stringMatching(/^confirm_eftps_deposit_[a-z0-9]{6}$/)]);
 
     // Client B inherits it and adds its own item.
     await page.goto('/companies/8/closeout-checklist');
@@ -577,7 +618,9 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
 
       await page.goto('/companies/7/closeout-checklist');
       await expect(page.getByRole('table').getByRole('row', { name: /File Guam W-1/ })).toBeVisible();
-      await expectStickyTable(page.getByRole('table'));
+      const company = await expectStickyTable(page.getByRole('table'));
+      // Seven columns never fit a phone, so the pinned-column check really ran there.
+      if (width === 390) expect(company.scrollsAcross).toBe(true);
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);
 

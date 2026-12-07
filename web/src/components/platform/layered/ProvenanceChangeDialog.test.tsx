@@ -6,7 +6,7 @@ import { ApiError } from '@/services/api';
 import { operatingProfileApi, type LayeredSetting, type OperatingProfileResponse } from '@/services/operating-profile';
 import { ProvenanceChangeDialog } from './ProvenanceChangeDialog';
 
-vi.mock('@/services/operating-profile', () => ({ operatingProfileApi: { update: vi.fn() } }));
+vi.mock('@/services/operating-profile', () => ({ operatingProfileApi: { update: vi.fn(), get: vi.fn() } }));
 const clock = vi.hoisted(() => ({ today: '2026-12-07' }));
 vi.mock('@/lib/payrollBusinessDate', () => ({ guamBusinessDate: () => clock.today }));
 
@@ -71,6 +71,39 @@ describe('Reset to inherited and Adopt firm defaults dialog', () => {
     act(() => { window.dispatchEvent(new Event('focus')); });
     await waitFor(() => expect(screen.queryByRole('option', { name: /^Today/ })).toBeTruthy());
     expect(date).toHaveProperty('value', '2026-12-01');
+  });
+
+  it('keeps a date payroll suggested in the list after its message is dismissed', async () => {
+    vi.mocked(operatingProfileApi.update).mockRejectedValueOnce(new ApiError('This would change pay settings payroll already uses from today. Choose the start of the next draft pay period (2026-12-21).', 422));
+    open('client_portal.sensitive_documents_visible', profile({ available_effective_dates: ['2026-12-14'] }));
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Reason for this change'), 'Use the platform value');
+    await user.click(screen.getByRole('button', { name: 'Reset to inherited' }));
+    await user.click(await screen.findByRole('button', { name: 'Schedule for Dec 21, 2026' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByLabelText('Effective date · Guam (ChST)')).toHaveProperty('value', '2026-12-21');
+    expect(screen.getByRole('option', { name: 'Draft pay period starting Dec 21, 2026' })).toBeTruthy();
+  });
+
+  it('shows what each setting inherits on a later effective date', async () => {
+    // On Dec 14 a new firm default (Already paid out) is in effect, so that is what tips would inherit then.
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(profile({ as_of: '2026-12-14', layered_settings: { legacy_pinned: false, intake_format: null, firm_default: null,
+      settings: [setting({}), { ...tips, value: 'paid_in_check', inherited_value: 'already_paid_out', firm_default_value: 'already_paid_out' }] } }));
+    open('tips.default');
+    expect(screen.getByLabelText('Effective date · Guam (ChST)')).toHaveProperty('value', '2026-12-14');
+    await waitFor(() => expect(operatingProfileApi.get).toHaveBeenCalledWith(34, expect.any(AbortSignal), '2026-12-14'));
+    const row = await screen.findByRole('row', { name: /Default tip treatment/ });
+    await waitFor(() => expect(row.querySelectorAll('td')[1].textContent).toBe('Already paid outFirm default'));
+    expect(screen.getByText('“After” shows what it inherits on Dec 14, 2026.')).toBeTruthy();
+  });
+
+  it('keeps today’s preview when the dated lookup fails', async () => {
+    vi.mocked(operatingProfileApi.get).mockRejectedValue(new ApiError('Not found', 404));
+    open('tips.default');
+    await waitFor(() => expect(operatingProfileApi.get).toHaveBeenCalled());
+    const row = screen.getByRole('row', { name: /Default tip treatment/ });
+    expect(row.querySelectorAll('td')[1].textContent).toBe('Paid on the checkFirm default');
+    expect(screen.getByText('Checking what it inherits on Dec 14, 2026…')).toBeTruthy();
   });
 
   it('does not claim nothing was saved when the request never got an answer', async () => {

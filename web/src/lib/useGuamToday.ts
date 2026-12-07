@@ -22,7 +22,8 @@ export function useGuamToday(): string {
       window.clearTimeout(timer);
       timer = window.setTimeout(refresh, untilGuamMidnight());
     };
-    timer = window.setTimeout(refresh, untilGuamMidnight());
+    // Guam midnight may have passed between the first render and this effect: catch up now, then schedule the next one.
+    refresh();
     const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', refresh);

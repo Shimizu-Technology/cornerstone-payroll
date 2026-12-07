@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { ApiError } from '@/services/api';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeoutChecklistsApi, type CompanyChecklist, type CompanyChecklistItem } from '@/services/closeout-checklists';
 import { CompanyCloseoutChecklist } from './CompanyCloseoutChecklist';
@@ -34,9 +34,16 @@ const checklist = (items: CompanyChecklistItem[]): CompanyChecklist => ({
   catalog: { auto_check_signals: ['none', 'eftps_recorded', 'guam_withholding_recorded'], categories: ['tax_remittance', 'benefits_remittance', 'client_communication', 'other'], due_offset_range: [-7, 14], company_item_key_prefix: 'company_' },
 });
 
+/** Stands in for the client switcher: selects another client and opens its checklist in the same router. */
+function SwitchClient() {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => { actor.activeCompany = { id: 8, name: 'Second Client', organization_id: 1 }; navigate('/companies/8/closeout-checklist'); }}>Switch to client 8</button>;
+}
+
 function open(path = '/companies/7/closeout-checklist') {
   return render(
     <MemoryRouter initialEntries={[path]}>
+      <SwitchClient />
       <Routes><Route path="/companies/:companyId/closeout-checklist" element={<CompanyCloseoutChecklist />} /></Routes>
     </MemoryRouter>,
   );
@@ -64,6 +71,7 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
   it('turns off a firm item as a company override and adds a client item without shadowing firm items', async () => {
     vi.mocked(closeoutChecklistsApi.updateCompany).mockResolvedValue(checklist([
       firmItem(eftps, 0), firmItem(summary, 1, { source: 'firm_override', enabled: false, override_id: 3 }),
+      { ...firmItem(summary, 2), item_key: 'company_401_k_remittance', source: 'company_custom', label: '401(k) remittance', category: 'benefits_remittance', firm_template: null, override_id: 5 },
     ]));
     open();
     const user = userEvent.setup();
@@ -82,6 +90,8 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
       { item_key: 'company_401_k_remittance', enabled: true, label: '401(k) remittance', category: 'benefits_remittance', auto_check_signal: 'none', proof_required: false, due_offset_days_from_payday: null, default_assignee_id: null, position: 0 },
     ]);
     expect(await screen.findByText(/Close-out checklist saved/)).toBeTruthy();
+    // The saved client item comes back from payroll and stays listed as this client's own.
+    expect(within(within(screen.getByRole('table')).getByRole('row', { name: /401\(k\) remittance/ })).getByText('Client item')).toBeTruthy();
   });
 
   it('puts a customized firm item back on the firm default', async () => {
@@ -144,25 +154,29 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     expect(screen.queryByRole('button', { name: 'Save checklist' })).toBeNull();
   });
 
-  it('switching clients loads the new client’s checklist without the previous one’s banner', async () => {
+  it('switching clients in the same router never shows the previous client’s rows or banner', async () => {
     vi.mocked(closeoutChecklistsApi.updateCompany).mockResolvedValue(checklist([firmItem(eftps, 0), firmItem(summary, 1)]));
-    const view = open();
+    open();
     const user = userEvent.setup();
     await user.click(within(await screen.findByRole('table')).getByRole('checkbox', { name: 'Include Send client summary on pay runs' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist' }));
     expect(await screen.findByText(/Close-out checklist saved/)).toBeTruthy();
 
-    actor.activeCompany = { id: 8, name: 'Second Client', organization_id: 1 };
     let resolve: (value: CompanyChecklist) => void = () => undefined;
     vi.mocked(closeoutChecklistsApi.getCompany).mockReturnValue(new Promise((done) => { resolve = done; }));
-    view.unmount();
-    open('/companies/8/closeout-checklist');
-    expect(screen.getByText('Loading close-out checklist')).toBeTruthy();
-    expect(screen.queryByText(/Close-out checklist saved/)).toBeNull();
-    resolve({ ...checklist([firmItem(summary, 0)]), company_id: 8, company_name: 'Second Client' });
-    expect(await screen.findByRole('table')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Switch to client 8' }));
+    // While client 8 loads: none of client 7's rows, and no saved banner.
+    expect(await screen.findByText('Loading close-out checklist')).toBeTruthy();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.queryByText('Confirm EFTPS deposit')).toBeNull();
     expect(screen.queryByText(/Close-out checklist saved/)).toBeNull();
     expect(closeoutChecklistsApi.getCompany).toHaveBeenLastCalledWith(8, expect.any(AbortSignal));
+
+    resolve({ ...checklist([{ ...firmItem(summary, 0), label: 'Second client summary' }]), company_id: 8, company_name: 'Second Client' });
+    const table = await screen.findByRole('table');
+    expect(within(table).getByRole('row', { name: /Second client summary/ })).toBeTruthy();
+    expect(within(table).queryByRole('row', { name: /Confirm EFTPS deposit/ })).toBeNull();
+    expect(screen.queryByText(/Close-out checklist saved/)).toBeNull();
   });
 
   it('says payroll is paused for maintenance and nothing was saved on a 503', async () => {

@@ -42,10 +42,31 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ message: string; nextDraft?: string }>();
+  // Dates payroll suggested stay offered after their error is dismissed.
+  const [suggested, setSuggested] = useState<string[]>([]);
+  // What each setting inherits on a later effective date (Today uses the profile already loaded).
+  const [preview, setPreview] = useState<{ date: string; settings: LayeredSetting[] } | null>(null);
   const reasonId = useId();
   const dateId = useId();
   const dateHelpId = useId();
-  const dates = [...new Set([...(todayAllowed ? [today] : []), ...drafts, ...(error?.nextDraft ? [error.nextDraft] : [])])].sort();
+  const dates = [...new Set([...(todayAllowed ? [today] : []), ...drafts, ...suggested])].sort();
+  const previewReady = effectiveOn === today || preview?.date === effectiveOn;
+  const afterFor = (row: LayeredSetting) => (effectiveOn !== today && preview?.date === effectiveOn
+    ? preview.settings.find((setting) => setting.key === row.key) ?? row : row);
+
+  useEffect(() => {
+    if (!effectiveOn || effectiveOn === today) return;
+    const controller = new AbortController();
+    // A failed or unexpected answer keeps today's preview; the save itself doesn't depend on it.
+    Promise.resolve().then(() => operatingProfileApi.get(companyId, controller.signal, effectiveOn)).then(
+      (next) => {
+        const settings = next?.layered_settings?.settings;
+        if (!controller.signal.aborted && Array.isArray(settings)) setPreview({ date: effectiveOn, settings });
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [companyId, effectiveOn, today]);
 
   // Left open past Guam midnight, a date that was Today moves to the new today (or the first open draft). A chosen draft date stays.
   useEffect(() => {
@@ -81,6 +102,7 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
         setError({ message: 'Payroll couldn’t confirm whether this change saved. Close this and reload the page to see where it stands before trying again.' });
       } else {
         const nextDraft = problem.status === 422 ? NEXT_DRAFT.exec(problem.message)?.[1] : undefined;
+        if (nextDraft) setSuggested((current) => (current.includes(nextDraft) ? current : [...current, nextDraft]));
         setError({
           message: problem.status === 409
             ? 'This client’s settings changed since the page loaded, so nothing was saved. Close this, reload the page, and try again.'
@@ -122,14 +144,19 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
                   <tr key={row.key} className="border-t border-neutral-200">
                     <th scope="row" className="px-3 py-2 text-left font-medium text-neutral-900">{row.label}</th>
                     <td className="px-3 py-2">{settingValueLabel(row.key, row.value)}<span className="block text-xs text-neutral-600">{row.provenance}</span></td>
-                    <td className="px-3 py-2">{settingValueLabel(row.key, row.inherited_value)}
-                      <span className="block text-xs text-neutral-600">{row.firm_default_value !== null && same(row.firm_default_value, row.inherited_value) ? PROVENANCE_LABELS.firm : 'Inherited'}</span>
+                    <td className="px-3 py-2">{settingValueLabel(row.key, afterFor(row).inherited_value)}
+                      <span className="block text-xs text-neutral-600">{afterFor(row).firm_default_value !== null && same(afterFor(row).firm_default_value, afterFor(row).inherited_value) ? PROVENANCE_LABELS.firm : 'Inherited'}</span>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {effectiveOn && effectiveOn !== today && (
+            <p aria-live="polite" className="text-sm text-neutral-600">
+              {previewReady ? `“After” shows what it inherits on ${formatDate(effectiveOn)}.` : `Checking what it inherits on ${formatDate(effectiveOn)}…`}
+            </p>
+          )}
           {noDate ? (
             <Alert tone="warning" role="status">
               <p className="font-semibold text-neutral-950">Create the next draft pay period first.</p>

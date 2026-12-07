@@ -124,6 +124,9 @@ function FirmDefaultsCard({ layered, companyId, canAdopt, onAdopt }: {
   // The client's own grants, so delegated Client management staff get the checklist link too.
   const canConfigureChecklist = useOptionalSelectedCompanyCapability('manage_client_configuration', companyId);
   const overrides = layered.settings.filter((setting) => setting.explicit_override).length;
+  // Name the layers the inherited settings actually come from (firm, plan, workbook, adapter or platform).
+  const sources = [...new Set(layered.settings.filter((setting) => !setting.explicit_override).map((setting) => setting.provenance))];
+  const sourceText = sources.length ? sources.join(', ') : 'the layers above this client';
   return (
     <Card>
       <CardHeader><CardTitle>Firm defaults</CardTitle></CardHeader>
@@ -134,7 +137,9 @@ function FirmDefaultsCard({ layered, companyId, canAdopt, onAdopt }: {
             {canAdopt && <Button type="button" variant="outline" className="flex-none" onClick={onAdopt}>Adopt firm defaults</Button>}
           </Alert>
         ) : (
-          <p>{overrides === 0 ? 'Every firm-defaultable setting follows the firm or platform default.' : `${overrides} firm-defaultable ${overrides === 1 ? 'setting is' : 'settings are'} this client’s own value (Client override); the rest follow the firm or platform default.`}</p>
+          <p>{overrides === 0
+            ? `Every firm-defaultable setting is inherited (${sourceText}).`
+            : `${overrides} firm-defaultable ${overrides === 1 ? 'setting is' : 'settings are'} this client’s own value (Client override)${overrides < layered.settings.length ? `; the rest are inherited (${sourceText})` : ''}.`}</p>
         )}
         <p>{layered.firm_default
           ? `Firm defaults version ${layered.firm_default.version} has been in effect since ${formatDate(layered.firm_default.effective_on)} · Guam (ChST).`
@@ -446,6 +451,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       }
       return next;
     });
+    // A reset or adoption of the overtime pair replaces any unsaved workbook overtime edit, so a later save can't put it back.
+    setWorkbookOvertimeEdits((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !touched.has(key))));
     setProvenanceChange(null);
     setError(null);
     setSaved(message);

@@ -268,6 +268,37 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     expect(screen.getByRole('combobox', { name: 'Default tip treatment' })).toHaveProperty('value', 'already_paid_out');
   });
 
+  it('never says nothing was saved when the answer was lost (status 0) or the server failed', async () => {
+    for (const status of [0, 500]) {
+      vi.mocked(firmConfigDefaultsApi.update).mockRejectedValueOnce(new ApiError('Network request failed', status));
+      open();
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Default tip treatment' }), 'already_paid_out');
+      fireEvent.change(screen.getByLabelText('Reason for this change'), { target: { value: 'Change tips' } });
+      await user.click(screen.getByRole('button', { name: 'Save firm defaults' }));
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe('Payroll couldn’t confirm whether the firm defaults saved. Reload them to see where they stand before trying again.');
+      cleanup();
+      window.sessionStorage.clear();
+    }
+  });
+
+  it('fetches the defaults again at Guam midnight while keeping an unsaved draft on screen', async () => {
+    open();
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Default tip treatment' }), 'already_paid_out');
+    // A version scheduled for Dec 8 takes effect at midnight.
+    vi.mocked(firmConfigDefaultsApi.get).mockResolvedValue(defaults({
+      as_of: '2026-12-08', effective: version({ id: 42, effective_on: '2026-12-08', options: { 'tips.default': 'paid_in_check', 'employee_portal.former_access_years': 4 } }),
+    }));
+    clock.today = '2026-12-08';
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(firmConfigDefaultsApi.get).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/in effect since Dec 8, 2026/)).toBeTruthy();
+    expect(within(screen.getByRole('table')).getByRole('row', { name: /Former employee portal access window/ }).textContent).toContain('4 years');
+    expect(screen.getByRole('combobox', { name: 'Default tip treatment' })).toHaveProperty('value', 'already_paid_out');
+  });
+
   it('rejects an out-of-range former access window before submit', async () => {
     open();
     const user = userEvent.setup();

@@ -9,7 +9,7 @@ const actor = vi.hoisted(() => ({ role: 'admin', entitlements: undefined as unkn
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: (capability: string) => capability !== 'manage_client_configuration' || actor.clientConfiguration }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  isAdmin: actor.role === 'admin', isSuperAdmin: false, isAccountant: false, isClient: actor.role === 'client',
+  isAdmin: actor.role === 'admin', isSuperAdmin: false, isAccountant: actor.role === 'accountant', isClient: actor.role === 'client',
   entitlements: actor.entitlements,
   hasCapability: (capability: string) => actor.role !== 'client' && (capability === 'manage_employee_app_switch' || actor.capabilities.includes(capability)),
 }) }));
@@ -85,8 +85,9 @@ describe('Command menu entitlement adaptation', { timeout: 15_000 }, () => {
     expect(screen.queryByRole('button', { name: /^Organization package/ })).toBeNull();
   });
 
-  it('offers the client close-out checklist by the client’s own grant, so delegated Client management staff find it too', async () => {
-    // No global capability: the grant comes from this client's capabilities (delegated client_management).
+  it('offers the client close-out checklist to a delegated accountant by the client’s Client management grant', async () => {
+    // An accountant with no global admin or configuration capability: the grant is this client's (delegated client_management).
+    actor.role = 'accountant';
     renderPalette(staff());
     const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
     await userEvent.setup().type(input, 'close-out checklist');

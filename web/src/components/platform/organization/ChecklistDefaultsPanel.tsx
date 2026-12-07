@@ -15,7 +15,7 @@ import { readSessionDraft, writeSessionDraft } from '@/lib/session-draft';
 import { cn, formatGuamDateTime } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  CHECKLIST_LABEL_MAX_LENGTH, CORE_STEP_LABELS, MAX_FIRM_TEMPLATES, categoryLabel, closeoutChecklistsApi, itemKeyFor, signalLabel,
+  CHECKLIST_LABEL_MAX_LENGTH, CORE_STEP_LABELS, MAX_FIRM_TEMPLATES, categoryLabel, closeoutChecklistsApi, newFirmItemKey, signalLabel,
   type ChecklistCategory, type AutoCheckSignal, type CoreStepKey, type CoreStepSettings, type CustomItemTemplate, type OrganizationChecklistDefaults,
 } from '@/services/closeout-checklists';
 import type { OrganizationPanelProps } from './access';
@@ -41,11 +41,21 @@ function coreFrom(data: OrganizationChecklistDefaults): CoreDraft {
 }
 
 /** Only the settings that differ from the platform's, so an untouched step keeps following the platform. */
-function storedCore(core: CoreDraft, platform: OrganizationChecklistDefaults['platform_core_step_defaults']) {
+/**
+ * The stored defaults after this edit. Settings the user didn't touch keep exactly what is stored (even
+ * one that happens to equal the platform value); an edited setting is stored only when it differs from
+ * the platform, so it otherwise goes back to following the platform.
+ */
+function storedCore(draft: CoreDraft, initial: CoreDraft, data: OrganizationChecklistDefaults) {
   const result: OrganizationChecklistDefaults['core_step_defaults'] = {};
   for (const key of CORE_KEYS) {
-    const changed = (Object.keys(core[key]) as Array<keyof CoreStepSettings>).filter((name) => core[key][name] !== platform[key][name]);
-    if (changed.length) result[key] = Object.fromEntries(changed.map((name) => [name, core[key][name]]));
+    const step: Partial<CoreStepSettings> = { ...data.core_step_defaults[key] };
+    for (const name of Object.keys(draft[key]) as Array<keyof CoreStepSettings>) {
+      if (draft[key][name] === initial[key][name]) continue;
+      if (draft[key][name] === data.platform_core_step_defaults[key][name]) delete step[name];
+      else (step as Record<string, unknown>)[name] = draft[key][name];
+    }
+    if (Object.keys(step).length) result[key] = step;
   }
   return result;
 }
@@ -201,13 +211,14 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
     setDraft((current) => ({ ...current, templates: current.templates.filter((_, at) => at !== index) }));
   }
   function restore(template: CustomItemTemplate) {
+    if (draft.templates.length >= MAX_FIRM_TEMPLATES) return;
     setArchived((current) => current.filter((item) => item.item_key !== template.item_key));
     setDraft((current) => ({ ...current, templates: [...current.templates, template] }));
   }
   function add(template: Omit<CustomItemTemplate, 'item_key'>) {
     setDraft((current) => ({
       ...current,
-      templates: [...current.templates, { ...template, item_key: itemKeyFor(template.label, [...current.templates, ...archived].map((item) => item.item_key)) }],
+      templates: [...current.templates, { ...template, item_key: newFirmItemKey(template.label, [...current.templates, ...archived].map((item) => item.item_key)) }],
     }));
     setError(undefined);
   }
@@ -225,7 +236,7 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
     setError(undefined);
     try {
       const next = await closeoutChecklistsApi.updateOrganization(organizationId, {
-        ...(coreChanged ? { core_step_defaults: storedCore(draft.core, data.platform_core_step_defaults) } : {}),
+        ...(coreChanged ? { core_step_defaults: storedCore(draft.core, initial.core, data) } : {}),
         ...(templatesChanged ? { custom_item_templates: draft.templates.map((template) => ({ ...template, label: template.label.trim() })) } : {}),
       });
       if (!mounted.current) return;
@@ -380,11 +391,14 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
           {archived.length > 0 && (
             <div className="space-y-1 rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-700">
               <p>Archived when you save: new pay runs and client checklists stop getting these. Pay runs that already have them keep them.</p>
+              {draft.templates.length >= MAX_FIRM_TEMPLATES && (
+                <p className="font-medium">The firm checklist is full ({MAX_FIRM_TEMPLATES} items). Archive another item to undo one of these.</p>
+              )}
               <ul className="space-y-1">
                 {archived.map((template) => (
                   <li key={template.item_key} className="flex flex-wrap items-center gap-2">
                     <span className="break-words font-medium">{template.label}</span>
-                    <Button type="button" variant="ghost" size="sm" disabled={saving} aria-label={`Undo archiving ${template.label || template.item_key}`} onClick={() => restore(template)}>
+                    <Button type="button" variant="ghost" size="sm" disabled={saving || draft.templates.length >= MAX_FIRM_TEMPLATES} aria-label={`Undo archiving ${template.label || template.item_key}`} onClick={() => restore(template)}>
                       <Undo2 aria-hidden="true" className="mr-1 h-4 w-4" />Undo
                     </Button>
                   </li>
