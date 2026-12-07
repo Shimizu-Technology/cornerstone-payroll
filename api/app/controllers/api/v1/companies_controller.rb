@@ -262,7 +262,10 @@ module Api
         return Set.new if current_user.client? || Current.view_as_grant
         return Set.new unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
 
-        ModuleSwitch.enabled_company_ids(companies, ModuleSwitch::FIRM_OPS_KEY).to_set
+        operating = companies.select(&:operating?)
+        return Set.new if operating.empty?
+
+        ModuleSwitch.enabled_company_ids(operating, ModuleSwitch::FIRM_OPS_KEY).to_set
       end
 
       def hr_checklists_enabled_company_ids(companies)

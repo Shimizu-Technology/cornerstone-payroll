@@ -3,8 +3,9 @@
 module FirmPayrollRunBoard
   # Statutory federal and Guam tax deposit status for the board, read from the
   # R4/R3 data (payroll_liability_obligation_due_dates and posted liabilities)
-  # without recomputing deposit math. Only live payroll companies with
-  # payroll.remittance_tax_dates or payroll.remittance_queue open are active;
+  # without recomputing deposit math. Only live payroll companies with the
+  # parent payroll.remittance_estimates open and payroll.remittance_tax_dates or
+  # payroll.remittance_queue open are active (as RemittanceQueueQuery requires);
   # every other company, demo companies included, is reported inactive.
   class TaxDepositStatus
     SWITCH_KEYS = [ RemittanceTaxDepositDates::SWITCH_KEY, RemittanceQueueQuery::SWITCH_KEY ].freeze
@@ -19,6 +20,10 @@ module FirmPayrollRunBoard
     # Companies missing from the hash are inactive.
     def by_company
       eligible = @companies.select(&:live_payroll?)
+      return {} if eligible.empty?
+
+      parent_ids = ModuleSwitch.enabled_company_ids(eligible, RemittanceEstimateReadiness::KEY)
+      eligible = eligible.select { |company| parent_ids.include?(company.id) }
       return {} if eligible.empty?
 
       active_ids = SWITCH_KEYS.flat_map { |key| ModuleSwitch.enabled_company_ids(eligible, key) }.uniq

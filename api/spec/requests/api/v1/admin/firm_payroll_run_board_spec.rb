@@ -90,6 +90,13 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       expect(response).to have_http_status(:forbidden)
     end
 
+    it "is not available inside a support view-as session" do
+      scheduled_board_company!(company_a)
+      allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company_a.id))
+      get path
+      expect(response).to have_http_status(:not_found)
+    end
+
     it "answers enabled false with no rows or counts when no accessible company has payroll.firm_ops on" do
       schedule!(company_a)
       body = board
@@ -135,6 +142,11 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       body = board
       expect(rows_for(body, practice)).to be_empty
       expect(body.fetch("data").map { |row| row.fetch("company_id") }.uniq).to eq([ company_a.id ])
+
+      # The tab hint agrees with the board: no practice copy is flagged.
+      get "/api/v1/companies"
+      flagged = response.parsed_body.fetch("companies").select { |company| company["firm_ops_enabled"] }.map { |company| company["id"] }
+      expect(flagged).to eq([ company_a.id ])
     end
 
     it "badges demo companies and keeps them out of live counters" do
@@ -227,6 +239,41 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       expect(summary).to include("total_active_runs" => 11, "awaiting_files_count" => 2, "changes_requested_count" => 2,
         "draft_count" => 3, "awaiting_approval_count" => 2, "ready_to_commit_count" => 2, "waiting_on_client_count" => 2,
         "overdue_count" => 0, "unassigned_count" => 11)
+    end
+
+    it "follows correction runs that replace voided regular runs and ignores off-cycle runs" do
+      schedule!(manual_co)
+      create(:pay_period, :committed, company: manual_co, start_date: Date.new(2026, 11, 1), end_date: Date.new(2026, 11, 14), pay_date: Date.new(2026, 11, 20))
+      # Nov 15-28: voided, then replaced by a committed correction run.
+      voided_done = create(:pay_period, :voided, company: manual_co, start_date: Date.new(2026, 11, 15), end_date: Date.new(2026, 11, 28), pay_date: Date.new(2026, 12, 4))
+      replaced = create(:pay_period, :committed, company: manual_co, start_date: voided_done.start_date, end_date: voided_done.end_date,
+        pay_date: voided_done.pay_date, correction_status: "correction", run_purpose: "correction", run_purpose_source: "system_correction",
+        source_pay_period: voided_done)
+      voided_done.update_columns(superseded_by_id: replaced.id)
+      # Nov 29-Dec 12: voided, replacement correction run still in draft.
+      voided_open = create(:pay_period, :voided, company: manual_co, start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12), pay_date: Date.new(2026, 12, 18))
+      draft_redo = create(:pay_period, company: manual_co, start_date: voided_open.start_date, end_date: voided_open.end_date, pay_date: voided_open.pay_date,
+        correction_status: "correction", run_purpose: "correction", run_purpose_source: "system_correction", source_pay_period: voided_open)
+      voided_open.update_columns(superseded_by_id: draft_redo.id)
+      # An off-cycle bonus run in the same window never shows, nor does the
+      # correction run that replaces a voided bonus run.
+      bonus_dates = { start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 5), pay_date: Date.new(2026, 12, 10) }
+      create(:pay_period, company: manual_co, run_purpose: "bonus", **bonus_dates)
+      voided_bonus = create(:pay_period, :voided, company: manual_co, run_purpose: "bonus", **bonus_dates)
+      create(:pay_period, company: manual_co, correction_status: "correction", run_purpose: "correction",
+        run_purpose_source: "system_correction", source_pay_period: voided_bonus, **bonus_dates)
+
+      rows = rows_for(board, manual_co)
+      expect(rows.map { |row| row["key"] }).to eq([ "pay_period:#{draft_redo.id}" ])
+      expect(rows.sole).to include("correction_run" => true, "stage" => "draft", "next_owner" => "cornerstone", "overdue" => false,
+        "start_date" => "2026-11-29", "end_date" => "2026-12-12", "pay_date" => "2026-12-18")
+      expect(rows.sole.dig("links", "primary")).to eq("/companies/#{manual_co.id}/pay-runs/#{draft_redo.id}/work")
+
+      # Once the replacement commits, its dates stay covered: no phantom schedule row.
+      draft_redo.update_columns(status: "committed", committed_at: Time.current)
+      body = board
+      expect(rows_for(body, manual_co)).to be_empty
+      expect(body.dig("summary", "overdue_count")).to eq(0)
     end
 
     it "skips committed and voided runs and lists a scheduled cycle with no records yet" do
@@ -367,11 +414,16 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       CompanyModuleSwitch.create!(company: company_a, key: RemittanceTaxDepositDates::SWITCH_KEY, turned_on_at: Time.current, turned_on_by: admin)
 
       active = rows_for(board, company_a).sole
+      parent = CompanyModuleSwitch.find_by!(company: company_a, key: RemittanceEstimateReadiness::KEY)
       expect(active.fetch("tax_deposits")).to include("active" => true, "status" => "overdue", "overdue_count" => authorities.size, "undated_count" => 0)
       expect(active.fetch("blockers").find { |blocker| blocker["kind"] == "tax_deposit_overdue" })
         .to include("severity" => "danger", "count" => authorities.size)
       # Firm dates stay separate from statutory deposit dates.
       expect(active).to include("files_due_on" => "2026-12-14", "approval_due_on" => "2026-12-16", "pay_date" => "2026-12-18")
+
+      # R4 still open but its parent estimates switch off: inactive, like the remittance queue.
+      parent.update_columns(turned_off_at: Time.current, turned_off_by_id: admin.id, off_reason: "Pause estimates")
+      expect(rows_for(board, company_a).sole.fetch("tax_deposits")).to eq("active" => false)
     end
   end
 

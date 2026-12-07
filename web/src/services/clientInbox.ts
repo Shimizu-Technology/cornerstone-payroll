@@ -133,6 +133,8 @@ export type RunBoardRow = {
   source: 'pay_period' | 'submission_period' | 'schedule';
   pay_period_id: number | null;
   pay_period_status: string | null;
+  /** A replacement run for a voided regular run. */
+  correction_run: boolean;
   submission_period_id: number | null;
   submission_status: string | null;
   start_date: string;

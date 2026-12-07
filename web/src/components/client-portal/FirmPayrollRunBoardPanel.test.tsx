@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FirmPayrollRunBoardPanel } from './FirmPayrollRunBoardPanel';
+import { FirmPayrollRunBoardPanel, type RunBoardClient } from './FirmPayrollRunBoardPanel';
 import type { RunBoardResponse, RunBoardRow } from '@/services/clientInbox';
 
 const mocks = vi.hoisted(() => ({ runBoard: vi.fn(), onOpenLink: vi.fn() }));
@@ -16,6 +16,7 @@ const baseRow: RunBoardRow = {
   source: 'pay_period',
   pay_period_id: 11,
   pay_period_status: 'draft',
+  correction_run: false,
   submission_period_id: 21,
   submission_status: 'waiting_for_files',
   start_date: '2026-11-15',
@@ -44,6 +45,7 @@ const baseRow: RunBoardRow = {
 const readyRow: RunBoardRow = {
   ...baseRow,
   key: 'pay_period:12',
+  correction_run: true,
   company_id: 3,
   company_name: 'Bravo Tide Rentals',
   pay_period_id: 12,
@@ -92,9 +94,17 @@ function response(overrides: Partial<RunBoardResponse> = {}): RunBoardResponse {
   };
 }
 
+const enabledClients: RunBoardClient[] = [
+  { id: 3, name: 'Bravo Tide Rentals' },
+  { id: 5, name: 'Coral No Runs Yet' },
+  { id: 2, name: 'Alpha Reef Bakery' },
+  { id: 4, name: 'Sample Demo Diner', demo: true },
+];
+
 function Harness({ initial = {} }: { initial?: Record<string, string> }) {
   const [filters, setFilters] = useState<Record<string, string>>({ client: '', stage: '', owner: '', blocker: '', ...initial });
   return <FirmPayrollRunBoardPanel
+    clients={enabledClients}
     selectedClientId={filters.client}
     selectedStage={filters.stage}
     selectedOwner={filters.owner}
@@ -135,6 +145,8 @@ it('renders the desktop table with firm schedule dates kept apart from statutory
   expect(within(ready).getByText('Not tracked')).toBeTruthy();
   expect(within(ready).getByText('Set for this period')).toBeTruthy();
   expect(within(ready).getByText('Ready to commit')).toBeTruthy();
+  expect(within(ready).getByText('Correction run')).toBeTruthy();
+  expect(within(overdue).queryByText('Correction run')).toBeNull();
   expect(within(demo).getByText('Demo')).toBeTruthy();
   expect(within(demo).getByText('Period still open')).toBeTruthy();
 });
@@ -242,4 +254,34 @@ it('keeps refresh feedback in reserved space so the Refresh control never moves 
   fireEvent.change(stage, { target: { value: 'draft' } });
   expect(screen.getByLabelText('Stage')).toBe(stage);
   expect(screen.getByRole('button', { name: 'Refresh' })).toBe(refresh);
+});
+
+it('keeps the header row and Client column pinned with opaque backgrounds on the wide table (UI-03)', async () => {
+  render(<Harness />);
+  await waitFor(() => expect(tableRows()).toHaveLength(3));
+  const table = screen.getByRole('table');
+  const head = table.querySelector('thead')!;
+  expect(head.className).toEqual(expect.stringContaining('sticky top-0'));
+  expect(head.className).toContain('bg-neutral-50');
+  const clientHeader = within(table).getByRole('columnheader', { name: 'Client' });
+  expect(clientHeader.className).toEqual(expect.stringContaining('sticky left-0'));
+  const [overdue, ready] = tableRows();
+  const overdueCell = overdue.querySelector('td')!;
+  const readyCell = ready.querySelector('td')!;
+  expect(overdueCell.className).toEqual(expect.stringContaining('sticky left-0'));
+  expect(overdueCell.className.split(' ')).toContain('bg-danger-50');
+  expect(readyCell.className.split(' ')).toContain('bg-white');
+  // No translucent backgrounds on rows or cells, so scrolled text never shows through.
+  table.querySelectorAll('thead, tr, th, td').forEach(cell => expect(cell.className).not.toMatch(/bg-[a-z]+-\d+\/\d+/));
+  expect(table.parentElement!.className).toContain('overflow-auto');
+});
+
+it('lists every enabled client alphabetically in the Client filter, including clients with no open runs', async () => {
+  render(<Harness />);
+  await waitFor(() => expect(tableRows()).toHaveLength(3));
+  const options = within(screen.getByLabelText('Client')).getAllByRole('option').map(option => option.textContent);
+  expect(options).toEqual(['All clients', 'Alpha Reef Bakery', 'Bravo Tide Rentals', 'Coral No Runs Yet', 'Sample Demo Diner · Demo']);
+  fireEvent.change(screen.getByLabelText('Client'), { target: { value: '5' } });
+  expect((screen.getByLabelText('Client') as HTMLSelectElement).value).toBe('5');
+  expect(screen.getByText('No payroll runs match these filters.')).toBeTruthy();
 });

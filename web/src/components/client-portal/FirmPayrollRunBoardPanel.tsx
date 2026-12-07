@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Select } from '@/components/ui/select';
+import { Table } from '@/components/ui/table';
 import { formatDate } from '@/lib/display-date';
 import { cn, formatGuamDateTime } from '@/lib/utils';
 import {
@@ -51,7 +52,11 @@ const FIRM_DATES_NOTE = 'Firm schedule dates are Cornerstone’s working deadlin
 
 type Filters = { client: string; stage: string; owner: string; blocker: string };
 
+export type RunBoardClient = { id: number; name: string; demo?: boolean };
+
 interface FirmPayrollRunBoardPanelProps {
+  /** Accessible clients with payroll.firm_ops on (the Client filter's options). */
+  clients: RunBoardClient[];
   selectedClientId: string;
   selectedStage: string;
   selectedOwner: string;
@@ -117,6 +122,7 @@ function BlockerList({ row, onOpenLink }: { row: RunBoardRow; onOpenLink: (row: 
 function PeriodCell({ row }: { row: RunBoardRow }): ReactElement {
   return <span className="block min-w-0">
     <span className="block font-medium text-neutral-950">{row.period_label}</span>
+    {row.correction_run && <span className="block text-xs text-neutral-600">Correction run</span>}
     {!row.files_open && <span className="block text-xs text-neutral-600">Period still open</span>}
     {row.warnings.map(warning => <span key={warning} className="mt-1 block text-xs text-warning-800">{warning}</span>)}
   </span>;
@@ -130,6 +136,7 @@ function CompanyCell({ row }: { row: RunBoardRow }): ReactElement {
 }
 
 export function FirmPayrollRunBoardPanel({
+  clients: enabledClients,
   selectedClientId,
   selectedStage,
   selectedOwner,
@@ -187,10 +194,11 @@ export function FirmPayrollRunBoardPanel({
 
   const rows = useMemo(() => board?.data ?? [], [board]);
   const clients = useMemo(() => {
-    const seen = new Map<number, { id: number; name: string; demo: boolean }>();
+    const seen = new Map<number, RunBoardClient>();
+    enabledClients.forEach(client => seen.set(client.id, client));
     rows.forEach(row => { if (!seen.has(row.company_id)) seen.set(row.company_id, { id: row.company_id, name: row.company_name, demo: row.is_demo }); });
-    return [...seen.values()];
-  }, [rows]);
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id - b.id);
+  }, [enabledClients, rows]);
   const blockerKinds = useMemo(() => {
     const kinds = new Map<string, string>();
     rows.forEach(row => row.blockers.forEach(blocker => kinds.set(blocker.kind, blockerLabel(blocker.kind, blocker.label))));
@@ -305,12 +313,12 @@ export function FirmPayrollRunBoardPanel({
 
       {visible.length > 0 && (
         <>
-          <div className="hidden overflow-x-auto rounded-xl border border-neutral-200 bg-white md:block">
-            <table className="w-full min-w-[64rem] text-left text-sm">
+          {/* Sticky header and Client column (UI-03); every sticky cell is opaque. */}
+          <Table containerClassName="hidden max-h-[70vh] rounded-xl border border-neutral-200 bg-white md:block" className="min-w-[64rem] text-left">
               <caption className="sr-only">Uncommitted payroll runs across clients</caption>
-              <thead className="border-b border-neutral-200 bg-neutral-50 text-xs uppercase tracking-wide text-neutral-600">
+              <thead className="sticky top-0 z-30 border-b border-neutral-200 bg-neutral-50 text-xs uppercase tracking-wide text-neutral-600 [&_th]:bg-neutral-50">
                 <tr>
-                  <th scope="col" rowSpan={2} className="px-3 py-2 align-bottom font-semibold">Client</th>
+                  <th scope="col" rowSpan={2} className="sticky left-0 z-40 border-r border-neutral-200 px-3 py-2 align-bottom font-semibold">Client</th>
                   <th scope="col" rowSpan={2} className="px-3 py-2 align-bottom font-semibold">Pay period</th>
                   <th scope="colgroup" colSpan={3} className="border-b border-neutral-200 px-3 pt-2 pb-1 font-semibold">Firm schedule</th>
                   <th scope="col" rowSpan={2} className="px-3 py-2 align-bottom font-semibold">Stage · next owner</th>
@@ -327,8 +335,8 @@ export function FirmPayrollRunBoardPanel({
               </thead>
               <tbody className="divide-y divide-neutral-200">
                 {visible.map(row => (
-                  <tr key={row.key} className={cn('align-top', row.overdue && 'bg-danger-50/40')} data-testid="run-board-row">
-                    <td className="px-3 py-3"><CompanyCell row={row} /></td>
+                  <tr key={row.key} className={cn('align-top', row.overdue ? 'bg-danger-50' : 'bg-white')} data-testid="run-board-row">
+                    <td className={cn('sticky left-0 z-10 border-r border-neutral-200 px-3 py-3', row.overdue ? 'bg-danger-50' : 'bg-white')}><CompanyCell row={row} /></td>
                     <td className="px-3 py-3"><PeriodCell row={row} /></td>
                     <td className="px-3 py-3 tabular-nums">{dateOrDash(row.files_due_on)}{row.files_due_overridden && <span className="block text-xs text-neutral-600">Set for this period</span>}</td>
                     <td className="px-3 py-3 tabular-nums">{dateOrDash(row.approval_due_on)}{row.approval_due_overridden && <span className="block text-xs text-neutral-600">Set for this period</span>}</td>
@@ -348,8 +356,7 @@ export function FirmPayrollRunBoardPanel({
                   </tr>
                 ))}
               </tbody>
-            </table>
-          </div>
+          </Table>
 
           <ul className="space-y-3 md:hidden" aria-label="Payroll runs">
             {visible.map(row => (

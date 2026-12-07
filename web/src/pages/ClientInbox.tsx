@@ -50,7 +50,8 @@ export function ClientInbox(): ReactElement {
     company.hr_checklists_enabled === true && company.payroll_environment === 'live' && !company.demo);
   const hrTasksAvailable = counts?.hr_tasks_overdue !== undefined || hrEnabledClients.length > 0;
   // C-03: shown only while an accessible client has payroll.firm_ops on.
-  const runBoardAvailable = activeClients.some(company => company.firm_ops_enabled === true);
+  const firmOpsEnabledClients = activeClients.filter(company => company.firm_ops_enabled === true);
+  const runBoardAvailable = firmOpsEnabledClients.length > 0;
   const lifecycleAvailable = counts?.pending_verifications !== undefined || activeClients.some(company =>
     company.client_managed_employee_lifecycle || company.staff_employee_lifecycle_available || company.has_open_employee_verifications);
   const blockedActivationVisible = lifecycleAvailable || activeClients.some(company => company.has_blocked_lifecycle_activation)
@@ -64,6 +65,7 @@ export function ClientInbox(): ReactElement {
   );
   const requestedClientId = params.get('client') || '';
   const hrClientId = hrEnabledClients.some(company => String(company.id) === requestedClientId) ? requestedClientId : '';
+  const runClientId = firmOpsEnabledClients.some(company => String(company.id) === requestedClientId) ? requestedClientId : '';
   const rawView = params.get('view') || '';
   const unavailableView = !companiesLoading && rawView === 'runs' && !runBoardAvailable;
   const showRunBoard = rawView === 'runs' && runBoardAvailable && !companiesLoading;
@@ -111,11 +113,16 @@ export function ClientInbox(): ReactElement {
   }, [filterKey, scrollKey]);
 
   useEffect(() => {
-    if (!unavailableView) return;
+    if (!unavailableView && !(showRunBoard && requestedClientId && !runClientId)) return;
     const next = new URLSearchParams(params);
-    ['view', 'stage', 'owner', 'blocker'].forEach(key => next.delete(key));
+    if (unavailableView) {
+      ['view', 'stage', 'owner', 'blocker'].forEach(key => next.delete(key));
+    } else {
+      // A client without payroll.firm_ops (or no longer accessible) never traps the filter.
+      next.delete('client');
+    }
     setParams(next, { replace: true });
-  }, [unavailableView, params, setParams]);
+  }, [unavailableView, showRunBoard, requestedClientId, runClientId, params, setParams]);
 
   useEffect(() => {
     if (!unavailableKind && !(showHrQueue && requestedClientId && !hrClientId)) return;
@@ -186,6 +193,7 @@ export function ClientInbox(): ReactElement {
 
   const selectView = (view: 'inbox' | 'hr_task' | 'runs'): void => {
     const next = new URLSearchParams(params);
+    const leavingRuns = next.get('view') === 'runs';
     ['stage', 'blocker'].forEach(key => next.delete(key));
     if (view === 'runs') {
       next.set('view', 'runs');
@@ -193,10 +201,13 @@ export function ClientInbox(): ReactElement {
       next.delete('status');
       next.delete('owner');
       next.delete('due');
+      if (!runClientId && !companiesLoading) next.delete('client');
       setParams(next);
       return;
     }
     next.delete('view');
+    // The run board's owner filter means something else on HR tasks.
+    if (leavingRuns) next.delete('owner');
     if (view === 'hr_task') {
       next.set('kind', 'hr_task');
       next.delete('status');
@@ -267,13 +278,13 @@ export function ClientInbox(): ReactElement {
     <Header contextLabel="Workspace" contextValue="All accessible clients" title="Client Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8">
       {(hrTasksAvailable || runBoardAvailable) && (
-        <div role="tablist" aria-label="Inbox views" className="inline-flex max-w-full flex-wrap rounded-xl border border-neutral-200 bg-neutral-100 p-1">
+        <div role="tablist" aria-label="Inbox views" data-scroll-row className="flex w-fit max-w-full flex-nowrap overflow-x-auto rounded-xl border border-neutral-200 bg-neutral-100 p-1">
           <button
             type="button"
             role="tab"
             aria-selected={!showHrQueue && !showRunBoard}
             onClick={() => selectView('inbox')}
-            className={`min-h-11 rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 ${!showHrQueue && !showRunBoard ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
+            className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 ${!showHrQueue && !showRunBoard ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
           >
             All inbox
           </button>
@@ -283,7 +294,7 @@ export function ClientInbox(): ReactElement {
               role="tab"
               aria-selected={showRunBoard}
               onClick={() => selectView('runs')}
-              className={`min-h-11 rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 ${showRunBoard ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
+              className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 ${showRunBoard ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
             >
               Payroll runs
             </button>
@@ -294,7 +305,7 @@ export function ClientInbox(): ReactElement {
               role="tab"
               aria-selected={showHrQueue}
               onClick={() => selectView('hr_task')}
-              className={`min-h-11 rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 ${showHrQueue ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
+              className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 ${showHrQueue ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
             >
               HR tasks
             </button>
@@ -304,7 +315,8 @@ export function ClientInbox(): ReactElement {
 
       {showRunBoard ? (
         <FirmPayrollRunBoardPanel
-          selectedClientId={params.get('client') || ''}
+          clients={firmOpsEnabledClients.map(company => ({ id: company.id, name: company.name, demo: company.demo === true }))}
+          selectedClientId={runClientId}
           selectedStage={params.get('stage') || ''}
           selectedOwner={params.get('owner') || ''}
           selectedBlocker={params.get('blocker') || ''}

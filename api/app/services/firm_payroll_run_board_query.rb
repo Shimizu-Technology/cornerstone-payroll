@@ -114,13 +114,33 @@ class FirmPayrollRunBoardQuery
     @company_ids ||= companies.map(&:id)
   end
 
-  # Regular runs only: the same family Catalog offers for portal submissions,
-  # including voided ones so a portal period linked to a voided run is known.
+  # Regular runs (the family Catalog offers for portal submissions) plus the
+  # correction runs that replace a voided regular run, however many times it
+  # was redone. Voided runs stay in so a portal period linked to one is known.
+  # Off-cycle runs and their corrections never qualify.
   def regular_runs
-    @regular_runs ||= PayPeriod.where(company_id: company_ids, cycle: "regular", run_purpose: "regular",
-      test_workspace_role: nil, parallel_run: false, correction_status: [ nil, "voided" ])
+    @regular_runs ||= PayPeriod.where("pay_periods.id IN (#{regular_family_sql})")
       .where("end_date >= ?", @today - OVERDUE_LOOKBACK_DAYS)
       .order(:end_date, :id).to_a
+  end
+
+  def regular_family_sql
+    ApplicationRecord.sanitize_sql_array([ <<~SQL.squish, company_ids ])
+      WITH RECURSIVE board_family AS (
+        SELECT pay_periods.id FROM pay_periods
+        WHERE pay_periods.company_id IN (?) AND pay_periods.cycle = 'regular' AND pay_periods.run_purpose = 'regular'
+          AND pay_periods.test_workspace_role IS NULL AND pay_periods.parallel_run = FALSE
+          AND (pay_periods.correction_status IS NULL OR pay_periods.correction_status = 'voided')
+        UNION
+        SELECT child.id FROM pay_periods child
+        JOIN pay_periods parent ON parent.id = child.source_pay_period_id
+        JOIN board_family ON board_family.id = parent.id
+        WHERE child.company_id = parent.company_id AND child.run_purpose = 'correction'
+          AND child.correction_status IN ('correction', 'voided') AND child.parallel_run = FALSE
+          AND child.test_workspace_role IS NULL
+      )
+      SELECT id FROM board_family
+    SQL
   end
 
   def build_runs
@@ -267,6 +287,7 @@ class FirmPayrollRunBoardQuery
       source: run.source,
       pay_period_id: run.pay_period&.id,
       pay_period_status: run.pay_period&.status,
+      correction_run: run.pay_period&.correction_status == "correction",
       submission_period_id: run.submission&.id,
       submission_status: run.submission&.status,
       start_date: run.start_date.iso8601,

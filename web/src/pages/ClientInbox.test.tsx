@@ -464,7 +464,7 @@ it('opens the full count card result set and keeps the selected client', async (
 describe('Payroll runs tab (C-03)', () => {
   const boardRow: RunBoardRow = {
     key: 'pay_period:11', company_id: 2, company_name: 'Second client', is_demo: false, source: 'pay_period',
-    pay_period_id: 11, pay_period_status: 'calculated', submission_period_id: 21, submission_status: 'submitted',
+    pay_period_id: 11, pay_period_status: 'calculated', correction_run: false, submission_period_id: 21, submission_status: 'submitted',
     start_date: '2026-11-15', end_date: '2026-11-28', period_label: 'Nov 15 – Nov 28, 2026', files_open: true,
     files_due_on: '2026-11-30', approval_due_on: '2026-12-02', pay_date: '2026-12-04', files_due_overridden: false,
     approval_due_overridden: false, warnings: [], stage: 'draft', next_owner: 'cornerstone', portal_files_enabled: true,
@@ -503,6 +503,37 @@ describe('Payroll runs tab (C-03)', () => {
     const [path, query] = screen.getByTestId('destination').textContent!.split('?');
     expect(path).toBe('/companies/2/pay-runs/11/work');
     expect(new URLSearchParams(query).get('return_to')).toBe('/app/client-inbox?view=runs');
+  });
+
+  it('strips a ?client= that does not have payroll.firm_ops on instead of trapping the filter', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.companies.push({ id: 9, organization_id: 1, name: 'Switch Off Client', active: true, payroll_environment: 'live' } as CompanyListItem);
+    render(<MemoryRouter initialEntries={['/app/client-inbox?view=runs&client=9&stage=draft']}><ClientInbox /><Destination /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs&stage=draft'));
+    await screen.findByRole('table');
+    expect((screen.getByLabelText('Client') as HTMLSelectElement).value).toBe('');
+    expect(screen.queryByRole('option', { name: 'Switch Off Client' })).toBeNull();
+  });
+
+  it('drops a non-firm-ops client when switching to Payroll runs and clears owner when leaving for HR tasks', async () => {
+    Object.assign(mocks.companies[0], { firm_ops_enabled: true, hr_checklists_enabled: true });
+    mocks.companies.push({ id: 9, organization_id: 1, name: 'Switch Off Client', active: true, payroll_environment: 'live' } as CompanyListItem);
+    render(<MemoryRouter initialEntries={['/app/client-inbox?client=9']}><ClientInbox /><Destination /></MemoryRouter>);
+    await screen.findByText('message item 1');
+    const tablist = screen.getByRole('tablist', { name: 'Inbox views' });
+    expect(tablist.hasAttribute('data-scroll-row')).toBe(true);
+    expect(tablist.className).toContain('flex-nowrap');
+    expect(tablist.className).toContain('overflow-x-auto');
+    within(tablist).getAllByRole('tab').forEach(tab => expect(tab.className).toContain('shrink-0 whitespace-nowrap'));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Payroll runs' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs'));
+    await screen.findByRole('table');
+    fireEvent.change(screen.getByLabelText('Next owner'), { target: { value: 'client' } });
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs&owner=client'));
+    fireEvent.click(screen.getByRole('tab', { name: 'HR tasks' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?kind=hr_task'));
+    expect(mocks.hrTasks).toHaveBeenLastCalledWith(expect.objectContaining({ owner_party: undefined }));
   });
 
   it('keeps run board filters in the URL and returns to All inbox cleanly', async () => {

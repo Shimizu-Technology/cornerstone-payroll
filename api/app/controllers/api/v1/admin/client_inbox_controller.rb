@@ -39,6 +39,7 @@ module Api
         # C-03 Payroll Run Board. Answers enabled: false (no rows, zero counts)
         # when none of the user's accessible companies has payroll.firm_ops on.
         def run_board
+          return head :not_found if Current.view_as_grant
           unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
             return render(json: { error: StaffRolePolicy.error_message(:payroll_operations) }, status: :forbidden)
           end
