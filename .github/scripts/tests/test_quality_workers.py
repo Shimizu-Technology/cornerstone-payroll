@@ -169,6 +169,12 @@ exit 23
     def test_second_runner_group_runs_shards_four_to_six_of_six(self):
         self.assertEqual(self.run_workers('none', group=2, groups=2, workers=3), 0)
 
+    def test_four_workers_per_group_give_each_runner_its_own_four_worker_databases(self):
+        # Quality runs 2 groups x 4 workers on 4-vCPU runners: shards 1-4 and 5-8 of 8, one database each.
+        for group in (1, 2):
+            with self.subTest(group=group):
+                self.assertEqual(self.run_workers('none', group=group, groups=2, workers=4), 0)
+
     def test_worker_failure_fails_job_but_waits_for_other_workers(self):
         self.assertNotEqual(self.run_workers('2', hold_shard='3'), 0)
 

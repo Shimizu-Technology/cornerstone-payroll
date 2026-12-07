@@ -1,0 +1,138 @@
+name: Staging v2 configuration checks
+description: >-
+  Validates the staging v2 Compose files, isolation boundaries and deployment scripts, then builds
+  both staging images with a GitHub Actions layer cache and validates the web Caddyfile. Shared by
+  Quality (the staging-v2 gate) and the path-filtered staging-v2-config workflow.
+
+inputs:
+  clerk_publishable_key:
+    description: Staging Clerk publishable key baked into the validation web build. Empty on fork pull requests.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Validate Compose configuration
+      env:
+        AIRE_POSTGRES_PASSWORD: validation-only
+        PAYROLL_POSTGRES_PASSWORD: validation-only
+        AIRE_SECRET_KEY_BASE: validation-only
+        PAYROLL_SECRET_KEY_BASE: validation-only
+        AIRE_ENCRYPTION_PRIMARY_KEY: validation-only
+        AIRE_ENCRYPTION_DETERMINISTIC_KEY: validation-only
+        AIRE_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
+        PAYROLL_ENCRYPTION_PRIMARY_KEY: validation-only
+        PAYROLL_ENCRYPTION_DETERMINISTIC_KEY: validation-only
+        PAYROLL_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
+        AIRE_CLERK_SECRET_KEY: sk_test_validation
+        PAYROLL_CLERK_SECRET_KEY: sk_test_validation
+        PAYROLL_CLERK_PUBLISHABLE_KEY: pk_test_validation
+        PAYROLL_SHARED_SECRET: validation-only
+        AIRE_IMAGE_TAG: validation
+        PAYROLL_IMAGE_TAG: validation
+        AIRE_PUBLIC_URL: https://aire-staging-v2.example.test
+        AIRE_PUBLIC_HOST: aire-staging-v2.example.test
+        PAYROLL_PUBLIC_URL: https://payroll-staging-v2.example.test
+        AIRE_CLERK_JWKS_URL: https://clerk.example.test/.well-known/jwks.json
+        AIRE_CLERK_ISSUER: https://clerk.example.test
+        AIRE_STAGING_ADMIN_CLERK_ID: user_validation
+        PAYROLL_STAGING_ADMIN_CLERK_ID: user_validation
+        STAGING_ADMIN_EMAIL: staging@example.test
+      shell: bash
+      run: docker compose -f ops/staging-v2/compose.yml config --quiet
+    - name: Check staging v2 isolation boundaries
+      env:
+        AIRE_POSTGRES_PASSWORD: validation-only
+        PAYROLL_POSTGRES_PASSWORD: validation-only
+        AIRE_SECRET_KEY_BASE: validation-only
+        PAYROLL_SECRET_KEY_BASE: validation-only
+        AIRE_ENCRYPTION_PRIMARY_KEY: validation-only
+        AIRE_ENCRYPTION_DETERMINISTIC_KEY: validation-only
+        AIRE_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
+        PAYROLL_ENCRYPTION_PRIMARY_KEY: validation-only
+        PAYROLL_ENCRYPTION_DETERMINISTIC_KEY: validation-only
+        PAYROLL_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
+        AIRE_CLERK_SECRET_KEY: sk_test_validation
+        PAYROLL_CLERK_SECRET_KEY: sk_test_validation
+        PAYROLL_CLERK_PUBLISHABLE_KEY: pk_test_validation
+        PAYROLL_SHARED_SECRET: validation-only
+        AIRE_IMAGE_TAG: validation
+        PAYROLL_IMAGE_TAG: validation
+        AIRE_PUBLIC_URL: https://aire-staging-v2.example.test
+        AIRE_PUBLIC_HOST: aire-staging-v2.example.test
+        PAYROLL_PUBLIC_URL: https://payroll-staging-v2.example.test
+        AIRE_CLERK_JWKS_URL: https://clerk.example.test/.well-known/jwks.json
+        AIRE_CLERK_ISSUER: https://clerk.example.test
+        AIRE_STAGING_ADMIN_CLERK_ID: user_validation
+        PAYROLL_STAGING_ADMIN_CLERK_ID: user_validation
+        STAGING_ADMIN_EMAIL: staging@example.test
+      shell: bash
+      run: |
+        docker compose -f ops/staging-v2/compose.yml config --format json | jq -e '
+          (.name == "aire-payroll-staging-v2") and
+          (.networks.backend.internal == true) and
+          (.networks.integration.internal == true) and
+          (.networks.egress.internal != true) and
+          ((.services."aire-db".ports // []) | length == 0) and
+          ((.services."payroll-db".ports // []) | length == 0) and
+          ((.services."aire-api".ports // []) | length == 0) and
+          ((.services."payroll-api".ports // []) | length == 0) and
+          (.services."aire-web".ports[0].host_ip == "127.0.0.1") and
+          (.services."aire-web".ports[0].published == "8889") and
+          (.services."payroll-web".ports[0].host_ip == "127.0.0.1") and
+          (.services."payroll-web".ports[0].published == "8890") and
+          (.services."aire-api".environment.DEPLOYMENT_ENV == "staging") and
+          (.services."payroll-api".environment.DEPLOYMENT_ENV == "staging") and
+          (.services."payroll-api".environment.R2_STORAGE_BACKEND == "local") and
+          (.services."payroll-worker".environment.R2_STORAGE_BACKEND == "local")
+        '
+    - name: Check deployment scripts
+      shell: bash
+      run: bash -n ops/staging-v2/*.sh
+    - name: Test connected deployment gates
+      working-directory: ops/staging-v2
+      shell: bash
+      run: python3 -m unittest discover -p "test_*.py"
+    - name: Validate staging v2 LaunchAgent
+      shell: bash
+      run: python3 -c 'import plistlib; plistlib.load(open("ops/staging-v2/launchd/com.shimizutechnology.aire-payroll-staging-v2.plist", "rb"))'
+    # Build with Buildx so unchanged layers (apt, bundle install, npm ci) come from the GitHub
+    # Actions cache. Main writes it; PRs and staging-v2 read it. These images are only validated, never
+    # published, so the code SHA is a constant: a per-commit value would change an ENV layer ahead of
+    # `npm ci` and miss the cache on every build.
+    - uses: docker/setup-buildx-action@v3
+    - name: Build staging API image
+      uses: docker/build-push-action@v6
+      with:
+        context: api
+        file: api/Dockerfile
+        load: true
+        push: false
+        tags: cornerstone-payroll-api:ci
+        cache-from: type=gha,scope=staging-v2-config-api
+        cache-to: type=gha,scope=staging-v2-config-api,mode=max
+    - name: Build staging web image
+      uses: docker/build-push-action@v6
+      with:
+        context: web
+        file: web/Dockerfile
+        load: true
+        push: false
+        tags: cornerstone-payroll-web:ci
+        build-args: |
+          DEPLOYMENT_ENV=staging
+          VITE_DEPLOYMENT_ENV=staging
+          VITE_STAGING_SNAPSHOT_AT=1970-01-01T00:00:00Z
+          VITE_STAGING_CODE_SHA=0000000000000000000000000000000000000000
+          VITE_STAGING_AIRE_FRONTEND_ORIGIN=https://aire-staging.example.test
+          VITE_API_URL=https://payroll-api-staging.example.test/api/v1
+          VITE_AUTH_ENABLED=true
+          VITE_CLERK_PUBLISHABLE_KEY=${{ inputs.clerk_publishable_key }}
+        cache-from: type=gha,scope=staging-v2-config-web
+        cache-to: type=gha,scope=staging-v2-config-web,mode=max
+    - name: Validate staging Caddyfile
+      shell: bash
+      run: >-
+        docker run --rm --entrypoint caddy cornerstone-payroll-web:ci
+        validate --config /etc/caddy/Caddyfile --adapter caddyfile
