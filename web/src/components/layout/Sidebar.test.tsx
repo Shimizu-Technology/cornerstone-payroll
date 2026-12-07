@@ -103,6 +103,19 @@ describe('Similar timekeeping choice pages', () => {
     expect(schedules.textContent).toContain('Sites and work categories for hourly staff');
     expect(clients.textContent).toContain('The practice’s clients, categories and tasks');
   });
+
+  it('links Staff hours & exports for a demo client only, so live clients see no change while it ships dark', () => {
+    actor.delegated = true;
+    actor.demo = true;
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const hours = screen.getByRole('link', { name: /Staff hours & exports/ });
+    expect(hours.getAttribute('href')).toBe('/companies/7/timekeeping-hours-report');
+    expect(hours.textContent).toContain('Period hours, flags and saved exports');
+
+    actor.demo = false;
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: /Staff hours & exports/ })).toBeNull();
+  });
 });
 
 describe('Account menu', () => {

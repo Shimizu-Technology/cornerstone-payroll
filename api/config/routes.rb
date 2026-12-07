@@ -787,6 +787,11 @@ Rails.application.routes.draw do
         post "timekeeping_work_details/shifts/:shift_id/lines", to: "timekeeping_work_details#correct_shift"
         post "timekeeping_work_details/day_logs/:id/lines", to: "timekeeping_work_details#correct_day_log"
         post "timekeeping_work_details/day_logs/:id/approve", to: "timekeeping_work_details#approve_day_log"
+        get  "timekeeping_hours_report", to: "timekeeping_hours_reports#show"
+        get  "timekeeping_hours_report/exports", to: "timekeeping_hours_reports#exports"
+        post "timekeeping_hours_report/exports", to: "timekeeping_hours_reports#create_export"
+        get  "timekeeping_hours_report/exports/:id/download", to: "timekeeping_hours_reports#download_export", format: false
+        post "timekeeping_hours_report/corrections", to: "timekeeping_hours_reports#correct"
         get  "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#show"
         post "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#create"
 
