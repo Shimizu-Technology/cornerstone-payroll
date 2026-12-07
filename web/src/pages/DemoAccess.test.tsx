@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DemoAccessSummary } from '@/services/demo-access-api';
+import { DemoAccess } from './DemoAccess';
+
+const api = vi.hoisted(() => ({
+  companies: vi.fn(), show: vi.fn(), setOnlyListed: vi.fn(), addEmail: vi.fn(), removeEmail: vi.fn(),
+}));
+
+vi.mock('@/services/demo-access-api', () => ({ demoAccessApi: api }));
+vi.mock('@/components/layout/Header', () => ({
+  Header: ({ title, description }: { title: string; description?: ReactNode }) => <header><h1>{title}</h1><p>{description}</p></header>,
+}));
+
+const summary = (overrides: Partial<DemoAccessSummary> = {}): DemoAccessSummary => ({
+  company: { id: 14, name: 'Harbor Finch Kitchen' },
+  only_listed_addresses: false,
+  switch_updated_at: null,
+  server_entries: [{ email: 'reviewer+manager@demo-mail.example', has_login: true }],
+  app_entries: [{
+    id: 5, email: 'tester+one@example.org', source: 'client_invite', added_at: '2026-12-08T09:30:00Z',
+    added_by_name: 'Avery Admin', has_login: true,
+  }],
+  ...overrides,
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  api.companies.mockResolvedValue({ data: { companies: [{ id: 14, name: 'Harbor Finch Kitchen', organization_name: 'Cornerstone' }] } });
+  api.show.mockResolvedValue({ data: summary() });
+});
+
+describe('Demo access page', () => {
+  it('lists server and app addresses, who added each and when', async () => {
+    render(<DemoAccess />);
+
+    expect(await screen.findByText('tester+one@example.org')).toBeTruthy();
+    expect(screen.getByText(/Client portal invite by Avery Admin on/)).toBeTruthy();
+    const server = screen.getByRole('region', { name: 'Set on the server' });
+    expect(within(server).getByText('reviewer+manager@demo-mail.example')).toBeTruthy();
+    expect(within(server).queryByRole('button')).toBeNull();
+    expect(screen.getAllByText('Has a login')).toHaveLength(2);
+    expect(api.show).toHaveBeenCalledWith(14);
+  });
+
+  it('starts with "Only allow listed addresses" off and turns it on', async () => {
+    api.setOnlyListed.mockResolvedValue({ data: summary({ only_listed_addresses: true }) });
+    const user = userEvent.setup();
+    render(<DemoAccess />);
+
+    const toggle = await screen.findByRole('switch', { name: 'Only allow listed addresses' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.className).toContain('h-11');
+    await user.click(toggle);
+
+    expect(api.setOnlyListed).toHaveBeenCalledExactlyOnceWith(14, true);
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+    expect(screen.getByRole('status').textContent).toBe('Invites now accept only emails on the list.');
+  });
+
+  it('adds a pasted address as the address alone, and checks the format first', async () => {
+    api.addEmail.mockResolvedValue({ data: summary() });
+    const user = userEvent.setup();
+    render(<DemoAccess />);
+    const email = await screen.findByLabelText('Email address');
+
+    await user.type(email, 'not-an-email');
+    await user.click(screen.getByRole('button', { name: 'Add email' }));
+    expect(screen.getByText('Enter a full email address, like name@example.com.')).toBeTruthy();
+    expect(api.addEmail).not.toHaveBeenCalled();
+
+    await user.clear(email);
+    await user.click(email);
+    await user.paste('mailto:new+login@example.org?subject=Hi');
+    await waitFor(() => expect((email as HTMLInputElement).value).toBe('new+login@example.org'));
+    await user.click(screen.getByRole('button', { name: 'Add email' }));
+
+    expect(api.addEmail).toHaveBeenCalledExactlyOnceWith(14, 'new+login@example.org');
+    await waitFor(() => expect((email as HTMLInputElement).value).toBe(''));
+    expect(screen.getByRole('status').textContent).toBe('new+login@example.org can now be invited to this demo.');
+    expect(screen.getByRole('button', { name: 'Add email' }).className).toContain('min-h-11');
+  });
+
+  it('shows a refusal from the server under the field', async () => {
+    api.addEmail.mockRejectedValue(new Error('Email is already approved on the server'));
+    const user = userEvent.setup();
+    render(<DemoAccess />);
+    await user.type(await screen.findByLabelText('Email address'), 'reviewer+manager@demo-mail.example');
+    await user.click(screen.getByRole('button', { name: 'Add email' }));
+
+    expect(await screen.findByText('Email is already approved on the server')).toBeTruthy();
+  });
+
+  it('warns before removing an address that has a login', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    api.removeEmail.mockResolvedValue({ data: summary({ app_entries: [] }) });
+    const user = userEvent.setup();
+    render(<DemoAccess />);
+    const remove = await screen.findByRole('button', { name: 'Remove tester+one@example.org' });
+    expect(remove.className).toContain('min-h-11');
+
+    await user.click(remove);
+    expect(confirm).toHaveBeenLastCalledWith(
+      'Remove tester+one@example.org? Their login to this demo stops working and they stop getting its emails.',
+    );
+    expect(api.removeEmail).not.toHaveBeenCalled();
+
+    await user.click(remove);
+    expect(api.removeEmail).toHaveBeenCalledExactlyOnceWith(14, 5);
+    expect(await screen.findByText(/No emails added here yet/)).toBeTruthy();
+  });
+
+  it('says so when the organization has no demo company', async () => {
+    api.companies.mockResolvedValue({ data: { companies: [] } });
+    render(<DemoAccess />);
+
+    expect(await screen.findByText('No demo companies')).toBeTruthy();
+    expect(api.show).not.toHaveBeenCalled();
+  });
+
+  it('offers a retry when the list fails to load', async () => {
+    api.show.mockRejectedValueOnce(new Error('The server could not be reached.'));
+    const user = userEvent.setup();
+    render(<DemoAccess />);
+
+    expect((await screen.findByRole('alert')).textContent).toContain('The server could not be reached.');
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('tester+one@example.org')).toBeTruthy();
+  });
+});

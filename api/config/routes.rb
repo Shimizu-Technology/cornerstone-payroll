@@ -476,6 +476,12 @@ Rails.application.routes.draw do
             put :bulk_update
           end
         end
+        # Settings → Demo access: each demo company's approved addresses.
+        get "demo_access", to: "demo_access#index"
+        get "demo_access/:company_id", to: "demo_access#show", constraints: { company_id: /\d+/ }
+        patch "demo_access/:company_id", to: "demo_access#update", constraints: { company_id: /\d+/ }
+        post "demo_access/:company_id/emails", to: "demo_access#create_email", constraints: { company_id: /\d+/ }
+        delete "demo_access/:company_id/emails/:id", to: "demo_access#destroy_email", constraints: { company_id: /\d+/, id: /\d+/ }
         resources :users, only: [ :index, :show, :create, :update, :destroy ] do
           member do
             post :activate

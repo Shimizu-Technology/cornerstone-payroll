@@ -128,6 +128,7 @@ class StaffRolePolicy
     "api/v1/admin/platform/catalog" => :staff_workspace,
     "api/v1/admin/employee_app_switches" => :manage_employee_app_switch,
     "api/v1/admin/users" => :manage_organization,
+    "api/v1/admin/demo_access" => :manage_organization,
     "api/v1/admin/tax_staff_access_grants" => :manage_organization,
     "api/v1/admin/user_invitations" => :manage_organization,
     "api/v1/admin/company_assignments" => :manage_organization,

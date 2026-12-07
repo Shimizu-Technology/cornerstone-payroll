@@ -28,6 +28,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   UserCog,
+  MailCheck,
   Users,
   WalletCards,
   X,
@@ -491,6 +492,17 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         icon: <UserCog className="h-4 w-4" />,
         kind: 'navigation',
         href: '/settings/users',
+      });
+
+      add({
+        id: 'demo-access',
+        label: 'Demo access',
+        description: 'Choose who can sign in to a demo company and get its emails.',
+        group: 'Administration',
+        keywords: ['demo', 'allow list', 'approved emails', 'invites'],
+        icon: <MailCheck className="h-4 w-4" />,
+        kind: 'navigation',
+        href: '/settings/demo-access',
       });
 
       add({

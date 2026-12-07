@@ -234,10 +234,10 @@ module EmployeeLinks
     company.demo? ? home.demo? : !home.demo?
   end
 
-  # A login whose home company is a demo works only while its address is on
-  # the allow-list (DemoOutbound); every other login is unaffected.
+  # A login whose home company is a demo works only while its address is
+  # listed for that demo (DemoOutbound); every other login is unaffected.
   def self.demo_login_allowed?(user)
-    !user.company&.demo? || DemoOutbound.allowed?(user.email)
+    !user.company&.demo? || DemoOutbound.listed?(user.company, user.email)
   end
 
   # The links a login can open from this origin: the employee app's list,

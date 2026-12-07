@@ -65,6 +65,9 @@ class User < ApplicationRecord
   validate :demo_identity_is_fixed, on: :update
 
   before_validation :default_organization_from_company
+  # A pasted "mailto:name@example.com" or "<name@example.com>" becomes the
+  # address alone (EmailInput). Case is kept.
+  before_validation { self.email = EmailInput.clean(email) if will_save_change_to_email? }
   # Only client logins have a client access level; any other role keeps the
   # default, so a later role change back to client never starts read-only.
   before_validation { self.client_access_level = "manager" unless client? }
@@ -212,11 +215,11 @@ class User < ApplicationRecord
       end
     end
     active? && (super_admin? || organization&.active?) && (!demo_client? || demo_client_access_open?) &&
-      (!demo_employee? || DemoOutbound.allowed?(email))
+      (!demo_employee? || DemoOutbound.listed?(company, email))
   end
 
   # An employee-app login whose home company is a demo (D6): it works only
-  # while its address is on the current allow-list.
+  # while its address is listed for that demo (server or Demo access list).
   def demo_employee?
     portal_employee? && company&.demo? == true
   end
@@ -226,11 +229,11 @@ class User < ApplicationRecord
     client? && practice_company_id.nil? && company&.demo? == true
   end
 
-  # A demo client login works only while its address is on the current
-  # allow-list and it holds an explicit, unexpired grant to an active, ready
-  # demo company. Its home company is never a fallback.
+  # A demo client login works only while its address is listed for its home
+  # demo and it holds an explicit, unexpired grant to an active, ready demo
+  # company that lists it too. Its home company is never a fallback.
   def demo_client_access_open?
-    DemoOutbound.allowed?(email) && demo_client_company_ids.any?
+    DemoOutbound.listed?(company, email) && demo_client_company_ids.any?
   end
 
   def organization_admin?
@@ -421,6 +424,7 @@ class User < ApplicationRecord
       .where(companies: { organization_id: organization_id, test_workspace_archived_at: nil })
       .where("companies.demo = TRUE OR companies.migration_rehearsal_status = 'ready'")
       .order(:company_id).pluck(:company_id)
+      .select { |id| DemoOutbound.allowed?(email) || DemoEmailApproval.approved?(company_id: id, email: email) }
   end
 
   def active_assigned_company_ids(fresh: false)
@@ -449,12 +453,13 @@ class User < ApplicationRecord
   def migration_rehearsal_company_requires_staff_role
     return if company.blank? || !company.contained? || staff_member? || (client? && practice_company_id == company_id)
     # A demo company's client and employee-app logins are its own: only
-    # allow-listed addresses (private configuration), never a practice login.
+    # addresses listed for that demo (DemoAccess), never a practice login.
     demo_login = (client? || portal_employee?) && company.demo? && practice_company_id.nil?
-    return if demo_login && (closing_demo_login? || DemoOutbound.allowed?(email))
+    return if demo_login && (closing_demo_login? || DemoOutbound.listed?(company, email))
 
     if demo_login
-      errors.add(:email, "isn't approved for demo companies. Demo client and employee logins can use only an approved demo address.")
+      # One message per problem: an address that isn't valid says only that.
+      errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE) unless errors.include?(:email)
     else
       errors.add(:company, "requires a practice-only client login or payroll staff")
     end
