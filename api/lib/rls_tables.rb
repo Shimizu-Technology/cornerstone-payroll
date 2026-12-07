@@ -57,7 +57,8 @@ module RlsTables
     timekeeping_review_groups timekeeping_schedules timekeeping_shift_corrections
     timekeeping_shift_exceptions timekeeping_shift_review_decisions timekeeping_shifts
     timekeeping_sites timekeeping_time_only_entries timekeeping_time_only_grants timekeeping_work_categories
-    timekeeping_work_attributions timekeeping_work_choice_records timekeeping_worker_assignment_categories
+    timekeeping_work_attributions timekeeping_work_choice_records timekeeping_work_detail_settings
+    timekeeping_work_lines timekeeping_work_log_revisions timekeeping_work_logs timekeeping_worker_assignment_categories
     timekeeping_worker_assignment_sites timekeeping_worker_assignments
     training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses w2c_correction_batches
     w2c_correction_items w4_ceremony_versions

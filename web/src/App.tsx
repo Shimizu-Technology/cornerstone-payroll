@@ -33,6 +33,7 @@ const TimekeepingPracticeChoices = lazy(() => import('@/pages/TimekeepingPractic
 const TimekeepingStaffTimeHistory = lazy(() => import('@/pages/TimekeepingStaffTimeHistory'));
 const TimekeepingKiosks = lazy(() => import('@/pages/TimekeepingKiosks'));
 const TimekeepingShiftReview = lazy(() => import('@/pages/TimekeepingShiftReview'));
+const TimekeepingWorkDetails = lazy(() => import('@/pages/TimekeepingWorkDetails'));
 const EmployeeAppSwitch = lazy(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
 const ClientInbox = lazy(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
 const AgencyNotices = lazy(() => import('@/pages/AgencyNotices').then(module => ({ default: module.AgencyNotices })));
@@ -459,6 +460,7 @@ function AppRoutes() {
           <Route path="timekeeping-staff-time-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingStaffTimeHistory /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-kiosks" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingKiosks /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-review" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingShiftReview /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-work-details" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkDetails /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
           <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
           <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />

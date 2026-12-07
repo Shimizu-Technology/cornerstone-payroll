@@ -114,7 +114,7 @@ module Timekeeping
       # the same order Sync#apply! takes them, so the revision recorded and the
       # names snapshotted come from one committed refresh and the two never
       # wait on each other in opposite orders. Choices lock in ascending id.
-      def validate_selection!(company:, client_id:, category_id: nil, task_id: nil)
+      def validate_selection!(company:, client_id:, category_id: nil, task_id: nil, retired_ok_ids: [])
         return nil if client_id.nil? && category_id.nil? && task_id.nil?
 
         raise ValidationError.new("client_required", "Choose a client for this work.") if client_id.nil?
@@ -127,7 +127,7 @@ module Timekeeping
         raise unavailable unless sync&.last_succeeded_at
 
         client, category, task = lock_choices!(company, client: client_id, category: category_id, task: task_id)
-        [ client, category, task ].compact.each { |row| require_current!(row) }
+        [ client, category, task ].compact.each { |row| require_current!(row) unless retired_ok_ids.include?(row.id) }
         require_task_in_category!(task, category)
         require_category_fits_client!(client, category)
 

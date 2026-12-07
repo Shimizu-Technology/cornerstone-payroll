@@ -66,6 +66,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'timekeeping-staff-time-history' },
       { path: 'timekeeping-kiosks' },
       { path: 'timekeeping-review' },
+      { path: 'timekeeping-work-details' },
       { path: 'messages' },
       { path: 'documents' },
       { path: 'change-requests' },
@@ -158,6 +159,7 @@ export const EMPLOYEE_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/help' },
   { path: '/go-paperless' },
   { path: '/clock' },
+  { path: '/clock/work' },
   { path: '/kiosk' },
   { path: '/schedule' },
 ];

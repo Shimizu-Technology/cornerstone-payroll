@@ -1798,3 +1798,98 @@ select.emp-input {
 .w4-reference[open] > :not(summary) {
   margin-block-start: 0.75rem;
 }
+
+/* Work lines (p2.03): Log my day and session splits. */
+.emp-work-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-bottom: 16px;
+}
+
+.emp-work-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.emp-work-tab {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #fff;
+  color: #0f172a;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.emp-work-tab-active {
+  border-color: var(--action);
+  background: var(--action-tint);
+}
+
+.emp-work-line {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+}
+
+.emp-work-line-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+@media (min-width: 640px) {
+  .emp-work-line-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Reserved for the line's problem, so it never pushes the next line or the save button (UI-07). */
+.emp-work-line-problem {
+  min-height: 1.5rem;
+  margin: 0;
+}
+
+.emp-work-summary {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.emp-work-summary-ok {
+  background: #ecfdf3;
+  color: #064e3b;
+}
+
+.emp-work-summary-warn {
+  background: #fffbeb;
+  color: #78350f;
+}
+
+.emp-work-message-slot {
+  min-height: 3.5rem;
+}
+
+.emp-work-session {
+  padding: 12px 0;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-work-session:first-child {
+  border-top: 0;
+  padding-top: 0;
+}

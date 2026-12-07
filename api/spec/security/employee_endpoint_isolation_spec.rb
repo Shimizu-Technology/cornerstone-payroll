@@ -107,6 +107,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/recoveries" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_lines" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/work_lines/day_logs" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/work_lines/splits" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/schedule" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
@@ -378,6 +384,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil)
       end
     end
+    # Work lines (p2.03) need the practice company's client choices.
+    refresh_practice_choices!(clock_demo_alpha)
     allow(R2StorageService).to receive(:new).and_return(storage)
     allow(storage).to receive(:download) do |key|
       key.include?("w2gu") ? w2_pdf_bytes : stub_pdf_bytes
@@ -536,6 +544,20 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         reason: "Short workday",
         evidence_summary: "Mutual waiver"
       }
+    when "/api/v1/employee/work_lines/day_logs"
+      # A day log needs a review group to be reviewed under.
+      assign_review_group!(clock_demo_alpha, clock_emp_a, staff)
+      { action_key: "wl-iso-day-#{SecureRandom.hex(6)}", work_date: PayrollBusinessClock.today.iso8601, lines: [ { minutes: 30, description: "Isolation" } ] }
+    when "/api/v1/employee/work_lines/splits"
+      # Worker A's latest completed session (the outage recovery), split as one line of its full worked time.
+      shift = TenantScope.with_company(clock_demo_alpha.id) do
+        subject = TimekeepingClockSubject.find_by(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        subject && TimekeepingShift.where(company_id: clock_demo_alpha.id, clock_subject_id: subject.id, status: "completed")
+          .where.not(id: TimekeepingWorkLog.where(company_id: clock_demo_alpha.id).where.not(shift_id: nil).select(:shift_id))
+          .order(:worked_seconds).last
+      end
+      minutes = shift ? TenantScope.with_company(clock_demo_alpha.id) { Timekeeping::WorkLines.effective_session(shift)[:minutes] } : 60
+      { action_key: "wl-iso-split-#{SecureRandom.hex(6)}", shift_id: shift&.id || 1, lines: [ { minutes: [ minutes, 1 ].max } ] }
     when "/api/v1/employee/clock/recoveries"
       {
         action_key: "ck-iso-rec-#{SecureRandom.hex(6)}",
@@ -1099,6 +1121,18 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
         expect(TimekeepingRecoveryEvent.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/work_lines/day_logs" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id, kind: "day_log").count).to eq(1)
+          expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+        end
+      },
+      [ "POST", "/api/v1/employee/work_lines/splits" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id, kind: "shift_split").count).to eq(1)
+          expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+        end
       }
     }
     locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }
