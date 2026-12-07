@@ -114,18 +114,8 @@ class FirmPayrollRunBoardQuery
     @company_ids ||= companies.map(&:id)
   end
 
-  # Regular runs (the family Catalog offers for portal submissions) plus the
-  # correction runs that replace a voided regular run, however many times it
-  # was redone. Voided runs stay in so a portal period linked to one is known.
-  # Off-cycle runs and their corrections never qualify.
-  def regular_runs
-    @regular_runs ||= PayPeriod.where("pay_periods.id IN (#{regular_family_sql})")
-      .where("end_date >= ?", @today - OVERDUE_LOOKBACK_DAYS)
-      .order(:end_date, :id).to_a
-  end
-
-  def regular_family_sql
-    ApplicationRecord.sanitize_sql_array([ <<~SQL.squish, company_ids ])
+  REGULAR_FAMILY_SUBQUERY = <<~SQL.squish.freeze
+    pay_periods.id IN (
       WITH RECURSIVE board_family AS (
         SELECT pay_periods.id FROM pay_periods
         WHERE pay_periods.company_id IN (?) AND pay_periods.cycle = 'regular' AND pay_periods.run_purpose = 'regular'
@@ -140,7 +130,17 @@ class FirmPayrollRunBoardQuery
           AND child.test_workspace_role IS NULL
       )
       SELECT id FROM board_family
-    SQL
+    )
+  SQL
+
+  # Regular runs (the family Catalog offers for portal submissions) plus the
+  # correction runs that replace a voided regular run, however many times it
+  # was redone. Voided runs stay in so a portal period linked to one is known.
+  # Off-cycle runs and their corrections never qualify.
+  def regular_runs
+    @regular_runs ||= PayPeriod.where(REGULAR_FAMILY_SUBQUERY, company_ids)
+      .where("end_date >= ?", @today - OVERDUE_LOOKBACK_DAYS)
+      .order(:end_date, :id).to_a
   end
 
   def build_runs
