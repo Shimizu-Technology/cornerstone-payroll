@@ -159,8 +159,7 @@ describe('KioskScreen', () => {
         expires_at: '2027-01-04T08:00:00+10:00',
       },
     });
-    const pairingStatus = deferred<Awaited<ReturnType<typeof kioskApi.status>>>();
-    vi.spyOn(kioskApi, 'status').mockReturnValue(pairingStatus.promise);
+    const statusSpy = vi.spyOn(kioskApi, 'status');
 
     const startSpy = vi.spyOn(kioskApi, 'startSession')
       .mockResolvedValueOnce({
@@ -228,18 +227,13 @@ describe('KioskScreen', () => {
 
     render(<KioskScreen />);
 
-    // Pair the tablet
-    fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: 'K7M9P-2Q4WX' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Pair kiosk' }));
-
-    await screen.findByText('Starting the time clock…');
-    pairingStatus.resolve({
-      device: fixtureDevice,
-      timezone: 'Pacific/Guam',
-      server_now: '2026-12-05T08:01:00+10:00',
-      local_date: '2026-12-05',
-    });
+    // Pair the tablet, then start it from Time clock ready with no extra /status call (4.18).
+    fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: 'kx7m9-p2q4w' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect this time clock' }));
+    await screen.findByRole('heading', { name: 'This time clock is ready' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start the time clock' }));
     await screen.findByRole('heading', { name: 'Enter your worker number' });
+    expect(statusSpy).not.toHaveBeenCalled();
     expect(screen.getByText('Harbor Demo Co')).toBeTruthy();
     expect(screen.getByText('Tamuning Clinic')).toBeTruthy();
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_test_token');
@@ -288,7 +282,8 @@ describe('KioskScreen', () => {
 
     fireEvent.click(screen.getByText('For managers'));
     fireEvent.click(screen.getByRole('button', { name: 'Set up this time clock' }));
-    expect(screen.getByText('Pair this kiosk')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Set up this time clock' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
   });
 
   it('offers a status retry instead of a new pairing when a stored pairing cannot be checked', async () => {
@@ -748,5 +743,166 @@ describe('KioskScreen W1a', () => {
     }
     expect(screen.getByRole('alert').textContent).toContain('One more wrong PIN and the keypad waits 5 seconds.');
     expect(screen.queryByText(/No such worker/)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// W1b: Setup and Time clock ready (4.17, 4.18, 11.2 #13).
+// ---------------------------------------------------------------------------
+
+function pairFixture(overrides: Partial<Awaited<ReturnType<typeof kioskApi.pair>>> = {}): Awaited<ReturnType<typeof kioskApi.pair>> {
+  return {
+    device_token: 'kiosk_dev_paired',
+    device: { ...fixtureDevice, paired_at: '2026-12-07T05:46:00+10:00', expires_at: '2027-01-06T05:46:00+10:00' },
+    identification: { mode: 'pin_only', pin_length: 6 },
+    break_types: ['paid_rest', 'unpaid_meal'],
+    lock: { state: 'open' },
+    renew_by: '2027-01-06T05:46:00+10:00',
+    phone_clock_allowed: true,
+    ...overrides,
+  };
+}
+
+function typePairing(keys: string) {
+  const field = screen.getByLabelText('Pairing code') as HTMLInputElement;
+  for (const key of keys) fireEvent.change(field, { target: { value: field.value + key } });
+}
+
+const pairingCells = () => [...document.querySelectorAll('[data-cell]')].map((cell) => cell.textContent).join('');
+
+describe('KioskScreen W1b', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it('setup: the rule before typing, the boxes fill, O, 0, I and 1 are named, both banners, then ready and Start (11.2 #13)', async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    const statusSpy = vi.spyOn(kioskApi, 'status');
+    const pairSpy = vi.spyOn(kioskApi, 'pair')
+      .mockRejectedValueOnce(new KioskApiError('RAW expired', 401, 'pairing_code_expired'))
+      .mockRejectedValueOnce(new KioskApiError('RAW invalid', 401, 'invalid_pairing_code'))
+      .mockResolvedValueOnce(pairFixture());
+    render(<KioskScreen />);
+    await flush();
+
+    // First launch: no company yet, the rule before any typing, and the workers line.
+    expect(document.querySelector('[data-kiosk-frame]')?.getAttribute('data-kiosk-frame')).toBe('generic');
+    expect(document.querySelector('.k-hdr-name')?.textContent).toBe('Time clock');
+    expect(screen.getByRole('heading', { name: 'Set up this time clock' })).toBeTruthy();
+    expect(screen.getByText('10 letters and numbers. Codes never use O, 0, I or 1.')).toBeTruthy();
+    expect(screen.getByText("Workers: this time clock isn't set up yet. Tell your manager.")).toBeTruthy();
+    expect(pairingCells()).toBe('');
+    const connect = screen.getByRole('button', { name: 'Connect this time clock' }) as HTMLButtonElement;
+    expect(connect.disabled).toBe(true);
+
+    // Each look-alike is named at once, in the status line under the boxes.
+    const badLine = document.querySelector('[data-kiosk-badchar]')!;
+    for (const char of ['O', '0', 'I', '1']) {
+      typePairing(char);
+      expect(badLine.textContent).toBe(`${char} is never in codes. Codes never use O, 0, I or 1. Check that letter or number.`);
+    }
+    expect(pairingCells()).toBe('');
+    typePairing('kx7m9 - p2q4w');
+    expect(pairingCells()).toBe('KX7M9P2Q4W');
+    expect(badLine.textContent).toBe('');
+    expect(connect.disabled).toBe(false);
+
+    // An expired code: its banner above the steps, and the code is cleared.
+    fireEvent.click(connect);
+    expect(connect.textContent).toContain('Connecting…');
+    await flush();
+    expect(pairSpy).toHaveBeenLastCalledWith('KX7M9P2Q4W');
+    let alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe('That code expiredCodes last 15 minutes. Make a new one in Payroll and type it here.');
+    expect(alert.compareDocumentPosition(screen.getByRole('heading', { name: 'Set up this time clock' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pairingCells()).toBe('');
+    expect(screen.queryByText(/RAW/)).toBeNull();
+
+    // A code that didn't work: its banner, and Enter submits.
+    typePairing('HX7M9P2Q4W');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.keyDown(screen.getByLabelText('Pairing code'), { key: 'Enter' });
+    await flush();
+    alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe("That code didn't workCheck each letter and number. Codes never use O, 0, I or 1.");
+    expect(statusSpy).not.toHaveBeenCalled();
+
+    // The right code: Time clock ready, with site, company and the expiry date.
+    fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: 'KX7M9P2Q4W' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect this time clock' }));
+    await flush();
+    expect(screen.getByRole('heading', { name: 'This time clock is ready' })).toBe(document.activeElement);
+    expect(screen.getByText('Tamuning Clinic · Harbor Demo Co')).toBeTruthy();
+    expect(screen.getByText('Setup lasts until January 6, 2027. Payroll will remind you 7 days before. Renew it there.')).toBeTruthy();
+    expect(document.querySelectorAll('details[data-ready-row]')).toHaveLength(5);
+    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_paired');
+
+    // Start goes straight to idle on pair's own identification: PIN only, 6 dots, no /status call.
+    fireEvent.click(screen.getByRole('button', { name: 'Start the time clock' }));
+    await flush();
+    expect(screen.getByRole('heading', { name: 'Enter your PIN' })).toBeTruthy();
+    expect(document.querySelectorAll('[data-dot]')).toHaveLength(6);
+    expect(document.querySelector('.k-clock')?.textContent).toBe('5:46 AM');
+    expect(statusSpy).not.toHaveBeenCalled();
+    expect(pairSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it("Start uses pair's lock block: a paused tablet opens on the paused stop screen, still with no /status call", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    const statusSpy = vi.spyOn(kioskApi, 'status');
+    vi.spyOn(kioskApi, 'pair').mockResolvedValue(pairFixture({
+      lock: { state: 'paused', scope: 'device', paused_until: '2026-12-07T06:30:00+10:00', retry_after_seconds: 2_640, requires_manager: false },
+    }));
+    render(<KioskScreen />);
+    await flush();
+    typePairing('KX7M9P2Q4W');
+    fireEvent.click(screen.getByRole('button', { name: 'Connect this time clock' }));
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Start the time clock' }));
+    await flush();
+    expect(screen.getByRole('heading', { name: 'This time clock is paused' })).toBeTruthy();
+    expect(screen.getByText(/It opens again at 6:30 AM/)).toBeTruthy();
+    expect(statusSpy).not.toHaveBeenCalled();
+  });
+
+  it('a pairing that cannot reach the server says so and keeps the code for another try', async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    vi.spyOn(kioskApi, 'pair').mockRejectedValueOnce(new KioskApiError('RAW', 503, 'service_unavailable'));
+    render(<KioskScreen />);
+    await flush();
+    typePairing('KX7M9P2Q4W');
+    fireEvent.click(screen.getByRole('button', { name: 'Connect this time clock' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toBe("This time clock can't reach the internetCheck the Wi-Fi, then tap Connect again.");
+    expect(pairingCells()).toBe('KX7M9P2Q4W');
+    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBeNull();
+  });
+
+  it('expired: setup sits inside For managers, has no workers line, and Back returns to the stop screen (4.16)', async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    window.localStorage.setItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY, 'kiosk_dev_expired');
+    vi.spyOn(kioskApi, 'status').mockRejectedValue(new KioskApiError('RAW', 401, 'kiosk_device_expired'));
+    render(<KioskScreen />);
+    await flush();
+    expect(screen.getByText("This time clock's setup has ended.")).toBeTruthy();
+    expect(screen.queryByLabelText('Pairing code')).toBeNull();
+
+    fireEvent.click(screen.getByText('For managers'));
+    fireEvent.click(screen.getByRole('button', { name: 'Set up this time clock' }));
+    await flush();
+    expect(screen.getByRole('heading', { name: 'Set up this time clock' })).toBe(document.activeElement);
+    expect(screen.queryByText(/Workers: this time clock/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await flush();
+    expect(screen.getByText("This time clock's setup has ended.")).toBeTruthy();
+    expect(screen.queryByLabelText('Pairing code')).toBeNull();
   });
 });

@@ -3,7 +3,7 @@
 // every result here is a string key, and an unknown code gets generic copy.
 
 import { KioskApiError, type KioskIdentification } from '../kiosk-api';
-import type { ActionKind, SignInFailure, StopReason, WorkerView } from './state';
+import type { ActionKind, SetupError, SignInFailure, StopReason, WorkerView } from './state';
 import type { StringKey } from './strings.en';
 
 export type ErrorNext =
@@ -228,4 +228,14 @@ export function signInFailureFrom(err: unknown): SignInFailure {
       // Any other refusal says nothing about the PIN: ask for a fresh sign-in.
       return { kind: 'again' };
   }
+}
+
+/** Which red banner a failed pairing shows (4.17). Only the two code errors are named in the spec;
+ *  a closed site or a dropped connection gets its own words, never "That code didn't work". */
+export function setupErrorFrom(err: unknown): SetupError {
+  const classified = classifyKioskError(err);
+  if (classified.type === 'retryable') return 'offline';
+  if (classified.code === 'pairing_code_expired') return 'codeExpired';
+  if (classified.code === 'site_archived') return 'siteClosed';
+  return 'codeInvalid';
 }

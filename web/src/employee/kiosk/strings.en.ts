@@ -316,6 +316,8 @@ export const STRINGS = {
   'setup.codeExpired.b': 'Codes last 15 minutes. Make a new one in Payroll and type it here.',
   'setup.codeInvalid.t': "That code didn't work",
   'setup.codeInvalid.b': 'Check each letter and number. Codes never use O, 0, I or 1.',
+  'setup.offline.t': "This time clock can't reach the internet",
+  'setup.offline.b': 'Check the Wi-Fi, then tap Connect again.',
   'ready.title': 'This time clock is ready',
   'ready.lockTitle': 'Before you leave it',
   'ready.ipadT': 'iPad: turn on Guided Access',

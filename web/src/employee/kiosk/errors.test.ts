@@ -1,7 +1,7 @@
 /** @vitest-environment node */
 import { describe, expect, it } from 'vitest';
 import { KioskApiError, KioskNetworkError } from '../kiosk-api';
-import { classifyKioskError, KNOWN_ERROR_CODES, mapErrorCode, mapRetryable, signInFailureFrom } from './errors';
+import { classifyKioskError, KNOWN_ERROR_CODES, mapErrorCode, mapRetryable, setupErrorFrom, signInFailureFrom } from './errors';
 import { STRINGS } from './strings.en';
 
 const RAW = 'RAW SERVER TEXT that must never show';
@@ -77,5 +77,14 @@ describe('errors.ts', () => {
     expect(signInFailureFrom(new KioskApiError(RAW, 401, 'kiosk_device_expired'))).toEqual({ kind: 'stop', reason: 'expired' });
     expect(signInFailureFrom(new TypeError('offline'))).toEqual({ kind: 'offline' });
     expect(signInFailureFrom(new KioskApiError(RAW, 422, 'brand_new_code'))).toEqual({ kind: 'again' });
+  });
+
+  it('maps a failed pairing to its setup banner (4.17)', () => {
+    expect(setupErrorFrom(new KioskApiError(RAW, 401, 'pairing_code_expired'))).toBe('codeExpired');
+    expect(setupErrorFrom(new KioskApiError(RAW, 401, 'invalid_pairing_code'))).toBe('codeInvalid');
+    expect(setupErrorFrom(new KioskApiError(RAW, 403, 'site_archived'))).toBe('siteClosed');
+    expect(setupErrorFrom(new KioskApiError(RAW, 422, 'brand_new_code'))).toBe('codeInvalid');
+    expect(setupErrorFrom(new KioskApiError(RAW, 503, 'service_unavailable'))).toBe('offline');
+    expect(setupErrorFrom(new KioskNetworkError(RAW, true))).toBe('offline');
   });
 });

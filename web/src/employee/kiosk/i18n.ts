@@ -90,3 +90,8 @@ export function formatLongDate(ms: number, timeZone: string): string {
 export function formatMonthDay(ms: number, timeZone: string): string {
   return formatIn(ms, timeZone, { month: 'long', day: 'numeric' });
 }
+
+/** "January 6, 2027", for the setup expiry line (4.18). */
+export function formatFullDate(ms: number, timeZone: string): string {
+  return formatIn(ms, timeZone, { month: 'long', day: 'numeric', year: 'numeric' });
+}
