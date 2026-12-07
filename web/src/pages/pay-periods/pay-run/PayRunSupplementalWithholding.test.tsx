@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PayPeriod } from '@/types';
 import { PayRunSupplementalWithholding } from './PayRunSupplementalWithholding';
+import { applySavedPayPeriodMetadata } from './payRunSupport';
 
 const mocks = vi.hoisted(() => ({ setMethod: vi.fn() }));
 vi.mock('@/services/api', () => ({ payPeriodsApi: { setSupplementalWithholdingMethod: mocks.setMethod } }));
@@ -24,6 +26,25 @@ function bonusRun(overrides: Partial<PayPeriod> = {}): PayPeriod {
     ],
     ...overrides,
   } as unknown as PayPeriod;
+}
+
+// Stands in for PayPeriodDetail: applies the saved run before reloading, and
+// lets a test move the run on (say, to approved) the way the workspace would.
+let moveRun: (run: PayPeriod) => void = () => {};
+function Harness({ initial, reloadResult }: { initial: PayPeriod; reloadResult: () => Promise<string> }) {
+  const [run, setRun] = useState<PayPeriod>(initial);
+  moveRun = setRun;
+  return <PayRunSupplementalWithholding key={run.id} payPeriod={run} canEdit onChanged={(saved) => {
+    if (saved) setRun((previous) => applySavedPayPeriodMetadata(previous, saved)!);
+    return reloadResult();
+  }} />;
+}
+
+function saveMethod(value: string, reason: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'Change method for this run' }));
+  fireEvent.change(screen.getByLabelText('Method for this run'), { target: { value } });
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: reason } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save method' }));
 }
 
 it('shows the method, where it came from, the Guam note and each employee line', () => {
@@ -55,23 +76,48 @@ it('changes the run method with a required reason and reloads', async () => {
   expect(onChanged).toHaveBeenCalledWith({ id: 9, status: 'draft' });
 });
 
-it('keeps the saved method and offers a retry when the reload after saving fails', async () => {
+it('shows the saved method, back in draft, and offers a retry when the reload after saving fails', async () => {
   const saved = bonusRun().supplemental_withholding!;
-  mocks.setMethod.mockResolvedValue({ pay_period: { supplemental_withholding: { ...saved,
+  mocks.setMethod.mockResolvedValue({ pay_period: { id: 9, status: 'draft', supplemental_withholding: { ...saved,
     resolution: { method: 'aggregate', source: 'run', source_label: 'Set on this run', reason: 'Closer', set_by: 'Dafne' } } } });
-  const onChanged = vi.fn().mockResolvedValueOnce('failed').mockResolvedValueOnce('loaded');
-  render(<PayRunSupplementalWithholding payPeriod={bonusRun()} canEdit onChanged={onChanged} />);
+  const reloadResult = vi.fn().mockResolvedValueOnce('failed').mockResolvedValueOnce('loaded');
+  render(<Harness initial={bonusRun()} reloadResult={reloadResult} />);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Change method for this run' }));
-  fireEvent.change(screen.getByLabelText('Method for this run'), { target: { value: 'aggregate' } });
-  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Closer' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save method' }));
+  saveMethod('aggregate', 'Closer');
 
-  expect((await screen.findByRole('alert')).textContent).toContain("the pay run didn't reload");
+  // The method change remounts nothing, so the retry survives a failed reload.
+  expect((await screen.findByRole('alert')).textContent).toContain("The method was saved and the run is back in draft, but the pay run didn\u2019t reload.");
   expect(screen.getByRole('heading').textContent).toBe('Bonus withholding: Aggregate with regular pay (set on this run by Dafne: Closer)');
+  // The old flat-rate lines are from the last calculation, so a draft hides them.
+  expect(screen.queryByRole('list', { name: 'Withholding method by employee' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Reload pay run' }));
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-  expect(onChanged).toHaveBeenCalledTimes(2);
+  expect(reloadResult).toHaveBeenCalledTimes(2);
+});
+
+it('drops the failed-reload notice and the change control once the run is approved', async () => {
+  const saved = bonusRun().supplemental_withholding!;
+  const runOverride = { ...saved, resolution: { method: 'aggregate' as const, source: 'run' as const, source_label: 'Set on this run', reason: 'Closer', set_by: 'Dafne' } };
+  mocks.setMethod.mockResolvedValue({ pay_period: { id: 9, status: 'draft', supplemental_withholding: runOverride } });
+  render(<Harness initial={bonusRun()} reloadResult={() => Promise.resolve('failed')} />);
+
+  saveMethod('aggregate', 'Closer');
+  await screen.findByRole('alert');
+
+  // Calculate and Approve happen elsewhere in the workspace, not through this panel.
+  act(() => moveRun(bonusRun({ status: 'approved', supplemental_withholding: { ...runOverride, editable: false } })));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Change method for this run' })).toBeNull();
+  expect(screen.getByRole('list', { name: 'Withholding method by employee' })).toBeTruthy();
+});
+
+it('says only that the reload failed when a save leaves the run calculated', async () => {
+  const runOverride = { ...bonusRun().supplemental_withholding!, resolution: { method: 'flat_rate' as const, source: 'run' as const, source_label: 'Set on this run', reason: 'Same', set_by: 'Dafne' } };
+  mocks.setMethod.mockResolvedValue({ pay_period: { id: 9, status: 'calculated', supplemental_withholding: runOverride } });
+  render(<Harness initial={bonusRun({ supplemental_withholding: runOverride })} reloadResult={() => Promise.resolve('failed')} />);
+
+  saveMethod('flat_rate', 'Same');
+  expect((await screen.findByRole('alert')).textContent).toContain("The method was saved, but the pay run didn\u2019t reload.");
 });
 
 it('names a run override and hides the control when the run is locked or the user cannot edit', () => {
