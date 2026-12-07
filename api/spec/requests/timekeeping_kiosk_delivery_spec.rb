@@ -633,6 +633,78 @@ RSpec.describe "Kiosk delivery", type: :request do
       expect(intent_for("again")).to have_attributes(outcome: "refused", outcome_reason: "already_clocked_in", outcome_attended: false)
     end
 
+    it "never marks an open intent refused for a 422 that carried only the device token" do
+      at("2026-12-07 07:00") do
+        sign_in!
+        intent!("pre-auth")
+        expect(kiosk_post("clock/in", { action_key: "pre-auth", queued_ms: 3_600_000 }, token: nil)).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_queued_ms")
+        expect(kiosk_post("clock/in", { action_key: "pre-auth", queued_ms: "soon" }, token: "not-a-session"))
+          .to have_http_status(:unprocessable_entity)
+      end
+      expect(intent_for("pre-auth").outcome).to be_nil
+      in_company { expect(TimekeepingKioskActionIntent.where(company_id: company.id).count).to eq(1) }
+    end
+
+    it "answers 401 for an expired grant on an archived site, and records site_archived for a live session" do
+      at("2026-12-07 07:00") do
+        sign_in!
+        intent!("arch-live")
+      end
+      in_company { Timekeeping::Assignments.new.archive_site!(company: company, id: @site, authorize: auth) }
+      at("2026-12-07 07:01") do
+        expect(kiosk_post("clock/in", { action_key: "arch-live" }, attended: false)).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("site_archived")
+        expect(kiosk_post("clock/in", { action_key: "arch-new" }, grant: @grant, token: nil)).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("site_archived")
+      end
+      expect(intent_for("arch-live")).to have_attributes(outcome: "refused", outcome_reason: "site_archived", outcome_attended: false)
+      expect(intent_for("arch-new")).to have_attributes(created_by: "commit", outcome: "refused", outcome_reason: "site_archived")
+      at("2026-12-07 07:21") do
+        expect(kiosk_post("clock/in", { action_key: "arch-late" }, grant: @grant, token: nil)).to have_http_status(:unauthorized)
+        expect(response.parsed_body["code"]).to eq("kiosk_session_expired")
+      end
+      in_company { expect(TimekeepingKioskActionIntent.find_by(company_id: company.id, action_key: "arch-late")).to be_nil }
+    end
+
+    it "refuses a commit onto an intent that already settled, without writing a punch" do
+      at("2026-12-07 07:00") do
+        sign_in!
+        intent!("settled")
+        expect(kiosk_post("actions/settled/cancel", { reason: "canceled" })).to have_http_status(:accepted)
+        expect(kiosk_post("clock/in", { action_key: "settled" })).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("clock_action_key_reused")
+      end
+      expect(intent_for("settled")).to have_attributes(outcome: "canceled", outcome_reason: "canceled")
+      in_company { expect(TimekeepingShift.count).to eq(0) }
+    end
+
+    it "adopts the row a concurrent notice inserted first, and refuses it when it is still open" do
+      at("2026-12-07 07:00") { sign_in! }
+      employee.update!(termination_date: Date.new(2026, 12, 6))
+      service = Timekeeping::Kiosk.new
+      real_insert = service.method(:insert_intent!)
+      raced = false
+      allow(service).to receive(:insert_intent!) do |attributes, match:|
+        unless raced
+          raced = true
+          TimekeepingKioskActionIntent.create!(attributes.except(:outcome, :outcome_reason, :outcome_attended, :outcome_at)
+            .merge(created_by: "notice", elapsed_ms: 0, timing_trusted: true,
+              commit_due_at: attributes[:received_at] + Timekeeping::KioskDelivery::COUNTDOWN))
+        end
+        real_insert.call(attributes, match: match)
+      end
+      at("2026-12-07 07:05") do
+        error = Timekeeping::Kiosk::ForbiddenError.new("worker_ineligible", "No")
+        error.kiosk_context = { kiosk_session_id: session_row.id, clock_subject_id: session_row.clock_subject_id,
+                                employee_id: employee.id }
+        expect(service.record_intent_refusal!(company_id: company.id, device_id: @device[:id], device_token: @device[:token],
+          action_key: "raced", kind: "clock_in", error: error, attended: true)).to be(true)
+      end
+      expect(raced).to be(true)
+      expect(intent_for("raced")).to have_attributes(created_by: "notice", outcome: "refused", outcome_reason: "worker_ineligible")
+    end
+
     it "leaves the outcome null while the module is off, and the sweep marks it unresolved later" do
       at("2026-12-07 07:00") do
         sign_in!
@@ -680,6 +752,26 @@ RSpec.describe "Kiosk delivery", type: :request do
     end
   end
 
+  describe "a forgotten clock-out at the tablet's setup end" do
+    it "starts no next session once the device's own expiry has passed, and leaves the old one alone" do
+      at("2026-12-07 07:00") { sign_in! }
+      session = session_row
+      in_company do
+        device = TimekeepingKioskDevice.find(@device[:id])
+        device.update_columns(expires_at: guam.parse("2026-12-07 07:00:30"))
+        site = TimekeepingSite.find(@site)
+        service = Timekeeping::Kiosk.new
+        at("2026-12-07 07:01") do
+          expect(service.send(:replace_session_for_new_shift!, company, device, session, site)).to be_nil
+        end
+        result = Timekeeping::Kiosk::Result.new(status_code: 200, payload: { "ok" => true }, replayed: false)
+        expect(service.send(:with_next_session, result, nil)).to equal(result)
+        expect(TimekeepingKioskSession.where(company_id: company.id).count).to eq(1)
+        expect(session.reload.status).to eq("active")
+      end
+    end
+  end
+
   describe "the sweep" do
     it "marks an intent unresolved 5 minutes after its grant and not before, with no tenant scope" do
       at("2026-12-07 07:00") do
@@ -693,6 +785,46 @@ RSpec.describe "Kiosk delivery", type: :request do
         TimekeepingKioskIntentSweepJob.perform_now
       end
       expect(intent_for("sw")).to have_attributes(outcome: "unresolved", outcome_reason: "sweep")
+    end
+  end
+
+  describe "the sweep's company gates" do
+    def open_intent!(key, local)
+      at(local) do
+        sign_in!
+        intent!(key)
+      end
+    end
+
+    it "sweeps a module-off demo company, and skips practice copies and non-demo or inactive companies" do
+      open_intent!("gate", "2026-12-07 07:00")
+      in_company do
+        ModuleSwitch.turn_off!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, reason: "Spec pause",
+          expected_id: CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::Kiosk::SWITCH_KEY).id)
+      end
+      expire_grant_and_sweep!("2026-12-07 07:26")
+      expect(intent_for("gate")).to have_attributes(outcome: "unresolved", outcome_reason: "sweep")
+    end
+
+    it "leaves an open intent alone for an inactive company" do
+      open_intent!("skip", "2026-12-07 07:00")
+      TenantScope.as_system(reason: "Spec: deactivate the company") { company.update_columns(active: false) }
+      expire_grant_and_sweep!("2026-12-07 07:26")
+      expect(intent_for("skip").outcome).to be_nil
+    end
+
+    it "leaves an open intent alone for a non-demo company" do
+      open_intent!("skip-live", "2026-12-07 07:00")
+      allow_any_instance_of(Company).to receive(:demo?).and_return(false)
+      expire_grant_and_sweep!("2026-12-07 07:26")
+      expect(intent_for("skip-live").outcome).to be_nil
+    end
+
+    it "leaves an open intent alone for a practice copy" do
+      open_intent!("skip-copy", "2026-12-07 07:00")
+      allow_any_instance_of(Company).to receive(:practice_copy?).and_return(true)
+      expire_grant_and_sweep!("2026-12-07 07:26")
+      expect(intent_for("skip-copy").outcome).to be_nil
     end
   end
 
@@ -779,6 +911,16 @@ RSpec.describe "Kiosk delivery", type: :request do
         expect(problem).to include("state" => "not_saved", "can_report_leaving" => false)
         expect(kiosk_post("sessions/leaving_report", {}, key: "leave-2")).to have_http_status(:conflict)
         expect(response.parsed_body["code"]).to eq("leaving_report_not_allowed")
+      end
+    end
+
+    it "answers 401 to a request that carries only the device token, even for a key already reported" do
+      lose_clock_in!
+      at("2026-12-07 15:00") do
+        sign_in!
+        expect(kiosk_post("sessions/leaving_report", {}, key: "leave-dev")).to have_http_status(:created)
+        expect(kiosk_post("sessions/leaving_report", {}, key: "leave-dev", token: nil)).to have_http_status(:unauthorized)
+        expect(response.parsed_body["code"]).to eq("kiosk_session_unauthorized")
       end
     end
 
@@ -936,6 +1078,10 @@ RSpec.describe "Kiosk delivery", type: :request do
         expect(response.parsed_body["next_cursor"]).to be_nil
         get "/api/v1/admin/timekeeping_kiosks/unsaved_actions", params: { cursor: "nope" }, headers: admin_headers
         expect(response).to have_http_status(:unprocessable_entity)
+        too_big = Base64.urlsafe_encode64("2026-12-07T07:00:00.000000Z|#{2**63}", padding: false)
+        get "/api/v1/admin/timekeeping_kiosks/unsaved_actions", params: { cursor: too_big }, headers: admin_headers
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_cursor")
       end
     end
 
@@ -1019,6 +1165,40 @@ RSpec.describe "Kiosk delivery", type: :request do
         expect(response).to have_http_status(:ok)
         get "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}", headers: reviewer_headers(reviewer)
         expect(response.parsed_body.dig("shift", "kiosk_unsaved_actions")).to eq([])
+      end
+    end
+
+    it "rides on the decision and correction responses too" do
+      reviewer = reviewer!
+      clock_in_at!("2026-12-07 07:00")
+      at("2026-12-07 08:00") do
+        sign_in!
+        expect(kiosk_post("clock/out", { action_key: "out-1" })).to have_http_status(:ok), response.body
+        intent!("lost-meal", "break_start")
+        expect(kiosk_post("actions/lost-meal/cancel", { reason: "slept" })).to have_http_status(:accepted)
+      end
+      lost = intent_for("lost-meal")
+      shift_id = in_company { TimekeepingShift.sole.id }
+      expected = [ { "id" => lost.id.to_s, "action_kind" => "break_start", "at" => guam.parse("2026-12-07 08:00:05").iso8601,
+                     "outcome" => "dropped", "outcome_reason" => "slept" } ]
+
+      at("2026-12-07 12:00") do
+        get "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}", headers: reviewer_headers(reviewer)
+        token = response.parsed_body.dig("shift", "source_revision", "revision_token")
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/decisions", headers: reviewer_headers(reviewer),
+          params: { action_key: "decide-1", review_status: "approved", reason: "Looks right.", expected_correction_revision: 0,
+                    expected_decision_number: 0, expected_revision_token: token }.to_json
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "kiosk_unsaved_actions")).to eq(expected)
+        token = response.parsed_body.dig("shift", "source_revision", "revision_token")
+
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections", headers: reviewer_headers(reviewer),
+          params: { action_key: "correct-1", corrected_clocked_in_at: guam.parse("2026-12-07 07:00").iso8601,
+                    corrected_clocked_out_at: guam.parse("2026-12-07 08:30").iso8601, corrected_paid_break_seconds: 0,
+                    corrected_unpaid_break_seconds: 0, reason: "Left later.", expected_correction_revision: 0,
+                    expected_decision_number: 1, expected_revision_token: token }.to_json
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "kiosk_unsaved_actions")).to eq(expected)
       end
     end
 

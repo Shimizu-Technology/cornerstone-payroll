@@ -2097,6 +2097,12 @@ module Timekeeping
     # the first one ended the session.
     def report_leaving!(company_id:, device_id:, device_token:, session_token:, action_key:)
       key = normalize_action_key!(action_key)
+      # A replay still needs the worker's own session token, so a request that
+      # carries only the device token can't read a report back.
+      unless KioskPinVerifier.digest_token(session_token)
+        raise UnauthorizedError.new("kiosk_session_unauthorized", "Sign in with your worker code and PIN first.")
+      end
+
       if (replayed = replay_leaving_report(company_id: company_id, device_id: device_id, device_token: device_token, action_key: key))
         return replayed
       end
@@ -2170,27 +2176,32 @@ module Timekeeping
       token_digest = KioskPinVerifier.digest_token(device_token)
       return false unless key && token_digest
 
+      # No context means the request never authenticated a session or grant
+      # (a pre-auth 422 carries only the device token), so it names no intent.
       context = error.kiosk_context
+      return false unless context
+
       reason = error.code.to_s.match?(/\A[a-z][a-z_]{1,63}\z/) ? error.code : "refused"
       with_kiosk_company_lock(company_id) do |locked_company, activation|
         device = lock_and_verify_device!(company: locked_company, activation: activation, device_id: device_id,
           token_digest: token_digest, lock_mode: "FOR SHARE")
         now = Time.current
+        refusal = { outcome: "refused", outcome_reason: reason, outcome_attended: attended, outcome_at: now }
         intent = lock_intent(locked_company, device, key)
         if intent
           next false unless intent.outcome.nil? && intent.action_kind == kind
-          next false if context && (context[:kiosk_session_id] != intent.kiosk_session_id ||
-            context[:clock_subject_id] != intent.clock_subject_id)
+          next false unless context[:kiosk_session_id] == intent.kiosk_session_id &&
+            context[:clock_subject_id] == intent.clock_subject_id
 
-          intent.update!(outcome: "refused", outcome_reason: reason, outcome_attended: attended, outcome_at: now)
+          intent.update!(refusal)
         else
-          next false unless context
-
           session = TimekeepingKioskSession.find_by(company_id: locked_company.id, kiosk_device_id: device.id,
             id: context[:kiosk_session_id], clock_subject_id: context[:clock_subject_id])
           next false unless session
 
-          insert_intent!(
+          # A concurrent /actions/intent notice can win the insert; the row it
+          # left is checked against this kind and session, then refused if open.
+          row = insert_intent!(
             {
               company_id: locked_company.id,
               kiosk_device_id: device.id,
@@ -2203,14 +2214,11 @@ module Timekeeping
               received_at: now,
               commit_due_at: now,
               timing_trusted: false,
-              grant_expires_at: grant_expires_at_for(session),
-              outcome: "refused",
-              outcome_reason: reason,
-              outcome_attended: attended,
-              outcome_at: now
-            },
-            match: nil
+              grant_expires_at: grant_expires_at_for(session)
+            }.merge(refusal),
+            match: { kind: kind, session: session }
           )
+          row.update!(refusal) if row.outcome.nil?
         end
         true
       end
@@ -2412,7 +2420,7 @@ module Timekeeping
         probed_session_id, probed_employee_id, probed_subject_id = probe
 
         begin
-          site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+          site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: device.site_id)
 
           employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: probed_employee_id)
           subject = TimekeepingClockSubject
@@ -2428,10 +2436,13 @@ module Timekeeping
             .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
             .lock("FOR UPDATE")
             .find_by(id: probed_session_id)
-          unless session&.active? && session.module_switch_id == activation.id && session.site_id == site.id
+          unless session&.active? && session.module_switch_id == activation.id && session.site_id == device.site_id
             raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
           end
           context = { kiosk_session_id: session.id, clock_subject_id: probed_subject_id, employee_id: probed_employee_id }
+          # After the session checks, so a dead session answers 401 before an
+          # archived site and a site_archived refusal carries its context.
+          raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.") unless site&.active?
 
           unless employee && employee_eligible_for_kiosk?(employee, Time.current)
             raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
@@ -2558,7 +2569,7 @@ module Timekeeping
         raise commit_grant_expired_error unless probe
 
         probed_session_id, probed_employee_id, probed_subject_id = probe
-        site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+        site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: device.site_id)
         employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: probed_employee_id)
         subject = TimekeepingClockSubject
           .where(company_id: locked_company.id, employee_id: probed_employee_id)
@@ -2582,6 +2593,8 @@ module Timekeeping
           raise commit_grant_expired_error
         end
 
+        # Check 5 starts here: an archived site refuses with the context, not 401.
+        raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.") unless site&.active?
         unless employee && employee_eligible_for_kiosk?(employee, Time.current)
           raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
         end
@@ -2636,7 +2649,14 @@ module Timekeeping
       end
 
       intent = lock_intent(locked_company, device, action_key)
-      assert_intent_matches!(intent, kind: kind, session: session, clock_subject_id: subject.id) if intent
+      if intent
+        assert_intent_matches!(intent, kind: kind, session: session, clock_subject_id: subject.id)
+        # A settled intent (canceled, dropped, refused) was told to the worker
+        # as not saved; a commit must not write a punch onto it.
+        if intent.outcome
+          raise ConflictError.new("clock_action_key_reused", "This action key was already used for a different clock action.")
+        end
+      end
       delivery.begin!(kind: kind, action_key: action_key, intent: intent)
     end
 
@@ -2742,11 +2762,16 @@ module Timekeeping
           lock_mode: "FOR SHARE"
         )
         now = Time.current
+        # A session past its own expiry no longer answers to its token; the
+        # grant takes over, with its 24-hour cap, if one came along.
+        token_session_expired = false
         session = if session_digest
-          TimekeepingKioskSession.active
+          found = TimekeepingKioskSession.active
             .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
             .lock("FOR UPDATE")
             .first
+          token_session_expired = found.present? && !found.usable?(now)
+          found if found&.usable?(now)
         end
         if session.nil? && grant_digest
           session = TimekeepingKioskSession
@@ -2755,7 +2780,9 @@ module Timekeeping
             .first
           session = nil unless session && now < session.commit_grant_expires_at + KioskDelivery::NOTICE_GRANT_GRACE
         end
-        raise notice_unauthorized_error unless session
+        unless session
+          raise(token_session_expired ? commit_grant_expired_error : notice_unauthorized_error)
+        end
 
         yield locked_company, device, session, now
       end
@@ -2831,6 +2858,10 @@ module Timekeeping
     # replay payload leaves next_session out.
     def replace_session_for_new_shift!(locked_company, device, session, site)
       now = Time.current
+      # The device's own expiry has passed: no session can start, and the
+      # punch still commits, without next_session.
+      return nil if now >= device.expires_at
+
       session.update!(status: "ended", session_token_digest: nil, ended_at: now, ended_reason: "replaced_for_new_shift")
       raw_session_token = KioskPinVerifier.generate_session_token
       raw_commit_grant = KioskPinVerifier.generate_commit_grant
@@ -2874,6 +2905,8 @@ module Timekeeping
     end
 
     def with_next_session(result, next_session)
+      return result unless next_session
+
       Result.new(status_code: result.status_code, payload: result.payload.merge("next_session" => next_session), replayed: false)
     end
 
@@ -2968,7 +3001,7 @@ module Timekeeping
 
       at_text, id_text = Base64.urlsafe_decode64(raw.to_s.strip).split("|", 2)
       at = Time.iso8601(at_text.to_s)
-      raise ArgumentError unless id_text.to_s.match?(POSITIVE_ID_PATTERN)
+      raise ArgumentError unless id_text.to_s.match?(POSITIVE_ID_PATTERN) && id_text.to_i <= 2**63 - 1
 
       [ at, id_text.to_i ]
     rescue ArgumentError

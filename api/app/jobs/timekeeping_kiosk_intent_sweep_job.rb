@@ -33,18 +33,29 @@ class TimekeepingKioskIntentSweepJob < ApplicationJob
     scope.where(outcome: nil).where("grant_expires_at < ?", cutoff)
   end
 
+  # Uncached so a long-running worker never reads a company or intent row
+  # from the query cache. Gated like the other kiosk jobs, but deliberately
+  # not on ModuleSwitch.on?: spec 8.10 sweeps a module-off
+  # company's open intents to unresolved too, so its Didn't save list stays
+  # true after the module is switched off.
   def sweep_company!(company_id, cutoff, now)
-    loop do
-      swept = TimekeepingKioskActionIntent.transaction do
-        intents = due_intents(TimekeepingKioskActionIntent.where(company_id: company_id), cutoff)
-          .order(:id)
-          .limit(BATCH_SIZE)
-          .lock("FOR UPDATE SKIP LOCKED")
-          .to_a
-        intents.each { |intent| intent.update!(outcome: "unresolved", outcome_reason: "sweep", outcome_at: now) }
-        intents.size
+    ActiveRecord::Base.uncached do
+      company = Company.find_by(id: company_id)
+      next unless company&.active? && company.operating? && company.demo? && !company.practice_copy? &&
+        company.organization&.active?
+
+      loop do
+        swept = TimekeepingKioskActionIntent.transaction do
+          intents = due_intents(TimekeepingKioskActionIntent.where(company_id: company_id), cutoff)
+            .order(:id)
+            .limit(BATCH_SIZE)
+            .lock("FOR UPDATE SKIP LOCKED")
+            .to_a
+          intents.each { |intent| intent.update!(outcome: "unresolved", outcome_reason: "sweep", outcome_at: now) }
+          intents.size
+        end
+        break if swept < BATCH_SIZE
       end
-      break if swept < BATCH_SIZE
     end
   end
 end

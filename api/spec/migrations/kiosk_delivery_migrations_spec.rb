@@ -141,6 +141,32 @@ RSpec.describe "Kiosk delivery migrations" do
     end
   end
 
+  it "fails M8's own rollback closed for an owner that is neither a superuser nor able to bypass RLS" do
+    ApplicationRecord.with_connection do |connection|
+      force_rls!(connection, *delivery_tables)
+      migrate(CreateTimekeepingKioskLeavingReports.new, :down)
+      migrate(LinkKioskIntentsToClockActions.new, :down)
+      migrate(KioskPlainIndexMigration.wrap(IndexKioskIntentReferences.new), :down)
+      role = "kiosk_m8_owner_#{SecureRandom.hex(4)}"
+      connection.execute("CREATE ROLE #{role} NOLOGIN NOSUPERUSER NOBYPASSRLS")
+      expect(connection.select_rows("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = #{connection.quote(role)}"))
+        .to eq([ [ false, false ] ])
+      connection.execute("ALTER TABLE timekeeping_kiosk_action_intents OWNER TO #{role}")
+      guarded = (TimekeepingKioskGuards::KIOSK_TABLES + TimekeepingKioskGuards::KIOSK_EVIDENCE_TABLES)
+        .select { |table| connection.table_exists?(table) }
+      connection.execute("GRANT SELECT, UPDATE ON #{guarded.join(', ')} TO #{role}")
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          connection.execute("SET LOCAL app.current_company_id = '999999999'")
+          connection.execute("SET LOCAL ROLE #{role}")
+          expect(connection.select_value("SELECT count(*) FROM timekeeping_kiosk_action_intents")).to eq(0)
+          migrate(CreateTimekeepingKioskActionIntents.new, :down)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+      expect(connection.table_exists?(:timekeeping_kiosk_action_intents)).to be(true)
+    end
+  end
+
   it "refuses an intent outcome that doesn't fit, and a committed or refused row without outcome_attended" do
     ApplicationRecord.with_connection do |connection|
       checks = {

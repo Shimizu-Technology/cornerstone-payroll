@@ -303,6 +303,14 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
             .save!(validate: false)
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          # WITH CHECK: company B's scope can't insert a report stamped company A.
+          TimekeepingKioskLeavingReport.new(company_id: company_a.id, kiosk_device_id: ids[:device_id],
+            kiosk_session_id: ids[:session_id], clock_subject_id: 1, employee_id: employee_a.id, intent_id: ids[:intent_id],
+            action_key: "forged-leave", reported_at: Time.current).save!(validate: false)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
     end
 
     expect { TimekeepingKioskActionIntent.limit(1).load }

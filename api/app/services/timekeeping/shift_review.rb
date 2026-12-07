@@ -1440,6 +1440,8 @@ module Timekeeping
         now: now
       )
 
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
+
       {
         "action" => "decide_shift",
         "decision" => serialize_decision(decision),
@@ -1462,20 +1464,23 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
+      serialized_shift = serialize_shift_review(
+        company: company,
+        shift: shift,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        historical_assignments_by_subject: historical_assignments_by_subject,
+        assigned_group_ids: assigned_group_ids,
+        review_groups_by_id: review_groups_by_id,
+        self_employee_ids: self_employee_ids,
+        now: now
+      )
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
+
       {
         "action" => "correct_shift",
         "correction" => serialize_correction(correction),
-        "shift" => serialize_shift_review(
-          company: company,
-          shift: shift,
-          subject_shifts: subject_shifts,
-          dated_meal_waivers: dated_meal_waivers,
-          historical_assignments_by_subject: historical_assignments_by_subject,
-          assigned_group_ids: assigned_group_ids,
-          review_groups_by_id: review_groups_by_id,
-          self_employee_ids: self_employee_ids,
-          now: now
-        )
+        "shift" => serialized_shift
       }
     end
 
