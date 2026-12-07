@@ -15,16 +15,20 @@ require "pg"
 #   consent's legal terms never change once recorded, revocation is the only
 #   update, it is set once and never undone, and rows are never deleted. A
 #   staff-entered consent's signed document must be a clean, undeleted vault
-#   file of the same client. Outside the Tax system scope a consent is
-#   recorded unrevoked, never signed in the future, and an e-signed consent
-#   only from the taxpayer portal.
+#   file of the same client, locked FOR NO KEY UPDATE until the consent
+#   commits, and backs consents of one kind only (Use or Disclosure, never
+#   both). Outside the Tax system scope a consent is recorded unrevoked, never
+#   signed in the future, and an e-signed consent only from the taxpayer
+#   portal.
 # - require_tax_consent_for_payroll_link (BEFORE INSERT OR UPDATE OF
-#   client_type, linked_company_id on tax_clients): outside the Tax system
-#   scope, only a business client links to a Payroll company, and only while
-#   it holds an active, unexpired, unrevoked payroll_entity_link Use consent.
+#   client_type, linked_company_id on tax_clients): in every scope only a
+#   business client links to a Payroll company; outside the Tax system scope,
+#   only while it holds an active, unexpired, unrevoked payroll_entity_link
+#   Use consent.
 # - protect_tax_consent_evidence_document (BEFORE UPDATE OF deleted_at on
 #   tax_return_documents): a vault file that is a consent's signed document is
 #   never deleted, so the evidence outlives the consent.
+# - payroll_app, where it exists, holds no DELETE on tax_return_consents.
 module TaxReturnConsentGuards
   TABLE = "tax_return_consents"
   TABLES = [ TABLE ].freeze
@@ -41,6 +45,7 @@ module TaxReturnConsentGuards
   GUARD_ERROR = "tax_return_consent_guarded"
   LINK_ERROR = "tax_payroll_link_requires_consent"
   EVIDENCE_ERROR = "tax_consent_evidence_kept"
+  EVIDENCE_KIND_ERROR = "tax_consent_evidence_kind_conflict"
 
   PAYROLL_ENTITY_LINK = "payroll_entity_link"
   # Everything but the revocation columns (and updated_at).
@@ -78,13 +83,25 @@ module TaxReturnConsentGuards
         END IF;
 
         IF TG_OP = 'INSERT' THEN
-          IF NEW.signature_evidence_document_id IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM #{target}.tax_return_documents d
+          IF NEW.signature_evidence_document_id IS NOT NULL THEN
+            -- FOR NO KEY UPDATE serializes consents citing one document and
+            -- waits out a concurrent delete's FOR UPDATE, yet never blocks
+            -- the foreign key's FOR KEY SHARE.
+            PERFORM 1 FROM #{target}.tax_return_documents d
             WHERE d.id = NEW.signature_evidence_document_id AND d.organization_id = NEW.organization_id
               AND d.tax_client_id = NEW.tax_client_id AND d.scan_status = 'clean' AND d.deleted_at IS NULL
-          ) THEN
-            RAISE EXCEPTION '#{GUARD_ERROR}: the signed document must be a clean, undeleted vault file of the same client'
-              USING ERRCODE = 'check_violation';
+            FOR NO KEY UPDATE;
+            IF NOT FOUND THEN
+              RAISE EXCEPTION '#{GUARD_ERROR}: the signed document must be a clean, undeleted vault file of the same client'
+                USING ERRCODE = 'check_violation';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM #{target}.tax_return_consents c
+              WHERE c.signature_evidence_document_id = NEW.signature_evidence_document_id AND c.consent_kind <> NEW.consent_kind
+            ) THEN
+              RAISE EXCEPTION '#{EVIDENCE_KIND_ERROR}: one signed document backs Use or Disclosure consents, never both'
+                USING ERRCODE = 'check_violation';
+            END IF;
           END IF;
           IF NOT (#{tax_system}) THEN
             IF NEW.revoked_at IS NOT NULL OR NEW.revoked_by_id IS NOT NULL OR NEW.revocation_reason IS NOT NULL THEN
@@ -125,12 +142,15 @@ module TaxReturnConsentGuards
       SET search_path = pg_catalog, pg_temp
       AS $$
       BEGIN
-        IF NEW.linked_company_id IS NULL OR (#{tax_system}) THEN
+        IF NEW.linked_company_id IS NULL THEN
           RETURN NEW;
         END IF;
         IF NEW.client_type IS DISTINCT FROM 'business' THEN
           RAISE EXCEPTION '#{LINK_ERROR}: only a business tax client links to a Payroll company'
             USING ERRCODE = 'check_violation';
+        END IF;
+        IF (#{tax_system}) THEN
+          RETURN NEW;
         END IF;
         IF TG_OP = 'UPDATE' AND NEW.linked_company_id IS NOT DISTINCT FROM OLD.linked_company_id THEN
           RETURN NEW;
@@ -172,6 +192,14 @@ module TaxReturnConsentGuards
       CREATE OR REPLACE TRIGGER #{EVIDENCE_TRIGGER_NAME}
         BEFORE UPDATE OF deleted_at ON tax_return_documents
         FOR EACH ROW EXECUTE FUNCTION #{EVIDENCE_FUNCTION_NAME}();
+
+      DO $tax_return_consent_grants$
+      BEGIN
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'payroll_app') THEN
+          REVOKE DELETE ON TABLE #{target}.#{TABLE} FROM payroll_app;
+        END IF;
+      END;
+      $tax_return_consent_grants$;
     SQL
   end
 

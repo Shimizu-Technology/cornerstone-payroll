@@ -201,7 +201,7 @@ RSpec.describe "Tax return consents database guards", :rls do
       refused(/never move to another organization|tax_return_consent_guarded/) do
         connection.execute("UPDATE tax_return_consents SET organization_id = #{org_b.id} WHERE id = #{id}")
       end
-      refused(/tax_return_consent_guarded: §7216 consents are revoked, never deleted/) do
+      refused(/permission denied for table tax_return_consents/, error: PG::InsufficientPrivilege) do
         connection.execute("DELETE FROM tax_return_consents WHERE id = #{id}")
       end
       expect(connection.exec_update("UPDATE tax_return_consents SET revoked_at = now(), revoked_by_id = #{staff_a.id}, " \
@@ -220,9 +220,43 @@ RSpec.describe "Tax return consents database guards", :rls do
       refused(/tax_return_consent_guarded: a revoked consent stays revoked/) do
         connection.execute("UPDATE tax_return_consents SET revoked_at = NULL, revoked_by_id = NULL, revocation_reason = NULL WHERE id = #{id}")
       end
+      refused(/permission denied for table tax_return_consents/, error: PG::InsufficientPrivilege) do
+        connection.execute("DELETE FROM tax_return_consents WHERE id = #{id}")
+      end
+    end
+    # Without the privilege (payroll_app has none), the trigger still refuses.
+    expect(connection.select_value("SELECT has_table_privilege('payroll_app', 'tax_return_consents', 'DELETE')")).to be(false)
+    connection.execute("RESET ROLE")
+    TenantScope.as_tax_system(reason: "Prove the owner can't delete a consent", actor: "spec") do
       refused(/tax_return_consent_guarded: §7216 consents are revoked, never deleted/) do
         connection.execute("DELETE FROM tax_return_consents WHERE id = #{id}")
       end
+    end
+  end
+
+  it "lets one signed document back consents of one kind only, in every scope" do
+    enforce_as_runtime_role!
+    client, tax_return = client_and_return!(org_a, "Alpha")
+    evidence = document!(tax_return)
+    other_evidence = document!(tax_return)
+    disclosure = { consent_kind: "'disclosure'", purpose_key: "'third_party_disclosure'", recipient_name: "'Recipient LLC'" }
+
+    TenantScope.with_tax_staff(org_a.id) do
+      connection.execute(insert_sql(org_a, client, evidence.id))
+      connection.execute(insert_sql(org_a, client, evidence.id, purpose_key: "'advisory_cross_service'"))
+      refused(/tax_consent_evidence_kind_conflict: one signed document backs Use or Disclosure consents, never both/,
+        error: PG::CheckViolation) do
+        connection.execute(insert_sql(org_a, client, evidence.id, **disclosure))
+      end
+      connection.execute(insert_sql(org_a, client, other_evidence.id, **disclosure))
+      refused(/tax_consent_evidence_kind_conflict/) { connection.execute(insert_sql(org_a, client, other_evidence.id)) }
+    end
+    TenantScope.as_tax_system(reason: "Prove the Tax system can't reuse a signed document across kinds", actor: "spec") do
+      refused(/tax_consent_evidence_kind_conflict/) { connection.execute(insert_sql(org_a, client, evidence.id, **disclosure)) }
+    end
+    TenantScope.with_tax_staff(org_a.id) do
+      expect(connection.select_rows("SELECT signature_evidence_document_id, consent_kind FROM tax_return_consents ORDER BY id"))
+        .to eq([ [ evidence.id, "use" ], [ evidence.id, "use" ], [ other_evidence.id, "disclosure" ] ])
     end
   end
 
@@ -260,6 +294,14 @@ RSpec.describe "Tax return consents database guards", :rls do
       connection.execute("UPDATE tax_return_consents SET revoked_at = now() WHERE id = #{id}")
       connection.execute("UPDATE tax_clients SET linked_company_id = NULL WHERE id = #{client.id}")
       refused(/tax_payroll_link_requires_consent: an active/) { link.call(client) }
+    end
+    # Even the Tax system scope, which needs no consent, links only a business client.
+    TenantScope.as_tax_system(reason: "Prove an individual never links", actor: "spec") do
+      refused(/tax_payroll_link_requires_consent: only a business tax client/, error: PG::CheckViolation) { link.call(person) }
+      expect(link.call(client).cmd_tuples).to eq(1)
+      refused(/tax_payroll_link_requires_consent: only a business tax client/) do
+        connection.execute("UPDATE tax_clients SET client_type = 'individual', first_name = 'A', last_name = 'B' WHERE id = #{client.id}")
+      end
     end
   end
 end

@@ -72,6 +72,52 @@ RSpec.describe "Api::V1::TaxPractice::PayrollLinks", type: :request do
     expect(payroll_audit_actions).to eq(payroll_before)
   end
 
+  it "checks consent before it looks up the company, so a client without consent can't probe company IDs" do
+    [ company.id, other_company.id, 2**63, "abc", nil ].each do |company_id|
+      link!(company_id)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "tax_consent_required")
+      expect(response.parsed_body.to_json).not_to include("Sample Kitchen")
+      expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 403)
+    end
+    expect(linked_company_id).to be_nil
+  end
+
+  it "re-checks the client type under the row lock: a concurrent change to individual is an audited 422" do
+    tax_consent!(client, evidence)
+    allow_any_instance_of(TaxClient).to receive(:lock!).and_wrap_original do |original, *args|
+      TaxClient.where(id: client.id).update_all(client_type: "individual", first_name: "Avery", last_name: "Sample")
+      original.call(*args)
+    end
+    link!
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "payroll_link_business_only")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+    expect(linked_company_id).to be_nil
+  end
+
+  it "answers an audited 422, never a 500, when the client's record fails validation on link or unlink" do
+    tax_consent!(client, evidence)
+    as_tax_staff(organization) { TaxClient.where(id: client.id).update_all(email: "not-an-email") }
+    link!
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "tax_client_invalid")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422,
+      resource_id: client.id.to_s)
+    expect(tax_audit_entries.last.metadata).to include("invalid_fields" => [ "email" ])
+    expect(linked_company_id).to be_nil
+
+    as_tax_staff(organization) { TaxClient.where(id: client.id).update_all(email: nil) }
+    link!
+    expect(response).to have_http_status(:ok)
+    as_tax_staff(organization) { TaxClient.where(id: client.id).update_all(email: "not-an-email") }
+    delete link_path, headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "tax_client_invalid")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+    expect(linked_company_id).to eq(company.id)
+  end
+
   it "links and reads under consent, then blocks the read immediately once the consent is revoked" do
     consent = tax_consent!(client, evidence)
     link!

@@ -11,7 +11,8 @@ module Api
       #   Documents Vault (signature_evidence_document_id). Portal e-signed
       #   consents come only from the taxpayer portal.
       # - One record is one kind: a Use or a Disclosure consent. A request that
-      #   combines both is refused, as is one without signature evidence.
+      #   combines both is refused, as is one without signature evidence, and
+      #   one signed document never backs both kinds.
       # - expires_at defaults to one year after granted_at.
       # - A consent's terms never change; revoke is the only update, once.
       #
@@ -21,6 +22,8 @@ module Api
         PER_PAGE = 50
         MAX_PER_PAGE = 100
         STATUS_FILTERS = (TaxReturnConsent::STATUSES + %w[all]).freeze
+        # guard_tax_return_consent_change's refusal (TaxReturnConsentGuards).
+        EVIDENCE_KIND_CONFLICT = "tax_consent_evidence_kind_conflict"
         PERMITTED = %i[
           purpose_key tax_year recipient_name disclosure_version disclosure_text_sha256 signer_name granted_at expires_at
           copy_delivered_at copy_delivery_channel
@@ -119,7 +122,8 @@ module Api
               tax_return: tax_return, consent_kind: kind, signature_method: "staff_offline",
               signature_evidence_document: evidence, created_by: current_user))
             unless consent.save
-              refuse(code: "tax_consent_invalid", record: consent)
+              kind_conflict = consent.errors.of_kind?(:signature_evidence_document, :kind_conflict)
+              refuse(code: kind_conflict ? EVIDENCE_KIND_CONFLICT : "tax_consent_invalid", record: consent)
               next
             end
             record_tax_audit!("mutation", resource: consent, metadata: audit_terms(consent).merge(created: true))
@@ -130,7 +134,10 @@ module Api
         rescue ActiveRecord::StatementInvalid => error
           raise unless database_refusal?(error)
 
-          refuse(code: "tax_consent_invalid", error: "The consent was refused by its database guard")
+          kind_conflict = error.message.include?(EVIDENCE_KIND_CONFLICT)
+          refuse(code: kind_conflict ? EVIDENCE_KIND_CONFLICT : "tax_consent_invalid",
+            error: "The consent was refused by its database guard",
+            fields: (%w[signature_evidence_document_id] if kind_conflict))
         end
 
         # POST /api/v1/tax_practice/clients/:client_id/consents/:id/revoke
@@ -181,12 +188,14 @@ module Api
           render_tax_denied(:not_found, reason: "Consent not found for this client")
         end
 
-        # The client's clean, undeleted vault file, held FOR SHARE so it can't
-        # be deleted before the consent commits.
+        # The client's clean, undeleted vault file, held FOR NO KEY UPDATE
+        # (the lock guard_tax_return_consent_change takes too) so it can't be
+        # deleted, or back a consent of the other kind, before this one
+        # commits.
         def evidence_document(value)
           id = tax_record_id(value)
           document = id && TaxReturnDocument.for_organization(tax_organization).where(tax_client_id: @client.id).live
-            .lock("FOR SHARE").find_by(id: id)
+            .lock("FOR NO KEY UPDATE").find_by(id: id)
           document if document&.downloadable?
         end
 

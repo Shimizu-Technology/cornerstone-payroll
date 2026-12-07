@@ -110,7 +110,8 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnConsents", type: :request do
     { { consent_kind: "disclosure" } => "consent_kind", { recipient_name: "Someone" } => "recipient_name",
       { consent_kind: "disclosure", purpose_key: "third_party_disclosure" } => "recipient_name",
       { tax_year: 2026 } => "base", { granted_at: 1.day.from_now.iso8601 } => "granted_at",
-      { expires_at: 1.year.ago.iso8601 } => "expires_at", { disclosure_text_sha256: "short" } => "disclosure_text_sha256" }
+      { expires_at: 1.year.ago.iso8601 } => "expires_at", { expires_at: "not-a-date" } => "expires_at",
+      { disclosure_text_sha256: "short" } => "disclosure_text_sha256" }
       .each do |change, field|
         record!(valid_consent.merge(change))
         expect(response).to have_http_status(:unprocessable_content), "#{change}: #{response.body}"
@@ -121,6 +122,34 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnConsents", type: :request do
       tax_return_id: 2**63 - 1))
     expect(response.parsed_body).to include("code" => "tax_consent_invalid")
     expect(stored_consents).to be_empty
+  end
+
+  it "never lets one signed document back both a Use and a Disclosure consent, audited" do
+    disclosure = valid_consent.merge(consent_kind: "disclosure", purpose_key: "third_party_disclosure", recipient_name: "Recipient Bank")
+    record!
+    expect(response).to have_http_status(:created)
+    record!(valid_consent.merge(purpose_key: "advisory_cross_service"))
+    expect(response).to have_http_status(:created)
+
+    record!(disclosure)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "tax_consent_evidence_kind_conflict")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+    expect(tax_audit_entries.last.metadata).to include("code" => "tax_consent_evidence_kind_conflict",
+      "invalid_fields" => [ "signature_evidence_document" ])
+
+    # A consent that slips past the model check meets the database guard.
+    allow_any_instance_of(TaxReturnConsent).to receive(:evidence_backs_other_kind?).and_return(false)
+    record!(disclosure)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "tax_consent_evidence_kind_conflict")
+    expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 422)
+    expect(tax_audit_entries.last.metadata).to include("invalid_fields" => [ "signature_evidence_document_id" ])
+    expect(stored_consents.map(&:consent_kind)).to eq(%w[use use])
+
+    # Its own signed document records the Disclosure consent.
+    record!(disclosure.merge(signature_evidence_document_id: clean_tax_document!(tax_return).id))
+    expect(response).to have_http_status(:created)
   end
 
   it "lists and shows consents with status filters, audited, and hides other organizations' consents" do

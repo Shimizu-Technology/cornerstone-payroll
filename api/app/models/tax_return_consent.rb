@@ -119,7 +119,10 @@ class TaxReturnConsent < ApplicationRecord
     end
   end
 
+  # Only a missing expiry defaults; an unparseable one stays blank and fails.
   def default_expiry
+    return unless expires_at_before_type_cast.blank?
+
     self.expires_at ||= granted_at + DEFAULT_TERM if granted_at
   end
 
@@ -158,11 +161,24 @@ class TaxReturnConsent < ApplicationRecord
         errors.add(:signature_evidence_document, "must be the same client's document")
       elsif !document.downloadable?
         errors.add(:signature_evidence_document, "must be a clean, undeleted vault file")
+      elsif new_record? && evidence_backs_other_kind?
+        errors.add(:signature_evidence_document, :kind_conflict,
+          message: "already backs a #{consent_kind == 'use' ? 'Disclosure' : 'Use'} consent; record each kind on its own signed document")
       end
     when "portal_esign"
       %i[signer_user_id signer_ip_hash signer_user_agent].each do |field|
         errors.add(field, "is required for a portal e-signed consent") if self[field].blank?
       end
+    end
+  end
+
+  # One signed document backs Use or Disclosure consents, never both (26 CFR
+  # §301.7216-3); guard_tax_return_consent_change refuses the same.
+  def evidence_backs_other_kind?
+    return false if consent_kind.nil?
+
+    self.class.uncached do
+      self.class.where(signature_evidence_document_id: signature_evidence_document_id).where.not(consent_kind: consent_kind).exists?
     end
   end
 

@@ -48,23 +48,27 @@ module Api
         end
 
         # PUT/PATCH /api/v1/tax_practice/clients/:client_id/payroll_link
-        # { company_id }
+        # { company_id }. Under the client's row lock: business only, then
+        # consent, and only then is company_id looked up, so a client without
+        # consent learns nothing about the organization's companies.
         def update
-          unless @client.business?
-            return render_tax_refused(code: "payroll_link_business_only", resource_type: "TaxClient",
-              error: "Only a business tax client links to a Payroll company", metadata: { invalid_fields: %w[client_type] })
-          end
-          company_id = tax_record_id(params[:company_id])
-          company = company_id && linked_company(company_id)
-          unless company
-            return render_tax_refused(code: "payroll_company_invalid", resource_type: "TaxClient",
-              error: "Choose a Payroll company in this organization", metadata: { invalid_fields: %w[company_id] })
-          end
-
           TaxClient.transaction do
             @client.lock!
+            unless @client.business?
+              render_tax_refused(code: "payroll_link_business_only", resource_type: "TaxClient",
+                error: "Only a business tax client links to a Payroll company", metadata: { invalid_fields: %w[client_type] })
+              next
+            end
             consent = consent_or_refuse!
             next unless consent
+
+            company_id = tax_record_id(params[:company_id])
+            company = company_id && linked_company(company_id)
+            unless company
+              render_tax_refused(code: "payroll_company_invalid", resource_type: "TaxClient",
+                error: "Choose a Payroll company in this organization", metadata: { invalid_fields: %w[company_id] })
+              next
+            end
 
             @client.update!(linked_company_id: company.id)
             changed = @client.saved_change_to_linked_company_id?
@@ -73,6 +77,8 @@ module Api
             render json: { payroll_link: { tax_client_id: @client.id, linked: true, company: company_reference(company),
               consent: consent_reference(consent) } }
           end
+        rescue ActiveRecord::RecordInvalid
+          refuse_invalid_client
         rescue ActiveRecord::StatementInvalid => error
           raise unless error.message.include?(DATABASE_GUARD_ERROR)
 
@@ -93,6 +99,8 @@ module Api
           end
           tax_audit("read", resource: @client, metadata: { unchanged: true }) unless @client.saved_change_to_linked_company_id?
           render json: { payroll_link: { tax_client_id: @client.id, linked: false } }
+        rescue ActiveRecord::RecordInvalid
+          refuse_invalid_client
         end
 
         private
@@ -112,6 +120,13 @@ module Api
             reason: "No active §7216 payroll_entity_link Use consent", code: "tax_consent_required",
             metadata: { purpose_key: PURPOSE, target: TARGET, linked_company_id: @client.linked_company_id }.compact)
           nil
+        end
+
+        # A client row that fails validation (a concurrent change or an
+        # imported legacy record): a logged 422, never a 500.
+        def refuse_invalid_client
+          render_tax_refused(code: "tax_client_invalid", record: @client, resource_type: "TaxClient",
+            error: "The tax client's record is invalid; correct it before changing its Payroll link")
         end
 
         def linked_company(company_id)

@@ -166,7 +166,9 @@ module Api
           keys = []
           TaxReturnDocument.transaction do
             next unless lock_live_document!
-            next refuse_consent_evidence_delete! if TaxReturnConsent.where(signature_evidence_document_id: @document.id).exists?
+            if TaxReturnConsent.uncached { TaxReturnConsent.where(signature_evidence_document_id: @document.id).exists? }
+              next refuse_consent_evidence_delete!
+            end
 
             keys = [ @document.storage_key, @document.quarantine_key ].compact
             @document.update!(deleted_at: Time.current, deleted_by: current_user, client_visible: false)

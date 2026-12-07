@@ -17,9 +17,9 @@ require_relative "support/tax_return_consent_guards"
 # SHA-256 of its text, when it was signed, when and how the taxpayer got a
 # copy, and when it expires (one year after signing unless the taxpayer
 # specified otherwise). TaxReturnConsentGuards keeps the terms immutable,
-# allows revocation once, never deletes a row, and requires an active
-# payroll_entity_link Use consent before a business client links to a
-# Payroll company.
+# allows revocation once, never deletes a row (payroll_app, where it exists,
+# holds no DELETE on the table), and requires an active payroll_entity_link
+# Use consent before a business client links to a Payroll company.
 class CreateTaxReturnConsents < ActiveRecord::Migration[8.1]
   TABLE = TaxReturnConsentGuards::TABLE
   KINDS = %w[use disclosure].freeze

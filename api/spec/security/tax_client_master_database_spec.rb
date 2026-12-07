@@ -124,8 +124,10 @@ RSpec.describe "Tax Client Master database guards", :rls do
         connection.execute("INSERT INTO tax_client_service_types (organization_id, tax_client_id, practice_service_type_id, " \
           "created_at, updated_at) VALUES (#{org_a.id}, #{a[:client].id}, #{b[:type].id}, now(), now())")
       end
+      # Only a business client links, in every scope (#974).
       refused(/fk_tax_clients_linked_company_tenant/) do
-        connection.execute("UPDATE tax_clients SET linked_company_id = #{company_b.id} WHERE id = #{a[:client].id}")
+        connection.execute("UPDATE tax_clients SET client_type = 'business', business_name = 'Alpha Holdings', " \
+          "linked_company_id = #{company_b.id} WHERE id = #{a[:client].id}")
       end
       TABLES.each do |table|
         refused(/never move to another organization/) do
@@ -227,7 +229,8 @@ RSpec.describe "Tax Client Master database guards", :rls do
 
     expect(links.call(company_a)).to be(false)
     TenantScope.as_tax_system(reason: "Link a spec client to its company", actor: "spec") do
-      connection.execute("UPDATE tax_clients SET linked_company_id = #{company_a.id} WHERE id = #{a[:client].id}")
+      connection.execute("UPDATE tax_clients SET client_type = 'business', business_name = 'Alpha Holdings', " \
+        "linked_company_id = #{company_a.id} WHERE id = #{a[:client].id}")
     end
     expect(links.call(company_a)).to be(true)
     expect(links.call(company_b)).to be(false)
