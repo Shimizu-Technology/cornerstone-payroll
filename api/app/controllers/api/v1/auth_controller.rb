@@ -55,6 +55,8 @@ module Api
         if (current_user.portal_employee? || current_user.time_supervisor?) && !Current.view_as_grant
           url = employee_app_url
           payload[:user][:employee_app_url] = url if url
+          views = EmployeeLinks::AppUrl.employee_views_for_login(current_user)
+          payload[:user][:employee_app_urls] = views if views.size > 1
         elsif current_user.tax_only? && !Current.view_as_grant
           url = TaxStaffAccess::EntranceUrl.resolve
           payload[:user][:tax_staff_entrance_url] = url if url
@@ -76,10 +78,7 @@ module Api
       def employee_app_url
         # The destination may be the only origin where the link opens (for a
         # demo). Keep the count above scoped to the current request's origin.
-        companies = current_user.employee_account_links.portal_eligible.active.includes(company: :organization).filter_map do |link|
-          link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(current_user, link.company)
-        end.uniq
-        EmployeeLinks::AppUrl.origin_for(companies.first) if companies.one?
+        EmployeeLinks::AppUrl.origin_for_login(current_user, preferred_company_id: current_company&.id)
       end
 
       def rls_system_reason

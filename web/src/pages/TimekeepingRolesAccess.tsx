@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useAuth } from '@/contexts/AuthContext';
+import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useCompany } from '@/contexts/CompanyContext';
 import { ApiError } from '@/services/api';
 import { timekeepingRolesAccessApi, type RolesAccessGuide } from '@/services/timekeeping-roles-access';
@@ -36,7 +37,7 @@ function InviteTimeSupervisor({ companyId }: { companyId: number }): ReactElemen
   const [email, setEmail] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [invited, setInvited] = useState<string | null>(null);
+  const [invited, setInvited] = useState<{ email: string; message: string; notSent: boolean } | null>(null);
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -48,8 +49,8 @@ function InviteTimeSupervisor({ companyId }: { companyId: number }): ReactElemen
     setError(null);
     setInvited(null);
     try {
-      await timekeepingRolesAccessApi.inviteTimeSupervisor({ email: email.trim(), name: name.trim(), companyId });
-      setInvited(email.trim());
+      const response = await timekeepingRolesAccessApi.inviteTimeSupervisor({ email: email.trim(), name: name.trim(), companyId });
+      setInvited({ email: email.trim(), message: invitationOutcomeMessage(response), notSent: invitationNotSent(response) });
       setName('');
       setEmail('');
     } catch (err) {
@@ -77,15 +78,27 @@ function InviteTimeSupervisor({ companyId }: { companyId: number }): ReactElemen
             autoComplete="off"
             onChange={(event) => setEmail(event.target.value)}
             disabled={saving}
-            error={error ?? undefined}
+            aria-invalid={error ? true : undefined}
           />
-          <div>
-            <Button type="submit" loading={saving}>Send invitation</Button>
+          <div className="space-y-2">
+            <Button type="submit" loading={saving} loadingLabel="Sending…">Send invitation</Button>
+            {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
           </div>
         </form>
         {invited && (
-          <Alert tone="success" className="mt-4">
-            Invitation sent to <span className="break-all">{invited}</span>. Next, add them as a reviewer on a review group in{' '}
+          <Alert tone={invited.notSent ? 'warning' : 'success'} className="mt-4">
+            {invited.notSent ? (
+              <>
+                The account for <span className="break-all">{invited.email}</span> was created, but the invitation email was not sent.{' '}
+                {invited.message}{' '}
+                <Link to="/settings/users" className="font-semibold underline underline-offset-4">Open Users</Link> to resend it.
+              </>
+            ) : (
+              <>
+                Invitation sent to <span className="break-all">{invited.email}</span>. {invited.message}
+              </>
+            )}{' '}
+            Next, add them as a reviewer on a review group in{' '}
             <Link to={`/companies/${companyId}/timekeeping-assignments`} className="font-semibold underline underline-offset-4">Schedules &amp; work choices</Link>.
           </Alert>
         )}

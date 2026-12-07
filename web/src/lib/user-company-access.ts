@@ -34,9 +34,9 @@ export function assignmentCompanyIdsForRole(
   companies: CompanyListItem[]
 ): number[] {
   if (!needsClientAssignment(role)) return [];
-  if (role !== 'client') return selectedIds;
+  if (role !== 'client' && role !== 'time_supervisor') return selectedIds;
 
-  if (selectedIds.length === 1 && companies.some(company => company.id === selectedIds[0] && isOpenPracticeCopy(company))) {
+  if (role === 'client' && selectedIds.length === 1 && companies.some(company => company.id === selectedIds[0] && isOpenPracticeCopy(company))) {
     return selectedIds;
   }
 
@@ -62,7 +62,8 @@ export interface AssignmentGroups {
 
 // Groups the Assign Payroll Clients picker the way Client Management groups
 // its list. A client portal login sees only sandbox practice copies, because a
-// practice-only login is limited to one copy and no real clients.
+// practice-only login is limited to one copy and no real clients. A time
+// supervisor never sees practice copies: it reviews live (or demo) company time.
 export function groupAssignmentCompanies(
   companies: CompanyListItem[],
   role: UserRole,
@@ -74,6 +75,8 @@ export function groupAssignmentCompanies(
       groups.production.push({ company, selectable: true, detail: `${company.active_employees ?? 0} employees` });
       continue;
     }
+
+    if (role === 'time_supervisor') continue;
 
     const selected = selectedIds.includes(company.id);
     const closed = closedWorkspaceLabel(company);

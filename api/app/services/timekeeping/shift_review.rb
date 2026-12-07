@@ -11,6 +11,7 @@ module Timekeeping
     MAX_CORRECTION_SHIFT_SECONDS = Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
     DAILY_ALERT_THRESHOLD_SECONDS = 8 * 3600
     SHIFTS_LIMIT = 100
+    SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS = %w[work_profile_pay_basis work_profile_overtime_status].freeze
     CURSOR_VERSION = 1
     MAX_CURSOR_LENGTH = 256
 
@@ -404,6 +405,7 @@ module Timekeeping
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
+          supervisor_view: actor.time_supervisor?,
           now: now
         )
       end
@@ -515,6 +517,7 @@ module Timekeeping
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
+          supervisor_view: actor.time_supervisor?,
           now: now
         )
       }
@@ -1572,12 +1575,13 @@ module Timekeeping
         assigned_group_ids: assigned_group_ids,
         review_groups_by_id: review_groups_by_id,
         self_employee_ids: self_employee_ids,
+        supervisor_view: actor.time_supervisor?,
         now: now
       )
 
       {
         "action" => "decide_shift",
-        "decision" => serialize_decision(decision),
+        "decision" => serialize_decision(decision, supervisor_view: actor.time_supervisor?),
         "shift" => serialized_shift
       }
     end
@@ -1609,6 +1613,7 @@ module Timekeeping
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
+          supervisor_view: actor.time_supervisor?,
           now: now
         )
       }
@@ -1617,7 +1622,7 @@ module Timekeeping
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
       assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
-      dated_meal_waivers: []
+      dated_meal_waivers: [], supervisor_view: false
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -1835,7 +1840,7 @@ module Timekeeping
         },
         "pay_policy" => {
           "workweek" => visible_policy_facts[:workweek],
-          "work_profile" => full_policy_facts[:work_profile]
+          "work_profile" => supervisor_view ? supervisor_work_profile(full_policy_facts[:work_profile]) : full_policy_facts[:work_profile]
         },
         "policy_summary" => policy_summary,
         "work_choice" => shift.work_choice_record ? Timekeeping::Assignments.serialize_shift_work_choice(shift.work_choice_record) : nil,
@@ -1895,8 +1900,8 @@ module Timekeeping
         end,
         "corrections" => corrections.map { |c| serialize_correction(c) },
         "long_break_corrections" => long_break_correction_sources(breaks: breaks, exceptions: exceptions),
-        "decisions" => decisions.map { |d| serialize_decision(d) },
-        "current_decision" => decision_current ? serialize_decision(latest_decision) : nil,
+        "decisions" => decisions.map { |d| serialize_decision(d, supervisor_view: supervisor_view) },
+        "current_decision" => decision_current ? serialize_decision(latest_decision, supervisor_view: supervisor_view) : nil,
         "source_revision" => {
           "shift_id" => shift.id.to_s,
           "clock_subject_id" => shift.clock_subject_id.to_s,
@@ -2139,7 +2144,21 @@ module Timekeeping
       }
     end
 
-    def serialize_decision(decision)
+    # A time supervisor reviews hours, not pay: the audience payload says only
+    # whether overtime review applies, never the pay basis, the standard
+    # weekly hours or the exempt/nonexempt label behind it.
+    def supervisor_work_profile(work_profile)
+      profile = work_profile.is_a?(Hash) ? work_profile : {}
+      exempt = profile["overtime_status"] == "exempt" && profile["confirmation_status"] == "confirmed"
+      {
+        "overtime_review_applies" => !exempt,
+        "confirmation_status" => profile["confirmation_status"]
+      }
+    end
+
+    def serialize_decision(decision, supervisor_view: false)
+      metadata = Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
+      SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS.each { |key| metadata.delete(key) } if supervisor_view
       {
         "id" => decision.id.to_s,
         "shift_id" => decision.shift_id.to_s,
@@ -2155,7 +2174,7 @@ module Timekeeping
         "compensable_worked_seconds" => decision.compensable_worked_seconds,
         "reason" => decision.reason,
         "decided_at" => self.class.format_precise_iso8601(decision.decided_at, PayrollBusinessClock::TIME_ZONE),
-        "metadata" => Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
+        "metadata" => metadata
       }
     end
 

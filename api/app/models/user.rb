@@ -309,15 +309,17 @@ class User < ApplicationRecord
   end
 
   # The companies a time supervisor may review time for (#874): explicit,
-  # unexpired assignments to live or demo companies in their own organization,
-  # never a home-company fallback. Read fresh on every call so a revoked or
-  # expired assignment takes effect on the next request.
+  # unexpired assignments to live companies (or, for a demo supervisor, demo
+  # companies only) in their own organization, never a home-company fallback.
+  # Read fresh on every call so a revoked or expired assignment takes effect on
+  # the next request.
   def supervisor_company_ids
     return [] unless time_supervisor? && organization_id.present?
 
     company_assignments.active_access.joins(:company)
       .merge(Company.operating.where(active: true))
-      .where(companies: { organization_id: organization_id, test_workspace_archived_at: nil })
+      .where(companies: { organization_id: organization_id, test_workspace_archived_at: nil,
+                          demo: demo_time_supervisor? })
       .order(:company_id).pluck(:company_id)
   end
 

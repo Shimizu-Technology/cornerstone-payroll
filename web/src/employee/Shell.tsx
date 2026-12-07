@@ -175,12 +175,14 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
           </span>
           {showNav && <MainNav />}
           <PhoneAccountMenu />
-          {supervisorWorkspaceUrl && (
-            <a href={supervisorWorkspaceUrl} className="emp-btn emp-btn-quiet emp-header-signout">Supervisor view</a>
-          )}
-          <button type="button" className="emp-btn emp-btn-quiet emp-header-signout" onClick={() => { void signOut(); }}>
-            Sign out
-          </button>
+          <div className="emp-header-signout">
+            {supervisorWorkspaceUrl && (
+              <a href={supervisorWorkspaceUrl} className="emp-btn emp-btn-quiet">Supervisor view</a>
+            )}
+            <button type="button" className="emp-btn emp-btn-quiet" onClick={() => { void signOut(); }}>
+              Sign out
+            </button>
+          </div>
         </div>
       </header>
       {!online && (

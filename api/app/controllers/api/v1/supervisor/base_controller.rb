@@ -9,13 +9,17 @@ module Api
       # fresh, unexpired assignments and serves nothing but team time review
       # and the Roles & access guide. Support view-as never enters it.
       class BaseController < ApplicationController
-        include CompanyRlsScoped
-        include Auditable
-
         # First, so every refusal below (401, 403, 404) is also no-store.
         prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
         before_action :require_time_supervisor!
         before_action :refuse_view_as!
+
+        # After the identity gates above, so a non-supervisor is refused before
+        # this request enters TenantScope.as_system; before the company and
+        # module-switch lookups below, which read RLS-protected tables.
+        include CompanyRlsScoped
+        include Auditable
+
         before_action :require_supervisor_company!
         before_action :require_phone_clock!
 

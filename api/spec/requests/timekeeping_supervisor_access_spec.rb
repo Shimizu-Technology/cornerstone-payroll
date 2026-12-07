@@ -201,6 +201,7 @@ RSpec.describe "Company-scoped time supervisor access", type: :request do
       expect(own_row["self_review_blocked"]).to be(true)
       # Hours only: nothing about pay leaves the review surface.
       expect(response.body).not_to match(/pay_rate|hourly_rate|gross|net_pay|ssn|routing|account_number/i)
+      expect(response.body).not_to match(/pay_basis|standard_weekly_hours|work_profile_pay_basis|work_profile_overtime_status/)
 
       get "/api/v1/supervisor/timekeeping_reviews/shifts/#{ids[:shift_b]}", headers: headers_for(supervisor)
       expect(response).to have_http_status(:forbidden)
@@ -215,6 +216,14 @@ RSpec.describe "Company-scoped time supervisor access", type: :request do
         headers: headers_for(supervisor)
       expect(response).to have_http_status(:created), response.body
       expect(response.parsed_body.dig("decision", "actor_user_id")).to eq(supervisor.id)
+      expect(response.body).not_to match(/pay_basis|standard_weekly_hours|work_profile_overtime_status/)
+
+      get "/api/v1/supervisor/timekeeping_reviews/shifts/#{ids[:shift_a]}", headers: headers_for(supervisor)
+      expect(response).to have_http_status(:ok)
+      detail = response.parsed_body
+      expect(detail["shift"]["decisions"]).not_to be_empty
+      expect(detail.dig("shift", "pay_policy", "work_profile")).to include("overtime_review_applies" => true)
+      expect(response.body).not_to match(/pay_basis|standard_weekly_hours|work_profile_pay_basis|work_profile_overtime_status/)
 
       get "/api/v1/supervisor/roles_access", headers: headers_for(supervisor)
       expect(response).to have_http_status(:ok)
@@ -249,6 +258,35 @@ RSpec.describe "Company-scoped time supervisor access", type: :request do
       get "/api/v1/employee/context", headers: worker_headers(worker_a, link_a)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body).not_to have_key("supervisor_workspace_url")
+    end
+
+    it "keeps an employee view entrance for a supervisor who works for two companies" do
+      sibling_employee = create(:employee, company: sibling_demo_company, department: nil, first_name: "Sam", last_name: "Supervisor", employment_type: "hourly")
+      EmployeeAccountLink.create!(user: supervisor, company: sibling_demo_company, employee: sibling_employee, status: "active")
+      enable_employee_app!(sibling_demo_company, subdomain: true)
+      TenantSubdomainRegistry.invalidate!
+      CompanyAssignment.create!(user: supervisor, company: sibling_demo_company, granted_by: org_admin)
+
+      harbor = EmployeeLinks::AppUrl.origin_for(company)
+      sibling = EmployeeLinks::AppUrl.origin_for(sibling_demo_company)
+      expect([ harbor, sibling ].uniq.size).to eq(2)
+
+      get "/api/v1/supervisor/context", headers: headers_for(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body
+      expect(body["employee_app_urls"]).to contain_exactly(
+        { "company_id" => company.id, "company_name" => company.name, "url" => harbor },
+        { "company_id" => sibling_demo_company.id, "company_name" => sibling_demo_company.name, "url" => sibling }
+      )
+      # The active company's entrance, so the primary link still works.
+      expect(body["employee_app_url"]).to eq(harbor)
+
+      get "/api/v1/supervisor/context", headers: headers_for(supervisor, target_company: sibling_demo_company)
+      expect(response.parsed_body["employee_app_url"]).to eq(sibling)
+
+      get "/api/v1/auth/me", headers: headers_for(supervisor)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("user", "employee_app_urls").map { |row| row["url"] }).to contain_exactly(harbor, sibling)
     end
 
     it "lets firm staff read the same guide on a company with the phone clock on" do
@@ -358,6 +396,19 @@ RSpec.describe "Company-scoped time supervisor access", type: :request do
       end
     end
 
+    it "refuses the service-level exception attestation, even for a reviewer in the group" do
+      ids = setup_team!
+
+      expect do
+        TenantScope.with_company(company.id) do
+          Timekeeping::PhoneClock.attest_exception!(
+            company: company, actor: supervisor, shift_id: ids[:shift_a], exception_type: "meal_waiver",
+            action_key: "sup-attest-a", reason: "Attempt", evidence_summary: "Attempt"
+          )
+        end
+      end.to raise_error(Timekeeping::PhoneClock::ForbiddenError)
+    end
+
     it "refuses the client portal, its pay statements and registers" do
       [
         "/api/v1/client/employees",
@@ -439,6 +490,47 @@ RSpec.describe "Company-scoped time supervisor access", type: :request do
       supervisor.update!(active: false)
       get "/api/v1/supervisor/roles_access", headers: headers_for(supervisor)
       expect(response.status).to be_in([ 401, 403 ])
+    end
+  end
+
+  describe "a deactivated then reactivated supervisor login" do
+    it "refuses its pre-deactivation session on both the supervisor workspace and the employee app" do
+      old_session = bearer(supervisor.clerk_id, sid: "sess_before_deactivation")
+
+      get "/api/v1/supervisor/context", headers: headers_for(supervisor, extra: old_session)
+      expect(response).to have_http_status(:ok)
+
+      supervisor.update!(active: false)
+      supervisor.update!(active: true)
+      deactivated_at = supervisor.reload.deactivated_at
+      expect(deactivated_at).to be_present
+
+      # Clerk's view of each session, relative to the deactivation the fence reads.
+      clerk_session!("sess_before_deactivation", user_id: supervisor.clerk_id, created_at: deactivated_at - 1.hour)
+      clerk_session!("sess_after_reactivation", user_id: supervisor.clerk_id, created_at: deactivated_at + 10.minutes)
+      new_session = bearer(supervisor.clerk_id, sid: "sess_after_reactivation")
+
+      [
+        [ "/api/v1/supervisor/context", headers_for(supervisor, extra: old_session) ],
+        [ "/api/v1/supervisor/timekeeping_reviews", headers_for(supervisor, extra: old_session) ],
+        [ "/api/v1/employee/context", worker_headers(supervisor, link_s).merge(old_session) ],
+        [ "/api/v1/employee/clock", worker_headers(supervisor, link_s).merge(old_session) ]
+      ].each do |path, headers|
+        get path, headers: headers
+        expect(response).to have_http_status(:unauthorized), "#{path}: #{response.body}"
+        expect(response.parsed_body["code"]).to eq("session_predates_reactivation"), "#{path}: #{response.body}"
+      end
+
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "fenced-old-session" }.to_json,
+        headers: worker_headers(supervisor, link_s).merge(old_session)
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body["code"]).to eq("session_predates_reactivation")
+
+      get "/api/v1/supervisor/context", headers: headers_for(supervisor, extra: new_session)
+      expect(response).to have_http_status(:ok)
+      get "/api/v1/employee/context", headers: worker_headers(supervisor, link_s).merge(new_session)
+      expect(response).to have_http_status(:ok)
     end
   end
 

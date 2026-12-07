@@ -27,10 +27,18 @@ export interface RolesAccessGuide {
   };
 }
 
+/** One employee-view entrance per employer, for a supervisor who also works for several companies. */
+export interface EmployeeViewLink {
+  company_id: number;
+  company_name: string;
+  url: string;
+}
+
 export interface SupervisorContext {
   user: { id: number; name: string; email: string };
   companies: { id: number; name: string; demo: boolean }[];
   employee_app_url: string | null;
+  employee_app_urls?: EmployeeViewLink[];
 }
 
 export const supervisorTimekeepingReviewsApi = createTimekeepingReviewsApi('/supervisor');

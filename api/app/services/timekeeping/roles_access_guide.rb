@@ -40,11 +40,12 @@ module Timekeeping
         ],
         cannot: [
           "See coworkers' pay rates, wages, pay statements, Social Security numbers, bank or tax details",
-          "Open payroll registers, reports, exports or activity history",
+          "Open payroll registers or pay reports, or export pay data",
+          "See the company's record activity history",
           "Approve, calculate, commit or void payroll",
           "Change company settings, users, plans, module switches or tax filings",
           "Open any other company",
-          "Approve, deny or correct their own shifts"
+          "Approve, deny or correct their own shifts (another authorized reviewer handles those)"
         ]
       },
       {
@@ -58,7 +59,7 @@ module Timekeeping
         cannot: [
           "Open other companies or the firm's workspace",
           "Change the firm's plans, billing, module switches or tax filings",
-          "Review team shifts unless the firm also makes them a time supervisor login"
+          "Review team shifts, unless the firm also gives them a separate time supervisor login"
         ]
       },
       {

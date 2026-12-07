@@ -60,6 +60,13 @@ RSpec.describe "Time supervisor role", type: :model do
     expect(supervisor.supervisor_company_ids).to eq([])
   end
 
+  it "reads only its own side of the demo boundary at request time" do
+    CompanyAssignment.create!(user: supervisor, company: demo_company, granted_by: admin)
+    CompanyAssignment.new(user: supervisor, company: live_company, granted_by: admin).save!(validate: false)
+
+    expect(supervisor.supervisor_company_ids).to eq([ demo_company.id ])
+  end
+
   it "refuses a company whose phone clock is off, and a live company for a demo login" do
     dark = CompanyAssignment.new(user: supervisor, company: dark_demo_company, granted_by: admin)
     expect(dark).not_to be_valid

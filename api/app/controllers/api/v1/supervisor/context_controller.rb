@@ -17,7 +17,8 @@ module Api
             companies: companies.select { |company| enabled_ids.include?(company.id) }.map do |company|
               { id: company.id, name: company.name, demo: company.demo? }
             end,
-            employee_app_url: employee_app_url
+            employee_app_url: employee_app_url,
+            employee_app_urls: EmployeeLinks::AppUrl.employee_views_for_login(current_user)
           }
         end
 
@@ -28,10 +29,7 @@ module Api
         end
 
         def employee_app_url
-          companies = current_user.employee_account_links.portal_eligible.includes(company: :organization).filter_map do |link|
-            link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(current_user, link.company)
-          end.uniq
-          EmployeeLinks::AppUrl.origin_for(companies.first) if companies.one?
+          EmployeeLinks::AppUrl.origin_for_login(current_user, preferred_company_id: current_company&.id)
         end
       end
     end

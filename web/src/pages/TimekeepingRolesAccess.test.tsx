@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -33,6 +33,15 @@ const sampleGuide: RolesAccessGuide = {
   viewer: { role: 'firm_administrator', review_groups: [], employee_view_available: false },
 };
 
+function delivered(status: 'submitted' | 'failed' | 'skipped', error: string | null = null) {
+  return {
+    data: { id: 31, email: 'sam@example.test', name: 'Sam Supervisor', role: 'time_supervisor' },
+    invitation_delivery_status: status,
+    invitation_sent: status === 'submitted',
+    invitation_error: error,
+  } as never;
+}
+
 function renderPage() {
   return render(<MemoryRouter><TimekeepingRolesAccess /></MemoryRouter>);
 }
@@ -55,13 +64,49 @@ describe('TimekeepingRolesAccess', () => {
 
   it('invites a time supervisor for this company and points to review groups', async () => {
     vi.mocked(timekeepingRolesAccessApi.getAdminGuide).mockResolvedValue(sampleGuide);
-    const invite = vi.mocked(timekeepingRolesAccessApi.inviteTimeSupervisor).mockResolvedValue({} as never);
+    const invite = vi.mocked(timekeepingRolesAccessApi.inviteTimeSupervisor).mockResolvedValue(delivered('submitted'));
     renderPage();
     fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Sam Supervisor' } });
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: ' sam@example.test ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
     await waitFor(() => expect(invite).toHaveBeenCalledWith({ email: 'sam@example.test', name: 'Sam Supervisor', companyId: 14 }));
     expect((await screen.findByRole('link', { name: 'Schedules & work choices' })).getAttribute('href')).toBe('/companies/14/timekeeping-assignments');
+  });
+
+  it('says when the invitation email was not sent instead of claiming it was', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getAdminGuide).mockResolvedValue(sampleGuide);
+    vi.mocked(timekeepingRolesAccessApi.inviteTimeSupervisor).mockResolvedValue(delivered('failed', 'Mailbox unavailable'));
+    renderPage();
+    fireEvent.change(await screen.findByLabelText('Email'), { target: { value: 'sam@example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+
+    const notice = await screen.findByRole('status');
+    expect(notice.textContent).toContain('was created, but the invitation email was not sent');
+    expect(notice.textContent).toContain('Mailbox unavailable');
+    expect(notice.textContent).not.toContain('Invitation sent to');
+    expect(within(notice).getByRole('link', { name: 'Open Users' }).getAttribute('href')).toBe('/settings/users');
+  });
+
+  it('shows a send error below the button and keeps the button label stable', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getAdminGuide).mockResolvedValue(sampleGuide);
+    renderPage();
+    await screen.findByLabelText('Name');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Enter the email address to send the invitation to.');
+    const button = screen.getByRole('button', { name: 'Send invitation' });
+    expect(button.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    let release: () => void = () => {};
+    vi.mocked(timekeepingRolesAccessApi.inviteTimeSupervisor).mockReturnValue(new Promise((resolve) => { release = () => resolve(delivered('submitted')); }));
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'sam@example.test' } });
+    fireEvent.click(button);
+    // Both labels stay in the button, so it never resizes while sending.
+    await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('true'));
+    expect(button.textContent).toContain('Sending…');
+    release();
+    await waitFor(() => expect(button.getAttribute('aria-busy')).toBeNull());
   });
 
   it('hides the invite form without organization admin access and says when the clock is off', async () => {

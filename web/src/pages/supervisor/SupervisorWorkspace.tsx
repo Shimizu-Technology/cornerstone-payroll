@@ -9,6 +9,7 @@ import api from '@/services/api';
 import {
   supervisorTimekeepingReviewsApi,
   timekeepingRolesAccessApi,
+  type EmployeeViewLink,
   type RolesAccessGuide,
   type SupervisorContext,
 } from '@/services/timekeeping-roles-access';
@@ -39,6 +40,10 @@ function SupervisorRolesAccess(): ReactElement {
   );
 }
 
+function singleView(url: string | null | undefined): EmployeeViewLink[] {
+  return url ? [{ company_id: 0, company_name: '', url }] : [];
+}
+
 const navLinkClass = ({ isActive }: { isActive: boolean }): string =>
   `inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold ${isActive ? 'bg-primary-50 text-primary-800' : 'text-neutral-700 hover:bg-neutral-100'}`;
 
@@ -53,30 +58,50 @@ export default function SupervisorWorkspace(): ReactElement {
   const [loadFailed, setLoadFailed] = useState(false);
   const [companyId, setCompanyId] = useState<number | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
+
+  // The review page is keyed by company and mounts only after this resolves, so
+  // its first request already carries the company.
+  const selectCompany = (id: number): void => {
+    api.setActiveCompanyId(id);
+    setCompanyId(id);
+  };
 
   useEffect(() => {
     let cancelled = false;
     timekeepingRolesAccessApi.getSupervisorContext().then(
       (result) => {
         if (cancelled) return;
+        const first = result.companies[0]?.id ?? null;
+        if (first !== null) api.setActiveCompanyId(first);
         setContext(result);
-        setCompanyId(result.companies[0]?.id ?? null);
+        setCompanyId(first);
       },
       () => { if (!cancelled) setLoadFailed(true); },
     );
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      api.setActiveCompanyId(null);
+    };
   }, []);
 
-  // Set before the review page mounts (it is keyed by company) so its first request carries the company.
-  if (companyId !== null && api.getActiveCompanyId() !== companyId) api.setActiveCompanyId(companyId);
-
+  const hasCompanies = context !== null && context.companies.length > 0;
   const company = context?.companies.find((item) => item.id === companyId) ?? null;
-  const employeeAppUrl = context?.employee_app_url ?? user?.employee_app_url ?? null;
+  // The auth payload's URL only stands in until the context loads; after that
+  // the context is the answer, including "none".
+  const employeeViews: EmployeeViewLink[] = context
+    ? (context.employee_app_urls?.length
+      ? [...context.employee_app_urls].sort((a, b) => Number(b.company_id === companyId) - Number(a.company_id === companyId))
+      : singleView(context.employee_app_url))
+    : (user?.employee_app_urls?.length ? user.employee_app_urls : singleView(user?.employee_app_url));
 
   const leave = async (): Promise<void> => {
     setSigningOut(true);
+    setSignOutFailed(false);
     try {
       await signOut({ redirectUrl: '/login' });
+    } catch {
+      setSignOutFailed(true);
     } finally {
       setSigningOut(false);
     }
@@ -91,32 +116,37 @@ export default function SupervisorWorkspace(): ReactElement {
             <p className="truncate text-sm text-neutral-600">{company ? company.name : user?.name}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {employeeAppUrl && (
-              <a href={employeeAppUrl} className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-primary-700 underline underline-offset-4">
-                My employee view
+            {employeeViews.map((view) => (
+              <a key={view.company_id} href={view.url} className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-primary-700 underline underline-offset-4">
+                {employeeViews.length > 1 ? `My employee view · ${view.company_name}` : 'My employee view'}
               </a>
-            )}
+            ))}
             <Button type="button" variant="outline" size="sm" loading={signingOut} onClick={() => { void leave(); }}>Sign out</Button>
           </div>
         </div>
-        <nav aria-label="Supervisor" className="mx-auto flex max-w-6xl flex-wrap items-center gap-2 px-4 pb-3 sm:px-6">
-          <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
-          <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
-          {context && context.companies.length > 1 && (
-            <label className="ml-auto flex items-center gap-2 text-sm text-neutral-700">
-              Company
-              <select
-                className="min-h-11 max-w-[14rem] rounded-lg border border-neutral-300 bg-white px-2 text-sm"
-                value={companyId ?? ''}
-                onChange={(event) => setCompanyId(Number(event.target.value))}
-              >
-                {context.companies.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-              </select>
-            </label>
-          )}
-        </nav>
+        {hasCompanies && (
+          <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
+              <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
+              <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
+            </nav>
+            {context.companies.length > 1 && (
+              <label className="flex shrink-0 items-center gap-2 text-sm text-neutral-700">
+                Company
+                <select
+                  className="min-h-11 max-w-[14rem] rounded-lg border border-neutral-300 bg-white px-2 text-sm"
+                  value={companyId ?? ''}
+                  onChange={(event) => selectCompany(Number(event.target.value))}
+                >
+                  {context.companies.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
       </header>
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+        {signOutFailed && <Alert tone="error" className="mb-4">Signing out did not finish. Try again.</Alert>}
         {loadFailed && <Alert tone="error">Your supervisor workspace did not load. Refresh the page to try again.</Alert>}
         {!context && !loadFailed && <p role="status" className="text-sm text-neutral-600">Loading…</p>}
         {context && context.companies.length === 0 && (

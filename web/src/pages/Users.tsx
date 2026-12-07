@@ -228,8 +228,12 @@ export function Users() {
   const [editOpenedGrantUpdatedAt, setEditOpenedGrantUpdatedAt] = useState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  // A time supervisor's role is fixed (invited from Roles & access): its option
+  // comes from the saved account, not the editor's draft, so it always shows.
+  const editOriginalRole = users.find((candidate) => candidate.id === editingId)?.role;
   const editRoleOptions = roleOptions.filter((role) =>
-    (!role.legacy && !role.separateInvite && role.value !== 'employee' && roleAssignable(role.value)) || editRole === role.value);
+    (!role.legacy && !role.separateInvite && role.value !== 'employee' && roleAssignable(role.value))
+    || editRole === role.value || editOriginalRole === role.value);
 
   const [resendingId, setResendingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -459,7 +463,8 @@ export function Users() {
         };
       } = {
         name: editName.trim(),
-        role: editRole,
+        // A time supervisor's role never changes from this editor.
+        role: editingUser?.role === 'time_supervisor' ? 'time_supervisor' : editRole,
         // Only an access level the admin changed is sent, with the level they
         // saw, so a stale form can't quietly undo someone else's change.
         ...(editRole === 'client' && editClientAccess !== loadedAccess
@@ -1003,7 +1008,7 @@ export function Users() {
                       {editingId === user.id ? (
                         <div className="space-y-3">
                           <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                             {editRoleOptions.map((role) => (
                               <option key={role.value} value={role.value}>{role.label}</option>
                             ))}
@@ -1101,7 +1106,7 @@ export function Users() {
                       <TableCell className="min-w-[10rem] whitespace-normal">
                         {editingId === user.id ? (
                           <div className="space-y-2">
-                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                               {editRoleOptions.map((role) => (
                                 <option key={role.value} value={role.value}>{role.label}</option>
                               ))}
