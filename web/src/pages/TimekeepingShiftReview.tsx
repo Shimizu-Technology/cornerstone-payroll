@@ -15,10 +15,12 @@ import {
   formatSecondsAsHours,
   generateReviewActionKey,
   timekeepingReviewsApi,
+  type TimekeepingReviewsApi,
   type OvertimeAuthorizationStatus,
   type MealReliefBasis,
   type ShiftDecisionStatus,
   type TimekeepingReviewWorkspace,
+  type TimekeepingShiftExceptionItem,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
 
@@ -59,6 +61,17 @@ function fromGuamLocalInput(localValue: string): string {
 function formatBreakMinutesInput(seconds: number): string {
   if (seconds % 60 === 0) return String(seconds / 60);
   return String(Number((seconds / 60).toFixed(4)));
+}
+
+// Review exceptions read as words; a kiosk row is "By: Kiosk (tablet)" (kiosk spec 8.14).
+const REVIEW_EXCEPTION_LABELS: Record<string, string> = {
+  long_break_review: 'Long break',
+  stale_shift_review: 'Forgotten clock-out',
+  late_delivery_review: 'Late delivery',
+};
+
+function exceptionTypeLabel(type: TimekeepingShiftExceptionItem['exception_type']): string {
+  return REVIEW_EXCEPTION_LABELS[type] ?? type;
 }
 
 function breakMinutesToSeconds(minutes: string): number {
@@ -196,7 +209,14 @@ function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem })
   );
 }
 
-export default function TimekeepingShiftReview() {
+interface TimekeepingShiftReviewProps {
+  /** A company-scoped time supervisor (#874) reviews through /supervisor and never records employer attestations. */
+  audience?: 'staff' | 'supervisor';
+  reviewsApi?: TimekeepingReviewsApi;
+}
+
+export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi = timekeepingReviewsApi }: TimekeepingShiftReviewProps = {}) {
+  const canAttest = audience === 'staff';
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
   const [loading, setLoading] = useState(true);
@@ -285,7 +305,7 @@ export default function TimekeepingShiftReview() {
     setSwitchedOff(false);
     setUnauthorizedMessage('');
     try {
-      const data = await timekeepingReviewsApi.getWorkspace({
+      const data = await reviewsApi.getWorkspace({
         review_group_id: groupFilter || undefined,
         status: statusFilter !== 'all' ? statusFilter : undefined,
         exceptions_only: exceptionsOnly || undefined,
@@ -318,7 +338,7 @@ export default function TimekeepingShiftReview() {
         setLoading(false);
       }
     }
-  }, [exceptionsOnly, groupFilter, hydrateFormsFromShift, pageCursor, statusFilter]);
+  }, [exceptionsOnly, groupFilter, hydrateFormsFromShift, pageCursor, reviewsApi, statusFilter]);
 
   useEffect(() => {
     void loadWorkspace({ preserveSelection: true });
@@ -349,7 +369,7 @@ export default function TimekeepingShiftReview() {
     setStaleCorrectionDraft(null);
     setRefreshBlockedShiftId(null);
     try {
-      const res = await timekeepingReviewsApi.getShiftDetail(shiftId);
+      const res = await reviewsApi.getShiftDetail(shiftId);
       if (reqSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId) return;
       setSelectedShift(res.shift);
       hydrateFormsFromShift(res.shift);
@@ -380,7 +400,7 @@ export default function TimekeepingShiftReview() {
       conflictErrMessage || 'This shift was updated by another reviewer. Inspect the latest evidence before saving.',
     );
     try {
-      const fresh = await timekeepingReviewsApi.getShiftDetail(targetShiftId);
+      const fresh = await reviewsApi.getShiftDetail(targetShiftId);
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShiftId) {
         return;
       }
@@ -422,7 +442,7 @@ export default function TimekeepingShiftReview() {
     setConflictMessage('');
     setFeedback('');
     try {
-      const res = await timekeepingReviewsApi.createDecision(targetShift.id, {
+      const res = await reviewsApi.createDecision(targetShift.id, {
         action_key: generateReviewActionKey(`decide-${targetShift.id}`),
         review_status: submittedStatus,
         overtime_authorization_status: submittedOtStatus,
@@ -532,7 +552,7 @@ export default function TimekeepingShiftReview() {
             : breakMinutesToSeconds(corrUnpaidBreakMins),
         };
 
-      const res = await timekeepingReviewsApi.createCorrection(targetShift.id, {
+      const res = await reviewsApi.createCorrection(targetShift.id, {
         action_key: generateReviewActionKey(`correct-${targetShift.id}`),
         corrected_clocked_in_at: submittedClockIn,
         corrected_clocked_out_at: submittedClockOut,
@@ -588,7 +608,7 @@ export default function TimekeepingShiftReview() {
     setConflictMessage('');
     setFeedback('');
     try {
-      await timekeepingReviewsApi.attestException(targetShift.id, {
+      await reviewsApi.attestException(targetShift.id, {
         action_key: generateReviewActionKey(`attest-${targetShift.id}`),
         exception_type: attestType,
         reason: attestReason.trim(),
@@ -597,7 +617,7 @@ export default function TimekeepingShiftReview() {
         work_date: attestType === 'meal_waiver' ? attestWorkDate || undefined : undefined,
         related_shift_id: attestType === 'split_shift_emergency' ? attestRelatedShiftId.trim() || undefined : undefined,
       });
-      const fresh = await timekeepingReviewsApi.getShiftDetail(targetShift.id);
+      const fresh = await reviewsApi.getShiftDetail(targetShift.id);
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setSelectedShift(fresh.shift);
       hydrateFormsFromShift(fresh.shift);
@@ -688,7 +708,9 @@ export default function TimekeepingShiftReview() {
       <div className="space-y-4">
         <h1 className="text-2xl font-semibold">Shift review &amp; corrections</h1>
         <Alert tone="warning">
-          Timekeeping phone clock is switched off for this company. Enable the demo switch before rehearsing manager shift review.
+          {audience === 'supervisor'
+            ? 'Team time review is not switched on for this company yet.'
+            : 'Timekeeping phone clock is switched off for this company. Enable the demo switch before rehearsing manager shift review.'}
         </Alert>
       </div>
     );
@@ -986,7 +1008,15 @@ export default function TimekeepingShiftReview() {
                           Workweek starts: {WEEKDAY_NAMES[selectedShift.pay_policy.workweek.starts_on_weekday] ?? 'Sunday'} ({selectedShift.pay_policy.workweek.workweek_started_on}, {selectedShift.pay_policy.workweek.confirmation_status})
                         </p>
                         <p>
-                          Work profile: {selectedShift.pay_policy.work_profile.pay_basis || 'unconfirmed'} · OT status: {selectedShift.pay_policy.work_profile.overtime_status} ({selectedShift.pay_policy.work_profile.confirmation_status})
+                          {audience === 'supervisor' || selectedShift.pay_policy.work_profile.overtime_review_applies !== undefined ? (
+                            <>
+                              Overtime review: {selectedShift.pay_policy.work_profile.overtime_review_applies ? 'Applies' : 'Not required'} ({selectedShift.pay_policy.work_profile.confirmation_status || 'unconfirmed'})
+                            </>
+                          ) : (
+                            <>
+                              Work profile: {selectedShift.pay_policy.work_profile.pay_basis || 'unconfirmed'} · OT status: {selectedShift.pay_policy.work_profile.overtime_status} ({selectedShift.pay_policy.work_profile.confirmation_status || 'unconfirmed'})
+                            </>
+                          )}
                         </p>
                       </div>
 
@@ -998,9 +1028,9 @@ export default function TimekeepingShiftReview() {
                           <ul className="space-y-1 text-xs">
                             {selectedShift.exceptions.map((exc) => (
                               <li key={exc.id} className="rounded bg-muted/40 p-2">
-                                <span className="font-medium">{exc.exception_type}</span> ({exc.authority_kind}) — {exc.reason}
+                                <span className="font-medium">{exceptionTypeLabel(exc.exception_type)}</span> ({exc.authority_kind}) — {exc.reason}
                                 <span className="block text-muted-foreground">
-                                  Evidence: {exc.evidence_summary} · By: {exc.actor_name || `User #${exc.actor_user_id}`}
+                                  Evidence: {exc.evidence_summary} · By: {exc.actor_name ?? exc.actor_label ?? 'Unknown'}
                                 </span>
                               </li>
                             ))}
@@ -1359,7 +1389,7 @@ export default function TimekeepingShiftReview() {
                     </Card>
                   )}
 
-                  {(Boolean(selectedShift.policy_summary.meal_waiver_pending_employer_attestation)
+                  {canAttest && (Boolean(selectedShift.policy_summary.meal_waiver_pending_employer_attestation)
                     || Boolean(selectedShift.policy_summary.split_shift_emergency_pending_approval)) && (
                     <Card>
                       <CardHeader>

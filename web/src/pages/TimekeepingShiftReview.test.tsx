@@ -6,6 +6,7 @@ import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import {
   timekeepingReviewsApi,
   type TimekeepingReviewWorkspace,
+  type TimekeepingShiftExceptionItem,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
 
@@ -649,7 +650,7 @@ describe('TimekeepingShiftReview', () => {
       shift_id: '101',
       exception_type: 'split_shift_emergency' as const,
       authority_kind: 'worker_report' as const,
-      capture_channel: 'phone',
+      capture_channel: 'phone' as const,
       work_date: '2026-12-05',
       related_shift_id: '102',
       worker_consented: false,
@@ -741,6 +742,44 @@ describe('TimekeepingShiftReview', () => {
     });
   });
 
+  it('reads kiosk review exceptions as words and "By: Kiosk (Counter Tablet)", never "User #null"', async () => {
+    const kioskReview: TimekeepingShiftExceptionItem = {
+      id: '950',
+      shift_id: '101',
+      exception_type: 'long_break_review',
+      authority_kind: 'worker_report',
+      capture_channel: 'kiosk',
+      work_date: '2026-12-05',
+      related_shift_id: null,
+      worker_consented: false,
+      employer_consented: false,
+      extraordinary_emergency: false,
+      reason: 'The break was longer than its limit, so it stays paid until a manager checks it.',
+      evidence_summary: 'Unpaid meal open 4 h 35 min; limit 1 h 30 min. Worker answer: still on break.',
+      recorded_at: '2026-12-05T15:35:00+10:00',
+      actor_user_id: null,
+      actor_name: null,
+      actor_label: 'Kiosk (Counter Tablet)',
+    };
+    const staleReview: TimekeepingShiftExceptionItem = {
+      ...kioskReview,
+      id: '951',
+      exception_type: 'stale_shift_review',
+      reason: 'The worker said they forgot to clock out.',
+    };
+    const shift = buildShift({ exceptions: [kioskReview, staleReview] });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([shift]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+
+    render(<TimekeepingShiftReview />);
+
+    expect(await screen.findByText('Long break')).toBeTruthy();
+    expect(screen.getByText('Forgotten clock-out')).toBeTruthy();
+    expect(screen.getAllByText(/By: Kiosk \(Counter Tablet\)/)).toHaveLength(2);
+    expect(screen.queryByText(/User #null/)).toBeNull();
+    expect(screen.queryByText(/long_break_review/)).toBeNull();
+  });
+
   it('blocks mutations and displays a warning when self-review is blocked', async () => {
     const ownShift = buildShift({ self_review_blocked: true });
     vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([ownShift]));
@@ -750,6 +789,40 @@ describe('TimekeepingShiftReview', () => {
     expect(await screen.findByText(/Self-review is prohibited/i)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save decision' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('reviews through the supervisor API and never offers employer attestation to a time supervisor', async () => {
+    const shift = buildShift();
+    const supervisorApi = {
+      getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])),
+      getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
+
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+    expect(supervisorApi.getWorkspace).toHaveBeenCalled();
+    expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
+    expect(screen.queryByText('Employer exception attestation')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record employer attestation' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save decision' })).toBeTruthy();
+  });
+
+  it('tells a supervisor plainly when team review is switched off', async () => {
+    const supervisorApi = {
+      getWorkspace: vi.fn().mockRejectedValue(new ApiError('Phone clock is switched off for this company.', 404, undefined, { code: 'module_switched_off' })),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
+
+    expect(await screen.findByText('Team time review is not switched on for this company yet.')).toBeTruthy();
   });
 
   it('shows unauthorized scope message when reviewer is not assigned to any review group', async () => {
@@ -1044,5 +1117,50 @@ describe('TimekeepingShiftReview', () => {
       expect(screen.getAllByText('The real meal must fall inside the corrected shift.')).toHaveLength(1);
       expect(screen.queryByRole('alert')).toBeNull();
     });
+  });
+
+  it('renders overtime review applicability without pay basis when mounted for a supervisor', async () => {
+    const supervisorShift = buildShift({
+      pay_policy: {
+        workweek: {
+          starts_on_weekday: 0,
+          timezone: 'Pacific/Guam',
+          confirmation_status: 'confirmed',
+          workweek_started_on: '2026-11-29',
+        },
+        work_profile: {
+          overtime_review_applies: true,
+          confirmation_status: 'confirmed',
+        },
+      },
+    });
+    const exemptSupervisorShift = buildShift({
+      id: '102',
+      employee: { id: 12, full_name: 'Ben Santos', status: 'active' },
+      pay_policy: {
+        workweek: {
+          starts_on_weekday: 0,
+          timezone: 'Pacific/Guam',
+          confirmation_status: 'confirmed',
+          workweek_started_on: '2026-11-29',
+        },
+        work_profile: {
+          overtime_review_applies: false,
+          confirmation_status: 'confirmed',
+        },
+      },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(
+      buildWorkspace([supervisorShift, exemptSupervisorShift]),
+    );
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: exemptSupervisorShift });
+
+    render(<TimekeepingShiftReview audience="supervisor" />);
+    expect(await screen.findByText('Overtime review: Applies (confirmed)')).toBeTruthy();
+    expect(screen.queryByText(/Work profile:/)).toBeNull();
+    expect(screen.queryByText(/OT status:/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Ben Santos/ }));
+    expect(await screen.findByText('Overtime review: Not required (confirmed)')).toBeTruthy();
   });
 });

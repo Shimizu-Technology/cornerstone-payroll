@@ -33,7 +33,7 @@ export interface Department {
 // User & Auth
 // ----------------
 
-export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'accountant' | 'client' | 'tax_only';
+export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'accountant' | 'client' | 'tax_only' | 'time_supervisor';
 /** A client portal login's access: Client manager (full) or Client viewer (read-only). */
 export type ClientAccessLevel = 'manager' | 'viewer';
 export type TaxStaffRole = 'admin' | 'employee';

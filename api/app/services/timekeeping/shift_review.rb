@@ -11,6 +11,7 @@ module Timekeeping
     MAX_CORRECTION_SHIFT_SECONDS = Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
     DAILY_ALERT_THRESHOLD_SECONDS = 8 * 3600
     SHIFTS_LIMIT = 100
+    SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS = %w[work_profile_pay_basis work_profile_overtime_status].freeze
     CURSOR_VERSION = 1
     MAX_CURSOR_LENGTH = 256
 
@@ -157,6 +158,7 @@ module Timekeeping
         return false unless user.is_a?(User) && company.is_a?(Company)
         return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
         return false unless company.active? && company.operating? && !company.practice_copy?
+        return supervisor_can_review_company?(user: user, company: company) if user.time_supervisor?
         return false unless StaffRolePolicy.allowed?(user, :staff_workspace)
         return false unless StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company)
         return false unless user.can_access_company?(company.id)
@@ -172,6 +174,15 @@ module Timekeeping
           controller_path: controller_path,
           action_name: action_name
         )
+      end
+
+      # A company-scoped time supervisor (#874) reviews only companies it holds
+      # an active, unexpired assignment to, in its own organization, read fresh
+      # on every check. Review groups narrow it further, exactly as for staff.
+      def supervisor_can_review_company?(user:, company:)
+        user.organization_id == company.organization_id &&
+          company.organization&.active? == true &&
+          user.supervisor_company_ids.include?(company.id)
       end
 
       def assigned_review_group_ids_for(company:, actor:, lock: nil)
@@ -348,7 +359,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
-          { shift_exceptions: :actor_user },
+          { shift_exceptions: %i[actor_user kiosk_device] },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
           { review_decisions: :actor_user },
@@ -394,6 +405,7 @@ module Timekeeping
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
+          supervisor_view: actor.time_supervisor?,
           now: now
         )
       end
@@ -459,7 +471,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
-          { shift_exceptions: :actor_user },
+          { shift_exceptions: %i[actor_user kiosk_device] },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
           { review_decisions: :actor_user },
@@ -505,6 +517,7 @@ module Timekeeping
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
+          supervisor_view: actor.time_supervisor?,
           now: now
         )
       }
@@ -1334,7 +1347,7 @@ module Timekeeping
 
       loaded = if combined_scope
         combined_scope
-          .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
+          .includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] }, :corrections, :work_choice_record)
           .to_a
       else
         []
@@ -1562,12 +1575,13 @@ module Timekeeping
         assigned_group_ids: assigned_group_ids,
         review_groups_by_id: review_groups_by_id,
         self_employee_ids: self_employee_ids,
+        supervisor_view: actor.time_supervisor?,
         now: now
       )
 
       {
         "action" => "decide_shift",
-        "decision" => serialize_decision(decision),
+        "decision" => serialize_decision(decision, supervisor_view: actor.time_supervisor?),
         "shift" => serialized_shift
       }
     end
@@ -1599,6 +1613,7 @@ module Timekeeping
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
+          supervisor_view: actor.time_supervisor?,
           now: now
         )
       }
@@ -1607,7 +1622,7 @@ module Timekeeping
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
       assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
-      dated_meal_waivers: []
+      dated_meal_waivers: [], supervisor_view: false
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -1825,7 +1840,7 @@ module Timekeeping
         },
         "pay_policy" => {
           "workweek" => visible_policy_facts[:workweek],
-          "work_profile" => full_policy_facts[:work_profile]
+          "work_profile" => supervisor_view ? supervisor_work_profile(full_policy_facts[:work_profile]) : full_policy_facts[:work_profile]
         },
         "policy_summary" => policy_summary,
         "work_choice" => shift.work_choice_record ? Timekeeping::Assignments.serialize_shift_work_choice(shift.work_choice_record) : nil,
@@ -1869,7 +1884,8 @@ module Timekeeping
             "evidence_summary" => exc.evidence_summary,
             "recorded_at" => self.class.format_precise_iso8601(exc.recorded_at, exc.timezone),
             "actor_user_id" => exc.actor_user_id,
-            "actor_name" => exc.actor_user&.name
+            "actor_name" => exc.actor_user&.name.presence,
+            "actor_label" => exc.actor_label
           }
         end,
         "recovery_events" => recovery_events.map do |ev|
@@ -1885,8 +1901,8 @@ module Timekeeping
         end,
         "corrections" => corrections.map { |c| serialize_correction(c) },
         "long_break_corrections" => long_break_correction_sources(breaks: breaks, exceptions: exceptions),
-        "decisions" => decisions.map { |d| serialize_decision(d) },
-        "current_decision" => decision_current ? serialize_decision(latest_decision) : nil,
+        "decisions" => decisions.map { |d| serialize_decision(d, supervisor_view: supervisor_view) },
+        "current_decision" => decision_current ? serialize_decision(latest_decision, supervisor_view: supervisor_view) : nil,
         "source_revision" => {
           "shift_id" => shift.id.to_s,
           "clock_subject_id" => shift.clock_subject_id.to_s,
@@ -2129,7 +2145,21 @@ module Timekeeping
       }
     end
 
-    def serialize_decision(decision)
+    # A time supervisor reviews hours, not pay: the audience payload says only
+    # whether overtime review applies, never the pay basis, the standard
+    # weekly hours or the exempt/nonexempt label behind it.
+    def supervisor_work_profile(work_profile)
+      profile = work_profile.is_a?(Hash) ? work_profile : {}
+      exempt = profile["overtime_status"] == "exempt" && profile["confirmation_status"] == "confirmed"
+      {
+        "overtime_review_applies" => !exempt,
+        "confirmation_status" => profile["confirmation_status"]
+      }
+    end
+
+    def serialize_decision(decision, supervisor_view: false)
+      metadata = Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
+      SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS.each { |key| metadata.delete(key) } if supervisor_view
       {
         "id" => decision.id.to_s,
         "shift_id" => decision.shift_id.to_s,
@@ -2145,7 +2175,7 @@ module Timekeeping
         "compensable_worked_seconds" => decision.compensable_worked_seconds,
         "reason" => decision.reason,
         "decided_at" => self.class.format_precise_iso8601(decision.decided_at, PayrollBusinessClock::TIME_ZONE),
-        "metadata" => Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
+        "metadata" => metadata
       }
     end
 

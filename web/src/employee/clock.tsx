@@ -30,6 +30,7 @@ import type {
   PhoneClockActionResult,
   PhoneClockState,
 } from './contracts';
+import { isClockReviewException } from './contracts';
 import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
@@ -326,7 +327,10 @@ function confirmationText(result: PhoneClockActionResult): string {
     const label = breakTypeLabel(result.breakEntry.breakType);
     const dur = formatDuration(result.breakEntry.durationSeconds);
     const durPart = dur ? ` (${dur})` : '';
-    const paidNote = result.breakEntry.paid ? ' · counted as paid work time' : ' · qualifying unpaid meal deducted';
+    const sentToManager = result.reviewExceptions.some((ref) => ref.exceptionType === 'long_break_review');
+    const paidNote = sentToManager
+      ? ' · paid for now. Your manager will check it'
+      : result.breakEntry.paid ? ' · counted as paid work time' : ' · qualifying unpaid meal deducted';
     return result.replayed
       ? `${label} end already saved${durPart}. No duplicate break was created.`
       : `${label} ended${durPart}${paidNote}.`;
@@ -984,6 +988,7 @@ function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement |
 }
 
 function exceptionStatusChip(exc: ClockShiftException): { label: string; tone: 'good' | 'warn' | 'neutral' } {
+  if (isClockReviewException(exc.exceptionType)) return { label: 'Sent to your manager to check', tone: 'neutral' };
   switch (exc.authorizationStatus) {
     case 'effective':
       return { label: 'Effective (attested)', tone: 'good' };
@@ -995,6 +1000,21 @@ function exceptionStatusChip(exc: ClockShiftException): { label: string; tone: '
       return { label: 'Ineligible (>6h)', tone: 'warn' };
     case 'not_applicable':
       return { label: 'Not applicable', tone: 'neutral' };
+  }
+}
+
+function exceptionLabel(exc: ClockShiftException): string {
+  switch (exc.exceptionType) {
+    case 'meal_waiver':
+      return `Mutual meal waiver (${shortDate(exc.workDate)})`;
+    case 'split_shift_emergency':
+      return 'Extraordinary-emergency split-shift exception';
+    case 'long_break_review':
+      return 'Long break';
+    case 'stale_shift_review':
+      return 'Forgotten clock-out';
+    case 'late_delivery_review':
+      return 'Late delivery';
   }
 }
 
@@ -1010,9 +1030,7 @@ function ExceptionEvidenceList({ exceptions }: { exceptions: ClockShiftException
             <li key={exc.id} className="rounded-lg bg-neutral-50 p-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-neutral-900">
-                  {exc.exceptionType === 'meal_waiver'
-                    ? `Mutual meal waiver (${shortDate(exc.workDate)})`
-                    : 'Extraordinary-emergency split-shift exception'}
+                  {exceptionLabel(exc)}
                 </span>
                 <Chip tone={status.tone}>{status.label}</Chip>
               </div>

@@ -31,6 +31,12 @@ require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock
 require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
 require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
 require Rails.root.join("db/migrate/20261207110200_index_kiosk_credentials_pin_lookup")
+require Rails.root.join("db/migrate/20261207120000_add_kiosk_to_timekeeping_breaks")
+require Rails.root.join("db/migrate/20261207120100_index_kiosk_breaks_device")
+require Rails.root.join("db/migrate/20261207120200_validate_kiosk_break_constraints")
+require Rails.root.join("db/migrate/20261207120300_allow_review_exceptions")
+require Rails.root.join("db/migrate/20261207120400_index_review_exceptions")
+require Rails.root.join("db/migrate/20261207120500_validate_review_exception_constraints")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -70,8 +76,20 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_settings = CreateTimekeepingKioskSettings.new
         kiosk_pin_lookup = AddPinLookupDigestToKioskCredentials.new
         kiosk_pin_lookup_index = KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new)
+        kiosk_breaks = AddKioskToTimekeepingBreaks.new
+        kiosk_breaks_index = KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new)
+        kiosk_breaks_validate = ValidateKioskBreakConstraints.new
+        review_exceptions = AllowReviewExceptions.new
+        review_exceptions_index = KioskPlainIndexMigration.wrap(IndexReviewExceptions.new)
+        review_exceptions_validate = ValidateReviewExceptionConstraints.new
         firm_ops_key = AddPayrollFirmOpsModuleSwitchKey.new
         validate_firm_ops_key = ValidatePayrollFirmOpsModuleSwitchKey.new
+        review_exceptions_validate.suppress_messages { review_exceptions_validate.down }
+        review_exceptions_index.suppress_messages { review_exceptions_index.down }
+        review_exceptions.suppress_messages { review_exceptions.down }
+        kiosk_breaks_validate.suppress_messages { kiosk_breaks_validate.down }
+        kiosk_breaks_index.suppress_messages { kiosk_breaks_index.down }
+        kiosk_breaks.suppress_messages { kiosk_breaks.down }
         kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.down }
         kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.down }
         kiosk_settings.suppress_messages { kiosk_settings.down }
@@ -152,6 +170,12 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_settings.suppress_messages { kiosk_settings.up }
         kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.up }
         kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.up }
+        kiosk_breaks.suppress_messages { kiosk_breaks.up }
+        kiosk_breaks_index.suppress_messages { kiosk_breaks_index.up }
+        kiosk_breaks_validate.suppress_messages { kiosk_breaks_validate.up }
+        review_exceptions.suppress_messages { review_exceptions.up }
+        review_exceptions_index.suppress_messages { review_exceptions_index.up }
+        review_exceptions_validate.suppress_messages { review_exceptions_validate.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
         firm_ops_key.suppress_messages { firm_ops_key.up }
         validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
@@ -165,6 +189,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         User.reset_column_information
         CompanyModuleSwitch.reset_column_information
         TimekeepingKioskWorkerCredential.reset_column_information
+        TimekeepingBreak.reset_column_information
+        TimekeepingShiftException.reset_column_information
       end
     end
   end
@@ -184,6 +210,12 @@ RSpec.describe CreateCompanyModuleSwitches do
       migration = CreateTimekeepingPhoneClockTables.new
       dependent_migrations = [
         CreateTimekeepingShiftReviewTables.new,
+        ValidateReviewExceptionConstraints.new,
+        KioskPlainIndexMigration.wrap(IndexReviewExceptions.new),
+        AllowReviewExceptions.new,
+        ValidateKioskBreakConstraints.new,
+        KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new),
+        AddKioskToTimekeepingBreaks.new,
         KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new),
         AddPinLookupDigestToKioskCredentials.new,
         CreateTimekeepingKioskSettings.new,

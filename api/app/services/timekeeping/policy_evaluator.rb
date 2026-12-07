@@ -611,7 +611,7 @@ module Timekeeping
       return shift.association(:shift_exceptions).target if shift.association(:shift_exceptions).loaded?
       return [] if shift.new_record?
 
-      shift.shift_exceptions.includes(:actor_user).to_a
+      shift.shift_exceptions.includes(:actor_user, :kiosk_device).to_a
     end
 
     def unique_shifts(shifts)
