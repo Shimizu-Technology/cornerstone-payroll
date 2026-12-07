@@ -10,6 +10,14 @@ describe('getCompanySwitchRedirect', (): void => {
     expect(getCompanySwitchRedirect('/companies/7/operating-profile', 12)).toMatchObject({ to: '/companies/12/operating-profile' });
   });
 
+  it('keeps Company package and its open tab for the newly selected client', (): void => {
+    expect(getCompanySwitchRedirect('/companies/7/package', 12)).toEqual({
+      notice: 'Switched clients. Showing the package for the selected client.',
+      to: '/companies/12/package',
+    });
+    expect(getCompanySwitchRedirect('/companies/7/package', 12, '?tab=change&from=modules')).toMatchObject({ to: '/companies/12/package?tab=change' });
+  });
+
   it('moves a pay-run record back to the selected company queue', (): void => {
     expect(getCompanySwitchRedirect('/companies/7/pay-runs/88/checks', 12)).toEqual({
       notice: 'Switched clients. Showing pay periods for the selected client.',

@@ -186,7 +186,14 @@ module ClientOperatingProfiles
       after = metadata["after_values"]
       fields = metadata["changed_fields"]
       return unless before.is_a?(Hash) && after.is_a?(Hash) && fields.is_a?(Array)
-      return baseline_split_changes(parent, metadata, values) if fields.empty? && before.empty? && after.empty?
+      if fields.empty? && before.empty? && after.empty?
+        # Reset to inherited and Adopt firm defaults change only provenance
+        # (legacy_pinned, explicit_override_keys): the stored options replay
+        # unchanged, and the resolved values they moved sit in their own keys.
+        return {} if metadata["provenance_only"] == true
+
+        return baseline_split_changes(parent, metadata, values)
+      end
       return unless fields.tally == before.keys.tally && fields.tally == after.keys.tally
       return unless before == values.slice(*fields) && fields.all? { |key| before[key] != after[key] }
 
