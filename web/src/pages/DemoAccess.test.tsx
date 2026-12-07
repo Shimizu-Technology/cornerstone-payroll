@@ -20,6 +20,7 @@ const summary = (overrides: Partial<DemoAccessSummary> = {}): DemoAccessSummary 
   company: { id: 14, name: 'Harbor Finch Kitchen' },
   only_listed_addresses: false,
   switch_updated_at: null,
+  server_entry_count: 1,
   server_entries: [{ email: 'reviewer+manager@demo-mail.example', has_login: true }],
   app_entries: [{
     id: 5, email: 'tester+one@example.org', source: 'client_invite', added_at: '2026-12-08T09:30:00Z',
@@ -50,6 +51,31 @@ describe('Demo access page', () => {
     expect(within(server).queryByRole('button')).toBeNull();
     expect(screen.getAllByText('Has a login')).toHaveLength(2);
     expect(api.show).toHaveBeenCalledWith(14);
+  });
+
+  it('shows only how many server emails there are to an admin who is not a platform admin', async () => {
+    api.show.mockResolvedValue({ data: summary({ server_entries: [], server_entry_count: 2 }) });
+    render(<DemoAccess />);
+
+    const server = await screen.findByRole('region', { name: 'Set on the server' });
+    expect(server.textContent).toContain('2 more emails work for every demo.');
+    expect(screen.queryByText('reviewer+manager@demo-mail.example')).toBeNull();
+  });
+
+  it('keeps the demo picker still while a change is saving', async () => {
+    api.companies.mockResolvedValue({ data: { companies: [
+      { id: 14, name: 'Harbor Finch Kitchen', organization_name: 'Cornerstone' },
+      { id: 16, name: 'Harbor Finch Catering', organization_name: 'Cornerstone' },
+    ] } });
+    let finish: (value: { data: DemoAccessSummary }) => void = () => {};
+    api.setOnlyListed.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const user = userEvent.setup();
+    render(<DemoAccess />);
+
+    await user.click(await screen.findByRole('switch', { name: 'Only allow listed addresses' }));
+    expect((screen.getByRole('combobox', { name: 'Demo company' }) as HTMLSelectElement).disabled).toBe(true);
+    finish({ data: summary({ only_listed_addresses: true }) });
+    await waitFor(() => expect((screen.getByRole('combobox', { name: 'Demo company' }) as HTMLSelectElement).disabled).toBe(false));
   });
 
   it('starts with "Only allow listed addresses" off and turns it on', async () => {

@@ -19,6 +19,7 @@ async function mockDemoAccess(page: Page) {
       company: { id: 14, name: 'Harbor Finch Kitchen' },
       only_listed_addresses: state.only_listed_addresses,
       switch_updated_at: null,
+      server_entry_count: 1,
       server_entries: [{ email: 'reviewer+manager@demo-mail.example', has_login: false }],
       app_entries: state.app_entries,
     },

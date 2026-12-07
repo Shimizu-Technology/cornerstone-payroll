@@ -63,7 +63,8 @@ export function DemoAccess() {
     setStatus(null);
     try {
       const { data } = await action();
-      setSummary(data);
+      // A result for a demo that is no longer selected never replaces the one on screen.
+      setSummary((current) => (current && current.company.id !== data.company.id ? current : data));
       setStatus({ tone: 'success', text: done });
       return true;
     } catch (error) {
@@ -128,7 +129,7 @@ export function DemoAccess() {
         )}
 
         {companies && companies.length > 1 && (
-          <Select label="Demo company" value={companyId ?? ''} className="min-h-11"
+          <Select label="Demo company" value={companyId ?? ''} className="min-h-11" disabled={busy !== null}
             onChange={(event) => { setStatus(null); setEmailError(undefined); setCompanyId(Number(event.target.value)); }}>
             {companies.map((company) => (
               <option key={company.id} value={company.id}>
@@ -213,6 +214,15 @@ export function DemoAccess() {
                 </ul>
               )}
             </section>
+
+            {summary.server_entries.length === 0 && summary.server_entry_count > 0 && (
+              <section aria-labelledby="demo-server-heading" className="space-y-1">
+                <h3 id="demo-server-heading" className="font-semibold text-neutral-900">Set on the server</h3>
+                <p className="text-sm text-neutral-600">
+                  {summary.server_entry_count === 1 ? '1 more email works' : `${summary.server_entry_count} more emails work`} for every demo. Only a platform admin can see or change them.
+                </p>
+              </section>
+            )}
 
             {summary.server_entries.length > 0 && (
               <section aria-labelledby="demo-server-heading" className="space-y-3">

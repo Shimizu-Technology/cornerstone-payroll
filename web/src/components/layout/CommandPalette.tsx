@@ -494,7 +494,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         href: '/settings/users',
       });
 
-      add({
+      if (companies.some((company) => company.demo)) add({
         id: 'demo-access',
         label: 'Demo access',
         description: 'Choose who can sign in to a demo company and get its emails.',

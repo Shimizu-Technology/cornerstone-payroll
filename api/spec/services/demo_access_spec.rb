@@ -121,9 +121,27 @@ RSpec.describe DemoAccess, :portal_notifications do
       expect { described_class.add!(company: live, email: "x@example.org", actor: admin) }.to raise_error(DemoAccess::Error)
     end
 
-    it "is off by default" do
+    it "is off by default, and shows the server list's addresses only to a platform admin" do
       expect(described_class.only_listed?(demo)).to be(false)
-      expect(described_class.summary(demo)).to include(only_listed_addresses: false, server_entries: [ { email: server_email, has_login: false } ])
+      super_admin = create(:user, role: "super_admin")
+      expect(described_class.summary(demo, viewer: super_admin))
+        .to include(only_listed_addresses: false, server_entry_count: 1, server_entries: [ { email: server_email, has_login: false } ])
+      expect(described_class.summary(demo, viewer: admin)).to include(server_entry_count: 1, server_entries: [])
+    end
+
+    it "counts a login assigned from another demo as having a login here" do
+      other_demo
+      described_class.add!(company: demo, email: "tester@example.org", actor: admin)
+      approval = described_class.add!(company: other_demo, email: "tester@example.org", actor: admin)
+      login = create(:user, company: demo, organization: organization, role: "client", email: "tester@example.org")
+      CompanyAssignment.create!(user: login, company: demo)
+      CompanyAssignment.create!(user: login, company: other_demo)
+      expect(User.find(login.id).accessible_company_ids).to contain_exactly(demo.id, other_demo.id)
+
+      entry = described_class.summary(other_demo, viewer: admin)[:app_entries].sole
+      expect(entry).to include(email: "tester@example.org", has_login: true)
+      described_class.remove!(company: other_demo, approval_id: approval.id, actor: admin)
+      expect(User.find(login.id).accessible_company_ids).to eq([ demo.id ])
     end
   end
 

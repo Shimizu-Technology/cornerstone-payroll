@@ -17,6 +17,8 @@ export type DemoAccessSummary = {
   company: { id: number; name: string };
   only_listed_addresses: boolean;
   switch_updated_at: string | null;
+  /** How many addresses DEMO_EMAIL_ALLOWLIST holds; the addresses are listed for platform admins only. */
+  server_entry_count: number;
   server_entries: DemoAccessServerEntry[];
   app_entries: DemoAccessEntry[];
 };

@@ -122,13 +122,20 @@ RSpec.describe "Demo access", type: :request do
 
       get "/api/v1/admin/demo_access/#{demo.id}"
       expect(response).to have_http_status(:ok)
-      expect(data).to include("only_listed_addresses" => false, "app_entries" => [],
-        "server_entries" => [ { "email" => server_email, "has_login" => false } ])
+      # The server list is private configuration: an organization admin sees only its size.
+      expect(data).to include("only_listed_addresses" => false, "app_entries" => [], "server_entry_count" => 1, "server_entries" => [])
 
       [ live.id, other_org_demo.id ].each do |id|
         get "/api/v1/admin/demo_access/#{id}"
         expect(response).to have_http_status(:not_found)
       end
+    end
+
+    it "shows the server list's addresses to a platform admin" do
+      sign_in(create(:user, role: "super_admin", organization: organization, company: live))
+      get "/api/v1/admin/demo_access/#{demo.id}"
+      expect(response).to have_http_status(:ok), response.body
+      expect(data["server_entries"]).to eq([ { "email" => server_email, "has_login" => false } ])
     end
 
     it "adds, switches and removes, each audited" do

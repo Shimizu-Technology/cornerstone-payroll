@@ -31,27 +31,27 @@ module Api
 
         # GET /api/v1/admin/demo_access/:company_id
         def show
-          render json: { data: DemoAccess.summary(demo_company) }
+          render json: { data: DemoAccess.summary(demo_company, viewer: current_user) }
         end
 
         # PATCH /api/v1/admin/demo_access/:company_id
         def update
           value = params[:only_listed_addresses]
           DemoAccess.set_only_listed!(company: demo_company, value: value.in?([ true, false ]) ? value : nil, actor: current_user)
-          render json: { data: DemoAccess.summary(demo_company) }
+          render json: { data: DemoAccess.summary(demo_company, viewer: current_user) }
         end
 
         # POST /api/v1/admin/demo_access/:company_id/emails
         def create_email
           email = params[:email]
           DemoAccess.add!(company: demo_company, email: email.is_a?(String) ? email : nil, actor: current_user)
-          render json: { data: DemoAccess.summary(demo_company) }, status: :created
+          render json: { data: DemoAccess.summary(demo_company, viewer: current_user) }, status: :created
         end
 
         # DELETE /api/v1/admin/demo_access/:company_id/emails/:id
         def destroy_email
           DemoAccess.remove!(company: demo_company, approval_id: params[:id].to_i, actor: current_user)
-          render json: { data: DemoAccess.summary(demo_company) }
+          render json: { data: DemoAccess.summary(demo_company, viewer: current_user) }
         rescue ActiveRecord::RecordNotFound
           render json: { error: "That address is no longer on this demo's list. Refresh to see the current list." }, status: :not_found
         end

@@ -123,8 +123,10 @@ module DemoAccess
   end
 
   # The page's view of one demo: the server list, the demo's own list (who
-  # added each address and when) and the switch.
-  def summary(company)
+  # added each address and when) and the switch. The server list is private
+  # configuration, so only a platform admin sees its addresses; anyone else
+  # sees how many there are.
+  def summary(company, viewer:)
     in_company_scope(company) do
       setting = DemoAccessSetting.find_by(company_id: company.id)
       logins = login_emails(company)
@@ -133,7 +135,8 @@ module DemoAccess
         company: { id: company.id, name: company.name },
         only_listed_addresses: setting&.only_listed_addresses == true,
         switch_updated_at: setting&.updated_at&.iso8601,
-        server_entries: DemoOutbound.allowlist.sort.map { |email| { email: email, has_login: logins.include?(email) } },
+        server_entry_count: DemoOutbound.allowlist.size,
+        server_entries: viewer&.super_admin? ? DemoOutbound.allowlist.sort.map { |email| { email: email, has_login: logins.include?(email) } } : [],
         app_entries: approvals.map do |approval|
           { id: approval.id, email: approval.email, source: approval.source, added_at: approval.created_at.iso8601,
             added_by_name: approval.created_by&.name, has_login: logins.include?(approval.email) }
@@ -142,9 +145,12 @@ module DemoAccess
     end
   end
 
-  # Active or pending client and employee-app logins whose home is this demo.
+  # Active or pending client and employee-app logins that can use this demo:
+  # its own logins, and client logins from another demo assigned to it.
   def login_emails(company)
-    User.where(company_id: company.id, role: %w[client portal_employee], practice_company_id: nil, active: true)
+    logins = User.where(role: %w[client portal_employee], practice_company_id: nil, active: true)
+    logins.where(company_id: company.id)
+      .or(logins.where(id: CompanyAssignment.active_access.where(company_id: company.id).select(:user_id)))
       .pluck(:email).filter_map { |email| DemoOutbound.normalize(email) }.to_set
   end
 
