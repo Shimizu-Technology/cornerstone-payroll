@@ -384,6 +384,34 @@ async function expectJumpLinks(page: Page, width: number) {
     if (width < 640) expect(box.height).toBeGreaterThanOrEqual(44);
   }
   await expectNoHorizontalOverflow(page);
+  if (width < 1024) return;
+  // On desktop the page header is sticky: a jump lands each section's heading below it, not under it.
+  for (const link of links) {
+    await link.click();
+    const id = (await link.getAttribute('href'))!.slice(1);
+    const heading = page.locator(`[id="${id}"]`).locator('h1, h2, h3').first();
+    // Smooth scrolling: measure once the heading stops moving.
+    await heading.evaluate((element) => new Promise<void>((resolve) => {
+      let last = Number.NaN;
+      let still = 0;
+      const tick = () => {
+        const top = element.getBoundingClientRect().top;
+        still = top === last ? still + 1 : 0;
+        last = top;
+        if (still >= 5) resolve(); else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }));
+    const result = await heading.evaluate((element) => {
+      const sticky = document.querySelector('h1')!.closest<HTMLElement>('.lg\\:sticky')!;
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + 8, rect.top + rect.height / 2);
+      return { top: rect.top, stickyBottom: sticky.getBoundingClientRect().bottom, hitsHeading: element.contains(hit) };
+    });
+    console.log(`jump ${id}: heading top ${result.top}px, sticky header bottom ${result.stickyBottom}px`);
+    expect(result.top).toBeGreaterThanOrEqual(result.stickyBottom + 8);
+    expect(result.hitsHeading).toBe(true);
+  }
 }
 async function expectNoPrices(page: Page) {
   expect(await page.locator('body').innerText()).not.toMatch(/\$\s?\d|USD|per month|per seat/i);
@@ -674,6 +702,11 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       await page.getByRole('button', { name: 'Adopt firm defaults' }).click();
       const adopt = page.getByRole('dialog', { name: 'Adopt firm defaults for Harbor Bakery?' });
       for (const name of ['Cancel', 'Adopt firm defaults']) await expectTappableInView(page, adopt.getByRole('button', { name, exact: true }));
+      // Centered: the same gap on each side.
+      const panel = (await adopt.boundingBox())!;
+      const gaps = { left: panel.x, right: width - panel.x - panel.width };
+      console.log(`Adopt dialog at ${width}px: ${panel.width}px wide, left gap ${gaps.left}px, right gap ${gaps.right}px`);
+      expect(Math.abs(gaps.left - gaps.right)).toBeLessThanOrEqual(2);
       await adopt.getByRole('button', { name: 'Cancel' }).click();
       await expectNoHorizontalOverflow(page);
 

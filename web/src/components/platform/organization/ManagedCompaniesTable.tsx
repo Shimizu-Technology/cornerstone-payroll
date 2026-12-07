@@ -155,9 +155,9 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
               {visible.map((company) => {
                 return (
                   <TableRow key={company.id} className="bg-white">
-                    <th scope="row" className={cn(STICKY_COLUMN_EDGE, 'sticky left-0 z-10 max-w-[11rem] whitespace-normal bg-inherit px-4 py-3 text-left text-sm font-medium text-neutral-900 sm:max-w-[16rem]')}>
+                    <th scope="row" className={cn(STICKY_COLUMN_EDGE, 'sticky left-0 z-10 min-w-[150px] max-w-[11rem] whitespace-normal bg-inherit px-4 py-3 text-left text-sm font-medium text-neutral-900 sm:min-w-[190px] sm:max-w-[16rem]')}>
                       <Link to={`${companyPackagePath(company.id)}?${new URLSearchParams({ return_to: returnTo })}`}
-                        className="break-words text-primary-800 underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                        className="inline-flex min-h-11 items-center break-words text-primary-800 underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-0">
                         {company.name}
                       </Link>
                     </th>
