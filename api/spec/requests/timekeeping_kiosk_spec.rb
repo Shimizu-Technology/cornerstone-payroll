@@ -561,8 +561,7 @@ RSpec.describe "Shared site kiosk", type: :request do
       response.parsed_body.fetch("session_token")
     end
 
-    it "clocks out on the kiosk with the phone policy totals after a qualifying unpaid meal taken by phone",
-      :pinned_guam_clock do
+    it "clocks out on the kiosk with the phone policy totals after a qualifying unpaid meal taken by phone" do
       _device_id, device_token = pair_site_a_kiosk!
       # 8:00 tomorrow in Guam: after the kiosk paired just now, whatever day the
       # suite runs. A fixed date went stale once it fell before the pairing.
