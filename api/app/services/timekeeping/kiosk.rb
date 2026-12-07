@@ -127,11 +127,16 @@ module Timekeeping
 
       # Typed-number locks for the worker list; one instance shares the key
       # versions across every credential.
-      code_lockout = code_lockout_for(company)
+      settings = KioskSettings.for(company)
+      code_lockout = code_lockout_for(company, settings: settings)
 
       {
         company_id: company.id,
         module_open: module_open,
+        settings: serialize_settings(settings),
+        pin_only_limit: KioskSettings::PIN_ONLY_LIMIT,
+        pin_only_warning_at: KioskSettings::PIN_ONLY_WARNING_AT,
+        active_credential_count: credentials_by_emp.values.count(&:active?),
         sites: sites.map do |site|
           {
             id: site.id.to_s,
@@ -148,7 +153,7 @@ module Timekeeping
             current_activation_id: open_activation_id,
             # A revoked device can never sign in again, so it shows no lock.
             lockout: device.revoked? ? nil : KioskLockout.new(company: company, device: device,
-              identification_mode: identification_mode_for(company))
+              identification_mode: settings.identification_mode)
           )
         end,
         company_lock: company_lock_payload(company),
@@ -293,6 +298,14 @@ module Timekeeping
       verifier = KioskPinVerifier.hash_pin(pin)
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+        # The settings row serializes this with a switch to PIN only, which
+        # counts credentials without a lookup digest.
+        KioskLockout.acquire!(locked_company.id)
+        if KioskSettings.lock!(locked_company).pin_only?
+          raise ValidationError.new("pin_assigned_by_system",
+            "In PIN-only mode the system assigns every PIN. Use Reset PIN to give this worker a new one.")
+        end
+
         employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: parsed_employee_id)
         raise NotFoundError.new("employee_not_found", "Worker not found.") unless employee
         unless employee_eligible_for_kiosk?(employee, Time.current)
@@ -306,10 +319,15 @@ module Timekeeping
           .lock("FOR UPDATE")
           .first
 
+        # A manager-chosen PIN has no lookup digest: it can repeat another
+        # worker's PIN, which number + PIN allows. A switch to PIN only
+        # counts it as missing a digest.
         if credential
           credential.update!(
             worker_code: clean_code,
             pin_verifier: verifier,
+            pin_lookup_digest: nil,
+            pin_lookup_key_version: nil,
             status: "active",
             failed_attempts: 0,
             failed_window_started_at: nil,
@@ -413,6 +431,201 @@ module Timekeeping
         )
 
         serialize_admin_credential(credential, lockout: code_lockout_for(locked_company))
+      end
+    end
+
+    # Identification mode and break types (spec 6.1, 8.8). A switch to PIN
+    # only is refused above the size limit and while any active credential
+    # lacks a lookup digest or shares one.
+    def update_settings!(company:, authorize:, identification_mode: nil, break_types: nil)
+      unless identification_mode.nil? || TimekeepingKioskSetting::IDENTIFICATION_MODES.include?(identification_mode)
+        raise ValidationError.new("invalid_identification_mode", "Choose PIN only or worker number + PIN.")
+      end
+      unless break_types.nil? || (break_types.is_a?(Array) && break_types.all?(String) &&
+          (break_types - TimekeepingKioskSetting::BREAK_TYPES).empty? && break_types.uniq.size == break_types.size)
+        raise ValidationError.new("invalid_break_types", "Break types must be paid_rest and unpaid_meal, each at most once.")
+      end
+
+      with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+        KioskLockout.acquire!(locked_company.id)
+        setting = KioskSettings.lock!(locked_company)
+        mode = identification_mode || setting.identification_mode
+        assert_pin_only_allowed!(locked_company) if mode == "pin_only" && !setting.pin_only?
+
+        previous = { identification_mode: setting.identification_mode, break_types: setting.break_types }
+        setting.update!(identification_mode: mode, break_types: break_types || setting.break_types, updated_by_user: actor)
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#settings_updated",
+          record_type: "TimekeepingKioskSetting",
+          record_id: setting.id,
+          event_category: "configuration",
+          metadata: {
+            identification_mode_from: previous[:identification_mode],
+            identification_mode_to: setting.identification_mode,
+            break_types_from: previous[:break_types],
+            break_types_to: setting.break_types
+          }
+        )
+
+        {
+          settings: serialize_settings(KioskSettings.value_of(setting)),
+          pin_only_limit: KioskSettings::PIN_ONLY_LIMIT,
+          active_credential_count: KioskSettings.active_credential_count(locked_company.id)
+        }
+      end
+    end
+
+    # Assigns or resets one worker's system PIN in PIN-only mode (spec 6.2).
+    # Only activating a credential (creating one or re-enabling a disabled
+    # one) counts against the limit; resetting an active worker's PIN never
+    # does. The raw PIN is returned once and never stored or audited.
+    def assign_worker_pin!(company:, employee_id:, authorize:)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
+
+      with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+        # Settings row first, under the advisory lock, so two activations at
+        # 99 credentials serialize and the second sees 100.
+        KioskLockout.acquire!(locked_company.id)
+        unless KioskSettings.lock!(locked_company).pin_only?
+          raise ValidationError.new("pin_only_required",
+            "System PINs are for PIN-only time clocks. In worker number + PIN mode, set the worker's number and PIN.")
+        end
+
+        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: parsed_employee_id)
+        raise NotFoundError.new("employee_not_found", "Worker not found.") unless employee
+        unless employee_eligible_for_kiosk?(employee, Time.current)
+          raise ValidationError.new("employee_ineligible", "Only active non-terminated workers can be configured for kiosk clock-in.")
+        end
+
+        subject = lock_clock_subject!(locked_company, employee, create_if_missing: true)
+        credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id)
+          .lock("FOR UPDATE")
+          .first
+        activating = !credential&.active?
+        assert_pin_only_capacity!(locked_company) if activating
+
+        now = Time.current
+        pin = KioskPinLookup.generate!(company_id: locked_company.id)
+        attributes = system_pin_attributes(locked_company, pin, actor: actor, now: now)
+        if credential
+          credential.update!(attributes)
+        else
+          credential = TimekeepingKioskWorkerCredential.create!(
+            attributes.merge(
+              company: locked_company,
+              clock_subject: subject,
+              employee: employee,
+              worker_code: next_worker_code(locked_company)
+            )
+          )
+        end
+        closed_count = close_active_sessions_for_subject!(
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          status: "revoked",
+          reason: "pin_reset",
+          now: now
+        )
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#worker_pin_assigned",
+          record_type: "TimekeepingKioskWorkerCredential",
+          record_id: credential.id,
+          event_category: "configuration",
+          metadata: {
+            credential_id: credential.id,
+            employee_id: employee.id,
+            clock_subject_id: subject.id,
+            activated: activating,
+            closed_sessions_count: closed_count
+          }
+        )
+
+        {
+          pin: pin,
+          credential: serialize_admin_credential(credential, lockout: code_lockout_for(locked_company))
+        }
+      end
+    end
+
+    # Give PINs to workers who need one (spec 6.2, 8.8): by default only
+    # active credentials with a missing or duplicate lookup digest. Rotating
+    # valid PINs too needs confirm "ROTATE <n>", n being the valid PINs that
+    # change. It never creates a credential, so the active count can't grow.
+    # Works in either mode, so a company can get ready to switch.
+    def assign_all_worker_pins!(company:, authorize:, rotate_valid: false, confirm: nil)
+      rotate = rotate_valid == true
+
+      with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+        KioskLockout.acquire!(locked_company.id)
+        KioskSettings.lock!(locked_company)
+
+        credentials = TimekeepingKioskWorkerCredential.active.where(company_id: locked_company.id).order(:id).to_a
+        duplicate_keys = credentials.select(&:pin_assigned?)
+          .group_by { |credential| [ credential.pin_lookup_key_version, credential.pin_lookup_digest ] }
+          .select { |_key, group| group.size > 1 }
+          .keys
+          .to_set
+        needing = credentials.select do |credential|
+          !credential.pin_assigned? || duplicate_keys.include?([ credential.pin_lookup_key_version, credential.pin_lookup_digest ])
+        end
+        valid_count = credentials.size - needing.size
+        if rotate && confirm != "ROTATE #{valid_count}"
+          raise ValidationError.new("rotation_confirmation_mismatch", "Type ROTATE #{valid_count} to give every worker a new PIN.",
+            details: { "valid_pin_count" => valid_count })
+        end
+
+        now = Time.current
+        slips = (rotate ? credentials : needing).filter_map do |candidate|
+          # Worker lock order per credential, as sign-in and punches take it.
+          employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: candidate.employee_id)
+          TimekeepingClockSubject.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: candidate.clock_subject_id)
+          credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: candidate.id)
+          next unless employee && credential&.active?
+
+          pin = KioskPinLookup.generate!(company_id: locked_company.id)
+          credential.update!(system_pin_attributes(locked_company, pin, actor: actor, now: now))
+          close_active_sessions_for_subject!(
+            company_id: locked_company.id,
+            clock_subject_id: credential.clock_subject_id,
+            status: "revoked",
+            reason: "pin_reset",
+            now: now
+          )
+          {
+            employee_id: employee.id.to_s,
+            full_name: employee.full_name,
+            worker_code: credential.worker_code,
+            credential_id: credential.id.to_s,
+            pin: pin
+          }
+        end
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#worker_pins_assigned",
+          record_type: "Company",
+          record_id: locked_company.id,
+          event_category: "configuration",
+          metadata: {
+            rotate_valid: rotate,
+            assigned_count: slips.size,
+            needing_count: needing.size,
+            valid_count: valid_count,
+            credential_ids: slips.map { |slip| slip[:credential_id].to_i }
+          }
+        )
+
+        { pins: slips, assigned_count: slips.size }
       end
     end
 
@@ -577,11 +790,12 @@ module Timekeeping
           }
         )
 
+        settings = KioskSettings.for(locked_company)
         {
           "device_token" => raw_token,
           "device" => serialize_public_device(locked_company, device, site),
-          "lock" => public_lock_state(locked_company, device, now)
-        }
+          "lock" => public_lock_state(locked_company, device, now, settings: settings)
+        }.merge(kiosk_configuration_fields(locked_company, device, site.timezone, settings: settings))
       end
     end
 
@@ -603,24 +817,25 @@ module Timekeeping
         now = Time.current
         assert_device_current!(device, now)
         calendar = resolve_calendar(locked_company.id, now)
+        settings = KioskSettings.for(locked_company)
         {
           "device" => serialize_public_device(locked_company, device, site),
           "timezone" => calendar[:timezone],
           "server_now" => format_instant(now, calendar[:timezone]),
           "local_date" => calendar[:work_date].iso8601,
-          "lock" => public_lock_state(locked_company, device, now)
-        }
+          "lock" => public_lock_state(locked_company, device, now, settings: settings)
+        }.merge(kiosk_configuration_fields(locked_company, device, calendar[:timezone], settings: settings))
       end
     end
 
-    def start_worker_session!(company_id:, device_id:, device_token:, worker_code:, pin:)
+    # PIN only takes {pin}; number + PIN takes {worker_code, pin}. The
+    # controller passes worker_code_present from the raw body, so a body that
+    # doesn't fit the company's mode gets identification_mode_changed and the
+    # tablet redraws its steps (spec 6.1, 8.3).
+    def start_worker_session!(company_id:, device_id:, device_token:, pin:, worker_code: nil,
+      worker_code_present: !worker_code.nil?)
       token_digest = KioskPinVerifier.digest_token(device_token)
       raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless token_digest
-
-      clean_code = worker_code.to_s.strip.upcase
-      unless clean_code.present? && pin.is_a?(String)
-        raise ValidationError.new("invalid_credentials_format", "Enter your worker code and 4 to 8 digit PIN.")
-      end
 
       failure_to_raise = nil
       pending_alert = nil
@@ -639,29 +854,48 @@ module Timekeeping
         # The lockout counts run under the company advisory lock, which can
         # wait on another sign-in; take the time and check the device after it.
         # Device checks come first and reveal nothing about any PIN.
+        # The advisory lock also orders this read after any mode switch.
         KioskLockout.acquire!(locked_company.id)
         now = Time.current
         assert_device_current!(device, now)
+        settings = KioskSettings.for(locked_company)
+        raise identification_mode_changed_error(settings) if worker_code_present == settings.pin_only?
+
+        clean_code = settings.pin_only? ? nil : worker_code.to_s.strip.upcase
+        unless pin.is_a?(String) && (settings.pin_only? || clean_code.present?)
+          message = settings.pin_only? ? "Enter your 6-digit PIN." : "Enter your worker code and 4 to 8 digit PIN."
+          raise ValidationError.new("invalid_credentials_format", message)
+        end
+
         lockout = KioskLockout.new(
           company: locked_company,
           device: device,
-          identification_mode: identification_mode_for(locked_company),
+          identification_mode: settings.identification_mode,
           now: now
         )
-        lockout_code = lockout.pin_only? ? nil : clean_code
+        lockout_code = clean_code
         lockout.assert_attempt_allowed!(code: lockout_code)
 
         credential = employee = subject = assignment = nil
-        if KioskPinVerifier.valid_pin_format?(pin)
-          credential, employee, subject = lock_worker_by_code(locked_company, clean_code)
+        if settings.pin_only? ? KioskPinLookup.valid_format?(pin) : KioskPinVerifier.valid_pin_format?(pin)
+          credential, employee, subject = if settings.pin_only?
+            lock_worker_by_pin(locked_company, pin)
+          else
+            lock_worker_by_code(locked_company, clean_code)
+          end
           assignment = lock_site_assignment(company: locked_company, clock_subject: subject, site_id: site.id) if subject && credential&.active?
         end
         now = Time.current
         assert_device_current!(device, now)
         # A per-credential lock from before the lock events table still
         # holds, as it does for punches, so no one signs in only to be
-        # refused at clock-in.
-        raise lockout.code_locked_error(credential.locked_until) if credential&.active? && credential.locked?(now)
+        # refused at clock-in. In PIN only a distinct answer would confirm
+        # that the PIN is someone's, so it fails like any other miss.
+        if credential&.active? && credential.locked?(now)
+          raise lockout.code_locked_error(credential.locked_until) unless settings.pin_only?
+
+          assignment = nil
+        end
 
         # Only a kiosk authorized for this worker can check their PIN. Every
         # other attempt (unknown number, wrong site, wrong-length PIN) runs
@@ -766,7 +1000,8 @@ module Timekeeping
             "status" => active_shift ? active_shift.status : "clocked_out",
             "active_shift" => active_shift ? serialize_shift(active_shift) : nil,
             "assignment_version" => assignment.version,
-            "allowed_work_categories" => allowed_categories
+            "allowed_work_categories" => allowed_categories,
+            "break_types" => settings.break_types
           }
         }
       end
@@ -1299,6 +1534,31 @@ module Timekeeping
       [ credential, employee, subject ]
     end
 
+    # Finds the credential by lookup digest without a lock, takes the worker
+    # locks in canonical order, then rechecks the locked row: a PIN reset
+    # between the lookup and the lock fails here (spec 6.2, sign-in step 5).
+    def lock_worker_by_pin(locked_company, pin)
+      digests = KioskPinLookup.digests(pin, company_id: locked_company.id,
+        versions: KioskPinLookup.live_versions(locked_company.id))
+      candidate = KioskPinLookup.with_digests(digests, company_id: locked_company.id)
+        .pick(:id, :employee_id, :clock_subject_id)
+      return [ nil, nil, nil ] unless candidate
+
+      credential_id, employee_id, subject_id = candidate
+      employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: employee_id)
+      subject = TimekeepingClockSubject.where(company_id: locked_company.id, employee_id: employee_id)
+        .lock("FOR UPDATE")
+        .find_by(id: subject_id)
+      credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: credential_id)
+      expected = credential && digests[credential.pin_lookup_key_version]
+      unless credential&.active? && credential.pin_lookup_digest.present? && expected &&
+          ActiveSupport::SecurityUtils.secure_compare(credential.pin_lookup_digest, expected)
+        return [ nil, nil, nil ]
+      end
+
+      [ credential, employee, subject ]
+    end
+
     def lock_and_verify_active_site!(company:, site_id:)
       site = TimekeepingSite.where(company_id: company.id).lock("FOR SHARE").find_by(id: site_id)
       unless site&.active?
@@ -1671,14 +1931,105 @@ module Timekeeping
       }
     end
 
-    # PR B2 reads the company's kiosk settings here; until then every company
-    # identifies workers by number and PIN.
-    def identification_mode_for(_company)
-      KioskLockout::DEFAULT_MODE
+    def identification_mode_for(company)
+      KioskSettings.for(company).identification_mode
     end
 
-    def public_lock_state(company, device, now)
-      KioskLockout.new(company: company, device: device, identification_mode: identification_mode_for(company), now: now).public_state
+    def identification_mode_changed_error(settings)
+      ValidationError.new(
+        "identification_mode_changed",
+        "The sign-in steps changed. Please start again.",
+        details: { "identification" => settings.identification_payload }
+      )
+    end
+
+    # Fields status and pair share (spec 8.2).
+    def kiosk_configuration_fields(company, device, timezone, settings: KioskSettings.for(company))
+      {
+        "identification" => settings.identification_payload,
+        "break_types" => settings.break_types,
+        "renew_by" => device.expires_at && format_instant(device.expires_at, timezone),
+        "phone_clock_allowed" => phone_clock_allowed?(company)
+      }
+    end
+
+    # Workers can use the phone clock-in instead (spec 4.16): its switch is
+    # open and the company's employee app is on.
+    def phone_clock_allowed?(company)
+      ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY) && CompanyFeatures.for(company).employee_portal_enabled?
+    end
+
+    def serialize_settings(settings)
+      {
+        identification_mode: settings.identification_mode,
+        pin_length: settings.pin_length,
+        break_types: settings.break_types,
+        configured: settings.persisted
+      }
+    end
+
+    def assert_pin_only_allowed!(locked_company)
+      active = TimekeepingKioskWorkerCredential.active.where(company_id: locked_company.id)
+      active_count = active.count
+      if active_count > KioskSettings::PIN_ONLY_LIMIT
+        raise ConflictError.new("pin_only_too_many_workers",
+          "PIN only allows at most #{KioskSettings::PIN_ONLY_LIMIT} workers. Keep worker number + PIN.",
+          details: { "active_count" => active_count, "limit" => KioskSettings::PIN_ONLY_LIMIT })
+      end
+
+      missing = active.where(pin_lookup_digest: nil).count
+      duplicate = active.where.not(pin_lookup_digest: nil)
+        .group(:pin_lookup_key_version, :pin_lookup_digest)
+        .having("count(*) > 1")
+        .count
+        .values
+        .sum
+      return if missing.zero? && duplicate.zero?
+
+      raise ConflictError.new("pin_only_blocked", "Some workers need a new PIN before the switch. Give PINs to workers who need one.",
+        details: { "missing_digest_count" => missing, "duplicate_digest_count" => duplicate })
+    end
+
+    def assert_pin_only_capacity!(locked_company)
+      active_count = KioskSettings.active_credential_count(locked_company.id)
+      return if active_count < KioskSettings::PIN_ONLY_LIMIT
+
+      raise ValidationError.new("pin_only_size_limit",
+        "PIN only allows at most #{KioskSettings::PIN_ONLY_LIMIT} workers. Switch to worker number + PIN to add more.",
+        details: { "active_count" => active_count, "limit" => KioskSettings::PIN_ONLY_LIMIT })
+    end
+
+    # configured_at moves with every new PIN (spec 8.8), so a commit grant
+    # issued before it can be refused.
+    def system_pin_attributes(locked_company, pin, actor:, now:)
+      {
+        pin_verifier: KioskPinVerifier.hash_pin(pin),
+        pin_lookup_digest: KioskPinLookup.compute(pin, company_id: locked_company.id),
+        pin_lookup_key_version: KioskLookupKey::CURRENT_VERSION,
+        status: "active",
+        failed_attempts: 0,
+        failed_window_started_at: nil,
+        locked_until: nil,
+        configured_by_user: actor,
+        configured_at: now,
+        disabled_at: nil,
+        disabled_by_user: nil
+      }
+    end
+
+    # A worker added in PIN only still gets a number (digits only, so the
+    # kiosk keypad can type it), for a later switch to number + PIN.
+    def next_worker_code(locked_company)
+      scope = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id)
+      highest = scope.where("worker_code ~ '^[0-9]{1,18}$'").maximum(Arel.sql("worker_code::bigint")).to_i
+      candidate = [ highest, 1000 ].max + 1
+      candidate += 1 while scope.where("lower(btrim(worker_code)) = ?", candidate.to_s).exists?
+      candidate.to_s
+    end
+
+    def public_lock_state(company, device, now, settings: nil)
+      mode = settings ? settings.identification_mode : identification_mode_for(company)
+      KioskLockout.new(company: company, device: device, identification_mode: mode, now: now).public_state
     end
 
     def company_lock_payload(company)
@@ -1686,8 +2037,8 @@ module Timekeeping
       lockout.company_state.merge("pause_count_24h" => lockout.company_pause_count_24h)
     end
 
-    def code_lockout_for(company)
-      KioskLockout.new(company: company, device: nil, identification_mode: identification_mode_for(company))
+    def code_lockout_for(company, settings: KioskSettings.for(company))
+      KioskLockout.new(company: company, device: nil, identification_mode: settings.identification_mode)
     end
 
     # locked_until is the typed-number lock on this worker's number, or a
@@ -1702,7 +2053,9 @@ module Timekeeping
         status: credential.status,
         configured_at: credential.configured_at.iso8601,
         disabled_at: credential.disabled_at&.iso8601,
-        locked_until: locked_until&.iso8601
+        locked_until: locked_until&.iso8601,
+        pin_assigned: credential.pin_assigned?,
+        code_typable: credential.code_typable?
       }
     end
 

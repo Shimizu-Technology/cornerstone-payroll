@@ -55,6 +55,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         ALTER TABLE timekeeping_shifts DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_sessions DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_lock_events DISABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_settings DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_worker_credentials DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_devices DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_worker_assignment_sites DISABLE TRIGGER ALL;
@@ -70,6 +71,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         DELETE FROM timekeeping_shifts WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_sessions WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_lock_events WHERE company_id = #{company.id};
+        DELETE FROM timekeeping_kiosk_settings WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_worker_credentials WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_devices WHERE company_id = #{company.id};
         DELETE FROM timekeeping_worker_assignment_sites WHERE company_id = #{company.id};
@@ -93,6 +95,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         ALTER TABLE timekeeping_shifts ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_sessions ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_lock_events ENABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_settings ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_worker_credentials ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_devices ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_worker_assignment_sites ENABLE TRIGGER ALL;
@@ -115,6 +118,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
 
     TenantScope.with_company(company.id) do
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+      KioskSpecHelpers.use_worker_code_and_pin!(company, actor: admin)
       assignments = Timekeeping::Assignments.new
       site_id = assignments.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
       assignments.assign_worker!(
@@ -216,6 +220,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     def setup_signed_in_worker!
       TenantScope.with_company(company.id) do
         ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        KioskSpecHelpers.use_worker_code_and_pin!(company, actor: admin)
         assignments = Timekeeping::Assignments.new
         site_id = assignments.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
         assignments.assign_worker!(
@@ -408,6 +413,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     it "refuses a pairing whose code expires while it waits on the site lock" do
       created = TenantScope.with_company(company.id) do
         ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        KioskSpecHelpers.use_worker_code_and_pin!(company, actor: admin)
         site_id = Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
         kiosk.create_device!(company: company, site_id: site_id, name: "Desk", authorize: auth)
       end
@@ -479,6 +485,55 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         expect(TimekeepingKioskLockEvent.where(company_id: company.id)).to be_empty
         expect(TimekeepingKioskWorkerCredential.find_by!(employee_id: employee.id).failed_attempts).to eq(0)
       end
+    end
+
+    # Spec 6.2, "The limit holds under concurrency": the limit is 2 here so
+    # the race needs only three workers; the 100 is proved in the request spec.
+    it "serializes two PIN-only activations at the limit: the second sees the first and gets pin_only_size_limit" do
+      stub_const("Timekeeping::KioskSettings::PIN_ONLY_LIMIT", 2)
+      ben = create(:employee, company: company, department: nil, first_name: "Ben", last_name: "Santos")
+      cara = create(:employee, company: company, department: nil, first_name: "Cara", last_name: "Diaz")
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        kiosk.assign_worker_pin!(company: company, employee_id: employee.id, authorize: auth)
+      end
+
+      holder, release = hold_in_transaction { kiosk.assign_worker_pin!(company: company, employee_id: ben.id, authorize: auth) }
+      second, pid, outcome = start_punch { kiosk.assign_worker_pin!(company: company, employee_id: cara.id, authorize: auth) }
+      wait_until_lock_blocked!(pid)
+      release << :commit
+      join!(holder)
+      join!(second)
+
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::ValidationError)
+      expect(outcome[:error].code).to eq("pin_only_size_limit")
+      expect(outcome[:error].details).to eq("active_count" => 2, "limit" => 2)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskWorkerCredential.active.where(company_id: company.id).pluck(:employee_id))
+          .to contain_exactly(employee.id, ben.id)
+        # A reset at the limit never counts.
+        expect(kiosk.assign_worker_pin!(company: company, employee_id: ben.id, authorize: auth)[:pin]).to match(/\A\d{6}\z/)
+      end
+    end
+
+    it "makes a mode switch wait on the settings row a PIN assignment holds" do
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        Timekeeping::KioskSettings.lock!(company)
+      end
+      holder, release = hold_in_transaction do
+        TimekeepingKioskSetting.where(company_id: company.id).lock("FOR UPDATE").sole
+      end
+      switch, pid, outcome = start_punch do
+        kiosk.update_settings!(company: company, identification_mode: "worker_code_and_pin", authorize: auth)
+      end
+      wait_until_lock_blocked!(pid)
+      release << :commit
+      join!(holder)
+      join!(switch)
+
+      expect(outcome[:error]).to be_nil
+      expect(outcome[:result][:settings]).to include(identification_mode: "worker_code_and_pin")
     end
 
     it "serializes lockout counts on the company advisory lock across devices" do
