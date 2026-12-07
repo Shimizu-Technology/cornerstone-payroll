@@ -349,6 +349,27 @@ module ModuleSwitch
       end
     end
 
+    def family_root_key(key)
+      ancestor_keys(key).last || key
+    end
+
+    # Acquires module-switch family advisory locks in strictly deterministic
+    # sorted (company_id, root_key) order matching #transition.
+    def acquire_family_advisory_locks!(company_and_keys)
+      pairs = Array(company_and_keys)
+        .map { |company_id, key| [ Integer(company_id), family_root_key(key.to_s) ] }
+        .uniq
+        .sort
+      return if pairs.empty?
+
+      CompanyModuleSwitch.with_connection do |connection|
+        pairs.each do |company_id, root|
+          lock_name = connection.quote("module-switch:#{company_id}:#{root}")
+          connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock_name}, 0))")
+        end
+      end
+    end
+
     def parse_catch_up_date(raw_date, now: Time.current)
       raise Invalid, "Enter a valid catch-up date" unless raw_date.to_s.match?(/\A\d{4}-\d{2}-\d{2}\z/)
 
@@ -393,7 +414,7 @@ module ModuleSwitch
     end
 
     def root_key(key)
-      ancestor_keys(key).last || key
+      family_root_key(key)
     end
 
     def descendant_keys(key)
@@ -426,10 +447,7 @@ module ModuleSwitch
         end
         raise Invalid, "Modules stay off in practice copies" if locked_company.practice_copy?
 
-        CompanyModuleSwitch.with_connection do |connection|
-          lock_name = connection.quote("module-switch:#{locked_company.id}:#{root_key(key)}")
-          connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock_name}, 0))")
-        end
+        acquire_family_advisory_locks!([ [ locked_company.id, key ] ])
 
         latest = history.order(id: :desc).lock.first
         unless latest&.id == expected_id && (latest&.open? || false) == currently_on

@@ -4,9 +4,10 @@ module PlatformEntitlements
   # Platform Admin writer and dry-run previewer for Organization and Company
   # entitlements. Every write takes effect immediately on Guam today, validates
   # permissions/impersonation/fresh second-factor step-up, evaluates conflicts
-  # inside canonical locks, refuses downgrades/revocations with active dependent
-  # activations (409 Conflict until atomic cascade ships), syncs
-  # organizations.client_limit atomically, and appends one insert-only AuditLog.
+  # inside canonical locks, requires typed four-surface confirm_downgrade for
+  # downgrades/revocations with active dependent activations, executes the
+  # revocation cascade atomically inside one transaction, syncs
+  # organizations.client_limit atomically, and appends insert-only AuditLogs.
   class Updater
     include Locking
 
@@ -37,7 +38,7 @@ module PlatformEntitlements
 
     Result = Struct.new(
       :dry_run, :record, :current_view, :proposed_view, :conflicts,
-      :can_apply, :requires_confirmation, :confirmation_flags_required,
+      :can_apply, :requires_confirmation, :confirmation_flags_required, :cascade,
       keyword_init: true
     )
 
@@ -54,14 +55,15 @@ module PlatformEntitlements
       authorize_request!(dry_run: dry_run)
       reason = validate_reason!(input["reason"], required: !dry_run)
       confirm_limit_below_current = cast_boolean(input["confirm_limit_below_current"])
+      confirm_downgrade = DowngradeCascade.parse_confirmation(input["confirm_downgrade"])
 
       in_scope do
         if dry_run
           preview_organization(organization: organization, input: input, reason: reason,
-            confirm_limit_below_current: confirm_limit_below_current)
+            confirm_limit_below_current: confirm_limit_below_current, confirm_downgrade: confirm_downgrade)
         else
           persist_organization!(organization: organization, input: input, reason: reason,
-            confirm_limit_below_current: confirm_limit_below_current)
+            confirm_limit_below_current: confirm_limit_below_current, confirm_downgrade: confirm_downgrade)
         end
       end
     end
@@ -72,12 +74,13 @@ module PlatformEntitlements
       raise InitialAssigner::PracticeCopyRefused, CompanyEntitlement::PRACTICE_COPY_ERROR if company.practice_copy?
 
       reason = validate_reason!(input["reason"], required: !dry_run)
+      confirm_downgrade = DowngradeCascade.parse_confirmation(input["confirm_downgrade"])
 
       in_scope(company_id: company.id) do
         if dry_run
-          preview_company(company: company, input: input, reason: reason)
+          preview_company(company: company, input: input, reason: reason, confirm_downgrade: confirm_downgrade)
         else
-          persist_company!(company: company, input: input, reason: reason)
+          persist_company!(company: company, input: input, reason: reason, confirm_downgrade: confirm_downgrade)
         end
       end
     end
@@ -86,7 +89,7 @@ module PlatformEntitlements
 
     attr_reader :actor, :session_claims, :impersonated
 
-    def preview_organization(organization:, input:, reason:, confirm_limit_below_current:)
+    def preview_organization(organization:, input:, reason:, confirm_limit_below_current:, confirm_downgrade:)
       today = PayrollBusinessClock.today
       validate_effective_on!(input["effective_on"], today: today)
       previous = OrganizationEntitlement.current.find_by(organization_id: organization.id)
@@ -101,11 +104,12 @@ module PlatformEntitlements
       )
       build_result(
         dry_run: true, record: nil, current_view: current_view, proposed_view: proposed_view,
-        conflicts: conflicts, confirm_limit_below_current: confirm_limit_below_current
+        conflicts: conflicts, confirm_limit_below_current: confirm_limit_below_current,
+        confirm_downgrade: confirm_downgrade
       )
     end
 
-    def persist_organization!(organization:, input:, reason:, confirm_limit_below_current:)
+    def persist_organization!(organization:, input:, reason:, confirm_limit_below_current:, confirm_downgrade:)
       ApplicationRecord.transaction do
         locked = lock_organization(organization.id, mode: :for_no_key_update)
         previous = OrganizationEntitlement.current.lock.find_by(organization_id: locked.id)
@@ -117,28 +121,49 @@ module PlatformEntitlements
         validate_record!(record)
 
         proposed_view = OrganizationView.new(locked, record)
+        locked_surfaces = DowngradeCascade.lock_organization_surfaces!(organization: locked, proposed_view: proposed_view)
         conflicts = ConflictChecker.for_organization(
           organization: locked, proposed_view: proposed_view, previous_record: previous, today: today
         )
-        enforce_conflicts!(conflicts, confirm_limit_below_current: confirm_limit_below_current)
+        enforce_conflicts!(
+          conflicts,
+          confirm_downgrade: confirm_downgrade,
+          confirm_limit_below_current: confirm_limit_below_current
+        )
 
         close!(previous, today: today)
         record.save!
         if locked.client_limit != record.limits["client_limit"]
           locked.update!(client_limit: record.limits["client_limit"])
         end
+
+        cascade_summary = DowngradeCascade.apply_for_organization!(
+          organization: locked,
+          conflicts: conflicts,
+          proposed_view: proposed_view,
+          actor: actor,
+          reason: reason,
+          locked_surfaces: locked_surfaces
+        )
         audit!(record, previous, organization_id: locked.id, company_id: nil, reason: reason,
-          extra_metadata: (confirm_limit_below_current ? { confirm_limit_below_current: true } : {}))
+          extra_metadata: build_audit_extra_metadata(
+            confirm_limit_below_current: confirm_limit_below_current,
+            confirm_downgrade: confirm_downgrade,
+            cascade_summary: cascade_summary
+          ))
 
         build_result(
           dry_run: false, record: record, current_view: current_view,
           proposed_view: OrganizationView.new(locked, record),
-          conflicts: conflicts, confirm_limit_below_current: confirm_limit_below_current
+          conflicts: conflicts,
+          confirm_limit_below_current: confirm_limit_below_current,
+          confirm_downgrade: confirm_downgrade,
+          cascade: cascade_summary
         )
       end
     end
 
-    def preview_company(company:, input:, reason:)
+    def preview_company(company:, input:, reason:, confirm_downgrade:)
       today = PayrollBusinessClock.today
       validate_effective_on!(input["effective_on"], today: today)
       organization = company.organization
@@ -153,11 +178,12 @@ module PlatformEntitlements
       conflicts = ConflictChecker.for_company(company: company, proposed_view: proposed_view, today: today)
       build_result(
         dry_run: true, record: nil, current_view: current_view, proposed_view: proposed_view,
-        conflicts: conflicts, confirm_limit_below_current: false
+        conflicts: conflicts, confirm_limit_below_current: false,
+        confirm_downgrade: confirm_downgrade
       )
     end
 
-    def persist_company!(company:, input:, reason:)
+    def persist_company!(company:, input:, reason:, confirm_downgrade:)
       ApplicationRecord.transaction do
         organization = lock_organization(company.organization_id, mode: :for_share)
         locked = Company.lock("FOR UPDATE").find(company.id)
@@ -175,17 +201,42 @@ module PlatformEntitlements
         validate_record!(record)
 
         proposed_view = CompanyView.new(locked, record, organization_view)
+        locked_surfaces = DowngradeCascade.lock_company_surfaces!(
+          company: locked,
+          proposed_view: proposed_view
+        )
         conflicts = ConflictChecker.for_company(company: locked, proposed_view: proposed_view, today: today)
-        enforce_conflicts!(conflicts, confirm_limit_below_current: false)
+        enforce_conflicts!(
+          conflicts,
+          confirm_downgrade: confirm_downgrade,
+          confirm_limit_below_current: false
+        )
 
         close!(previous, today: today)
         record.save!
-        audit!(record, previous, organization_id: organization.id, company_id: locked.id, reason: reason)
+        cascade_summary = DowngradeCascade.apply_for_company!(
+          company: locked,
+          organization: organization,
+          conflicts: conflicts,
+          actor: actor,
+          reason: reason,
+          today: today,
+          locked_surfaces: locked_surfaces
+        )
+        audit!(record, previous, organization_id: organization.id, company_id: locked.id, reason: reason,
+          extra_metadata: build_audit_extra_metadata(
+            confirm_limit_below_current: false,
+            confirm_downgrade: confirm_downgrade,
+            cascade_summary: cascade_summary
+          ))
 
         build_result(
           dry_run: false, record: record, current_view: current_view,
           proposed_view: CompanyView.new(locked, record, organization_view),
-          conflicts: conflicts, confirm_limit_below_current: false
+          conflicts: conflicts,
+          confirm_limit_below_current: false,
+          confirm_downgrade: confirm_downgrade,
+          cascade: cascade_summary
         )
       end
     end
@@ -270,18 +321,44 @@ module PlatformEntitlements
       raise Invalid.new(record.errors.full_messages.join(", "), code: "invalid_entitlement")
     end
 
-    def enforce_conflicts!(conflicts, confirm_limit_below_current:)
-      if conflicts[:has_blocking_conflicts]
+    def enforce_conflicts!(conflicts, confirm_downgrade:, confirm_limit_below_current:)
+      expected_payload = conflicts.fetch(:confirmation_payload)
+
+      if confirm_downgrade == :invalid
         raise Conflict.new(
-          "Cannot apply entitlement change while dependent features remain active.",
-          code: "entitlement_conflicts",
+          "confirm_downgrade must be an object with positive integer ID arrays for " \
+          "organization_switch_ids, company_switch_ids, employee_app_activation_ids, and client_portal_profile_ids.",
+          code: "downgrade_confirmation_invalid",
           conflicts: conflicts,
-          requires_confirmation: conflicts[:requires_confirmation],
+          requires_confirmation: true,
           confirmation_flags_required: conflicts[:confirmation_flags_required]
         )
       end
 
-      return unless conflicts[:requires_confirmation] && !confirm_limit_below_current
+      if confirm_downgrade.nil?
+        if conflicts[:has_blocking_conflicts]
+          raise Conflict.new(
+            "Cannot apply entitlement change while dependent features remain active. " \
+            "Preview the change and pass the matching confirm_downgrade payload to revoke them atomically.",
+            code: "entitlement_conflicts",
+            conflicts: conflicts,
+            requires_confirmation: true,
+            confirmation_flags_required: conflicts[:confirmation_flags_required]
+          )
+        end
+      elsif !DowngradeCascade.matches?(confirm_downgrade, expected_payload)
+        raise Conflict.new(
+          "Active switches or portal profiles changed since preview. " \
+          "Reload the downgrade preview and confirm the updated surfaces.",
+          code: "downgrade_confirmation_stale",
+          conflicts: conflicts,
+          requires_confirmation: true,
+          confirmation_flags_required: conflicts[:confirmation_flags_required]
+        )
+      end
+
+      limit_requires_confirmation = conflicts[:limit_conflicts].any? { |item| item[:requires_confirmation] }
+      return unless limit_requires_confirmation && !confirm_limit_below_current
 
       raise Conflict.new(
         "Proposed client limit is below the current active live payroll company count. " \
@@ -293,19 +370,55 @@ module PlatformEntitlements
       )
     end
 
-    def build_result(dry_run:, record:, current_view:, proposed_view:, conflicts:, confirm_limit_below_current:)
-      requires_confirmation = conflicts[:requires_confirmation]
-      can_apply = !conflicts[:has_blocking_conflicts] && (!requires_confirmation || confirm_limit_below_current)
+    def build_result(dry_run:, record:, current_view:, proposed_view:, conflicts:,
+                     confirm_limit_below_current:, confirm_downgrade:, cascade: nil)
+      expected_payload = conflicts.fetch(:confirmation_payload)
+      downgrade_satisfied = if confirm_downgrade == :invalid
+        false
+      elsif confirm_downgrade.nil?
+        !conflicts[:has_blocking_conflicts]
+      else
+        DowngradeCascade.matches?(confirm_downgrade, expected_payload)
+      end
+
+      limit_requires_confirmation = conflicts[:limit_conflicts].any? { |item| item[:requires_confirmation] }
+      limit_satisfied = !limit_requires_confirmation || confirm_limit_below_current
+
       Result.new(
         dry_run: dry_run,
         record: record,
         current_view: current_view,
         proposed_view: proposed_view,
         conflicts: conflicts,
-        can_apply: can_apply,
-        requires_confirmation: requires_confirmation,
-        confirmation_flags_required: conflicts[:confirmation_flags_required]
+        can_apply: downgrade_satisfied && limit_satisfied,
+        requires_confirmation: conflicts[:requires_confirmation],
+        confirmation_flags_required: conflicts[:confirmation_flags_required],
+        cascade: cascade
       )
+    end
+
+    def build_audit_extra_metadata(confirm_limit_below_current:, confirm_downgrade:, cascade_summary:)
+      extra = {}
+      extra[:confirm_limit_below_current] = true if confirm_limit_below_current
+      extra[:confirm_downgrade] = confirm_downgrade if confirm_downgrade.is_a?(Hash)
+      if cascade_summary && cascade_applied?(cascade_summary)
+        extra[:revoked_organization_switch_ids] = cascade_summary[:revoked_organization_switch_ids]
+        extra[:revoked_company_switch_ids] = cascade_summary[:revoked_company_switch_ids]
+        extra[:revoked_employee_app_activation_ids] = cascade_summary[:revoked_employee_app_activation_ids]
+        extra[:updated_profile_ids] = cascade_summary[:updated_profile_ids]
+        if cascade_summary[:cleared_tax_staff_shared_login_flag]
+          extra[:cleared_tax_staff_shared_login_flag] = true
+        end
+      end
+      extra
+    end
+
+    def cascade_applied?(summary)
+      summary[:revoked_organization_switch_ids].any? ||
+        summary[:revoked_company_switch_ids].any? ||
+        summary[:revoked_employee_app_activation_ids].any? ||
+        summary[:updated_profile_ids].any? ||
+        summary[:cleared_tax_staff_shared_login_flag]
     end
 
     def close!(previous, today:)

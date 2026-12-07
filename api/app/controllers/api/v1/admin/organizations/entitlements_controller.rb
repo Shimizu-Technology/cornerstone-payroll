@@ -13,7 +13,7 @@ module Api
 
           ORGANIZATION_UPDATE_KEYS = %w[
             enforcement_mode enabled_module_keys limits seasonal_seats_active_until
-            effective_on reason confirm_limit_below_current
+            effective_on reason confirm_limit_below_current confirm_downgrade
           ].freeze
 
           prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
