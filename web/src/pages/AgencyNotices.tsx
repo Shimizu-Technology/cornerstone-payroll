@@ -708,6 +708,7 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
           <Button
             variant="outline"
             size="sm"
+            className="min-h-11 sm:min-h-9"
             onClick={onOpen}
             aria-label={`Open notice #${notice.id} (${notice.notice_code} for ${notice.company_name})`}
           >
