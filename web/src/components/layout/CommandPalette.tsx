@@ -452,7 +452,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         label: 'Firm close-out checklists',
         description: 'Core close-out steps and the firm’s custom checklist items for every committed pay run.',
         group: 'Administration',
-        keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'fulfillment steps', 'firm checklist', 'eftps'],
+        keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'fulfillment steps', 'firm checklist', 'firm checklists', 'eftps'],
         icon: <ListChecks className="h-4 w-4" />,
         kind: 'navigation',
         href: organizationPackagePath(FIRM_CHECKLISTS_TAB),
