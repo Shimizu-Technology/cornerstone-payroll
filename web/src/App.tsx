@@ -23,6 +23,7 @@ import { TaxOnlyAccessNotice } from '@/components/auth/TaxOnlyAccessNotice';
 import { isMfaRequiredCode } from '@/services/api';
 
 const ClientOperatingProfile = lazy(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
+const CompanyCloseoutChecklist = lazy(() => import('@/pages/CompanyCloseoutChecklist').then(module => ({ default: module.CompanyCloseoutChecklist })));
 const CompanyPackage = lazy(() => import('@/pages/CompanyPackage').then(module => ({ default: module.CompanyPackage })));
 const CompanyPolicies = lazy(() => import('@/pages/CompanyPolicies').then(module => ({ default: module.CompanyPolicies })));
 const CompanyCredentials = lazy(() => import('@/pages/CompanyCredentials').then(module => ({ default: module.CompanyCredentials })));
@@ -449,6 +450,7 @@ function AppRoutes() {
           <Route path="historical-payroll" element={<HistoricalPayrollRoute><HistoricalPayroll /></HistoricalPayrollRoute>} />
           <Route path="aire-history-approval" element={<CapabilityRoute capability="payroll_operations"><AireHistoryApproval /></CapabilityRoute>} />
           <Route path="operating-profile" element={<StaffOnlyRoute><ClientOperatingProfile /></StaffOnlyRoute>} />
+          <Route path="closeout-checklist" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><CompanyCloseoutChecklist /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="package" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CompanyPackage /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="policies" element={<CompanyPolicies />} />
           <Route path="credentials" element={<CompanyCredentials />} />

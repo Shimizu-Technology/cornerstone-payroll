@@ -10,6 +10,13 @@ describe('getCompanySwitchRedirect', (): void => {
     expect(getCompanySwitchRedirect('/companies/7/operating-profile', 12)).toMatchObject({ to: '/companies/12/operating-profile' });
   });
 
+  it('keeps the close-out checklist open for the newly selected client', (): void => {
+    expect(getCompanySwitchRedirect('/companies/7/closeout-checklist', 12)).toEqual({
+      notice: 'Switched clients. Showing the close-out checklist for the selected client.',
+      to: '/companies/12/closeout-checklist',
+    });
+  });
+
   it('keeps Company package and its open tab for the newly selected client', (): void => {
     expect(getCompanySwitchRedirect('/companies/7/package', 12)).toEqual({
       notice: 'Switched clients. Showing the package for the selected client.',

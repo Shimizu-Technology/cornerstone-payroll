@@ -86,6 +86,8 @@ vi.mock('@/services/api', () => ({
   reportsApi: { payrollFinalRecord: apiMocks.payrollFinalRecord },
 }));
 
+// The close-out checklist loads its own items and has its own tests.
+vi.mock('@/components/payroll/PayRunCloseoutChecklist', () => ({ PayRunCloseoutChecklist: () => null }));
 vi.mock('@/components/payroll/ChecksPanel', () => ({
   ChecksPanel: ({ refreshToken, payPeriod, onChecksChanged }: { refreshToken?: number; payPeriod: PayPeriod; onChecksChanged?: () => Promise<void> }) => (
     <><div data-testid="processing-check-list-refresh-token">{refreshToken}</div>
