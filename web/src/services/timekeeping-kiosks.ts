@@ -8,6 +8,35 @@ export interface KioskSiteSummary {
   status: 'active' | 'archived';
 }
 
+export type KioskIdentificationMode = 'pin_only' | 'worker_code_and_pin';
+// on_duty_meal is not offered at the kiosk in v1 (kiosk spec 4.8).
+export type KioskBreakType = 'paid_rest' | 'unpaid_meal';
+export type KioskPauseTrigger = 'hourly_device' | 'daily_device' | 'hourly_company' | 'daily_company' | 'repeat_pause';
+
+export interface KioskSettings {
+  identification_mode: KioskIdentificationMode;
+  pin_length?: number;
+  break_types: KioskBreakType[];
+  configured?: boolean;
+}
+
+export interface KioskPausedLock {
+  state: 'paused';
+  scope: 'device' | 'company';
+  // Null while a manager unlock is required.
+  paused_until: string | null;
+  retry_after_seconds: number;
+  requires_manager: boolean;
+  trigger?: KioskPauseTrigger;
+}
+
+export type KioskLockState =
+  | { state: 'open' }
+  | { state: 'delay'; retry_after_seconds: number }
+  | KioskPausedLock;
+
+export type KioskCompanyLock = KioskLockState & { pause_count_24h?: number };
+
 export interface AdminKioskDevice {
   id: string;
   name: string;
@@ -26,6 +55,9 @@ export interface AdminKioskDevice {
   // Issued under an earlier switch activation; its credentials no longer work.
   re_pair_required: boolean;
   active_session_present: boolean;
+  // From the lockout rework (PR B1); absent on older servers and null for revoked devices.
+  lock?: KioskLockState | null;
+  pause_count_24h?: number | null;
 }
 
 export interface AdminKioskCredential {
@@ -36,6 +68,9 @@ export interface AdminKioskCredential {
   configured_at: string;
   disabled_at: string | null;
   locked_until: string | null;
+  // From PIN only (PR B2); absent on older servers.
+  pin_assigned?: boolean;
+  code_typable?: boolean;
 }
 
 export interface AdminKioskWorkerRow {
@@ -52,12 +87,69 @@ export interface TimekeepingKiosksWorkspace {
   sites: KioskSiteSummary[];
   devices: AdminKioskDevice[];
   workers: AdminKioskWorkerRow[];
+  // Kiosk spec 8.8. Each is optional so the page still works against a
+  // server that predates PRs B1, B2 and B4b.
+  settings?: KioskSettings;
+  pin_only_limit?: number;
+  pin_only_warning_at?: number;
+  active_credential_count?: number;
+  company_lock?: KioskCompanyLock | null;
+  unsaved_open_count?: number;
 }
 
 export interface CreateKioskDeviceResponse {
   device: AdminKioskDevice;
   pairing_code: string;
   pairing_expires_at: string;
+}
+
+export interface UpdateKioskSettingsResponse {
+  settings: KioskSettings;
+  pin_only_limit?: number;
+  active_credential_count?: number;
+}
+
+// Raw PINs live only in React state for the slip and are never stored.
+export interface KioskPinSlip {
+  employee_id: string;
+  full_name: string;
+  worker_code: string | null;
+  credential_id?: string;
+  pin: string;
+}
+
+export interface AssignAllPinsResponse {
+  pins: KioskPinSlip[];
+  assigned_count: number;
+}
+
+export type KioskUnsavedActionKind = 'clock_in' | 'clock_out' | 'break_start' | 'break_end' | 'break_end_clock_out';
+export type KioskUnsavedState = 'open' | 'handled';
+
+export interface KioskUnsavedActionHandled {
+  by: string | { id?: string | number; name?: string | null; display_name?: string | null } | null;
+  at: string;
+  note: string | null;
+}
+
+export interface KioskUnsavedAction {
+  id: string;
+  worker: { employee_id: string; display_name: string };
+  action_kind: KioskUnsavedActionKind;
+  // The countdown time (commit_due_at).
+  at: string;
+  outcome: 'unresolved' | 'dropped' | 'refused' | null;
+  outcome_reason: string | null;
+  site: { id: string; name: string } | null;
+  tablet: { id: string; name: string } | null;
+  worker_told_at: string | null;
+  leaving_reported_at: string | null;
+  handled: KioskUnsavedActionHandled | null;
+}
+
+export interface KioskUnsavedActionsPage {
+  unsaved_actions: KioskUnsavedAction[];
+  next_cursor: string | null;
 }
 
 export const timekeepingKiosksApi = {
@@ -74,4 +166,39 @@ export const timekeepingKiosksApi = {
 
   disableWorkerCredential: (employeeId: string) =>
     api.post<{ credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/credential/disable`, {}),
+
+  updateSettings: (payload: { identification_mode?: KioskIdentificationMode; break_types?: KioskBreakType[] }) =>
+    api.put<UpdateKioskSettingsResponse>('/admin/timekeeping_kiosks/settings', payload),
+
+  assignWorkerPin: (employeeId: string) =>
+    api.post<{ pin: string; credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin`, {}),
+
+  // By default only workers with a missing or duplicate PIN get one; rotating
+  // every valid PIN needs confirm "ROTATE <n>".
+  assignAllWorkerPins: (payload: { rotate_valid: true; confirm: string } | Record<string, never> = {}) =>
+    api.post<AssignAllPinsResponse>('/admin/timekeeping_kiosks/workers/pins/assign_all', payload),
+
+  unlockDevice: (deviceId: string) =>
+    api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/unlock`, {}),
+
+  unlockAllDevices: () =>
+    api.post<{ unlocked: boolean; devices_count: number }>('/admin/timekeeping_kiosks/unlock_all', {}),
+
+  unlockWorkerCredential: (employeeId: string) =>
+    api.post<{ credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/credential/unlock`, {}),
+
+  renewDevice: (deviceId: string) =>
+    api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/renew`, {}),
+
+  listUnsavedActions: (params: { state: KioskUnsavedState; cursor?: string | null }) =>
+    api.get<KioskUnsavedActionsPage>('/admin/timekeeping_kiosks/unsaved_actions', {
+      state: params.state,
+      cursor: params.cursor || undefined,
+    }),
+
+  handleUnsavedAction: (id: string, note?: string) =>
+    api.post<{ unsaved_action?: KioskUnsavedAction }>(
+      `/admin/timekeeping_kiosks/unsaved_actions/${id}/handle`,
+      note ? { note } : {},
+    ),
 };
