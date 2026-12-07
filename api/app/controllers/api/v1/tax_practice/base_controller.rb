@@ -201,6 +201,28 @@ module Api
 
           render_tax_denied(:forbidden, reason: "Tax admin role required", code: "tax_admin_required")
         end
+
+        # A positive bigint ID from a path or body parameter, or nil.
+        def tax_record_id(value)
+          id = value.to_s
+          id.to_i if id.match?(TenantScope::POSITIVE_ID) && id.to_i <= 2**63 - 1
+        end
+
+        # The organization's record with that ID, or a logged 404 (also for an
+        # ID that isn't a positive bigint).
+        def find_tax_record!(relation, value)
+          id = tax_record_id(value)
+          record = id && relation.for_organization(tax_organization).find_by(id: id)
+          return record if record
+
+          render_tax_denied(:not_found, reason: "#{relation.model_name.human} not found in this organization")
+          nil
+        end
+
+        # Validation messages name fields, never their values.
+        def render_tax_invalid(record)
+          render json: { error: "Validation failed", errors: record.errors.full_messages }, status: :unprocessable_content
+        end
       end
     end
   end

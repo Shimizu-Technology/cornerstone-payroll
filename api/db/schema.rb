@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_030000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_040000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -5749,6 +5749,41 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_030000) do
     t.index ["file_key"], name: "index_portal_upload_cleanups_on_file_key", unique: true
   end
 
+  create_table "practice_service_tasks", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "practice_service_type_id", null: false
+    t.string "name", null: false
+    t.text "description"
+    t.integer "position", default: 0, null: false
+    t.boolean "is_active", default: true, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "practice_service_type_id, lower(btrim((name)::text))", name: "idx_practice_service_tasks_type_name", unique: true
+    t.index [ "id", "organization_id" ], name: "idx_practice_service_tasks_tenant_key", unique: true
+    t.index [ "organization_id", "practice_service_type_id", "position" ], name: "idx_practice_service_tasks_org_type"
+    t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "practice_service_tasks_position_check"
+    t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "practice_service_tasks_name_check"
+    t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_service_tasks_description_check"
+  end
+
+  create_table "practice_service_types", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "name", null: false
+    t.text "description"
+    t.string "color"
+    t.integer "position", default: 0, null: false
+    t.boolean "is_active", default: true, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "organization_id, lower(btrim((name)::text))", name: "idx_practice_service_types_org_name", unique: true
+    t.index [ "id", "organization_id" ], name: "idx_practice_service_types_tenant_key", unique: true
+    t.index [ "organization_id", "is_active", "position" ], name: "idx_practice_service_types_org_active"
+    t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "practice_service_types_position_check"
+    t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "practice_service_types_name_check"
+    t.check_constraint "color IS NULL OR color::text ~ '^#[0-9A-Fa-f]{6}$'::text", name: "practice_service_types_color_check"
+    t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_service_types_description_check"
+  end
+
   create_table "printer_profiles", force: :cascade do |t|
     t.datetime "archived_at"
     t.jsonb "check_layout_config", default: {}, null: false
@@ -6154,6 +6189,92 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_030000) do
     t.check_constraint "schedule_type::text = 'standard'::text AND bracket_order >= 1 AND bracket_order <= 1000 OR schedule_type::text = 'step2'::text AND bracket_order >= 1001 AND bracket_order <= 2000", name: "tax_brackets_schedule_order_range"
   end
 
+  create_table "tax_client_contacts", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.string "first_name", null: false
+    t.string "last_name", null: false
+    t.string "email"
+    t.string "phone"
+    t.string "role"
+    t.boolean "is_primary", default: false, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_id", "tax_client_id" ], name: "idx_tax_client_contacts_org_client"
+    t.index [ "tax_client_id" ], name: "idx_tax_client_contacts_one_primary", unique: true, where: "is_primary"
+    t.check_constraint "char_length(btrim(first_name::text)) >= 1 AND char_length(btrim(first_name::text)) <= 100", name: "tax_client_contacts_first_name_check"
+    t.check_constraint "char_length(btrim(last_name::text)) >= 1 AND char_length(btrim(last_name::text)) <= 100", name: "tax_client_contacts_last_name_check"
+    t.check_constraint "role IS NULL OR char_length(role::text) <= 100", name: "tax_client_contacts_role_check"
+  end
+
+  create_table "tax_client_service_types", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.bigint "practice_service_type_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_id", "practice_service_type_id" ], name: "idx_tax_client_service_types_org_type"
+    t.index [ "tax_client_id", "practice_service_type_id" ], name: "idx_tax_client_service_types_unique", unique: true
+  end
+
+  create_table "tax_clients", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "client_type", default: "individual", null: false
+    t.string "first_name"
+    t.string "last_name"
+    t.string "business_name"
+    t.text "date_of_birth"
+    t.string "spouse_name"
+    t.text "spouse_dob"
+    t.string "filing_status"
+    t.text "mailing_address"
+    t.string "email"
+    t.string "phone"
+    t.string "notification_preference", default: "email", null: false
+    t.boolean "has_tax_returns", default: true, null: false
+    t.boolean "is_new_client", default: true, null: false
+    t.boolean "has_prior_year_return", default: false, null: false
+    t.text "changes_from_prior_year"
+    t.boolean "denied_eic_actc", default: false, null: false
+    t.integer "denied_eic_actc_year"
+    t.boolean "has_crypto_transactions", default: false, null: false
+    t.text "other_income"
+    t.text "comments"
+    t.text "bank_routing_number"
+    t.text "bank_account_number"
+    t.string "bank_account_type"
+    t.boolean "wants_direct_deposit", default: false, null: false
+    t.string "system_kind"
+    t.bigint "linked_company_id"
+    t.timestamptz "archived_at"
+    t.bigint "archived_by_id"
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "organization_id, lower((business_name)::text)", name: "idx_tax_clients_org_business_name", where: "(business_name IS NOT NULL)"
+    t.index "organization_id, lower((last_name)::text), lower((first_name)::text)", name: "idx_tax_clients_org_name"
+    t.index "organization_id, lower(btrim((email)::text))", name: "idx_tax_clients_org_email", where: "(email IS NOT NULL)"
+    t.index [ "archived_by_id" ], name: "idx_tax_clients_archived_by", where: "(archived_by_id IS NOT NULL)"
+    t.index [ "id", "organization_id" ], name: "idx_tax_clients_tenant_key", unique: true
+    t.index [ "linked_company_id" ], name: "idx_tax_clients_linked_company", where: "(linked_company_id IS NOT NULL)"
+    t.index [ "organization_id", "archived_at" ], name: "idx_tax_clients_org_archived"
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_clients_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id" ], name: "idx_tax_clients_one_internal_per_organization", unique: true, where: "(system_kind IS NOT NULL)"
+    t.check_constraint "(archived_at IS NULL) = (archived_by_id IS NULL)", name: "tax_clients_archive_fields"
+    t.check_constraint "bank_account_type IS NULL OR (bank_account_type::text = ANY (ARRAY['checking'::character varying, 'savings'::character varying]::text[]))", name: "tax_clients_bank_account_type_check"
+    t.check_constraint "business_name IS NULL OR char_length(business_name::text) <= 200", name: "tax_clients_business_name_length"
+    t.check_constraint "client_type::text = 'individual'::text AND char_length(btrim(first_name::text)) >= 1 AND char_length(btrim(first_name::text)) <= 100 AND char_length(btrim(last_name::text)) >= 1 AND char_length(btrim(last_name::text)) <= 100 OR client_type::text = 'business'::text AND char_length(btrim(business_name::text)) >= 1 AND char_length(btrim(business_name::text)) <= 200", name: "tax_clients_name_check"
+    t.check_constraint "client_type::text = ANY (ARRAY['individual'::character varying, 'business'::character varying]::text[])", name: "tax_clients_client_type_check"
+    t.check_constraint "denied_eic_actc_year IS NULL OR denied_eic_actc_year >= 1990 AND denied_eic_actc_year <= 2100", name: "tax_clients_denied_eic_actc_year_check"
+    t.check_constraint "filing_status IS NULL OR (filing_status::text = ANY (ARRAY['single'::character varying, 'married_filing_jointly'::character varying, 'married_filing_separately'::character varying, 'head_of_household'::character varying, 'qualifying_surviving_spouse'::character varying]::text[]))", name: "tax_clients_filing_status_check"
+    t.check_constraint "first_name IS NULL OR char_length(first_name::text) <= 100", name: "tax_clients_first_name_length"
+    t.check_constraint "last_name IS NULL OR char_length(last_name::text) <= 100", name: "tax_clients_last_name_length"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_clients_legacy_source_id_check"
+    t.check_constraint "notification_preference::text = ANY (ARRAY['email'::character varying, 'none'::character varying]::text[])", name: "tax_clients_notification_preference_check"
+    t.check_constraint "system_kind IS NULL OR archived_at IS NULL", name: "tax_clients_internal_not_archived"
+    t.check_constraint "system_kind IS NULL OR system_kind::text = 'internal'::text", name: "tax_clients_system_kind_check"
+  end
+
   create_table "tax_config_audit_logs", force: :cascade do |t|
     t.string "action", null: false
     t.bigint "annual_tax_config_id", null: false
@@ -6166,6 +6287,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_030000) do
     t.index ["annual_tax_config_id", "created_at"], name: "idx_audit_logs_config_time"
     t.index ["annual_tax_config_id"], name: "index_tax_config_audit_logs_on_annual_tax_config_id"
     t.index ["created_at"], name: "index_tax_config_audit_logs_on_created_at"
+  end
+
+  create_table "tax_dependents", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.string "name", null: false
+    t.text "date_of_birth"
+    t.string "relationship"
+    t.integer "months_lived_with_client"
+    t.boolean "is_student", default: false, null: false
+    t.boolean "is_disabled", default: false, null: false
+    t.boolean "can_be_claimed_by_other", default: false, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_id", "tax_client_id" ], name: "idx_tax_dependents_org_client"
+    t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 200", name: "tax_dependents_name_check"
+    t.check_constraint "months_lived_with_client IS NULL OR months_lived_with_client >= 0 AND months_lived_with_client <= 12", name: "tax_dependents_months_check"
+    t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
   end
 
   create_table "tax_staff_access_grants", force: :cascade do |t|
@@ -8564,6 +8703,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_030000) do
   add_foreign_key "portal_notification_recipients", "users", on_delete: :cascade
   add_foreign_key "portal_thread_read_receipts", "client_portal_threads"
   add_foreign_key "portal_thread_read_receipts", "users"
+  add_foreign_key "practice_service_tasks", "organizations", on_delete: :restrict
+  add_foreign_key "practice_service_tasks", "practice_service_types", column: [ "practice_service_type_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_service_tasks_practice_service_type_tenant", on_delete: :restrict
+  add_foreign_key "practice_service_types", "organizations", on_delete: :restrict
   add_foreign_key "printer_profiles", "organizations"
   add_foreign_key "printer_profiles", "printer_profiles", column: "source_profile_id", on_delete: :nullify
   add_foreign_key "printer_profiles", "users", column: "created_by_id", on_delete: :nullify
@@ -8605,7 +8747,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_030000) do
   add_foreign_key "tax_audit_logs", "organizations", on_delete: :restrict
   add_foreign_key "tax_audit_logs", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "tax_brackets", "filing_status_configs"
+  add_foreign_key "tax_client_contacts", "organizations", on_delete: :restrict
+  add_foreign_key "tax_client_contacts", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_client_contacts_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_client_service_types", "organizations", on_delete: :restrict
+  add_foreign_key "tax_client_service_types", "practice_service_types", column: [ "practice_service_type_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_client_service_types_practice_service_type_tenant", on_delete: :restrict
+  add_foreign_key "tax_client_service_types", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_client_service_types_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_clients", "companies", column: [ "linked_company_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_clients_linked_company_tenant", on_delete: :restrict
+  add_foreign_key "tax_clients", "organizations", on_delete: :restrict
+  add_foreign_key "tax_clients", "users", column: "archived_by_id", on_delete: :restrict
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
+  add_foreign_key "tax_dependents", "organizations", on_delete: :restrict
+  add_foreign_key "tax_dependents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_staff_access_grants", "organizations", on_delete: :restrict
   add_foreign_key "tax_staff_access_grants", "users", column: "granted_by_id", on_delete: :nullify
   add_foreign_key "tax_staff_access_grants", "users", column: "revoked_by_id", on_delete: :nullify

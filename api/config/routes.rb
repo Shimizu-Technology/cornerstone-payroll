@@ -94,6 +94,24 @@ Rails.application.routes.draw do
       namespace :tax_practice, format: false do
         get :context, to: "context#show"
         get :admin_context, to: "context#admin"
+        # Tax Client Master and service catalog (#971).
+        resources :clients, only: %i[index show create update] do
+          collection { post :ensure_internal }
+          member do
+            post :archive
+            post :unarchive
+            post :reveal_sensitive
+          end
+          resources :contacts, controller: "client_contacts", only: %i[index create update destroy]
+          resources :dependents, controller: "client_dependents", only: %i[index create update destroy]
+          resources :service_types, controller: "client_service_types", only: %i[index create destroy]
+        end
+        resources :service_types, only: %i[index create update] do
+          resources :tasks, controller: "service_tasks", only: %i[index create update destroy]
+        end
+        resources :client_imports, only: :create do
+          collection { post :preview }
+        end
       end if payroll_routes
 
       resources :form_500s, only: [] do

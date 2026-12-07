@@ -117,7 +117,10 @@ module RlsTables
   # FORCE row level security unconditionally, and RlsDatabase.isolated_table_status
   # and verify_isolated_runtime! verify them separately. p2.02+ and p3.05
   # register their tables here.
-  RLS_TAX_PROTECTED_TABLES = %w[tax_audit_logs].freeze
+  RLS_TAX_PROTECTED_TABLES = %w[
+    practice_service_tasks practice_service_types tax_audit_logs tax_client_contacts tax_client_service_types
+    tax_clients tax_dependents
+  ].freeze
   RLS_WEBSITE_PROTECTED_TABLES = [].freeze
 
   # RlsDatabase.install_tax_policy! options per Tax table (portal: and

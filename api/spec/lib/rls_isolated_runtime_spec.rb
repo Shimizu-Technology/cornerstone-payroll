@@ -94,8 +94,9 @@ RSpec.describe "Isolated Tax RLS runtime helpers" do
       RlsDatabase.reset_isolated_runtime_cache!
       ActiveRecord::Base.connection_pool.with_connection do |connection|
         expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([])
-        expect(RlsDatabase.isolated_table_status(connection))
-          .to contain_exactly(include("table" => "tax_audit_logs", "installed" => true, "forced" => true, "policy" => true))
+        status = RlsDatabase.isolated_table_status(connection)
+        expect(status.pluck("table")).to match_array(RlsTables::RLS_TAX_PROTECTED_TABLES)
+        expect(status).to all(include("installed" => true, "forced" => true, "policy" => true))
       end
     end
   end

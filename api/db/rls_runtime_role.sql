@@ -24,6 +24,12 @@ GRANT EXECUTE ON FUNCTION tax_audit_log_append(bigint, text, text, text, text, b
 -- Tax Practice requests read one active Tax staff grant through this lookup, uncached,
 -- before entering the Tax staff scope (#970).
 GRANT EXECUTE ON FUNCTION tax_staff_grant_lookup(bigint, bigint) TO payroll_app;
+-- Public intake matches a submission to an existing tax client by email, receiving
+-- only the client id (#971).
+GRANT EXECUTE ON FUNCTION tax_intake_match_email_digest(bigint, text) TO payroll_app;
+-- OrganizationCompanyTransfer asks only whether a company has tax client or Website
+-- links, never which (#971).
+GRANT EXECUTE ON FUNCTION company_has_tax_or_website_links(bigint) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.
