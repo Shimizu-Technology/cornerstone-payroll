@@ -38,6 +38,16 @@ RSpec.describe "Invoice tax_practice_origin database guards", :rls do
     expect { connection.transaction(requires_new: true) { yield } }.to raise_error(ActiveRecord::StatementInvalid, pattern)
   end
 
+  # Simulates a row written before the recipient guard: the owner skips
+  # triggers for one statement inside the example's transaction.
+  def without_recipient_guard
+    connection.execute("RESET ROLE")
+    connection.execute("SET LOCAL session_replication_role = replica")
+    yield
+    connection.execute("SET LOCAL session_replication_role = origin")
+    connection.execute("SET LOCAL ROLE payroll_app")
+  end
+
   def tax_return!(organization, business: false)
     TenantScope.with_tax_staff(organization.id) do
       client = if business
@@ -130,9 +140,20 @@ RSpec.describe "Invoice tax_practice_origin database guards", :rls do
       expect(recurrence).not_to be_valid
       refused(/tax_practice_invoice_automation_refused/) { recurrence.save!(validate: false) }
 
-      # A Payroll invoice billed to a tagged recipient is refused the same way.
+      # A Payroll invoice never bills a tagged recipient.
       tax_recipient_id = invoice.invoice_recipient_id
-      connection.execute("UPDATE invoices SET invoice_recipient_id = #{tax_recipient_id} WHERE id = #{payroll_invoice.id}")
+      refused(/tax_practice_recipient_needs_tax_invoice/) do
+        connection.execute("UPDATE invoices SET invoice_recipient_id = #{tax_recipient_id} WHERE id = #{payroll_invoice.id}")
+      end
+      refused(/tax_practice_recipient_needs_tax_invoice/) do
+        Invoice.new(organization: org_a, finance_book: book_a, invoice_billing_profile: profile_a, invoice_recipient_id: tax_recipient_id,
+          invoice_number: "GUARD-1", invoice_date: Date.new(2026, 12, 1)).save!(validate: false)
+      end
+
+      # A row from before that guard is still refused automation.
+      without_recipient_guard do
+        connection.execute("UPDATE invoices SET invoice_recipient_id = #{tax_recipient_id} WHERE id = #{payroll_invoice.id}")
+      end
       refused(/tax_practice_invoice_automation_refused/) do
         InvoiceSendSchedule.new(organization: org_a, finance_book: book_a, invoice: payroll_invoice, recipients: [ "a@example.test" ],
           send_at: Time.current).save!(validate: false)

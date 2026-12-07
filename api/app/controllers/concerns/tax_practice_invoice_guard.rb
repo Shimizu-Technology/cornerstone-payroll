@@ -2,21 +2,24 @@
 
 # The §7216 guard for the Payroll Invoice Center admin controllers (#976).
 #
-# - visible_invoices and visible_recipients apply Invoice.payroll_visible and
-#   InvoiceRecipient.payroll_visible unless the actor is Tax-cleared
-#   (TaxPracticeInvoiceAccess.payroll_cleared?). A Payroll-only admin who
-#   guesses a tagged ID gets the same 404 as for a missing one.
+# - tax_visible returns a looked-up invoice or recipient unless it is tagged
+#   (Invoice#tax_practice_restricted?) and the actor isn't Tax-cleared
+#   (TaxPracticeInvoiceAccess.payroll_cleared?), so a Payroll-only admin who
+#   guesses a tagged ID gets the same 404 as for a missing one, and ordinary
+#   rows never run the clearance check.
 # - tax_practice_record! marks a request that touches a tagged invoice or
 #   recipient: Payroll's Auditable writes nothing for it (no taxpayer name,
 #   email or invoice ID in audit_logs), and audit_tax_practice_access writes
 #   the entry to tax_audit_logs instead, fail-closed. A read or download is
 #   recorded before the response leaves (503 with the body withheld if that
 #   fails); a mutation runs in one transaction with its entry, so a failed
-#   audit rolls it back, and a refused or failed mutation rolls back and is
-#   recorded as such.
+#   audit rolls it back, and a refused, failed or raising mutation (a 404 on
+#   a payment or credit note, a missing parameter) rolls back and is recorded
+#   as denied or error.
 #
 # Including controllers declare around_action :audit_tax_practice_access
-# after the before_action that finds the record.
+# after the before_action that finds the record and before any lookup inside
+# it (a payment or credit note), so that lookup's 404 is recorded too.
 module TaxPracticeInvoiceGuard
   extend ActiveSupport::Concern
   include TaxAuditable
@@ -37,17 +40,16 @@ module TaxPracticeInvoiceGuard
     )
   end
 
-  def visible_invoices(relation)
-    tax_invoice_cleared? ? relation : relation.payroll_visible
+  def tax_visible(record)
+    record if record && (!tax_practice_restricted?(record) || tax_invoice_cleared?)
   end
 
-  def visible_recipients(relation)
-    tax_invoice_cleared? ? relation : relation.payroll_visible
+  def tax_practice_restricted?(record)
+    record.is_a?(Invoice) ? record.tax_practice_restricted? : record.tax_practice_origin?
   end
 
   def tax_practice_record!(record)
-    restricted = record.is_a?(Invoice) ? record.tax_practice_restricted? : record&.tax_practice_origin?
-    return unless restricted
+    return unless record && tax_practice_restricted?(record)
 
     skip_default_audit_log!
     @tax_audit_organization_id = record.organization_id
@@ -64,16 +66,27 @@ module TaxPracticeInvoiceGuard
       return yield
     end
 
-    ApplicationRecord.transaction(requires_new: true) do
-      yield
-      raise ActiveRecord::Rollback unless response.successful?
+    begin
+      ApplicationRecord.transaction(requires_new: true) do
+        yield
+        raise ActiveRecord::Rollback unless response.successful?
 
-      record_tax_audit!("mutation", resource: record, http_status: response.status, metadata: tax_practice_metadata)
+        record_tax_audit!("mutation", resource: record, http_status: response.status, metadata: tax_practice_metadata)
+      end
+    rescue TaxAuditable::AuditWriteFailed
+      raise
+    rescue StandardError => error
+      # Rolled back; recorded with the status Rails maps it to, then handled
+      # by the controller's rescue_from as usual.
+      record_tax_practice_failure!(record, ActionDispatch::ExceptionWrapper.status_code_for_exception(error.class.name))
+      raise
     end
-    return if response.successful?
+    record_tax_practice_failure!(record, response.status) unless response.successful?
+  end
 
-    record_tax_audit!("mutation", outcome: response.status >= 500 ? "error" : "denied", http_status: response.status,
-      resource: record, metadata: tax_practice_metadata)
+  def record_tax_practice_failure!(record, status)
+    record_tax_audit!("mutation", outcome: status < 500 ? "denied" : "error",
+      http_status: status, resource: record, metadata: tax_practice_metadata)
   end
 
   # A recurrence or scheduled email on a tagged invoice: a logged 422.

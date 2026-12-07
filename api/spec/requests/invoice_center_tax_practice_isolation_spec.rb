@@ -128,6 +128,16 @@ RSpec.describe "Invoice Center §7216 isolation", type: :request do
       expect_no_taxpayer_data
     end
 
+    it "never runs the Tax clearance check for an ordinary invoice" do
+      expect(TaxPracticeInvoiceAccess).not_to receive(:payroll_cleared?)
+      get "/api/v1/admin/invoices/#{visible_invoice.id}", headers: headers
+      expect(response).to have_http_status(:ok)
+      post "/api/v1/admin/invoices/#{visible_invoice.id}/preview_pdf", headers: headers
+      expect(response).to have_http_status(:ok)
+      get "/api/v1/admin/invoice_receivables/statement", params: { recipient_id: customer.id }, headers: headers
+      expect(response).to have_http_status(:ok)
+    end
+
     it "is not cleared by a Tax grant without a verified second factor" do
       clear_for_tax!(payroll_admin)
       get "/api/v1/admin/invoices/#{tax_invoice.id}", headers: sign_in(payroll_admin, two_factor_enabled: false)
@@ -192,6 +202,29 @@ RSpec.describe "Invoice Center §7216 isolation", type: :request do
       expect(response).to have_http_status(:service_unavailable)
       expect(response.media_type).to eq("application/json")
       expect(response.headers["Content-Disposition"]).to be_nil
+      expect(payroll_audit_rows.size).to eq(audit_before)
+    end
+
+    it "records a missing payment or credit note, and a raising action, on a tagged invoice as denied in tax_audit_logs" do
+      tax_invoice.update_columns(status: "open", issued_at: Time.current)
+      audit_before = payroll_audit_rows.size
+
+      post "/api/v1/admin/invoices/#{tax_invoice.id}/payments/999999999/reverse", params: { reason: "x" }, headers: headers, as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 404,
+        resource_type: "Invoice", resource_id: tax_invoice.id.to_s, action: "api/v1/admin/invoice_payments#reverse")
+
+      post "/api/v1/admin/invoices/#{tax_invoice.id}/credit_notes/999999999/void", params: { reason: "x" }, headers: headers, as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 404,
+        action: "api/v1/admin/invoice_credit_notes#void")
+
+      # params.require raises inside the action; the entry records the status Rails maps it to.
+      patch "/api/v1/admin/invoices/#{tax_invoice.id}/update_status", params: {}, headers: headers, as: :json
+      expect(response).to have_http_status(:bad_request)
+      expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 400,
+        action: "api/v1/admin/invoices#update_status")
+
       expect(payroll_audit_rows.size).to eq(audit_before)
     end
 

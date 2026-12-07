@@ -52,17 +52,24 @@ module Api
         private
 
         def set_statement_recipient
-          @recipient = visible_recipients(InvoiceRecipient).find_by(id: params[:recipient_id], finance_book: current_finance_book)
+          @recipient = tax_visible(InvoiceRecipient.find_by(id: params[:recipient_id], finance_book: current_finance_book))
           unless @recipient
             render json: { error: "Invoice recipient not found" }, status: :not_found
             return
           end
 
-          tax_practice_record!(@recipient.tax_practice_origin? ? @recipient : statement_invoices.find_by(tax_practice_origin: true))
+          invoices = statement_invoices
+          tax_practice_record!(@recipient.tax_practice_origin? ? @recipient : (invoices.find_by(tax_practice_origin: true) if @statement_tagged))
         end
 
+        # A Tax Practice invoice on a Payroll customer's statement only for a
+        # Tax-cleared actor; the clearance check runs only when one exists.
         def statement_invoices
-          visible_invoices(Invoice).where(finance_book: current_finance_book, invoice_recipient: @recipient)
+          @statement_invoices ||= begin
+            scope = Invoice.where(finance_book: current_finance_book, invoice_recipient: @recipient)
+            @statement_tagged = @recipient.tax_practice_origin? || scope.where(tax_practice_origin: true).exists?
+            @statement_tagged && !tax_invoice_cleared? ? scope.payroll_visible : scope
+          end
         end
       end
     end

@@ -15,6 +15,10 @@ require "pg"
 #   send schedule on a tagged invoice, or on an invoice whose recipient is
 #   tagged, so a taxpayer's email never reaches Payroll-visible invoice
 #   events. A recurrence may still be deactivated and a schedule cancelled.
+# - require_tax_invoice_for_tax_recipient (BEFORE INSERT OR UPDATE OF
+#   invoice_recipient_id, tax_practice_origin on invoices): a tagged
+#   recipient is billed only on a tagged invoice, so no Payroll-visible
+#   invoice can carry a taxpayer's name or email.
 # - require_tax_practice_linked_invoice (BEFORE INSERT OR UPDATE OF
 #   linked_invoice_id on tax_returns): a return links only to a tagged invoice
 #   of its own organization. The composite (linked_invoice_id,
@@ -25,13 +29,16 @@ module InvoiceTaxPracticeOriginGuards
 
   ORIGIN_FUNCTION_NAME = "keep_invoice_tax_practice_origin"
   AUTOMATION_FUNCTION_NAME = "refuse_tax_practice_invoice_automation"
+  RECIPIENT_FUNCTION_NAME = "require_tax_invoice_for_tax_recipient"
+  RECIPIENT_TRIGGER_NAME = "invoices_tax_practice_recipient_tagged"
   LINK_FUNCTION_NAME = "require_tax_practice_linked_invoice"
   LINK_TRIGGER_NAME = "tax_returns_linked_invoice_tagged"
-  FUNCTION_NAMES = [ ORIGIN_FUNCTION_NAME, AUTOMATION_FUNCTION_NAME, LINK_FUNCTION_NAME ].freeze
+  FUNCTION_NAMES = [ ORIGIN_FUNCTION_NAME, AUTOMATION_FUNCTION_NAME, RECIPIENT_FUNCTION_NAME, LINK_FUNCTION_NAME ].freeze
   TRIGGER_FUNCTION_ATTRIBUTES = { security_definer: false, config: [ "search_path=pg_catalog, pg_temp" ] }.freeze
 
   ORIGIN_ERROR = "invoice_tax_practice_origin_fixed"
   AUTOMATION_ERROR = "tax_practice_invoice_automation_refused"
+  RECIPIENT_ERROR = "tax_practice_recipient_needs_tax_invoice"
   LINK_ERROR = "tax_return_linked_invoice_untagged"
 
   def self.origin_trigger_name(table)
@@ -105,6 +112,26 @@ module InvoiceTaxPracticeOriginGuards
       $$;
 
       #{automation_triggers.join("\n")}
+      CREATE OR REPLACE FUNCTION #{RECIPIENT_FUNCTION_NAME}()
+      RETURNS trigger
+      LANGUAGE plpgsql
+      SET search_path = pg_catalog, pg_temp
+      AS $$
+      BEGIN
+        IF NOT NEW.tax_practice_origin AND EXISTS (
+          SELECT 1 FROM #{target}.invoice_recipients r WHERE r.id = NEW.invoice_recipient_id AND r.tax_practice_origin
+        ) THEN
+          RAISE EXCEPTION '#{RECIPIENT_ERROR}: a Tax Practice recipient is billed only on a Tax Practice invoice'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+
+      CREATE OR REPLACE TRIGGER #{RECIPIENT_TRIGGER_NAME}
+        BEFORE INSERT OR UPDATE OF invoice_recipient_id, tax_practice_origin ON invoices
+        FOR EACH ROW EXECUTE FUNCTION #{RECIPIENT_FUNCTION_NAME}();
+
       CREATE OR REPLACE FUNCTION #{LINK_FUNCTION_NAME}()
       RETURNS trigger
       LANGUAGE plpgsql
@@ -133,6 +160,8 @@ module InvoiceTaxPracticeOriginGuards
     [
       "DROP TRIGGER IF EXISTS #{LINK_TRIGGER_NAME} ON #{target}.tax_returns;",
       "DROP FUNCTION IF EXISTS #{target}.#{LINK_FUNCTION_NAME}();",
+      "DROP TRIGGER IF EXISTS #{RECIPIENT_TRIGGER_NAME} ON #{target}.invoices;",
+      "DROP FUNCTION IF EXISTS #{target}.#{RECIPIENT_FUNCTION_NAME}();",
       *AUTOMATION_TABLES.map { |table| "DROP TRIGGER IF EXISTS #{automation_trigger_name(table)} ON #{target}.#{table};" },
       "DROP FUNCTION IF EXISTS #{target}.#{AUTOMATION_FUNCTION_NAME}();",
       *TAGGED_TABLES.map { |table| "DROP TRIGGER IF EXISTS #{origin_trigger_name(table)} ON #{target}.#{table};" },

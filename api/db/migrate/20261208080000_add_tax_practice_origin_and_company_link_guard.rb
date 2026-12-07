@@ -14,8 +14,9 @@ require_relative "support/invoice_tax_practice_origin_guards"
 #   invoice, pinned to the return's organization by a composite foreign key,
 #   and linked from at most one return.
 # - InvoiceTaxPracticeOriginGuards: the tag never changes, no live recurrence
-#   or send schedule on a tagged invoice or recipient, and a return links only
-#   to a tagged invoice.
+#   or send schedule on a tagged invoice or recipient, a tagged recipient is
+#   billed only on a tagged invoice, and a return links only to a tagged
+#   invoice.
 #
 # company_has_tax_or_website_links(bigint), which
 # OrganizationCompanyTransfer#blockers calls, shipped with the Tax Client

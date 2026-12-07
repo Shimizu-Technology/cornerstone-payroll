@@ -17,7 +17,7 @@ module Api
         end
 
         def create
-          invoice = visible_invoices(Invoice).find_by(id: params.require(:invoice_id), finance_book_id: current_finance_book.id)
+          invoice = tax_visible(Invoice.find_by(id: params.require(:invoice_id), finance_book_id: current_finance_book.id))
           return render json: { error: "Invoice not found" }, status: :not_found unless invoice
           return refuse_tax_practice_automation!(invoice) if invoice.tax_practice_restricted?
           raise ArgumentError, "Only unpaid open invoices can be scheduled for email" unless invoice.open? && invoice.balance_due.positive?

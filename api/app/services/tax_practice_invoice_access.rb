@@ -26,19 +26,24 @@ module TaxPracticeInvoiceAccess
 
   module_function
 
+  # The in-memory checks, then the organization's switch and entitlement
+  # (one query, false for every organization without Tax Practice), and only
+  # then the session fence, isolated runtime, billing rights and grant.
   def payroll_cleared?(user:, organization_id:, finance_book:, clerk_payload:, view_as:)
     return false if user.nil? || organization_id.blank? || view_as || !clerk_payload.is_a?(Hash) || clerk_payload.key?("act")
     return false unless RlsContextGuard.enabled? && MfaPolicy.verified_second_factor?(clerk_payload)
+    return false unless workspace_and_firm_ops?(organization_id)
     return false if SharedIdentity::SessionFence.fenced?(user, clerk_payload)
 
     RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
-    cleared?(user: user, organization_id: organization_id, finance_book: finance_book)
+    billing_authorized?(user, organization_id, finance_book) &&
+      TaxStaffAccessGrant.lookup_active(user_id: user.id, organization_id: organization_id).present?
   rescue RlsDatabase::IsolatedRuntimeNotReadyError, ActiveRecord::ActiveRecordError
     false
   end
 
   def cleared?(user:, organization_id:, finance_book:)
-    billing_authorized?(user, organization_id, finance_book) && workspace_and_firm_ops?(organization_id) &&
+    workspace_and_firm_ops?(organization_id) && billing_authorized?(user, organization_id, finance_book) &&
       TaxStaffAccessGrant.lookup_active(user_id: user.id, organization_id: organization_id).present?
   end
 

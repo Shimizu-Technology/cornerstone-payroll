@@ -245,13 +245,15 @@ module Api
         end
 
         # Saved services from the book's senders plus product/service names
-        # already used on issued fee lines, for choosing what is tax prep.
+        # already used on issued fee lines, for choosing what is tax prep. Fee
+        # lines on Tax Practice invoices never appear (#976).
         def service_names(book)
           return [] unless book
 
           catalog = book.invoice_billing_profiles.flat_map { |profile| Array(profile.service_catalog) }
                         .filter_map { |entry| entry["name"] if entry.is_a?(Hash) && entry["line_kind"] == "service_fee" }
-          used = InvoiceLineItem.joins(:invoice).where(invoices: { finance_book_id: book.id }, line_kind: "service_fee")
+          used = InvoiceLineItem.joins(:invoice).merge(Invoice.payroll_visible)
+                                .where(invoices: { finance_book_id: book.id }, line_kind: "service_fee")
                                 .where.not(item_name: "").distinct.limit(200).pluck(:item_name)
           (catalog + used).map(&:squish).uniq { |name| name.downcase }.sort_by(&:downcase)
         end

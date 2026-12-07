@@ -76,8 +76,14 @@ RSpec.describe OrganizationCompanyTransfer do
 
   it "refuses when a non-tax selected invoice bills a tagged recipient" do
     tax_recipient = create(:invoice_recipient, organization: source, company: nil, tax_practice_origin: true)
-    # The model refuses this pairing for new work; older rows could still hold it.
+    # The model and require_tax_invoice_for_tax_recipient refuse this pairing;
+    # a row from before the guard could still hold it.
+    connection = ActiveRecord::Base.connection
+    expect { connection.transaction(requires_new: true) { invoice.update_columns(invoice_recipient_id: tax_recipient.id) } }
+      .to raise_error(ActiveRecord::StatementInvalid, /tax_practice_recipient_needs_tax_invoice/)
+    connection.execute("SET LOCAL session_replication_role = replica")
     invoice.update_columns(invoice_recipient_id: tax_recipient.id)
+    connection.execute("SET LOCAL session_replication_role = origin")
 
     expect(blockers).to include("Selected invoices bill a Tax Practice recipient")
     expect(blockers).not_to include("Selected billing profile has Tax Practice invoices")

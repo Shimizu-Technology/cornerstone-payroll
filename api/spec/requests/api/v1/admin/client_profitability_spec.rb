@@ -94,6 +94,26 @@ RSpec.describe "Client profitability", type: :request do
     expect(AuditLog.where(action: "client_profitability#update_settings").count).to eq(1)
   end
 
+  it "never offers a Tax Practice invoice's fee line or recipient to a Payroll-only admin (#976)" do
+    book = organization.finance_books.find_by!(is_default: true)
+    profile = create(:invoice_billing_profile, organization: organization, finance_book: book)
+    customer = create(:invoice_recipient, company: nil, organization: organization, finance_book: book, name: "Visible Customer")
+    taxpayer = create(:invoice_recipient, company: nil, organization: organization, finance_book: book, tax_practice_origin: true,
+      name: "Taxpayer Sample")
+    [ [ customer, "Monthly Bookkeeping", false ], [ taxpayer, "Schedule C for Taxpayer Sample", true ] ].each do |recipient, label, tagged|
+      invoice = build(:invoice, company: nil, organization: organization, finance_book: book, invoice_billing_profile: profile,
+        invoice_recipient: recipient, tax_practice_origin: tagged)
+      invoice.line_items.build(line_kind: "service_fee", item_name: label, description: label, quantity: 1, rate: 100, position: 0)
+      invoice.save!
+    end
+
+    get "/api/v1/admin/client_profitability"
+    expect(response).to have_http_status(:ok)
+    expect(json.dig("options", "service_names")).to include("Monthly Bookkeeping")
+    expect(response.body).not_to include("Schedule C")
+    expect(response.body).not_to include("Taxpayer Sample")
+  end
+
   it "queues a refresh, refuses a second one while it runs, and reports its status" do
     allow(TaxWorkHours::Configuration).to receive(:current).and_return(connected)
     allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 11, 21))

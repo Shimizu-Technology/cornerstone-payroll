@@ -17,7 +17,7 @@ module Api
         end
 
         def create
-          source = visible_invoices(Invoice).find_by(id: params.require(:source_invoice_id), finance_book_id: current_finance_book.id)
+          source = tax_visible(Invoice.find_by(id: params.require(:source_invoice_id), finance_book_id: current_finance_book.id))
           return render json: { error: "Invoice not found" }, status: :not_found unless source
           return refuse_tax_practice_automation!(source) if source.tax_practice_restricted?
           raise ArgumentError, "Issue a native invoice before making it recurring" unless source.origin == "native" && source.open?

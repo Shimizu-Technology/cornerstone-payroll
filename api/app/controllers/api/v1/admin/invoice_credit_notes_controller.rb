@@ -8,8 +8,10 @@ module Api
 
         before_action :require_admin!
         before_action :set_invoice
-        before_action :set_credit_note, only: :void
+        # Declared before the member lookup so its 404 on a Tax Practice
+        # invoice is recorded in tax_audit_logs too (#976).
         around_action :audit_tax_practice_access
+        before_action :set_credit_note, only: :void
 
         def create
           credit = InvoiceCreditService.issue!(
@@ -46,7 +48,7 @@ module Api
 
         def set_invoice
           # A Tax Practice invoice only for a Tax-cleared actor (#976).
-          @invoice = visible_invoices(Invoice).find_by(id: params[:invoice_id], finance_book_id: current_finance_book.id)
+          @invoice = tax_visible(Invoice.find_by(id: params[:invoice_id], finance_book_id: current_finance_book.id))
           return tax_practice_record!(@invoice) if @invoice
 
           render json: { error: "Invoice not found" }, status: :not_found

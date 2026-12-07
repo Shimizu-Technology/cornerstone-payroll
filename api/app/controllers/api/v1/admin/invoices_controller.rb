@@ -311,7 +311,7 @@ module Api
         end
 
         def set_invoice
-          @invoice = visible_invoices(invoice_scope).find_by(id: params[:id])
+          @invoice = tax_visible(invoice_scope.find_by(id: params[:id]))
           return tax_practice_record!(@invoice) if @invoice
 
           render json: { error: "Invoice not found" }, status: :not_found
