@@ -6,6 +6,7 @@ import { Keypad } from './Keypad';
 import { Panel } from './Panel';
 import { PinDots, type PinDotsMode } from './PinDots';
 import { entryReady, type IdleMessage, type KioskState } from './state';
+import { useTapGuardHandle } from './tapGuard';
 
 const DAY_MS = 86_400_000;
 /** Renewal notices: a quiet line from 7 days out, an amber panel under 2 days [J]. */
@@ -140,6 +141,8 @@ export function IdleScreen({
   useEffect(() => {
     headingRef.current?.focus({ preventScroll: true });
   }, [focusSeq]);
+  // Enter means Continue, so it waits for the forward lock like a tap (4.22 §6).
+  const guard = useTapGuardHandle();
 
   const { entry } = state;
   const busy = state.kind === 'checking';
@@ -243,7 +246,7 @@ export function IdleScreen({
           onDigit={onDigit}
           onDelete={onDelete}
           onErase={onErase}
-          onEnter={onContinue}
+          onEnter={() => { if (!guard.isLocked()) onContinue(); }}
           bounceReset={entry.step}
         />
         <button

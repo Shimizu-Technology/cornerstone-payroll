@@ -55,6 +55,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'historical-payroll' },
       { path: 'aire-history-approval' },
       { path: 'operating-profile' },
+      { path: 'closeout-checklist' },
       { path: 'package' },
       { path: 'policies' },
       { path: 'credentials' },
