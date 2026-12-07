@@ -140,6 +140,10 @@ Rails.application.routes.draw do
             member { post :download_url }
           end
         end
+        # The Tax audit log viewer and export, Tax admins only (#981).
+        resources :audit_logs, only: :index do
+          collection { get :export }
+        end
       end if payroll_routes
 
       resources :form_500s, only: [] do
