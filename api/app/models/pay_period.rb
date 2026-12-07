@@ -48,6 +48,9 @@ class PayPeriod < ApplicationRecord
   belongs_to :promoted_payment_prepared_by,
              class_name: "User",
              optional: true
+  belongs_to :supplemental_withholding_method_set_by,
+             class_name: "User",
+             optional: true
   has_many :training_replay_copies,
            class_name: "PayPeriod",
            foreign_key: :test_workspace_source_pay_period_id,
@@ -141,6 +144,10 @@ class PayPeriod < ApplicationRecord
   validates :cycle, inclusion: { in: CYCLES }
   validates :run_purpose, inclusion: { in: RUN_PURPOSES }
   validates :run_purpose_source, inclusion: { in: RUN_PURPOSE_SOURCES }
+  validates :supplemental_withholding_method, inclusion: { in: SupplementalWithholding::METHODS }, allow_nil: true
+  validates :supplemental_withholding_method_reason, presence: true, length: { maximum: 1_000 },
+            if: -> { supplemental_withholding_method.present? }
+  validates :supplemental_withholding_method_reason, absence: true, unless: -> { supplemental_withholding_method.present? }
   validates :test_workspace_role, inclusion: { in: TEST_WORKSPACE_ROLES }, allow_nil: true
   validates :promotion_payment_disposition,
             inclusion: { in: PROMOTION_PAYMENT_DISPOSITIONS },
@@ -213,6 +220,7 @@ class PayPeriod < ApplicationRecord
   validate :supplemental_target_must_be_regular
   validate :off_cycle_tips_excludes_base_salary
   validate :purpose_fields_change_only_in_draft
+  validate :supplemental_withholding_method_changes_only_in_draft
   validate :parallel_run_marker_cannot_be_cleared
   validate :parallel_run_cannot_be_committed
   validate :intake_stale_session_matches_period
@@ -841,6 +849,13 @@ class PayPeriod < ApplicationRecord
     return if status_in_database == "draft"
 
     errors.add(:run_purpose, "base salary, and recurring employee setup can only change while the pay period is a draft")
+  end
+
+  def supplemental_withholding_method_changes_only_in_draft
+    return unless persisted? && will_save_change_to_supplemental_withholding_method?
+    return if status_in_database == "draft"
+
+    errors.add(:supplemental_withholding_method, "can only change while the pay period is a draft")
   end
 
   def end_date_after_start_date

@@ -1,0 +1,10 @@
+# Guam DRT confirmation of the supplemental withholding treatment (issue
+# #1057): 22% flat, 37% over $1M of supplemental wages in a year, and the
+# aggregate method, applied to Guam Territorial Income Tax withholding under
+# 48 U.S.C. 1421i. Record who confirmed it, when, and the reference (letter,
+# email, or call notes) once the CPA has confirmed it with DRT.
+shared:
+  guam_confirmation:
+    confirmed_by:
+    confirmed_on:
+    reference:

@@ -32,6 +32,7 @@ import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, organizationPackagePat
 const sectionLabels: Record<string, string> = {
   core: 'Payroll setup',
   intake: 'Payroll intake',
+  payroll: 'Payroll withholding',
   client_portal: 'Client portal',
   year_end: 'Year-end filing',
   employee_portal: 'Employee portal',
@@ -45,6 +46,10 @@ const settingValueLabels: Record<string, Record<string, string>> = {
     mosa_revel: 'Revel hours + change workbook',
     spike_email: 'Spike email',
     cornerstone_workbook: 'Cornerstone payroll workbook',
+  },
+  'withholding.supplemental_method': {
+    flat_rate: 'Flat supplemental rate',
+    aggregate: 'Aggregate with regular pay',
   },
   hours_source: {
     manual: 'Manual entry',
