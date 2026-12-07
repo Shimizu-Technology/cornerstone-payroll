@@ -97,3 +97,21 @@ it('shows only the method lines on a regular run whose bonus crossed the limit',
   expect(screen.getByRole('list', { name: 'Withholding method by employee' }).textContent).toContain('Juniper Moss');
   expect(screen.queryByRole('button')).toBeNull();
 });
+
+it('follows the reloaded run after a successful save, so approval hides the change control', async () => {
+  const saved = bonusRun().supplemental_withholding!;
+  const runOverride = { ...saved, resolution: { method: 'flat_rate' as const, source: 'run' as const, source_label: 'Set on this run', reason: 'Same', set_by: 'Dafne' } };
+  mocks.setMethod.mockResolvedValue({ pay_period: { id: 9, status: 'draft', supplemental_withholding: runOverride } });
+  const onChanged = vi.fn().mockResolvedValue('loaded');
+  const { rerender } = render(<PayRunSupplementalWithholding payPeriod={bonusRun()} canEdit onChanged={onChanged} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Change method for this run' }));
+  fireEvent.change(screen.getByLabelText('Method for this run'), { target: { value: 'flat_rate' } });
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Same' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save method' }));
+  await waitFor(() => expect(onChanged).toHaveBeenCalled());
+
+  // The run is approved later in the same view: the server now says it isn't editable.
+  rerender(<PayRunSupplementalWithholding payPeriod={bonusRun({ status: 'approved', supplemental_withholding: { ...runOverride, editable: false } })} canEdit onChanged={onChanged} />);
+  expect(screen.queryByRole('button', { name: 'Change method for this run' })).toBeNull();
+});

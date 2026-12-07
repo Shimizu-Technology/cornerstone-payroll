@@ -67,6 +67,9 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
   async function reload(saved?: PayPeriod) {
     const result = await onChanged(saved);
     setReloadFailed(result === 'failed');
+    // A completed reload carries the run's current settings; drop the saved copy
+    // so a later status change (such as approval) can't show stale controls.
+    if (result !== 'failed') setSavedInfo(null);
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
