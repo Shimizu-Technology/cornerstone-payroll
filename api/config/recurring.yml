@@ -131,6 +131,13 @@ production:
     queue: default
     schedule: every day at 2am
 
+  # Operations Board cycles for the new ChST day (#977). No-op, touching no
+  # Tax table, until an organization turns on org.tax_practice.workspace.
+  generate_practice_operation_cycles:
+    class: PracticeOperationCycleGenerationJob
+    queue: default
+    schedule: "30 0 * * * Pacific/Guam"
+
   create_recurring_invoice_drafts:
     class: InvoiceRecurrenceDispatchJob
     queue: default

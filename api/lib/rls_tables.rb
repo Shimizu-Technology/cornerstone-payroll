@@ -118,8 +118,10 @@ module RlsTables
   # and verify_isolated_runtime! verify them separately. p2.02+ and p3.05
   # register their tables here.
   RLS_TAX_PROTECTED_TABLES = %w[
-    practice_service_tasks practice_service_types tax_audit_logs tax_client_contacts tax_client_service_types
-    tax_clients tax_dependents tax_return_income_sources tax_return_workflow_events tax_returns tax_workflow_stages
+    practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
+    practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
+    tax_audit_logs tax_client_contacts tax_client_service_types tax_clients tax_dependents tax_return_income_sources
+    tax_return_workflow_events tax_returns tax_workflow_stages
   ].freeze
   RLS_WEBSITE_PROTECTED_TABLES = [].freeze
 

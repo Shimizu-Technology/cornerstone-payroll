@@ -1,0 +1,243 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require "caxlsx"
+
+# p2.09 (#977): the Daily Task Board behind TaxPractice::BaseController, for
+# every Tax staff role, with optional same-organization links to a tax
+# client, service type or tax return, and spreadsheet preview/import.
+RSpec.describe "Api::V1::TaxPractice daily task board", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:organization) { create(:organization) }
+  let(:other_org) { create(:organization) }
+  let(:preparer) { create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_daily_preparer") }
+  let(:reviewer) { create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_daily_reviewer") }
+  let(:base) { "/api/v1/tax_practice/daily_tasks" }
+  let(:imports) { "/api/v1/tax_practice/daily_task_imports" }
+  let!(:links) do
+    as_tax_staff(organization) do
+      client = TaxClient.create!(organization: organization, first_name: "Avery", last_name: "Sample")
+      other_client = TaxClient.create!(organization: organization, first_name: "Blair", last_name: "Sample")
+      { client: client, other_client: other_client,
+        service: PracticeServiceType.create!(organization: organization, name: "Individual return"),
+        tax_return: TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2026) }
+    end
+  end
+  let!(:foreign) do
+    as_tax_staff(other_org) do
+      client = TaxClient.create!(organization: other_org, first_name: "Drew", last_name: "Elsewhere")
+      { client: client, service: PracticeServiceType.create!(organization: other_org, name: "Elsewhere service"),
+        tax_return: TaxReturn.create!(organization: other_org, tax_client: client, tax_year: 2026) }
+    end
+  end
+
+  around do |example|
+    original = ENV.fetch("REQUIRE_MFA", nil)
+    ENV["REQUIRE_MFA"] = "false"
+    # 2026-12-08 10:00 in Guam (ChST).
+    travel_to(Time.utc(2026, 12, 8, 0, 0, 0)) { example.run }
+  ensure
+    original.nil? ? ENV.delete("REQUIRE_MFA") : ENV["REQUIRE_MFA"] = original
+  end
+
+  before do
+    RlsDatabase.reset_isolated_runtime_cache!
+    tax_workspace_on!(organization)
+    tax_grant!(preparer, organization)
+    tax_grant!(reviewer, organization)
+  end
+
+  after { RlsDatabase.reset_isolated_runtime_cache! }
+
+  def json_post(path, user, params = {})
+    post path, headers: tax_sign_in(user), params: params, as: :json
+  end
+
+  def board(user = preparer, **params)
+    get base, headers: tax_sign_in(user), params: params
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body.fetch("daily_tasks")
+  end
+
+  def upload(content, name: "tasks.csv", type: "text/csv")
+    Rack::Test::UploadedFile.new(StringIO.new(content), type, original_filename: name)
+  end
+
+  def xlsx(rows, formula: false)
+    package = Axlsx::Package.new
+    package.workbook.add_worksheet(name: "Tasks") do |sheet|
+      rows.each { |row| sheet.add_row(row) }
+      sheet.add_row([ "Totals", "=1+1" ], escape_formulas: false) if formula
+    end
+    package.to_stream.read
+  end
+
+  it "creates, edits, filters and deletes tasks by ChST date with optional same-organization links" do
+    json_post(base, preparer, daily_task: { task_date: "2026-12-08", title: "Call client about W-2", priority: "high",
+      assigned_to_id: preparer.id, tax_return_id: links[:tax_return].id, practice_service_type_id: links[:service].id })
+    expect(response).to have_http_status(:created), response.body
+    task = response.parsed_body.fetch("daily_task")
+    expect(task).to include("tax_client_id" => links[:client].id, "tax_client_name" => "Sample, Avery", "position" => 0,
+      "created_by_id" => preparer.id, "status" => "not_started")
+    json_post(base, reviewer, daily_task: { task_date: "2026-12-08", title: "Review returns", assigned_to_id: reviewer.id })
+    json_post(base, reviewer, daily_task: { task_date: "2026-12-09", title: "Tomorrow" })
+
+    expect(board.pluck("title")).to eq([ "Call client about W-2", "Review returns" ])
+    expect(board(scope: "mine").pluck("title")).to eq([ "Call client about W-2" ])
+    expect(board(priority: "high").size).to eq(1)
+    expect(board(tax_client_id: links[:client].id).size).to eq(1)
+    expect(board(from: "2026-12-08", to: "2026-12-09").size).to eq(3)
+    get base, headers: tax_sign_in(preparer), params: { priority: "someday" }
+    expect(response).to have_http_status(:unprocessable_content)
+    get base, headers: tax_sign_in(preparer), params: { from: "2026-01-01", to: "2026-12-31" }
+    expect(response.parsed_body.fetch("code")).to eq("invalid_filter")
+
+    patch "#{base}/#{task.fetch('id')}", headers: tax_sign_in(reviewer), as: :json, params: { daily_task: { status: "completed" } }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("daily_task")).to include("done" => true, "completed_by_id" => reviewer.id)
+    expect(board(status: "done").size).to eq(1)
+    patch "#{base}/#{task.fetch('id')}", headers: tax_sign_in(reviewer), as: :json, params: { daily_task: { status: "in_review" } }
+    expect(response.parsed_body.fetch("daily_task")).to include("completed_at" => nil, "completed_by_id" => nil)
+
+    [
+      { tax_client_id: foreign[:client].id }, { practice_service_type_id: foreign[:service].id },
+      { tax_return_id: foreign[:tax_return].id }, { tax_client_id: links[:other_client].id, tax_return_id: links[:tax_return].id },
+      { assigned_to_id: create(:user, organization: other_org, company: nil, role: :tax_only).id }, { status: "archived" }
+    ].each do |attributes|
+      json_post(base, preparer, daily_task: { task_date: "2026-12-08", title: "Bad link", **attributes })
+      expect(response).to have_http_status(:unprocessable_content), attributes.inspect
+      expect(response.parsed_body.fetch("code")).to eq("daily_task_invalid")
+    end
+    json_post(base, preparer, daily_task: { task_date: "12/08/2026", title: "Bad date" })
+    expect(response.parsed_body.fetch("code")).to eq("invalid_date")
+
+    delete "#{base}/#{task.fetch('id')}", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:no_content)
+    get "#{base}/#{task.fetch('id')}", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:not_found)
+
+    entries = tax_audit_entries
+    expect(entries.map(&:event_category).uniq).to include("read", "mutation")
+    expect(entries.select { |entry| entry.outcome == "denied" }.size).to be >= 8
+    expect(payroll_audit_actions.grep(/tax_practice|daily/)).to be_empty
+  end
+
+  it "reorders a date, bulk-creates all or nothing, and copies to another date once" do
+    ids = %w[First Second Third].map do |title|
+      json_post(base, preparer, daily_task: { task_date: "2026-12-08", title: title })
+      response.parsed_body.dig("daily_task", "id")
+    end
+
+    json_post("#{base}/reorder", preparer, task_date: "2026-12-08", task_ids: ids.reverse)
+    expect(response).to have_http_status(:ok), response.body
+    expect(board.pluck("id")).to eq(ids.reverse)
+    json_post("#{base}/reorder", preparer, task_date: "2026-12-08", task_ids: ids.first(2))
+    expect(response.parsed_body.fetch("code")).to eq("daily_task_order_invalid")
+
+    json_post("#{base}/bulk_create", preparer, task_date: "2026-12-08", tasks: [ { title: "Bulk one" }, { title: "" } ])
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("daily_task_invalid")
+    expect(board.size).to eq(3)
+    json_post("#{base}/bulk_create", preparer, task_date: "2026-12-08", tasks: Array.new(101) { { title: "Too many" } })
+    expect(response.parsed_body.fetch("code")).to eq("bulk_tasks_invalid")
+    json_post("#{base}/bulk_create", preparer, task_date: "2026-12-08", tasks: [ { title: "Bulk one", priority: "urgent" },
+      { title: "Bulk two", tax_client_id: links[:client].id } ])
+    expect(response).to have_http_status(:created), response.body
+    expect(board.pluck("title").last(2)).to eq([ "Bulk one", "Bulk two" ])
+
+    patch "#{base}/#{ids.first}", headers: tax_sign_in(preparer), as: :json, params: { daily_task: { status: "completed" } }
+    json_post("#{base}/copy_to_date", reviewer, task_ids: ids, target_date: "2026-12-09")
+    expect(response).to have_http_status(:created), response.body
+    copies = response.parsed_body.fetch("daily_tasks")
+    expect(copies.pluck("copied_from_id")).to eq(ids)
+    expect(copies.pluck("status")).to all(eq("not_started"))
+    expect(copies.pluck("created_by_id")).to all(eq(reviewer.id))
+
+    json_post("#{base}/copy_to_date", reviewer, task_ids: ids, target_date: "2026-12-09")
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("created_count" => 0, "skipped_ids" => ids)
+    expect(board(date: "2026-12-09").size).to eq(3)
+
+    foreign_task = as_tax_staff(other_org) do
+      PracticeDailyTask.create!(organization: other_org, task_date: Date.new(2026, 12, 8), title: "Elsewhere")
+    end
+    json_post("#{base}/copy_to_date", reviewer, task_ids: [ foreign_task.id ], target_date: "2026-12-09")
+    expect(response).to have_http_status(:not_found)
+    expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 404)
+  end
+
+  it "previews and imports CSV and XLSX spreadsheets with strict links and safe parsing" do
+    csv = <<~CSV
+      Client,Comments,Status,Priority,Due Date,tax_client_id,tax_return_id,Staff
+      Prepare 1040,Waiting on W-2,1 - Not Started,high,12/15/2026,#{links[:client].id},#{links[:tax_return].id},Someone
+      Review GRT,,3 - Reviewing,,2026-12-20,,,
+      Foreign client,,,,,#{foreign[:client].id},,
+      Mismatch,,,,,#{links[:other_client].id},#{links[:tax_return].id},
+    CSV
+    post "#{imports}/preview", headers: tax_sign_in(preparer), params: { task_date: "2026-12-08", file: upload(csv) }
+    expect(response).to have_http_status(:ok), response.body
+    preview = response.parsed_body
+    expect(preview).to include("format" => "csv", "total_rows" => 4, "valid_rows" => 2, "invalid_rows" => 2, "dry_run" => true,
+      "ignored_columns" => [ "Staff" ])
+    expect(preview.fetch("rows").first).to include("title" => "Prepare 1040", "task_status" => "not_started", "priority" => "high")
+    expect(preview.fetch("rows").second).to include("task_status" => "in_review")
+    expect(as_tax_staff(organization) { PracticeDailyTask.count }).to eq(0)
+
+    post imports, headers: tax_sign_in(preparer), params: { task_date: "2026-12-08", file: upload(csv) }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("import_rows_invalid")
+    post imports, headers: tax_sign_in(preparer), params: { task_date: "2026-12-08", file: upload(csv), skip_invalid_rows: "true" }
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body.fetch("created_count")).to eq(2)
+    expect(board.map { |task| task.slice("title", "due_on", "tax_return_id") }).to eq([
+      { "title" => "Prepare 1040", "due_on" => "2026-12-15", "tax_return_id" => links[:tax_return].id },
+      { "title" => "Review GRT", "due_on" => "2026-12-20", "tax_return_id" => nil }
+    ])
+
+    workbook = xlsx([ %w[Title Priority Status], [ "Workbook task", "urgent", "Done" ] ])
+    post imports, headers: tax_sign_in(preparer), params: { task_date: "2026-12-09",
+      file: upload(workbook, name: "tasks.xlsx", type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") }
+    expect(response).to have_http_status(:created), response.body
+    expect(board(date: "2026-12-09").first).to include("title" => "Workbook task", "priority" => "urgent", "status" => "completed",
+      "completed_by_id" => preparer.id)
+
+    post "#{imports}/preview", headers: tax_sign_in(preparer), params: { task_date: "2026-12-09",
+      file: upload(xlsx([ %w[Title Description] ], formula: true), name: "f.xlsx") }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("rows", 0, "errors")).to include(a_string_matching(/Formulas aren't imported/))
+    expect(response.parsed_body.dig("rows", 0, "title")).to eq("Totals")
+
+    log = tax_audit_entries.select { |entry| entry.action.include?("daily_task_imports") }
+    expect(log.map { |entry| [ entry.event_category, entry.outcome ] }).to include(%w[read success], %w[mutation denied], %w[mutation success])
+    expect(log.map { |entry| entry.metadata.to_json }.join).not_to include("Prepare 1040")
+  end
+
+  it "refuses unsafe or malformed files before reading any rows, logging each refusal" do
+    macro = Zip::OutputStream.write_buffer do |zip|
+      zip.put_next_entry("[Content_Types].xml")
+      zip.write("<Types/>")
+      zip.put_next_entry("xl/vbaProject.bin")
+      zip.write("binary")
+    end.string
+    {
+      "file_encoding_invalid" => upload("title\nnul\0byte\n"),
+      "file_encoding_invalid " => upload("title\n\xFF\xFE\n".b),
+      "file_headers_missing" => upload("description\nno title column\n"),
+      "file_no_rows" => upload("title\n"),
+      "file_too_many_rows" => upload("title\n#{Array.new(501) { |n| "Task #{n}" }.join("\n")}\n"),
+      "file_too_large" => upload("title\n#{'x' * (1.megabyte + 1)}\n"),
+      "file_macros_refused" => upload(macro, name: "macro.xlsm"),
+      "file_malformed" => upload("PK\x03\x04not a zip".b, name: "broken.xlsx"),
+      "file_missing" => nil
+    }.each do |code, file|
+      post "#{imports}/preview", headers: tax_sign_in(preparer), params: { task_date: "2026-12-08", file: file }.compact
+      expect(response).to have_http_status(:unprocessable_content), code
+      expect(response.parsed_body.fetch("code")).to eq(code.strip)
+      expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+    end
+    post imports, headers: tax_sign_in(preparer), params: { task_date: "someday", file: upload("title\nx\n") }
+    expect(response.parsed_body.fetch("code")).to eq("invalid_date")
+    expect(as_tax_staff(organization) { PracticeDailyTask.count }).to eq(0)
+  end
+end
