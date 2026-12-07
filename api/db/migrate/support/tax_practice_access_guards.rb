@@ -11,7 +11,8 @@ require "pg"
 #   DEFINER read of one active Tax staff grant. Tax Practice requests call it
 #   uncached before entering TenantScope.with_tax_staff, where the Payroll
 #   organization policy on tax_staff_access_grants matches nothing. It answers
-#   only for an active login of that organization, and inside a tenant scope
+#   only for an active staff login of that organization (never an employee,
+#   client or employee-app identity), and inside a tenant scope
 #   only for that scope's own organization, like
 #   organization_module_runtime_state.
 module TaxPracticeAccessGuards
@@ -26,6 +27,9 @@ module TaxPracticeAccessGuards
     security_definer: true, config: [ "search_path=pg_catalog, pg_temp", "row_security=off" ]
   }.freeze
   SYSTEM_RLS_MODES = %w[system tax_system website_system].freeze
+  # users.role values (User.roles) that never hold Tax staff access:
+  # employee, client and portal_employee.
+  INELIGIBLE_ROLE_VALUES = [ 2, 4, 7 ].freeze
 
   def self.schema_sql(schema)
     "#{demo_guard_sql}\n#{grant_lookup_sql(schema)}"
@@ -68,6 +72,7 @@ module TaxPracticeAccessGuards
         SELECT g.id, g.organization_id, g.user_id, g.tax_role::text, g.status::text
         FROM #{target}.tax_staff_access_grants g
         JOIN #{target}.users u ON u.id = g.user_id AND u.organization_id = g.organization_id AND u.active
+          AND u.role NOT IN (#{INELIGIBLE_ROLE_VALUES.join(', ')})
         WHERE p_user_id IS NOT NULL AND p_organization_id IS NOT NULL
           AND g.user_id = p_user_id AND g.organization_id = p_organization_id
           AND g.status = 'active' AND g.revoked_at IS NULL

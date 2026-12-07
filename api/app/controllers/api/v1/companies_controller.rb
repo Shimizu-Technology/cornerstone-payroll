@@ -6,6 +6,11 @@ module Api
       include CompanyRlsScoped
       def index
         return render json: { error: "Not authenticated" }, status: :unauthorized unless current_user
+        # A Tax-only login has no Payroll company access at all (#970).
+        if current_user.tax_only? && !Current.view_as_grant
+          return render json: { error: "Payroll companies aren't available to Tax-only staff.", code: "tax_only_payroll_forbidden" },
+            status: :forbidden
+        end
 
         companies = Company.includes(:organization, :migration_source_company, :created_by).where(id: current_user.accessible_company_ids)
                            .yield_self { |scope| params[:active].present? ? scope.where(active: ActiveModel::Type::Boolean.new.cast(params[:active])) : scope }

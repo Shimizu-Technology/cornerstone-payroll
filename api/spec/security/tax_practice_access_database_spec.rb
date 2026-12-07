@@ -106,6 +106,17 @@ RSpec.describe "Tax Practice access database guards", :rls do
       expect(lookup(staff_a, org_a)).to be_nil
     end
 
+    it "never answers for an employee, client or employee-app identity, even with a grant row" do
+      expect(TaxPracticeAccessGuards::INELIGIBLE_ROLE_VALUES)
+        .to eq(User.roles.values_at("employee", "client", "portal_employee"))
+      %w[employee client portal_employee].each do |role|
+        TenantScope.as_system(reason: "Change spec role") { staff_a.update_column(:role, User.roles.fetch(role)) }
+        expect(lookup(staff_a, org_a)).to be_nil, "expected no grant for #{role}"
+      end
+      TenantScope.as_system(reason: "Restore spec role") { staff_a.update_column(:role, User.roles.fetch("accountant")) }
+      expect(lookup(staff_a, org_a)).to be_present
+    end
+
     it "answers only for the active scope's own organization" do
       expect(TenantScope.with_tax_staff(org_a.id) { lookup(staff_a, org_a) }).to be_present
       expect(TenantScope.with_tax_staff(org_b.id) { lookup(staff_a, org_a) }).to be_nil

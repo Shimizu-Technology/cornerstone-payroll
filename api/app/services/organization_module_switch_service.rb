@@ -129,9 +129,22 @@ module OrganizationModuleSwitchService
       checks
     end
 
+    # The Tax Practice switches appear only for an organization that could use
+    # them: a demo, one entitled to org.tax_practice, or one where a Tax switch
+    # is already on (#970). Every other organization sees only the switches it
+    # had before, and its status read never asks Clerk anything.
+    def visible_keys(organization, entitlement_view)
+      return KEYS if organization.demo? || entitlement_view.entitled?("org.tax_practice") ||
+        OrganizationModuleSwitch.for_organization(organization).open
+          .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS).exists?
+
+      KEYS - OrganizationModuleSwitch::TAX_PRACTICE_KEYS
+    end
+
     def status_for(organization)
       entitlement_view = PlatformEntitlements.for_organization(organization)
-      histories = KEYS.index_with do |key|
+      keys = visible_keys(organization, entitlement_view)
+      histories = keys.index_with do |key|
         OrganizationModuleSwitch.for_organization(organization).for_key(key).order(id: :desc).limit(5).to_a
       end
       user_ids = histories.values.flatten.flat_map { |row| [ row.turned_on_by_id, row.turned_off_by_id ] }.compact.uniq
@@ -142,7 +155,7 @@ module OrganizationModuleSwitchService
         organization_id: organization.id,
         organization_name: organization.name,
         enforcement_mode: entitlement_view.enforcement_mode,
-        module_switches: KEYS.map do |key|
+        module_switches: keys.map do |key|
           rows = histories.fetch(key)
           open_row = rows.find(&:open?)
           owning_module = PlatformModuleCatalog.owning_module(key)
@@ -196,6 +209,13 @@ module OrganizationModuleSwitchService
       validate_checks_input!(checks)
       normalized_reason = normalize_optional_reason!(reason)
       validate_expected_id!(expected_id)
+      # The Clerk enrollment lookup is outbound HTTP, so it runs before the
+      # Organization lock and transaction; the readiness checks inside the
+      # lock reuse it and re-read everything else (#970).
+      readiness_memo = {}
+      if OrganizationModuleSwitch::TAX_PRACTICE_KEYS.include?(key)
+        readiness_memo[:org_admin_mfa] = OrganizationAdminMfaEnrollment.status(organization)
+      end
 
       OrganizationModuleSwitch.transaction do
         locked_organization = OrganizationLock.acquire!(organization.id, mode: "FOR NO KEY UPDATE")
@@ -229,7 +249,7 @@ module OrganizationModuleSwitchService
           raise Conflict, "This organization module switch changed. Reload its status and try again."
         end
 
-        readiness = evaluate_readiness(locked_organization, key)
+        readiness = evaluate_readiness(locked_organization, key, readiness_memo)
         failures = readiness.select(&:blocking?)
         raise NotReady, failures if failures.any?
 
@@ -475,7 +495,7 @@ module OrganizationModuleSwitchService
     end
 
     def record_audit!(organization:, actor:, key:, switch:, event:, before_values:, after_values:, reason: nil, off_reason: nil)
-      event_category = key == OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY ? "security" : "configuration"
+      event_category = SECOND_FACTOR_KEYS.include?(key) ? "security" : "configuration"
       AuditLog.record!(
         user: actor,
         organization_id: organization.id,

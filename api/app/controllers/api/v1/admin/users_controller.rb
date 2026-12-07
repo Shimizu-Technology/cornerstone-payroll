@@ -168,9 +168,10 @@ module Api
               code: "view_as_forbidden"
             }, status: :forbidden
           end
-          # A Tax grant change is decided before anything else is locked or
-          # written: organization or platform admins only, with a fresh second
-          # factor (#970). The grant service checks again under the locks.
+          # Only organization or platform admins may change a Tax grant (#970),
+          # refused here before anything is locked or written. The grant service
+          # checks the role again under the locks and also requires the actor's
+          # fresh second factor.
           if tax_grant_update_requested && !StaffRolePolicy.allowed?(current_user, :manage_tax_staff_access)
             return render json: { error: StaffRolePolicy.error_message(:manage_tax_staff_access), code: "tax_staff_access_forbidden" },
               status: :forbidden
@@ -281,6 +282,22 @@ module Api
               permitted.key?(:email) && permitted[:email] != @user.email
               @user.errors.add(:email, "cannot be changed while a Clerk invitation is on file")
               raise ActiveRecord::RecordInvalid, @user
+            end
+
+            # A standalone tax_only login (#970) has no Payroll company, so
+            # moving it to a Payroll role names a home company the actor can
+            # reach in the same organization.
+            if role_changing && @user.company_id.nil? && requested_role != "tax_only"
+              home_company_id = params.dig(:user, :company_id).to_s
+              home_company = Company.find_by(id: home_company_id.to_i) if home_company_id.match?(/\A[1-9]\d{0,18}\z/)
+              unless home_company && home_company.organization_id == @user.organization_id &&
+                  assignable_company_ids.include?(home_company.id)
+                return render json: {
+                  error: "Choose a home Payroll company in this organization before giving this Tax-only login a Payroll role.",
+                  code: "home_company_required"
+                }, status: :unprocessable_entity
+              end
+              @user.company = home_company
             end
 
             was_active_client = @user.client? && @user.active?

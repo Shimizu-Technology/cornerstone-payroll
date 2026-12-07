@@ -224,4 +224,95 @@ RSpec.describe "Api::V1::TaxPractice::Context", type: :request do
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body).to include("code" => "tax_grant_required")
   end
+
+  describe "denials from the shared Clerk callbacks (#970 review)" do
+    def payroll_audit_count
+      TenantScope.as_system(reason: "Count spec Payroll audit entries") { AuditLog.count }
+    end
+
+    def with_require_mfa(value)
+      ENV["REQUIRE_MFA"] = value
+      yield
+    ensure
+      ENV["REQUIRE_MFA"] = "false"
+    end
+
+    before do
+      workspace_on!
+      grant!(tax_only)
+      grant!(org_admin)
+    end
+
+    it "logs a tax_only MFA denial in tax_audit_logs only, with REQUIRE_MFA off" do
+      expect(MfaPolicy).not_to receive(:record_denial!)
+      expect {
+        get context_path, headers: sign_in(tax_only, fva: [ 0, -1 ], two_factor_enabled: false)
+      }.not_to change { payroll_audit_count }
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => MfaPolicy::ENROLLMENT_REQUIRED_CODE)
+      expect(tax_entries.last).to have_attributes(outcome: "denied", http_status: 403, actor_user_id: tax_only.id,
+        organization_id: organization.id, event_category: "security")
+    end
+
+    it "logs an org_admin MFA denial in tax_audit_logs only, with REQUIRE_MFA on" do
+      with_require_mfa("true") do
+        expect(MfaPolicy).not_to receive(:record_denial!)
+        expect {
+          get context_path, headers: sign_in(org_admin, fva: [ 0, -1 ], two_factor_enabled: true)
+        }.not_to change { payroll_audit_count }
+      end
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => MfaPolicy::ERROR_CODE)
+      expect(tax_entries.last).to have_attributes(outcome: "denied", actor_user_id: org_admin.id, organization_id: organization.id)
+    end
+
+    it "refuses an un-MFA'd View-As or act session as View-As, in tax_audit_logs only, with REQUIRE_MFA on" do
+      with_require_mfa("true") do
+        expect(MfaPolicy).not_to receive(:record_denial!)
+        expect {
+          get context_path, headers: sign_in(org_admin, fva: [ 0, -1 ], two_factor_enabled: false).merge(ViewAsGrant::HEADER => "token")
+          expect(response.parsed_body).to include("code" => "tax_view_as_prohibited")
+          get context_path, headers: sign_in(org_admin, fva: [ 0, -1 ], two_factor_enabled: false, act: { "sub" => "user_support" })
+          expect(response.parsed_body).to include("code" => "tax_view_as_prohibited")
+        }.not_to change { payroll_audit_count }
+      end
+
+      expect(tax_entries.last(2).map { |entry| [ entry.outcome, entry.http_status, entry.actor_user_id ] })
+        .to eq([ [ "denied", 403, org_admin.id ], [ "denied", 403, org_admin.id ] ])
+    end
+
+    it "logs a fenced tax_only session in tax_audit_logs instead of exiting silently" do
+      allow(SharedIdentity::SessionFence).to receive(:fenced?).and_return(true)
+      expect {
+        get context_path, headers: sign_in(tax_only)
+      }.not_to change { payroll_audit_count }
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body).to include("code" => "session_predates_reactivation")
+      expect(tax_entries.last).to have_attributes(outcome: "denied", http_status: 401, actor_user_id: tax_only.id,
+        organization_id: organization.id)
+    end
+
+    it "logs a fenced assisted W-4 facilitator session in tax_audit_logs" do
+      allow(W4AssistedSigning).to receive(:facilitator_session_fenced?).and_return(true)
+
+      get context_path, headers: sign_in(org_admin)
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body).to include("code" => "session_revoked")
+      expect(tax_entries.last).to have_attributes(outcome: "denied", http_status: 401, actor_user_id: org_admin.id)
+    end
+
+    it "still refuses a fenced non-tax_only session in the Tax session check" do
+      allow(SharedIdentity::SessionFence).to receive(:fenced?).and_return(true)
+
+      get context_path, headers: sign_in(org_admin)
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "session_predates_reactivation")
+      expect(tax_entries.last).to have_attributes(outcome: "denied", http_status: 403, actor_user_id: org_admin.id)
+    end
+  end
 end

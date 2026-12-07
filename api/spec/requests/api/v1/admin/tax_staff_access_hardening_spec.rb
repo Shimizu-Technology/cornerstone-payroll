@@ -126,7 +126,37 @@ RSpec.describe "Tax staff access hardening", type: :request do
       expect(response.status).to eq(403), "expected 403 on #{path}, got #{response.status}"
     end
     get "/api/v1/companies", headers: tax_headers
-    expect(response.parsed_body.to_json).not_to include(company.name)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include("code" => "tax_only_payroll_forbidden")
+  end
+
+  it "refuses a Tax grant for an employee-app login" do
+    employee_login = create(:user, organization: organization, company: company, role: :portal_employee)
+    post "/api/v1/admin/tax_staff_access_grants", params: { user_id: employee_login.id, tax_role: "employee" },
+      headers: sign_in(org_admin), as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["code"]).to eq("role_not_eligible")
+  end
+
+  it "gives a standalone tax_only login a home company when it moves to a Payroll role" do
+    standalone = create(:user, organization: organization, company: nil, role: :tax_only)
+    existing_grant(standalone)
+    other_company = create(:company)
+    headers = sign_in(org_admin)
+
+    patch "/api/v1/admin/users/#{standalone.id}", params: { user: { role: "admin" } }, headers: headers, as: :json
+    expect(response).to have_http_status(:unprocessable_content), response.body
+    expect(response.parsed_body["code"]).to eq("home_company_required")
+
+    patch "/api/v1/admin/users/#{standalone.id}", params: { user: { role: "admin", company_id: other_company.id } },
+      headers: headers, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(standalone.reload).to have_attributes(role: "tax_only", company_id: nil)
+
+    patch "/api/v1/admin/users/#{standalone.id}", params: { user: { role: "admin", company_id: company.id } },
+      headers: headers, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(standalone.reload).to have_attributes(role: "admin", company_id: company.id)
   end
 
   it "creates a standalone tax_only login through the grant invite with no Payroll company" do

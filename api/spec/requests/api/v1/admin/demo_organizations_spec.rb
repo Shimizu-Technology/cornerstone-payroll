@@ -124,6 +124,31 @@ RSpec.describe "Demo organizations", type: :request do
       expect(tax_rows.first.metadata.to_json).not_to include("taxpayer@client.example")
     end
 
+    it "holds a standalone tax_only login in a demo organization to the allow-list" do
+      standalone = create(:user, organization: demo_org, company: nil, role: :tax_only)
+      expect(DemoOutbound.permit?(company: nil, user: standalone, email: "real@client.example", channel: "user_invite_email")).to be(false)
+      expect(DemoOutbound.permit?(company: nil, user: standalone, email: "allowed@demo.example", channel: "user_invite_email")).to be(true)
+    end
+
+    it "treats any company in a demo organization as a demo for contact addresses" do
+      expect(DemoOutbound.contact_email_allowed?(demo_org_company, "real@client.com")).to be(false)
+      expect(DemoOutbound.contact_email_allowed?(demo_org_company, "allowed@demo.example")).to be(true)
+      expect(DemoOutbound.contact_email_allowed?(company, "real@client.com")).to be(true)
+    end
+
+    it "attributes a Tax refusal to the acting user and records the recipient login separately" do
+      recipient = create(:user, organization: demo_org, company: nil, role: :tax_only)
+      Current.set(user: super_admin) do
+        expect(DemoOutbound.permit?(company: nil, organization: demo_org, user: recipient, email: "taxpayer@client.example",
+          channel: "tax_portal_invite")).to be(false)
+      end
+      row = TenantScope.as_tax_system(reason: "Read spec Tax audit", actor: "spec") do
+        TaxAuditLog.where(action: "outbound#recipient_refused").last
+      end
+      expect(row).to have_attributes(actor_user_id: super_admin.id, actor_type: "staff")
+      expect(row.metadata).to include("user_id" => recipient.id)
+    end
+
     it "refuses inviting a login in a demo organization at an address off the allow-list" do
       user = create(:user, organization: demo_org, company: demo_org_company, role: :manager, email: "real@client.example",
         clerk_id: "pending_#{SecureRandom.uuid}", invitation_status: "pending")

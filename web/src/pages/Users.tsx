@@ -3,6 +3,9 @@ import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedbac
 import { roleLabel } from '@/lib/role-labels';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useState, useEffect, useCallback, useId, useRef, Fragment, type Dispatch, type SetStateAction } from 'react';
+import { isReverificationCancelledError } from '@clerk/react/errors';
+import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
+import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { Plus, Check, X, AlertCircle, UserCheck, UserX, Mail, MailX, RefreshCw, Trash2, UserCircle, Activity, ShieldCheck, ArrowRightLeft, FlaskConical, ChevronDown } from 'lucide-react';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Header } from '@/components/layout/Header';
@@ -22,7 +25,7 @@ import {
 } from '@/components/ui/table';
 import { usersApi, companiesApi, ApiError } from '@/services/api';
 import type { ClientAccessLevel, TaxStaffRole, User, UserRole } from '@/types';
-import type { CompanyListItem, InvitationDeliveryResponse } from '@/services/api';
+import type { CompanyListItem, InvitationDeliveryResponse, UserCreatePayload, UserUpdatePayload } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
 import { UserActivityPanel } from '@/components/users/UserActivityPanel';
@@ -142,6 +145,20 @@ function inviteFieldErrors(email: string, role: UserRole, companyIds: number[], 
   return errors;
 }
 
+const STEP_UP_CANCELLED_MESSAGE = 'Sign-in check cancelled. Nothing was changed.';
+
+/**
+ * A refused step-up request as an ApiError, so the usual field and notice
+ * handling applies. mfa_enrollment_required and mfa_required keep the
+ * server's own guidance; a reverification that wasn't completed reads as such.
+ */
+async function stepUpResponseError(response: Response, fallback: string): Promise<ApiError> {
+  const body: unknown = await response.json().catch(() => null);
+  const raw = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
+  const message = Array.isArray(raw) && raw.length > 0 ? raw.map(String).join(' ') : stepUpErrorMessage(body, fallback);
+  return new ApiError(message, response.status, undefined, body);
+}
+
 // Server refusals that name one field go under that field.
 function inviteServerFieldErrors(err: ApiError): InviteFieldErrors {
   const code = errorCode(err);
@@ -164,9 +181,17 @@ export function Users() {
   const inviteClientsId = useId();
   const inviteTaxUserIdId = useId();
   const isSuperAdmin = currentUser?.role === 'super_admin';
-  const roleOptions = isSuperAdmin
-    ? allRoleOptions
-    : allRoleOptions.filter((role) => role.value !== 'super_admin');
+  // Tax-only staff and Tax staff access grants are managed only by
+  // organization and platform admins, with their own fresh second factor (#970).
+  const canManageTaxStaff = isSuperAdmin || currentUser?.role === 'org_admin';
+  const roleOptions = allRoleOptions.filter((role) =>
+    (isSuperAdmin || role.value !== 'super_admin') && (canManageTaxStaff || role.value !== 'tax_only'));
+  const sendCreateWithStepUp = useOptionalStepUpRequest(useCallback(
+    (token: string, payload: UserCreatePayload) => usersApi.createWithToken(token, payload), []),
+  { notifyMfaRequired: false });
+  const sendUpdateWithStepUp = useOptionalStepUpRequest(useCallback(
+    (token: string, id: number, payload: UserUpdatePayload) => usersApi.updateWithToken(token, id, payload), []),
+  { notifyMfaRequired: false });
   // Organization admins can reset two-step sign-in, so only a super admin
   // grants, removes or resends Organization Admin or Super Admin (the API
   // enforces it).
@@ -358,7 +383,14 @@ export function Users() {
           : {}),
         company_ids: companyIds,
       };
-      const response = await usersApi.create(payload);
+      let response: Awaited<ReturnType<typeof usersApi.create>>;
+      if (newRole === 'tax_only') {
+        const raw = await sendCreateWithStepUp(payload);
+        if (!raw.ok) throw await stepUpResponseError(raw, 'Could not create the user. Try again.');
+        response = await raw.json() as Awaited<ReturnType<typeof usersApi.create>>;
+      } else {
+        response = await usersApi.create(payload);
+      }
       setInviteWarning(null);
       if (invitationNeedsRetry(response)) {
         setSuccessMessage(null);
@@ -370,6 +402,10 @@ export function Users() {
       handleCancelAddNew();
       await fetchUsers();
     } catch (err) {
+      if (isReverificationCancelledError(err)) {
+        setNewError(STEP_UP_CANCELLED_MESSAGE);
+        return;
+      }
       const serverFieldErrors = err instanceof ApiError ? inviteServerFieldErrors(err) : {};
       if (Object.keys(serverFieldErrors).length > 0) setNewFieldErrors(serverFieldErrors);
       else setNewError(err instanceof ApiError ? err.message : 'Could not create the user. Try again.');
@@ -422,7 +458,7 @@ export function Users() {
 
     let nextGrantTaxUserId: number | null = editOpenedTaxUserId;
     let grantChanged = false;
-    if (editHadActiveTaxGrant) {
+    if (editHadActiveTaxGrant && canManageTaxStaff) {
       const trimmedTaxUserId = editTaxUserId.trim();
       if (trimmedTaxUserId === '') {
         if (editRole === 'tax_only') {
@@ -483,7 +519,12 @@ export function Users() {
         payload.company_ids = assignmentCompanyIdsForRole(editRole, editClientIds, availableCompanies);
       }
 
-      await usersApi.update(editingId, payload);
+      if (payload.tax_staff_access_grant) {
+        const raw = await sendUpdateWithStepUp(editingId, payload);
+        if (!raw.ok) throw await stepUpResponseError(raw, 'Failed to update user');
+      } else {
+        await usersApi.update(editingId, payload);
+      }
       setEditingId(null);
       setEditClientIds([]);
       setEditTaxUserId('');
@@ -493,7 +534,9 @@ export function Users() {
       setEditOpenedGrantUpdatedAt(null);
       fetchUsers();
     } catch (err) {
-      if (errorCode(err) === 'stale_tax_staff_access_grant') {
+      if (isReverificationCancelledError(err)) {
+        setEditError(STEP_UP_CANCELLED_MESSAGE);
+      } else if (errorCode(err) === 'stale_tax_staff_access_grant') {
         try {
           const refreshed = await usersApi.list();
           setUsers(refreshed.data);
@@ -683,7 +726,7 @@ export function Users() {
   ) : null;
 
   const renderTaxGrantEditPanel = (user: User) => {
-    if (!user.active_tax_staff_access_grant) return null;
+    if (!user.active_tax_staff_access_grant || !canManageTaxStaff) return null;
     return (
       <div className="rounded-lg border border-primary-200 bg-white p-3">
         <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-primary-700">

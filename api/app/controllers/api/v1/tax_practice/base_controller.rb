@@ -13,7 +13,11 @@ module Api
       #    authentication.
       # 2. Clerk authentication and the shared MFA check (ClerkAuthenticatable,
       #    as on every Clerk route). There is no auth-disabled fallback: Tax
-      #    always needs a real, verified session.
+      #    always needs a real, verified session. Their refusals (a fenced
+      #    session, a missing second factor) are written to tax_audit_logs
+      #    only, never through MfaPolicy.record_denial! into Payroll's
+      #    audit_logs, and a View-As or act session is refused as View-As
+      #    first.
       # 3. View-As is refused unconditionally (403 tax_view_as_prohibited),
       #    including a Clerk impersonation (act) token.
       # 4. A verified second factor whatever REQUIRE_MFA says, then
@@ -90,10 +94,45 @@ module Api
         end
 
         def refuse_view_as!
-          return unless view_as_requested? || @clerk_token_payload&.key?("act")
+          return unless view_as_or_impersonated?
 
           render_tax_denied(:forbidden, reason: "View-As and impersonated sessions are never allowed on Tax Practice",
             code: "tax_view_as_prohibited")
+        end
+
+        def view_as_or_impersonated?
+          view_as_requested? || @clerk_token_payload&.key?("act") == true
+        end
+
+        # MfaEnforceable#enforce_mfa! (and first-time invitation binding) call
+        # this for a session without the required second factor. Tax records
+        # it in tax_audit_logs and never in Payroll's audit_logs.
+        def deny_mfa!(user)
+          refuse_before_tax_context!(user, :forbidden, reason: "Tax Practice requires a verified second factor",
+            code: MfaPolicy.denial_body(@clerk_token_payload).fetch(:code))
+        end
+
+        def render_session_fenced(user)
+          refuse_before_tax_context!(user, :unauthorized, reason: "Session predates the login's reactivation",
+            code: SharedIdentity::SessionFence::SIGN_IN_AGAIN.fetch(:code))
+        end
+
+        def render_facilitator_session_fenced(user)
+          refuse_before_tax_context!(user, :unauthorized, reason: "Session ended for an assisted W-4 handoff", code: "session_revoked")
+        end
+
+        # A refusal from the shared Clerk callbacks, before set_tax_request_context
+        # has run (and, for a fenced session, after current_user was cleared),
+        # so the user is recorded explicitly. View-As is refused as View-As.
+        def refuse_before_tax_context!(user, status, reason:, code:)
+          @tax_audit_organization_id ||= user&.organization_id
+          actor = { actor_type: user ? "staff" : "anonymous", actor_user_id: user&.id }
+          if view_as_or_impersonated?
+            return render_tax_denied(:forbidden, reason: "View-As and impersonated sessions are never allowed on Tax Practice",
+              code: "tax_view_as_prohibited", **actor)
+          end
+
+          render_tax_denied(status, reason: reason, code: code, **actor)
         end
 
         def require_tax_staff_session!

@@ -15,8 +15,9 @@
 #   action has rendered, then writes it with the response status before the
 #   response leaves. If that write fails the rendered body is discarded for a
 #   503. It refuses mutation and upload, which must roll back with their audit.
-# - render_tax_denied(:forbidden or :not_found, ...) writes a denied entry and
-#   renders the plain 403 or 404, before or inside a Tax scope. Only a failed
+# - render_tax_denied(:unauthorized, :forbidden or :not_found, ...) writes a
+#   denied entry and renders the plain 401, 403 or 404, before or inside a Tax
+#   scope. Only a failed
 #   audit write turns a denial into a 503; it never becomes a 500 or a 200.
 #
 # The deferred entry is written from send_action, which runs inside every
@@ -33,7 +34,7 @@ module TaxAuditable
 
   class AuditWriteFailed < StandardError; end
 
-  DENIALS = { forbidden: [ 403, "Forbidden" ], not_found: [ 404, "Not found" ] }.freeze
+  DENIALS = { unauthorized: [ 401, "Unauthorized" ], forbidden: [ 403, "Forbidden" ], not_found: [ 404, "Not found" ] }.freeze
   DEFERRED_CATEGORIES = %w[read download export security].freeze
   UNAVAILABLE = { error: "Tax audit logging is unavailable. Try again shortly.", code: "tax_audit_unavailable" }.freeze
   # Rendered-response headers that could describe, deliver or point at the

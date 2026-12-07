@@ -953,32 +953,57 @@ export interface ClerkRecoveryAccount {
   verified_emails: string[];
 }
 
+export interface UserCreatePayload {
+  email: string;
+  name: string;
+  role: User['role'];
+  client_access_level?: ClientAccessLevel;
+  tax_role?: 'admin' | 'employee';
+  tax_user_id?: number | null;
+  company_ids?: number[];
+}
+
+export type UserUpdatePayload = Partial<Pick<User, 'name' | 'role' | 'active'>> & {
+  client_access_level?: ClientAccessLevel;
+  expected_client_access_level?: ClientAccessLevel;
+  company_ids?: number[];
+  tax_staff_access_grant?: {
+    tax_role?: TaxStaffRole;
+    tax_user_id?: number | null;
+    expected_updated_at?: string | null;
+  };
+};
+
+function sendUserWriteWithToken(token: string, path: string, method: 'POST' | 'PATCH', body: object): Promise<Response> {
+  // A support view is read only, and this raw request skips the app's request wrapper.
+  if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
+  return fetch(`${getApiBaseUrl()}${path}`, {
+    method,
+    cache: 'no-store',
+    redirect: 'error',
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
 export const usersApi = {
   list: (params?: { search?: string }) =>
     api.get<{ data: User[] }>('/admin/users', params),
   get: (id: number) =>
     api.get<{ data: User }>(`/admin/users/${id}`),
-  create: (data: {
-    email: string;
-    name: string;
-    role: User['role'];
-    client_access_level?: ClientAccessLevel;
-    tax_role?: 'admin' | 'employee';
-    tax_user_id?: number | null;
-    company_ids?: number[];
-  }) =>
+  create: (data: UserCreatePayload) =>
     api.post<UserCreateResponse>('/admin/users', { user: data }),
-  update: (id: number, data: Partial<Pick<User, 'name' | 'role' | 'active'>> & {
-    client_access_level?: ClientAccessLevel;
-    expected_client_access_level?: ClientAccessLevel;
-    company_ids?: number[];
-    tax_staff_access_grant?: {
-      tax_role?: TaxStaffRole;
-      tax_user_id?: number | null;
-      expected_updated_at?: string | null;
-    };
-  }) =>
+  update: (id: number, data: UserUpdatePayload) =>
     api.patch<{ data: User }>(`/admin/users/${id}`, { user: data }),
+  /**
+   * Tax-only invites and Tax staff grant edits need the admin's own fresh
+   * second factor (#970), so they go out as raw requests useStepUpRequest can
+   * retry after Clerk's prompt.
+   */
+  createWithToken: (token: string, data: UserCreatePayload): Promise<Response> =>
+    sendUserWriteWithToken(token, '/admin/users', 'POST', { user: data }),
+  updateWithToken: (token: string, id: number, data: UserUpdatePayload): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/users/${id}`, 'PATCH', { user: data }),
   activate: (id: number) =>
     api.post<{ data: User }>(`/admin/users/${id}/activate`),
   deactivate: (id: number) =>

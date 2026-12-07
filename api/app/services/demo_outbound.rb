@@ -54,7 +54,7 @@ module DemoOutbound
   # A demo contact may hold an allow-listed address or a reserved,
   # non-delivering one. Live companies are not affected.
   def contact_email_allowed?(company, email)
-    return true unless company&.demo?
+    return true unless company&.demo? || company&.organization&.demo?
 
     address = normalize(email)
     address.nil? || allowed?(address) || address.split("@", 2).last.to_s.match?(NON_DELIVERING_DOMAIN)
@@ -87,7 +87,8 @@ module DemoOutbound
   # True when the recipient may be contacted for this company. A refusal is
   # logged and audited, and the caller must not send.
   def permit?(company:, email:, channel:, user: nil, organization: nil)
-    organization ||= company&.organization
+    # A standalone tax_only login has no company, so its own organization counts.
+    organization ||= company&.organization || user&.organization
     return false unless organization_permit?(organization: organization, email: email, channel: channel, user: user)
     return true unless demo_target?(company, user)
 
@@ -279,9 +280,10 @@ module DemoOutbound
   # A Tax surface's refusal goes only to tax_audit_logs, as a denied security
   # entry, so a taxpayer's address never reaches Payroll's audit_logs. It
   # works before or inside the sender's Tax scope (tax_audit_log_append
-  # decides what that scope may write).
+  # decides what that scope may write). The actor is whoever is sending; the
+  # recipient login, if any, is recorded as user_id like refuse!.
   def refuse_tax!(organization:, channel:, domain:, digest:, user:, reason:)
-    actor = user || Current.real_user || Current.user
+    actor = Current.real_user || Current.user
     TaxAuditLog.append!(
       organization_id: organization&.id,
       actor_type: actor.is_a?(User) ? "staff" : "system",
@@ -291,7 +293,7 @@ module DemoOutbound
       action: "outbound#recipient_refused",
       outcome: "denied",
       request_id: Current.request_id,
-      metadata: { channel: channel, recipient_domain: domain, recipient_digest: digest, reason: reason }.compact
+      metadata: { channel: channel, recipient_domain: domain, recipient_digest: digest, user_id: user&.id, reason: reason }.compact
     )
   rescue StandardError => error
     Rails.logger.error("[DemoOutbound] Tax refusal audit failed: #{error.class}")

@@ -196,4 +196,72 @@ RSpec.describe "Api::V1::Admin::Organizations::ComplianceClearances", type: :req
       expect(TenantScope.with_tax_staff(demo_org.id) { TaxAuditLog.pluck(:action) }).to include("spec#read")
     end
   end
+
+  describe "Tax switch visibility and Clerk lookups (#970 review)" do
+    let(:status_path) { "/api/v1/admin/organizations/#{organization.id}/module_switches" }
+
+    def listed_keys
+      response.parsed_body.fetch("module_switches").pluck("key")
+    end
+
+    it "keeps Tax switches out of a live, unentitled organization's status and never asks Clerk" do
+      expect(OrganizationAdminMfaEnrollment).not_to receive(:status)
+      expect_any_instance_of(ClerkInvitationService).not_to receive(:lookup_user)
+
+      get status_path, headers: sign_in(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(listed_keys).to eq(OrganizationModuleSwitch::KEYS - OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
+      expect(TenantScope.as_system(reason: "Spec") { OrganizationModuleSwitchService.status_for(organization) }
+        .fetch(:module_switches).pluck(:key)).not_to include(*OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
+    end
+
+    it "shows Tax switches to an entitled organization and to a demo organization, looking Clerk up once per read" do
+      entitle_tax_practice!
+      expect(OrganizationAdminMfaEnrollment).to receive(:status).once.and_return(:enrolled)
+      get status_path, headers: sign_in(org_admin)
+      expect(listed_keys).to include(*OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
+
+      demo_org = create(:organization, demo: true)
+      expect(OrganizationAdminMfaEnrollment).to receive(:status).once.and_return(:not_enrolled)
+      status = TenantScope.as_system(reason: "Spec") { OrganizationModuleSwitchService.status_for(demo_org) }
+      expect(status.fetch(:module_switches).pluck(:key)).to include(*OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
+    end
+
+    it "keeps showing a Tax switch that is already on after the entitlement goes away" do
+      TenantScope.as_system(reason: "Spec open switch") do
+        OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY,
+          turned_on_at: Time.current)
+      end
+      allow(OrganizationAdminMfaEnrollment).to receive(:status).and_return(:enrolled)
+
+      get status_path, headers: sign_in(org_admin)
+      expect(listed_keys).to include(OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY)
+    end
+
+    it "looks Clerk up before taking the organization lock, and audits the change as a security event" do
+      entitle_tax_practice!
+      demo_org = create(:organization, demo: true)
+      demo_company = create(:company, organization: demo_org)
+      demo_admin = create(:user, organization: demo_org, company: demo_company, role: :org_admin, clerk_id: "user_cc_lock_admin")
+      entitle_tax_practice!(demo_org)
+      held = []
+      allow(OrganizationAdminMfaEnrollment).to receive(:status) do |org|
+        held << OrganizationLock.held_mode(org.id)
+        :enrolled
+      end
+
+      key = OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY
+      patch "/api/v1/admin/organizations/#{demo_org.id}/module_switches/#{key}", params: { on: true, expected_id: nil },
+        headers: sign_in(demo_admin), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      # The turn_on! lookup and the status read after it both run with no lock held.
+      expect(held).not_to be_empty
+      expect(held).to all(be_nil)
+
+      audit = TenantScope.as_system(reason: "Spec") do
+        AuditLog.where(action: "organization_module_switch#turned_on", organization_id: demo_org.id).last
+      end
+      expect(audit.event_category).to eq("security")
+    end
+  end
 end
