@@ -36,4 +36,16 @@ RSpec.describe TaxPracticeInvoiceAccess do
     expect(described_class.payroll_cleared?(user: user, organization_id: organization.id, finance_book: book,
       clerk_payload: payload.merge("two_factor_enabled" => false), view_as: false)).to be(false)
   end
+
+  it "refuses a session the assisted W-4 facilitator fence ended, before the isolated runtime or grant" do
+    allow(RlsContextGuard).to receive(:mode).and_return("raise")
+    allow(MfaPolicy).to receive(:verified_second_factor?).and_return(true)
+    allow(described_class).to receive(:workspace_and_firm_ops?).and_return(true)
+    allow(SharedIdentity::SessionFence).to receive(:fenced?).and_return(false)
+    expect(W4AssistedSigning).to receive(:facilitator_session_fenced?).with(user: user, claims: payload).and_return(true)
+    expect(RlsDatabase).not_to receive(:verify_isolated_runtime!)
+    expect(TaxStaffAccessGrant).not_to receive(:lookup_active)
+
+    expect(cleared?).to be(false)
+  end
 end

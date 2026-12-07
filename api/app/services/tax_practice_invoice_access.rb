@@ -17,8 +17,9 @@
 # A Payroll admin request also needs what TaxPractice::BaseController checks
 # before any Tax endpoint: the verified isolated runtime, the RLS context
 # guard on (so the Tax audit entry can be written in the Payroll system
-# scope), a verified second factor, no View-As or impersonation, and an
-# unfenced session. Any error reads as not cleared.
+# scope), a verified second factor, no View-As or impersonation, and a
+# session neither SessionFence nor the assisted W-4 facilitator fence has
+# ended. Any error reads as not cleared.
 module TaxPracticeInvoiceAccess
   FIRM_OPS_KEY = PlatformEntitlements::FirmOperations::MODULE_KEY
   WORKSPACE_KEY = OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY
@@ -34,6 +35,7 @@ module TaxPracticeInvoiceAccess
     return false unless RlsContextGuard.enabled? && MfaPolicy.verified_second_factor?(clerk_payload)
     return false unless workspace_and_firm_ops?(organization_id)
     return false if SharedIdentity::SessionFence.fenced?(user, clerk_payload)
+    return false if W4AssistedSigning.facilitator_session_fenced?(user: user, claims: clerk_payload)
 
     RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
     billing_authorized?(user, organization_id, finance_book) &&

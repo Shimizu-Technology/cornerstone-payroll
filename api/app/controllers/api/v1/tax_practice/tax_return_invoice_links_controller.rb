@@ -40,40 +40,36 @@ module Api
 
         # POST /api/v1/tax_practice/returns/:return_id/invoice_link
         # { finance_book_id, invoice_billing_profile_id, invoice_recipient_id, invoice_date, due_date } (all optional)
+        #
+        # Every refusal is checked read-only before anything is written, then
+        # again under the return's lock; a refusal under the lock rolls back
+        # the default billing profile and is logged after the rollback.
         def create
-          TaxReturn.transaction do
+          refusal = create_refusal
+          return refusal.call if refusal
+
+          TaxReturn.transaction(requires_new: true) do
+            # Parent before child: the default profile takes the organization
+            # lock before the return's row lock.
+            default_profile = InvoiceBillingProfile.ensure_default_for!(tax_organization, finance_book: @finance_book) unless @billing_profile
             @tax_return.lock!
-            if @tax_return.linked_invoice_id
-              render_tax_refused(code: "invoice_already_linked", resource_type: "TaxReturn",
-                error: "This return already has an invoice; unlink it first")
-              next
-            end
-            unless @tax_return.final_fee_cents.positive?
-              render_tax_refused(code: "invoice_fee_missing", resource_type: "TaxReturn",
-                error: "Add the return's fee before invoicing it", metadata: { invalid_fields: %w[base_fee_cents] })
-              next
-            end
+            refusal = create_refusal(lock: true)
+            raise ActiveRecord::Rollback if refusal
 
-            # The profile first, so a refused profile never leaves a new
-            # recipient behind.
-            profile = billing_profile!
-            next unless profile
-
-            recipient, consent = invoice_recipient!
-            next unless recipient
-
-            invoice = build_invoice(recipient, profile)
+            recipient = @invoice_recipient || tax_recipient
+            invoice = build_invoice(recipient, @billing_profile || default_profile)
             invoice.save!
             InvoiceEvent.record!(invoice: invoice, event_type: "draft_created", actor: current_user)
             @tax_return.update!(linked_invoice_id: invoice.id)
             TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user)
             record_tax_audit!("mutation", resource: @tax_return, metadata: {
               target: TARGET, linked_invoice_id: invoice.id, invoice_recipient_id: recipient.id,
-              recipient_created: recipient.previously_new_record?, consent_id: consent&.id, purpose_key: (PURPOSE if consent),
+              recipient_created: recipient.previously_new_record?, consent_id: @consent&.id, purpose_key: (PURPOSE if @consent),
               changed_fields: %w[linked_invoice_id]
             }.compact)
             render json: { invoice_link: link_payload(invoice) }, status: :created
           end
+          refusal&.call
         rescue ActiveRecord::RecordInvalid => error
           render_tax_refused(code: "invoice_invalid", record: error.record, resource_type: "Invoice",
             error: "The invoice couldn't be created from this return")
@@ -86,11 +82,17 @@ module Api
             previous = @tax_return.linked_invoice_id
             next unless previous
 
+            # The link may have changed since the before_action read it.
+            invoice = linked_invoice(reload: true)
+            next if invoice && deny_linked_book?(invoice, event_category: "mutation")
+
             @tax_return.update!(linked_invoice_id: nil)
             TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user)
             record_tax_audit!("mutation", resource: @tax_return, metadata: { target: TARGET, unlinked_invoice_id: previous,
               changed_fields: %w[linked_invoice_id] })
           end
+          return if performed?
+
           tax_audit("read", resource: @tax_return, metadata: { unchanged: true }) unless @tax_return.saved_change_to_linked_invoice_id?
           render json: { invoice_link: link_payload(nil) }
         end
@@ -101,12 +103,15 @@ module Api
         def sync_payment
           TaxReturn.transaction do
             @tax_return.lock!
-            invoice = linked_invoice&.lock!
+            # Fetched again after the return's lock: the before_action's copy
+            # may since have been unlinked or replaced.
+            invoice = linked_invoice(reload: true)&.lock!
             unless invoice
               render_tax_denied(:not_found, event_category: "mutation", reason: "The return has no linked invoice",
                 code: "invoice_link_missing")
               next
             end
+            next if deny_linked_book?(invoice, event_category: "mutation")
 
             payments = invoice.active_payments
             @tax_return.amount_paid_cents = (invoice.amount_paid * 100).round.to_i
@@ -136,6 +141,14 @@ module Api
               metadata: { target: TARGET })
           end
 
+          # A linked return is always authorized against its invoice's book,
+          # never one the client names.
+          invoice = linked_invoice
+          if invoice
+            @finance_book = invoice.finance_book unless deny_linked_book?(invoice)
+            return
+          end
+
           @finance_book = finance_book
           return if TaxPracticeInvoiceAccess.billing_authorized?(current_user, tax_organization.id, @finance_book)
 
@@ -143,41 +156,77 @@ module Api
             metadata: { target: TARGET })
         end
 
-        # The finance_book_id the client sent, the linked invoice's book, or
-        # the organization's only open book the user can see.
+        # Renders a logged refusal and returns true when the actor can't bill
+        # the linked invoice's book, or sent a finance_book_id that isn't it.
+        def deny_linked_book?(invoice, event_category: "security")
+          unless TaxPracticeInvoiceAccess.billing_authorized?(current_user, tax_organization.id, invoice.finance_book)
+            render_tax_denied(:forbidden, event_category: event_category, reason: "Firm billing authorization required",
+              code: "firm_billing_required", metadata: { target: TARGET })
+            return true
+          end
+          return false if params[:finance_book_id].blank? || tax_record_id(params[:finance_book_id]) == invoice.finance_book_id
+
+          render_tax_denied(:not_found, event_category: event_category, reason: "finance_book_id isn't the linked invoice's book",
+            code: "finance_book_mismatch", metadata: { target: TARGET })
+          true
+        end
+
+        # For a return without an invoice: the finance_book_id the client
+        # sent, or the organization's only open book the user can see.
         def finance_book
           books = FinanceBook.active.accessible_to(current_user).where(organization_id: tax_organization.id)
-          id = tax_record_id(params[:finance_book_id]) || linked_invoice&.finance_book_id
+          id = tax_record_id(params[:finance_book_id])
           return books.find_by(id: id) if id
 
           books.first if books.one?
         end
 
-        def linked_invoice
-          return @linked_invoice if defined?(@linked_invoice)
+        def linked_invoice(reload: false)
+          return @linked_invoice if defined?(@linked_invoice) && !reload
 
           @linked_invoice = @tax_return.linked_invoice_id &&
             Invoice.find_by(id: @tax_return.linked_invoice_id, organization_id: tax_organization.id, tax_practice_origin: true)
         end
 
-        # [recipient, consent] or a logged refusal (returns nil).
-        def invoice_recipient!
-          return [ tax_recipient, nil ] if params[:invoice_recipient_id].blank?
+        # create's refusal as a callable, or nil. Sets @billing_profile (an
+        # explicit one), @invoice_recipient and @consent (an existing
+        # customer). Writes nothing; the consent check takes a FOR SHARE lock
+        # under the return's lock. An existing Payroll-visible recipient needs
+        # the consent, checked before the ID is looked up.
+        def create_refusal(lock: false)
+          @billing_profile = @invoice_recipient = @consent = nil
+          if @tax_return.linked_invoice_id
+            return -> { render_tax_refused(code: "invoice_already_linked", resource_type: "TaxReturn",
+              error: "This return already has an invoice; unlink it first") }
+          end
+          unless @tax_return.final_fee_cents.positive?
+            return -> { render_tax_refused(code: "invoice_fee_missing", resource_type: "TaxReturn",
+              error: "Add the return's fee before invoicing it", metadata: { invalid_fields: %w[base_fee_cents] }) }
+          end
 
-          consent = TaxReturnInformationGuard.authorize!(organization: tax_organization, tax_client: @tax_return.tax_client,
-            purpose: PURPOSE, target: TARGET, tax_return: @tax_return, lock: true)
+          profile_id = tax_record_id(params[:invoice_billing_profile_id])
+          if profile_id
+            @billing_profile = InvoiceBillingProfile.active.find_by(id: profile_id, finance_book_id: @finance_book.id)
+            unless @billing_profile
+              return -> { render_tax_refused(code: "invoice_billing_profile_invalid", resource_type: "InvoiceBillingProfile",
+                error: "Choose an active billing profile in this financial book",
+                metadata: { invalid_fields: %w[invoice_billing_profile_id] }) }
+            end
+          end
+          return if params[:invoice_recipient_id].blank?
+
+          @consent = TaxReturnInformationGuard.authorize!(organization: tax_organization, tax_client: @tax_return.tax_client,
+            purpose: PURPOSE, target: TARGET, tax_return: @tax_return, lock: lock)
           id = tax_record_id(params[:invoice_recipient_id])
-          recipient = id && InvoiceRecipient.payroll_visible.active
+          @invoice_recipient = id && InvoiceRecipient.payroll_visible.active
             .find_by(id: id, organization_id: tax_organization.id, finance_book_id: @finance_book.id)
-          return [ recipient, consent ] if recipient
+          return if @invoice_recipient
 
-          render_tax_refused(code: "invoice_recipient_invalid", resource_type: "InvoiceRecipient",
-            error: "Choose an active customer in this financial book", metadata: { invalid_fields: %w[invoice_recipient_id] })
-          nil
+          -> { render_tax_refused(code: "invoice_recipient_invalid", resource_type: "InvoiceRecipient",
+            error: "Choose an active customer in this financial book", metadata: { invalid_fields: %w[invoice_recipient_id] }) }
         rescue TaxReturnInformationGuard::ConsentRequired
-          render_tax_denied(:forbidden, event_category: "mutation", reason: "No active §7216 advisory_cross_service Use consent",
-            code: "tax_consent_required", metadata: { purpose_key: PURPOSE, target: TARGET })
-          nil
+          -> { render_tax_denied(:forbidden, event_category: "mutation", reason: "No active §7216 advisory_cross_service Use consent",
+            code: "tax_consent_required", metadata: { purpose_key: PURPOSE, target: TARGET }) }
         end
 
         # The tagged recipient an earlier return of this client created in
@@ -190,19 +239,6 @@ module Api
             InvoiceRecipient.create!(organization_id: tax_organization.id, finance_book: @finance_book, tax_practice_origin: true,
               name: @tax_return.tax_client.display_name.presence || "Tax client #{@tax_return.tax_client_id}",
               email: @tax_return.tax_client.email, active: true)
-        end
-
-        def billing_profile!
-          id = tax_record_id(params[:invoice_billing_profile_id])
-          return InvoiceBillingProfile.ensure_default_for!(tax_organization, finance_book: @finance_book) unless id
-
-          profile = InvoiceBillingProfile.active.find_by(id: id, finance_book_id: @finance_book.id)
-          return profile if profile
-
-          render_tax_refused(code: "invoice_billing_profile_invalid", resource_type: "InvoiceBillingProfile",
-            error: "Choose an active billing profile in this financial book",
-            metadata: { invalid_fields: %w[invoice_billing_profile_id] })
-          nil
         end
 
         def build_invoice(recipient, profile)

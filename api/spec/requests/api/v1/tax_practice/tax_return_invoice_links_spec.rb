@@ -185,4 +185,116 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnInvoiceLinks", type: :request do
     expect(response).to have_http_status(:not_found)
     expect(response.parsed_body).to include("code" => "invoice_link_missing")
   end
+
+  context "with a return linked in a finance book another admin can't open" do
+    let(:book_owner) { create(:user, organization: organization, company: company, role: "org_admin", clerk_id: "user_tax_book_owner") }
+    let(:personal_book) do
+      organization.finance_books.create!(name: "Owner personal book", legal_name: "Owner personal book", kind: "personal",
+        owner_user: book_owner)
+    end
+    let(:controller_class) { Api::V1::TaxPractice::TaxReturnInvoiceLinksController }
+
+    before do
+      entitle_firm_ops!
+      tax_grant!(book_owner, organization)
+    end
+
+    def link_in_personal_book!(tax_return_record)
+      post "/api/v1/tax_practice/returns/#{tax_return_record.id}/invoice_link", params: { finance_book_id: personal_book.id },
+        headers: tax_sign_in(book_owner), as: :json
+      expect(response).to have_http_status(:created), response.body
+      response.parsed_body.dig("invoice_link", "invoice_id")
+    end
+
+    it "authorizes against the linked invoice's book, never a finance_book_id the caller sends" do
+      invoice_id = link_in_personal_book!(tax_return)
+
+      # An admin who can open the default book can't use it to reach the personal book's invoice.
+      [ [ :get, link_path ], [ :post, "#{link_path}/sync_payment" ], [ :delete, link_path ] ].each do |verb, path|
+        [ { finance_book_id: book.id }, {} ].each do |params|
+          send(verb, path, params: params, headers: tax_sign_in(billing_admin), as: :json)
+          expect(response).to have_http_status(:forbidden), "#{verb} #{params}"
+          expect(response.parsed_body).to eq("error" => "Forbidden", "code" => "firm_billing_required")
+          expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 403)
+        end
+      end
+      expect(linked_invoice_id).to eq(invoice_id)
+
+      # The book's owner naming a different book is refused too.
+      [ [ :get, link_path ], [ :post, "#{link_path}/sync_payment" ], [ :delete, link_path ] ].each do |verb, path|
+        send(verb, path, params: { finance_book_id: book.id }, headers: tax_sign_in(book_owner), as: :json)
+        expect(response).to have_http_status(:not_found), "#{verb} #{path}"
+        expect(response.parsed_body).to include("code" => "finance_book_mismatch")
+        expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 404)
+      end
+      expect(linked_invoice_id).to eq(invoice_id)
+
+      get link_path, params: { finance_book_id: personal_book.id }, headers: tax_sign_in(book_owner)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("invoice_link")).to include("invoice_id" => invoice_id, "finance_book_id" => personal_book.id)
+    end
+
+    it "reads the link again under the return's lock, so a concurrent unlink or relink is never synced or unlinked" do
+      other_return = as_tax_staff(organization) do
+        TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2027, base_fee_cents: 10_000)
+      end
+      personal_invoice_id = link_in_personal_book!(other_return)
+      post link_path, headers: tax_sign_in(billing_admin), as: :json
+      expect(response).to have_http_status(:created), response.body
+      own_invoice_id = response.parsed_body.dig("invoice_link", "invoice_id")
+
+      # After the before_action has read (and memoized) the link, another
+      # request moves the return to the personal book's invoice.
+      relink = lambda do
+        TaxReturn.where(id: other_return.id).update_all(linked_invoice_id: nil)
+        TaxReturn.where(id: tax_return.id).update_all(linked_invoice_id: personal_invoice_id)
+      end
+      allow_any_instance_of(controller_class).to receive(:require_invoice_link_access!).and_wrap_original do |original|
+        original.call
+        relink.call
+      end
+
+      post "#{link_path}/sync_payment", headers: tax_sign_in(billing_admin), as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "firm_billing_required")
+      expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 403)
+
+      TaxReturn.where(id: tax_return.id).update_all(linked_invoice_id: own_invoice_id)
+      delete link_path, headers: tax_sign_in(billing_admin)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "firm_billing_required")
+      expect(linked_invoice_id).to eq(personal_invoice_id)
+
+      # An unlink between the before_action and the lock finds no invoice.
+      TaxReturn.where(id: tax_return.id).update_all(linked_invoice_id: own_invoice_id)
+      relink = -> { TaxReturn.where(id: tax_return.id).update_all(linked_invoice_id: nil) }
+      paid_before = as_tax_staff(organization) { tax_return.reload.amount_paid_cents }
+      post "#{link_path}/sync_payment", headers: tax_sign_in(billing_admin), as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to include("code" => "invoice_link_missing")
+      expect(as_tax_staff(organization) { tax_return.reload.amount_paid_cents }).to eq(paid_before)
+    end
+  end
+
+  it "writes nothing, not even a default billing profile, when create is refused" do
+    entitle_firm_ops!
+    customer = create(:invoice_recipient, company: nil, organization: organization, finance_book: book, name: "Existing Customer Co")
+    expect(InvoiceBillingProfile.where(finance_book: book)).to be_empty
+
+    post link_path, params: { invoice_recipient_id: customer.id }, headers: tax_sign_in(billing_admin), as: :json
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include("code" => "tax_consent_required")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 403)
+
+    tax_consent!(client, clean_tax_document!(tax_return), purpose: "advisory_cross_service")
+    post link_path, params: { invoice_recipient_id: customer.id + 1_000 }, headers: tax_sign_in(billing_admin), as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "invoice_recipient_invalid")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+
+    expect(InvoiceBillingProfile.where(finance_book: book)).to be_empty
+    expect(InvoiceRecipient.where(tax_practice_origin: true)).to be_empty
+    expect(Invoice.where(tax_practice_origin: true)).to be_empty
+    expect(linked_invoice_id).to be_nil
+  end
 end
