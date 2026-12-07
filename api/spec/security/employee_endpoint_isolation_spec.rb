@@ -97,6 +97,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/in" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/category_switches" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/out" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/breaks/start" ] =>
@@ -530,6 +532,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { action_key: "ck-iso-in-#{SecureRandom.hex(6)}" }
     when "/api/v1/employee/clock/out"
       { action_key: "ck-iso-out-#{SecureRandom.hex(6)}" }
+    when "/api/v1/employee/clock/category_switches"
+      # A switch needs a minute on the current segment (p3.02).
+      travel 61.seconds
+      { action_key: "ck-iso-cs-#{SecureRandom.hex(6)}", work_category_id: clock_switch_category_id! }
     when "/api/v1/employee/clock/breaks/start"
       { action_key: "ck-iso-bs-#{SecureRandom.hex(6)}", break_type: "paid_rest" }
     when "/api/v1/employee/clock/breaks/end"
@@ -569,6 +575,22 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       }
     else
       {}
+    end
+  end
+
+  # Worker A's assignment gets a work category to switch to (p3.02), written
+  # directly so it works whether or not Phone clock is on in this example.
+  def clock_switch_category_id!
+    @clock_switch_category_id ||= begin
+      assign_review_group!(clock_demo_alpha, clock_emp_a, staff)
+      TenantScope.with_company(clock_demo_alpha.id) do
+        category = TimekeepingWorkCategory.create!(company: clock_demo_alpha, name: "Isolation Prep", code: "IP", status: "active",
+          created_by_user: staff)
+        subject = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        assignment = TimekeepingWorkerAssignment.active.find_by!(company_id: clock_demo_alpha.id, clock_subject_id: subject.id)
+        TimekeepingWorkerAssignmentCategory.create!(company: clock_demo_alpha, worker_assignment: assignment, work_category: category)
+        category.id
+      end
     end
   end
 
@@ -722,6 +744,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           clock = Timekeeping::PhoneClock.new(context: clock_link_a, actor: clock_worker_a, link: clock_link_a)
           clock.clock_in!(action_key: "iso-base-in-#{SecureRandom.hex(4)}")
           clock.start_break!(action_key: "iso-base-bs-#{SecureRandom.hex(4)}", break_type: "paid_rest")
+        end
+      elsif route == [ "POST", "/api/v1/employee/clock/category_switches" ]
+        # A switch needs an open shift that isn't on a break.
+        TenantScope.with_company(clock_demo_alpha.id) do
+          clock = Timekeeping::PhoneClock.new(context: clock_link_a, actor: clock_worker_a, link: clock_link_a)
+          status = clock.status_payload["status"]
+          clock.end_break!(action_key: "iso-base-cs-be-#{SecureRandom.hex(4)}") if status == "on_break"
+          clock.clock_in!(action_key: "iso-base-cs-in-#{SecureRandom.hex(4)}") if status == "clocked_out"
         end
       elsif route == [ "POST", "/api/v1/employee/clock/in" ]
         TenantScope.with_company(clock_demo_alpha.id) do
@@ -1096,6 +1126,13 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
         expect(TimekeepingShift.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id, status: "working").count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/clock/category_switches" ] => lambda {
+        subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        TenantScope.with_company(clock_demo_alpha.id) do
+          expect(TimekeepingWorkCategorySwitch.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
+          expect(TimekeepingWorkCategorySwitch.where(company_id: clock_demo_alpha.id).where.not(clock_subject_id: subject_a.id)).to be_empty
+        end
       },
       [ "POST", "/api/v1/employee/clock/breaks/start" ] => lambda {
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)

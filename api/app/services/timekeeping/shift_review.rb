@@ -17,7 +17,7 @@ module Timekeeping
     # Queue flags (p2.09). auto_closed, stuck, unscheduled and staff_assisted
     # filter in SQL before the page limit; exceptions and overtime need the
     # computed policy facts, so they filter the page like the status filter.
-    FLAG_FILTERS = %w[all auto_closed stuck unscheduled staff_assisted exceptions overtime].freeze
+    FLAG_FILTERS = %w[all auto_closed stuck unscheduled staff_assisted exceptions overtime hours_alert].freeze
     SORT_ORDERS = %w[newest oldest].freeze
     BULK_STATUSES = %w[approved needs_correction].freeze
     BULK_LIMIT = 50
@@ -374,6 +374,7 @@ module Timekeeping
           :recovery_events,
           :attendance,
           :auto_closure,
+          { work_category_switches: :actor_user },
           { shift_exceptions: :actor_user },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
@@ -404,6 +405,7 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
       period_locks = locks_for_shifts(company.id, page_candidates)
+      hours_alerts = Timekeeping::HoursAlerts.for_shifts(company: company, shifts: page_candidates, now: now)
 
       serialized = page_candidates.map do |shift|
         shift_window = effective_policy_window_for(shift, now: now)
@@ -423,7 +425,8 @@ module Timekeeping
           self_employee_ids: self_employee_ids,
           supervisor_view: actor.time_supervisor?,
           now: now,
-          period_locks: period_locks
+          period_locks: period_locks,
+          hours_alert: hours_alerts[shift.id]
         )
       end
 
@@ -434,6 +437,7 @@ module Timekeeping
         serialized.select! { |row| row["has_exceptions"] }
       end
       serialized.select! { |row| row.dig("compensable_time", "overtime_flagged") } if flag == "overtime"
+      serialized.select! { |row| row.dig("hours_alert", "triggered") } if flag == "hours_alert"
 
       bounded_shifts = serialized
       workweek = CompanyWorkweek.for_date(company.id, PayrollBusinessClock.today)
@@ -460,7 +464,8 @@ module Timekeeping
           "overtime_flagged_count" => bounded_shifts.count { |r| r.dig("compensable_time", "overtime_flagged") },
           "auto_closed_count" => bounded_shifts.count { |r| r["auto_closure"] },
           "stuck_count" => bounded_shifts.count { |r| r["stuck"] },
-          "period_locked_count" => bounded_shifts.count { |r| r["period_lock"] }
+          "period_locked_count" => bounded_shifts.count { |r| r["period_lock"] },
+          "hours_alert_count" => bounded_shifts.count { |r| r.dig("hours_alert", "triggered") }
         },
         "filters" => { "flag" => flag, "sort" => sort },
         "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(user: actor, company: company),
@@ -495,6 +500,7 @@ module Timekeeping
           :breaks,
           :attendance,
           :auto_closure,
+          { work_category_switches: :actor_user },
           { punches: :actor_user },
           { recovery_events: :actor_user },
           { shift_exceptions: :actor_user },
@@ -546,7 +552,8 @@ module Timekeeping
           supervisor_view: actor.time_supervisor?,
           now: now,
           period_locks: locks_for_shifts(company.id, [ shift ]),
-          include_history: true
+          include_history: true,
+          hours_alert: Timekeeping::HoursAlerts.for_shifts(company: company, shifts: [ shift ], now: now)[shift.id]
         ),
         "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(user: actor, company: company)
       }
@@ -1400,9 +1407,15 @@ module Timekeeping
       lock && Timekeeping::PeriodLocks.serialize_brief(lock)
     end
 
-    def serialize_auto_closure(shift)
+    def serialize_auto_closure(shift, corrections = shift.corrections.to_a, decisions = shift.review_decisions.to_a)
       closure = shift.auto_closure
       return nil unless closure
+
+      # The reviewed outcome sits beside the system's close, which never
+      # changes: the latest correction a reviewer recorded after it and the
+      # latest decision.
+      correction = corrections.select { |row| row.recorded_at >= closure.created_at }.max_by { |row| [ row.revision_number, row.id ] }
+      decision = decisions.max_by { |row| [ row.decision_number, row.id ] }
 
       {
         "id" => closure.id.to_s,
@@ -1415,7 +1428,16 @@ module Timekeeping
         "required_details_missing" => closure.required_details_missing,
         "missing_details" => closure.metadata["missing_details"] || [],
         "period_locked" => closure.period_locked,
-        "reason" => closure.reason
+        "reason" => closure.reason,
+        "review_outcome" => {
+          "corrected" => correction.present?,
+          "corrected_clocked_in_at" => correction && self.class.format_precise_iso8601(correction.corrected_clocked_in_at, shift.timezone),
+          "corrected_clocked_out_at" => correction && self.class.format_precise_iso8601(correction.corrected_clocked_out_at, shift.timezone),
+          "corrected_worked_seconds" => correction&.corrected_worked_seconds,
+          "corrected_by" => correction && actor_label(correction.actor_user),
+          "corrected_at" => correction && self.class.format_precise_iso8601(correction.recorded_at, shift.timezone),
+          "review_status" => decision&.review_status || "pending"
+        }
       }
     end
 
@@ -1448,6 +1470,17 @@ module Timekeeping
           "kind" => "auto_close", "at" => closure.detected_at, "occurred_at" => self.class.format_precise_iso8601(closure.closed_at, zone),
           "actor" => "System", "channel" => "system", "reason" => closure.reason,
           "summary" => "Closed automatically after #{(closure.threshold_seconds / 3600.0).round(1).to_s.delete_suffix('.0')} hours open"
+        }
+      end
+      events += shift.work_category_switches.map do |switch|
+        staff = switch.capture_channel == "manual_recovery"
+        {
+          "kind" => "work_category_switch", "at" => switch.created_at,
+          "occurred_at" => self.class.format_precise_iso8601(switch.switched_at, zone),
+          "actor" => staff ? actor_label(switch.actor_user) : "Worker", "channel" => staff ? "staff_assisted" : "phone",
+          "reason" => switch.reason,
+          "summary" => "Switched work from #{switch.from_work_category_name || Timekeeping::CategorySwitches::NO_CATEGORY_NAME} " \
+            "to #{switch.to_work_category_name}"
         }
       end
       events += corrections.map do |correction|
@@ -1936,7 +1969,7 @@ module Timekeeping
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
       assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
-      dated_meal_waivers: [], supervisor_view: false, period_locks: nil, include_history: false
+      dated_meal_waivers: [], supervisor_view: false, period_locks: nil, include_history: false, hours_alert: nil
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -2216,7 +2249,9 @@ module Timekeeping
         "corrections" => corrections.map { |c| serialize_correction(c) },
         "long_break_corrections" => long_break_correction_sources(breaks: breaks, exceptions: exceptions),
         "decisions" => decisions.map { |d| serialize_decision(d, supervisor_view: supervisor_view) },
-        "auto_closure" => serialize_auto_closure(shift),
+        "auto_closure" => serialize_auto_closure(shift, corrections, decisions),
+        "hours_alert" => hours_alert,
+        "work_category" => Timekeeping::CategorySwitches.payload(shift, now: now),
         "stuck" => shift.active? && shift.clocked_in_at <= now - Timekeeping::StuckShifts::THRESHOLD,
         "period_lock" => period_lock_for(shift, latest_correction, period_locks),
         "history" => (build_history(shift, punches, recovery_events, corrections, decisions) if include_history),

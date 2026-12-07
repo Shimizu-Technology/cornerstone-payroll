@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_210000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6683,6 +6683,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_210000) do
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "timekeeping_clock_actions_fingerprint_check"
   end
 
+  create_table "timekeeping_clock_rules", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.integer "early_clock_in_minutes"
+    t.boolean "schedule_required", default: false, null: false
+    t.integer "daily_alert_minutes"
+    t.integer "weekly_alert_minutes"
+    t.bigint "updated_by_user_id"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id"], name: "idx_tk_clock_rules_company", unique: true
+    t.index ["updated_by_user_id"], name: "idx_tk_clock_rules_updated_by"
+    t.check_constraint "daily_alert_minutes IS NULL OR daily_alert_minutes >= 1 AND daily_alert_minutes <= 1440", name: "tk_clock_rules_daily_alert_check"
+    t.check_constraint "early_clock_in_minutes IS NULL OR early_clock_in_minutes >= 0 AND early_clock_in_minutes <= 120", name: "tk_clock_rules_early_window_check"
+    t.check_constraint "lock_version >= 0", name: "tk_clock_rules_lock_version_check"
+    t.check_constraint "weekly_alert_minutes IS NULL OR weekly_alert_minutes >= 1 AND weekly_alert_minutes <= 10080", name: "tk_clock_rules_weekly_alert_check"
+  end
+
   create_table "timekeeping_clock_subjects", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "subject_kind", default: "employee", null: false
@@ -7479,6 +7497,42 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_210000) do
     t.check_constraint "code IS NULL OR char_length(btrim(code::text)) >= 1 AND char_length(btrim(code::text)) <= 40", name: "timekeeping_work_categories_code_check"
     t.check_constraint "status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL OR status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL", name: "timekeeping_work_categories_archival_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "timekeeping_work_categories_status_check"
+  end
+
+  create_table "timekeeping_work_category_switches", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "shift_id", null: false
+    t.bigint "employee_id", null: false
+    t.integer "sequence_number", null: false
+    t.bigint "from_work_category_id"
+    t.string "from_work_category_name"
+    t.bigint "to_work_category_id", null: false
+    t.string "to_work_category_name", null: false
+    t.datetime "switched_at", null: false
+    t.date "work_date", null: false
+    t.string "timezone", null: false
+    t.string "capture_channel", null: false
+    t.bigint "actor_user_id", null: false
+    t.bigint "employee_account_link_id"
+    t.string "client_action_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "reason"
+    t.datetime "created_at", null: false
+    t.index ["actor_user_id"], name: "idx_tk_category_switches_actor"
+    t.index ["company_id", "clock_subject_id", "client_action_key"], name: "idx_tk_category_switches_action_key", unique: true
+    t.index ["company_id", "shift_id", "sequence_number"], name: "idx_tk_category_switches_sequence", unique: true
+    t.index ["company_id", "shift_id", "switched_at"], name: "idx_tk_category_switches_shift_time", unique: true
+    t.index ["employee_account_link_id"], name: "idx_tk_category_switches_link"
+    t.check_constraint "capture_channel::text <> 'manual_recovery'::text OR reason IS NOT NULL AND char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 1000", name: "tk_category_switches_reason_check"
+    t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL", name: "tk_category_switches_phone_link_check"
+    t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying, 'manual_recovery'::character varying]::text[])", name: "tk_category_switches_channel_check"
+    t.check_constraint "char_length(btrim(client_action_key::text)) >= 1 AND char_length(btrim(client_action_key::text)) <= 128", name: "tk_category_switches_action_key_check"
+    t.check_constraint "char_length(btrim(to_work_category_name::text)) >= 1 AND char_length(btrim(to_work_category_name::text)) <= 255", name: "tk_category_switches_name_check"
+    t.check_constraint "from_work_category_id IS DISTINCT FROM to_work_category_id", name: "tk_category_switches_change_check"
+    t.check_constraint "reason IS NULL OR char_length(reason) <= 1000", name: "tk_category_switches_reason_length_check"
+    t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_category_switches_fingerprint_check"
+    t.check_constraint "sequence_number >= 1", name: "tk_category_switches_sequence_check"
   end
 
   create_table "timekeeping_work_choice_records", force: :cascade do |t|
@@ -9071,6 +9125,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_210000) do
   add_foreign_key "timekeeping_clock_actions", "timekeeping_punches", column: ["punch_id", "company_id", "kiosk_device_id", "kiosk_session_id"], primary_key: ["id", "company_id", "kiosk_device_id", "kiosk_session_id"], name: "fk_timekeeping_clock_actions_punch_kiosk", on_delete: :restrict
   add_foreign_key "timekeeping_clock_actions", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_timekeeping_clock_actions_shift", on_delete: :restrict
   add_foreign_key "timekeeping_clock_actions", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_clock_rules", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_clock_rules", "users", column: "updated_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_clock_subjects_employee", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "companies", on_delete: :restrict
@@ -9188,6 +9244,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_210000) do
   add_foreign_key "timekeeping_work_categories", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_work_category_switches", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_work_category_switches", "employee_account_links", on_delete: :restrict
+  add_foreign_key "timekeeping_work_category_switches", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_category_switches_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_work_category_switches", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_category_switches_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_work_category_switches", "timekeeping_work_categories", column: ["from_work_category_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_category_switches_from_category", on_delete: :restrict
+  add_foreign_key "timekeeping_work_category_switches", "timekeeping_work_categories", column: ["to_work_category_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_category_switches_to_category", on_delete: :restrict
+  add_foreign_key "timekeeping_work_category_switches", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_choice_records_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_work_choice_records", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_tk_work_choice_records_employee_account_link", on_delete: :restrict

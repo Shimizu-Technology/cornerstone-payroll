@@ -230,7 +230,75 @@ module Timekeeping
       handle_write_conflict!(error)
     end
 
+    # Records the work category switch a worker missed on their open shift
+    # (p3.02, #875), at `switched_at` (now, or when they actually changed
+    # work), authored by the reviewer with a reason. The shift is read and
+    # authorized like a staff clock-out.
+    def switch_work_category!(company:, actor:, employee_id:, shift_id:, action_key:, work_category_id:, switched_at:, reason:,
+      impersonated: false)
+      refuse_impersonation!(impersonated)
+      key = normalize_action_key!(action_key)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Choose a worker.")
+      parsed_shift_id = parse_positive_id!(shift_id, code: "invalid_shift_id", message: "Choose the open shift.")
+      parsed_at = parse_instant!(switched_at, code: "invalid_switch_time", message: "Enter when the worker changed work.")
+      normalized_reason = normalize_reason!(reason)
+      requested_category = work_category_id.to_s.strip
+
+      with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: nil) do |ctx|
+        shift = ctx[:subject].shifts.where(company_id: ctx[:company].id).lock("FOR UPDATE").find_by(id: parsed_shift_id)
+        unless shift
+          authorize_worker_group!(ctx[:company], ctx[:subject], ctx[:assigned_group_ids], Time.current)
+          raise NotFoundError.new("shift_not_found", "That shift wasn't found for this worker.")
+        end
+        unless Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], lock: "FOR SHARE")
+          raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
+        end
+
+        fingerprint = build_fingerprint(
+          company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, actor_user_id: ctx[:actor].id,
+          params: { action: "switch_work_category", shift_id: shift.id, work_category_id: requested_category,
+                    switched_at: parsed_at.iso8601(6), reason: normalized_reason }
+        )
+        existing = TimekeepingWorkCategorySwitch.find_by(company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, client_action_key: key)
+        if existing
+          unless existing.capture_channel == CHANNEL && existing.actor_user_id == ctx[:actor].id &&
+              ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
+            raise ConflictError.new("action_key_conflict", "This action key was already used for a different entry.")
+          end
+
+          next Result.new(status_code: 201, payload: switch_payload(existing.shift, existing, ctx), replayed: true)
+        end
+
+        raise ValidationError.new("future_switch_time", "A switch can't be in the future.") if parsed_at > Time.current.floor(6)
+
+        row = Timekeeping::CategorySwitches.record!(
+          company: ctx[:company], subject: ctx[:subject], shift: shift, employee: ctx[:employee], work_category_id: requested_category,
+          at: parsed_at, channel: CHANNEL, actor: ctx[:actor], key: key, fingerprint: fingerprint, reason: normalized_reason,
+          errors: self.class
+        )
+        Result.new(status_code: 201, payload: switch_payload(shift, row, ctx), replayed: false)
+      end
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::StatementInvalid => error
+      raise error unless error.is_a?(ActiveRecord::RecordNotUnique) || error.cause.is_a?(PG::CheckViolation)
+
+      raise ConflictError.new("switch_conflict", "This shift changed while you were switching. Refresh and try again.")
+    end
+
     private
+
+    def switch_payload(shift, row, ctx)
+      fresh = TimekeepingShift.where(company_id: shift.company_id, id: shift.id)
+        .includes(:breaks, :corrections, :work_category_switches, :work_choice_record).first
+      {
+        "action" => "staff_assisted_switch_work_category",
+        "action_key" => row.client_action_key,
+        "saved" => true,
+        "employee_id" => ctx[:employee].id,
+        "actor_name" => ctx[:actor].name.presence || ctx[:actor].email,
+        "switch" => Timekeeping::CategorySwitches.serialize_switch(row, fresh.timezone),
+        "work_category" => Timekeeping::CategorySwitches.payload(fresh, now: Time.current)
+      }
+    end
 
     def refuse_impersonation!(impersonated)
       return unless impersonated || Current.view_as_grant.present?

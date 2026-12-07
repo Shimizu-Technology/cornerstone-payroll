@@ -7,7 +7,7 @@ module Api
         include RecentVerification
 
         before_action :require_clock_access!
-        before_action :require_active_clock_worker!, only: %i[clock_in clock_out start_break end_break record_exception recover]
+        before_action :require_active_clock_worker!, only: %i[clock_in clock_out switch_category start_break end_break record_exception recover]
 
         rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
         rescue_from Timekeeping::PhoneClock::AuthorizationError, with: :render_unavailable
@@ -37,6 +37,18 @@ module Api
           result = phone_clock.clock_out!(
             action_key: extract_action_key!,
             shift_id: input["shift_id"]
+          )
+          skip_default_audit_log!
+          response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+          render json: result.payload, status: result.status_code
+        end
+
+        # Switch work category mid-shift (p3.02, #875).
+        def switch_category
+          input = request.request_parameters
+          result = phone_clock.switch_work_category!(
+            action_key: extract_action_key!,
+            work_category_id: input["work_category_id"]
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed

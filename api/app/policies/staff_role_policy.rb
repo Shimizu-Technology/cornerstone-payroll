@@ -142,6 +142,7 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_roles_access" => :manage_client_configuration,
     "api/v1/admin/timekeeping_work_details" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_clock_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_schedule_boards" => :manage_client_administration,
     "api/v1/admin/timekeeping_team_views" => :manage_client_configuration,

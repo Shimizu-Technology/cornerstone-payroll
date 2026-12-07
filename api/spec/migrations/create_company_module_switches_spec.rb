@@ -33,6 +33,7 @@ require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kios
 require Rails.root.join("db/migrate/20261207110200_index_kiosk_credentials_pin_lookup")
 require Rails.root.join("db/migrate/20261207160000_create_timekeeping_work_lines")
 require Rails.root.join("db/migrate/20261207210000_create_timekeeping_period_locks_and_auto_closures")
+require Rails.root.join("db/migrate/20261208060000_create_timekeeping_clock_rules_and_category_switches")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -66,6 +67,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         practice_choices = CreateTimekeepingPracticeChoices.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        clock_rules = CreateTimekeepingClockRulesAndCategorySwitches.new
+        clock_rules.suppress_messages { clock_rules.down }
         period_locks = CreateTimekeepingPeriodLocksAndAutoClosures.new
         period_locks.suppress_messages { period_locks.down }
         work_lines = CreateTimekeepingWorkLines.new
@@ -164,6 +167,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         schedule_board.suppress_messages { schedule_board.up }
         work_lines.suppress_messages { work_lines.up }
         period_locks.suppress_messages { period_locks.up }
+        clock_rules.suppress_messages { clock_rules.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -192,6 +196,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
       dependent_migrations = [
+        CreateTimekeepingClockRulesAndCategorySwitches.new,
         CreateTimekeepingPeriodLocksAndAutoClosures.new,
         CreateTimekeepingWorkLines.new,
         CreateTimekeepingScheduleBoard.new,
@@ -210,7 +215,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
         [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s ] +
         CreateTimekeepingPracticeChoices::TABLES + CreateTimekeepingScheduleBoard::TABLES +
-        CreateTimekeepingPeriodLocksAndAutoClosures::TABLES + CreateTimekeepingWorkLines::TABLES
+        CreateTimekeepingPeriodLocksAndAutoClosures::TABLES + CreateTimekeepingWorkLines::TABLES +
+        CreateTimekeepingClockRulesAndCategorySwitches::TABLES
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

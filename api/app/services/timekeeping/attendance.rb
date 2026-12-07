@@ -16,6 +16,12 @@ module Timekeeping
   #   recorded.
   # - Tomorrow's shifts are matched too, so a shift starting just after
   #   midnight accepts a clock-in inside its early window late tonight.
+  # - The company's clock rules (p3.02, Timekeeping::ClockRules) can replace
+  #   every shift's early window with one company window, and can require a
+  #   scheduled shift: then an unscheduled clock-in is refused
+  #   (schedule_required) unless the worker has Flexible hours. A reviewer's
+  #   staff-assisted clock-in (enforce_window: false) is the recovery path and
+  #   is never refused here.
   #
   # Callers run evaluation inside their own locked clock transaction; this
   # module takes no locks. Schedule board writes hold Company FOR UPDATE, which
@@ -27,7 +33,7 @@ module Timekeeping
 
     Evaluation = Data.define(
       :outcome, :code, :message, :details, :at, :scheduled_shift,
-      :attendance_status, :flexible_hours, :minutes_from_start
+      :attendance_status, :flexible_hours, :minutes_from_start, :early_clock_in_minutes
     ) do
       def refused?
         outcome == :refused
@@ -40,27 +46,39 @@ module Timekeeping
 
     module_function
 
-    def evaluate_clock_in(company:, clock_subject:, at:, enforce_window: true)
+    def evaluate_clock_in(company:, clock_subject:, at:, enforce_window: true, rules: nil)
+      rules ||= Timekeeping::ClockRules.for(company)
       flexible = flexible_hours_for(company: company, clock_subject: clock_subject, at: at)
       today = PayrollBusinessClock.date_for(at)
       rows = nearby_scheduled_shifts(company: company, clock_subject: clock_subject, from: today - 1, to: today + 1)
 
-      matching = rows.select { |row| row.earliest_clock_in_at <= at && at < row.ends_at }.min_by { |row| [ row.starts_at, row.id ] }
-      return matched(at: at, scheduled_shift: matching, flexible: flexible) if matching
+      matching = rows.select { |row| earliest_clock_in_at(row, rules) <= at && at < row.ends_at }.min_by { |row| [ row.starts_at, row.id ] }
+      return matched(at: at, scheduled_shift: matching, flexible: flexible, rules: rules) if matching
 
       todays = rows.select { |row| row.work_date == today }
       if enforce_window
-        upcoming = todays.select { |row| row.earliest_clock_in_at > at }.min_by { |row| [ row.starts_at, row.id ] }
-        return too_early(at: at, scheduled_shift: upcoming, flexible: flexible) if upcoming
+        upcoming = todays.select { |row| earliest_clock_in_at(row, rules) > at }.min_by { |row| [ row.starts_at, row.id ] }
+        return too_early(at: at, scheduled_shift: upcoming, flexible: flexible, rules: rules) if upcoming
 
         ended = todays.select { |row| row.ends_at <= at }.max_by { |row| [ row.ends_at, row.id ] }
-        return shift_ended(at: at, scheduled_shift: ended, flexible: flexible) if ended
+        return shift_ended(at: at, scheduled_shift: ended, flexible: flexible, rules: rules) if ended
+
+        return schedule_required(at: at, flexible: flexible) if rules.schedule_required && !flexible
       end
 
       Evaluation.new(
         outcome: :allowed, code: nil, message: nil, details: {}, at: at, scheduled_shift: nil,
-        attendance_status: "unscheduled", flexible_hours: flexible, minutes_from_start: nil
+        attendance_status: "unscheduled", flexible_hours: flexible, minutes_from_start: nil, early_clock_in_minutes: nil
       )
+    end
+
+    # The company window when the clock rules set one, else the shift's own.
+    def early_clock_in_minutes(row, rules)
+      rules.early_clock_in_minutes.nil? ? row.early_clock_in_minutes : rules.early_clock_in_minutes
+    end
+
+    def earliest_clock_in_at(row, rules)
+      row.starts_at - early_clock_in_minutes(row, rules).minutes
     end
 
     def record!(company:, clock_subject:, shift:, evaluation:, capture_channel:)
@@ -77,7 +95,7 @@ module Timekeeping
         clocked_in_at: shift.clocked_in_at,
         scheduled_starts_at: scheduled&.starts_at,
         scheduled_ends_at: scheduled&.ends_at,
-        early_clock_in_minutes: scheduled&.early_clock_in_minutes,
+        early_clock_in_minutes: evaluation.early_clock_in_minutes,
         minutes_from_scheduled_start: evaluation.minutes_from_start,
         created_at: Time.current.floor(6)
       )
@@ -85,10 +103,11 @@ module Timekeeping
 
     # What the worker's clock screen shows before a punch: today's shifts, the
     # next shift, and whether a clock-in right now would be accepted.
-    def window_payload(company:, clock_subject:, now:)
-      return empty_window(now) unless clock_subject
+    def window_payload(company:, clock_subject:, now:, rules: nil)
+      rules ||= Timekeeping::ClockRules.for(company)
+      return empty_window(now, rules) unless clock_subject
 
-      evaluation = evaluate_clock_in(company: company, clock_subject: clock_subject, at: now)
+      evaluation = evaluate_clock_in(company: company, clock_subject: clock_subject, at: now, rules: rules)
       today = PayrollBusinessClock.date_for(now)
       # Yesterday's overnight shift that is still running counts as today's.
       upcoming = TimekeepingScheduledShift.scheduled
@@ -103,9 +122,10 @@ module Timekeeping
         "state" => window_state(evaluation),
         "message" => evaluation.message || window_message(evaluation),
         "flexible_hours" => evaluation.flexible_hours,
-        "today_shifts" => todays.map { |row| serialize_scheduled_shift(row) },
-        "next_shift" => next_shift ? serialize_scheduled_shift(next_shift) : nil,
-        "matched_shift" => evaluation.scheduled_shift && !evaluation.refused? ? serialize_scheduled_shift(evaluation.scheduled_shift) : nil
+        "schedule_required" => rules.schedule_required,
+        "today_shifts" => todays.map { |row| serialize_scheduled_shift(row, rules) },
+        "next_shift" => next_shift ? serialize_scheduled_shift(next_shift, rules) : nil,
+        "matched_shift" => evaluation.scheduled_shift && !evaluation.refused? ? serialize_scheduled_shift(evaluation.scheduled_shift, rules) : nil
       }
     end
 
@@ -125,14 +145,14 @@ module Timekeeping
       }
     end
 
-    def serialize_scheduled_shift(row)
+    def serialize_scheduled_shift(row, rules = Timekeeping::ClockRules::DEFAULT)
       {
         "id" => row.id.to_s,
         "work_date" => row.work_date.iso8601,
         "starts_at" => format_instant(row.starts_at),
         "ends_at" => format_instant(row.ends_at),
-        "early_clock_in_minutes" => row.early_clock_in_minutes,
-        "earliest_clock_in_at" => format_instant(row.earliest_clock_in_at),
+        "early_clock_in_minutes" => early_clock_in_minutes(row, rules),
+        "earliest_clock_in_at" => format_instant(earliest_clock_in_at(row, rules)),
         "duration_seconds" => row.duration_seconds,
         "crosses_midnight" => PayrollBusinessClock.date_for(row.ends_at - 1) != row.work_date
       }
@@ -155,11 +175,12 @@ module Timekeeping
         .to_a
     end
 
-    def matched(at:, scheduled_shift:, flexible:)
+    def matched(at:, scheduled_shift:, flexible:, rules:)
       minutes = ((at - scheduled_shift.starts_at) / 60).floor
+      window = early_clock_in_minutes(scheduled_shift, rules)
       status = if at < scheduled_shift.starts_at
         "early"
-      elsif at <= scheduled_shift.starts_at + scheduled_shift.early_clock_in_minutes.minutes
+      elsif at <= scheduled_shift.starts_at + window.minutes
         "on_time"
       else
         "late"
@@ -167,37 +188,54 @@ module Timekeeping
 
       Evaluation.new(
         outcome: :allowed, code: nil, message: nil, details: {}, at: at, scheduled_shift: scheduled_shift,
-        attendance_status: status, flexible_hours: flexible, minutes_from_start: minutes
+        attendance_status: status, flexible_hours: flexible, minutes_from_start: minutes, early_clock_in_minutes: window
       )
     end
 
-    def too_early(at:, scheduled_shift:, flexible:)
-      minutes_until = ((scheduled_shift.earliest_clock_in_at - at) / 60).ceil
+    def too_early(at:, scheduled_shift:, flexible:, rules:)
+      earliest = earliest_clock_in_at(scheduled_shift, rules)
+      minutes_until = ((earliest - at) / 60).ceil
       Evaluation.new(
         outcome: :refused,
         code: "clock_in_too_early",
-        message: "Your shift starts at #{clock_time(scheduled_shift.starts_at)}. You can clock in from #{clock_time(scheduled_shift.earliest_clock_in_at)}.",
+        message: "Your shift starts at #{clock_time(scheduled_shift.starts_at)}. You can clock in from #{clock_time(earliest)}.",
         details: {
-          "scheduled_shift" => serialize_scheduled_shift(scheduled_shift),
-          "earliest_clock_in_at" => format_instant(scheduled_shift.earliest_clock_in_at),
+          "scheduled_shift" => serialize_scheduled_shift(scheduled_shift, rules),
+          "earliest_clock_in_at" => format_instant(earliest),
           "minutes_until_clock_in" => minutes_until
         },
-        at: at, scheduled_shift: scheduled_shift, attendance_status: nil, flexible_hours: flexible, minutes_from_start: nil
+        at: at, scheduled_shift: scheduled_shift, attendance_status: nil, flexible_hours: flexible, minutes_from_start: nil,
+        early_clock_in_minutes: early_clock_in_minutes(scheduled_shift, rules)
       )
     end
 
-    def shift_ended(at:, scheduled_shift:, flexible:)
+    def shift_ended(at:, scheduled_shift:, flexible:, rules:)
       Evaluation.new(
         outcome: :refused,
         code: "scheduled_shift_ended",
         message: "Your shift ended at #{clock_time(scheduled_shift.ends_at)}. Ask your manager to record any time you worked after it.",
-        details: { "scheduled_shift" => serialize_scheduled_shift(scheduled_shift) },
-        at: at, scheduled_shift: scheduled_shift, attendance_status: nil, flexible_hours: flexible, minutes_from_start: nil
+        details: { "scheduled_shift" => serialize_scheduled_shift(scheduled_shift, rules) },
+        at: at, scheduled_shift: scheduled_shift, attendance_status: nil, flexible_hours: flexible, minutes_from_start: nil,
+        early_clock_in_minutes: early_clock_in_minutes(scheduled_shift, rules)
+      )
+    end
+
+    # AIRE's "No shift scheduled for today. Contact your manager if you need to
+    # work today." A reviewer can clock the worker in from Team.
+    def schedule_required(at:, flexible:)
+      Evaluation.new(
+        outcome: :refused,
+        code: "schedule_required",
+        message: "You have no shift scheduled today, and this company needs one to clock in. Ask your manager to clock you in if you need to work.",
+        details: { "schedule_required" => true },
+        at: at, scheduled_shift: nil, attendance_status: nil, flexible_hours: flexible, minutes_from_start: nil, early_clock_in_minutes: nil
       )
     end
 
     def window_state(evaluation)
-      return evaluation.code == "clock_in_too_early" ? "too_early" : "shift_ended" if evaluation.refused?
+      if evaluation.refused?
+        return { "clock_in_too_early" => "too_early", "schedule_required" => "schedule_required" }.fetch(evaluation.code, "shift_ended")
+      end
 
       evaluation.attendance_status == "unscheduled" ? "unscheduled" : "open"
     end
@@ -212,11 +250,24 @@ module Timekeeping
       end
     end
 
-    def empty_window(_now)
+    def empty_window(_now, rules)
+      if rules.schedule_required
+        return {
+          "state" => "schedule_required",
+          "message" => "You have no shift scheduled today, and this company needs one to clock in. Ask your manager to clock you in if you need to work.",
+          "flexible_hours" => false,
+          "schedule_required" => true,
+          "today_shifts" => [],
+          "next_shift" => nil,
+          "matched_shift" => nil
+        }
+      end
+
       {
         "state" => "unscheduled",
         "message" => "You have no shift scheduled now. If you clock in, your manager reviews the time.",
         "flexible_hours" => false,
+        "schedule_required" => false,
         "today_shifts" => [],
         "next_shift" => nil,
         "matched_shift" => nil

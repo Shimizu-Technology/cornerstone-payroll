@@ -20,6 +20,8 @@ class TimekeepingShift < ApplicationRecord
   has_one :work_attribution, -> { order(:id) }, class_name: "TimekeepingWorkAttribution", foreign_key: :shift_id, dependent: :restrict_with_error
   has_one :attendance, class_name: "TimekeepingShiftAttendance", foreign_key: :shift_id, dependent: :restrict_with_error
   has_one :auto_closure, class_name: "TimekeepingShiftAutoClosure", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_many :work_category_switches, -> { order(:sequence_number) }, class_name: "TimekeepingWorkCategorySwitch", foreign_key: :shift_id,
+    dependent: :restrict_with_error
 
   scope :active, -> { where(status: ACTIVE_STATUSES) }
   scope :recent_first, -> { order(clocked_in_at: :desc, id: :desc) }

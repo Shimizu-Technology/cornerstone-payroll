@@ -13,7 +13,9 @@ module Api
 
         prepend_before_action :mark_private_no_store
         before_action :require_module_enabled!
-        before_action :forbid_impersonated_writes!, only: %i[create_staff_assisted_entry create_staff_assisted_clock_in create_staff_assisted_clock_out]
+        before_action :forbid_impersonated_writes!, only: %i[
+          create_staff_assisted_entry create_staff_assisted_clock_in create_staff_assisted_clock_out create_staff_assisted_category_switch
+        ]
 
         def whos_working
           render json: activity.whos_working_payload(company: current_company, actor: current_user)
@@ -69,6 +71,24 @@ module Api
             shift_id: input["shift_id"],
             action_key: input["action_key"],
             clocked_out_at: input["clocked_out_at"],
+            reason: input["reason"],
+            impersonated: impersonated_session?
+          )
+        end
+
+        # A reviewer records the work category switch a worker missed on their
+        # open shift, now or when they actually changed work (p3.02, #875).
+        def create_staff_assisted_category_switch
+          skip_default_audit_log!
+          input = request.request_parameters
+          render_result Timekeeping::StaffAssistedEntry.new.switch_work_category!(
+            company: current_company,
+            actor: current_user,
+            employee_id: input["employee_id"],
+            shift_id: input["shift_id"],
+            action_key: input["action_key"],
+            work_category_id: input["work_category_id"],
+            switched_at: input["switched_at"],
             reason: input["reason"],
             impersonated: impersonated_session?
           )

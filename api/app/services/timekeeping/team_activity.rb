@@ -9,7 +9,7 @@ module Timekeeping
   # worker outside their groups or another company.
   class TeamActivity
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
-    WINDOW_REFUSAL_CODES = %w[clock_in_too_early scheduled_shift_ended].freeze
+    WINDOW_REFUSAL_CODES = %w[clock_in_too_early scheduled_shift_ended schedule_required].freeze
     REFUSALS_LIMIT = 50
 
     Error = Timekeeping::ShiftReview::Error
@@ -38,6 +38,7 @@ module Timekeeping
       matched_ids = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: todays_scheduled.map(&:id))
         .distinct.pluck(:scheduled_shift_id).to_set
       active_by_subject = active_shifts.index_by(&:clock_subject_id)
+      rules = Timekeeping::ClockRules.for(company)
 
       # A scheduled shift the worker is clocked in for (or started working
       # before it ended) is covered. An earlier split shift that ended before
@@ -49,8 +50,8 @@ module Timekeeping
         {
           "employee_id" => row.employee_id,
           "full_name" => row.employee.full_name,
-          "state" => scheduled_state(row, now),
-          "scheduled_shift" => Timekeeping::Attendance.serialize_scheduled_shift(row)
+          "state" => scheduled_state(row, now, rules),
+          "scheduled_shift" => Timekeeping::Attendance.serialize_scheduled_shift(row, rules)
         }
       end
 
@@ -210,10 +211,10 @@ module Timekeeping
         &.review_group_id
     end
 
-    def scheduled_state(row, now)
+    def scheduled_state(row, now, rules)
       if row.ends_at <= now
         "missed"
-      elsif now > row.starts_at + row.early_clock_in_minutes.minutes
+      elsif now > row.starts_at + Timekeeping::Attendance.early_clock_in_minutes(row, rules).minutes
         # Same boundary Attendance uses between on time and late.
         "late"
       elsif row.starts_at <= now

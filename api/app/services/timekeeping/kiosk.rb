@@ -1137,6 +1137,29 @@ module Timekeeping
           )
         end
 
+        # The kiosk follows the company's scheduled clocking rules once either
+        # is set (p3.02): the early window and, when required, a scheduled
+        # shift. Without them it clocks in as before.
+        rules = Timekeeping::ClockRules.for(locked_company)
+        if rules.scheduled_rules_on?
+          attendance = Timekeeping::Attendance.evaluate_clock_in(company: locked_company, clock_subject: subject, at: occurred_at, rules: rules)
+          if attendance.refused?
+            next record_rejected_outcome!(
+              action_type: "clock_in",
+              code: attendance.code,
+              message: attendance.message,
+              details: attendance.details,
+              company: locked_company,
+              subject: subject,
+              employee: employee,
+              device: device,
+              session: session,
+              action_key: key,
+              fingerprint: fingerprint
+            )
+          end
+        end
+
         shift = TimekeepingShift.create!(
           company: locked_company,
           clock_subject: subject,
