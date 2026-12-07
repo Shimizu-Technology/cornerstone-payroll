@@ -123,6 +123,8 @@ Rails.application.routes.draw do
         post "clock/exceptions", to: "clock#record_exception", format: false
         post "clock/recoveries", to: "clock#recover", format: false
         get :schedule, to: "schedule#show", format: false
+        get :kiosk_pin, to: "kiosk_pin#show", format: false
+        patch :kiosk_pin, to: "kiosk_pin#update", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
@@ -161,8 +163,8 @@ Rails.application.routes.draw do
         post "breaks/end", to: "kiosks#end_break"
       end if employee_routes
 
-      # Company-scoped time supervisor workspace (#874): team review and the
-      # Roles & access guide only.
+      # Company-scoped time supervisor workspace (#874): team review, the
+      # Roles & access guide and kiosk PIN help for their review groups (#877).
       namespace :supervisor, format: false do
         get :context, to: "context#show"
         get :roles_access, to: "roles_access#show"
@@ -170,6 +172,9 @@ Rails.application.routes.draw do
         get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        get :kiosk_pins, to: "kiosk_pins#index"
+        post "kiosk_pins/workers/:employee_id/unlock", to: "kiosk_pins#unlock"
+        post "kiosk_pins/workers/:employee_id/reset", to: "kiosk_pins#reset"
       end if payroll_routes
 
       namespace :client do
@@ -791,6 +796,9 @@ Rails.application.routes.draw do
         put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"
+        get "timekeeping_kiosk_pins", to: "timekeeping_kiosk_pins#index"
+        post "timekeeping_kiosk_pins/workers/:employee_id/unlock", to: "timekeeping_kiosk_pins#unlock"
+        post "timekeeping_kiosk_pins/workers/:employee_id/reset", to: "timekeeping_kiosk_pins#reset"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"

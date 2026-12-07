@@ -64,10 +64,13 @@ const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
     'tryNow(saveFailed)→success',
   ],
+  // p3.04 (#877) extended idle.forgot ("Ask your manager for a new one."); at +40% text this
+  // wraps to two lines on 390 px, causing the flex-end keypad column to shift Continue up into
+  // the pagination zone on the actions screen. The landing guard covers the overlap.
   '390x844 +40%': [
     'startBreak→breakType', 'backToWork(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'stillOnBreak→actions', 'forgotBreak→actions', 'goBack(short)→actions',
-    'continue→lost clock-in', 'forgotOut(on break)→countdown',
+    'continue→lost clock-in', 'continue→actions', 'forgotOut(on break)→countdown',
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
   ],
 };
