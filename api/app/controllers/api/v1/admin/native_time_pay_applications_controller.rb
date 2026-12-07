@@ -23,6 +23,7 @@ module Api
 
         # GET /api/v1/admin/pay_periods/:pay_period_id/native_time_pay
         def show
+          authorize_preview_actor!
           render json: { native_time_pay: Timekeeping::NativePayApply.availability(@pay_period) }
         end
 
@@ -62,6 +63,19 @@ module Api
           return unless impersonated_session?
 
           render_view_as_forbidden
+        end
+
+        def authorize_preview_actor!
+          company = @pay_period.company
+          ActiveRecord::Base.transaction do
+            Timekeeping::NativeDayProjection.authorize_preview_actor!(
+              organization: company.organization,
+              company: company,
+              actor: current_user,
+              request_method: request.request_method,
+              action_name: action_name
+            )
+          end
         end
 
         def render_view_as_forbidden(_error = nil)

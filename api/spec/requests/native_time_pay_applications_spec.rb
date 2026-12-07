@@ -157,9 +157,20 @@ RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
 
   it "answers the availability check with the same refusals as applying, and never caches a refusal" do
     authorize_native_pay!(company, admin)
+    apply!(reviewed_digest)
+    expect(response).to have_http_status(:created)
 
     get path, headers: headers(accountant)
     expect(response).to have_http_status(:forbidden)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    unassigned_manager = create(:user, role: :manager, organization: organization, company: company,
+      name: "Unassigned Manager", clerk_id: "user_p211_unassigned_manager", explicit_company_assignments: true)
+    CompanyAssignment.create!(user: unassigned_manager, company: company, granted_by: admin)
+    get path, headers: headers(unassigned_manager)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+    expect(response.parsed_body).not_to have_key("native_time_pay")
     expect(response.headers["Cache-Control"]).to include("no-store")
 
     allow_any_instance_of(Api::V1::Admin::NativeTimePayApplicationsController)
