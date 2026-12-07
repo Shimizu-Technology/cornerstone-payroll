@@ -53,6 +53,14 @@ function readCompanyFilter(value: string | null): CompanyFilter {
   return COMPANY_FILTERS.some((item) => item.id === value) ? value as CompanyFilter : 'all';
 }
 
+// The address bar's params right now. react-router hands a functional update
+// the params from the render that created it, so a write landing after a newer
+// one (the search box's debounced q after a filter click on a slow device)
+// would otherwise drop that newer change.
+function currentParams(): URLSearchParams {
+  return new URLSearchParams(window.location.search);
+}
+
 /**
  * Every company the organization manages, with its plan, add-ons, payer and
  * enforcement. Search and filter live in the URL (q, show) so they survive
@@ -82,8 +90,8 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
     if (search === query) return;
     const timer = window.setTimeout(() => {
       written.current = search.trim() ? search : '';
-      setParams((current) => {
-        const next = new URLSearchParams(current);
+      setParams(() => {
+        const next = currentParams();
         if (search.trim()) next.set('q', search); else next.delete('q');
         return next;
       }, { replace: true });
@@ -92,8 +100,8 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
   }, [query, search, setParams]);
 
   function selectFilter(next: CompanyFilter) {
-    setParams((current) => {
-      const updated = new URLSearchParams(current);
+    setParams(() => {
+      const updated = currentParams();
       if (next === 'all') updated.delete('show'); else updated.set('show', next);
       return updated;
     });

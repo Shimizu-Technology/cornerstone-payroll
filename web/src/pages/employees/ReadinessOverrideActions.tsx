@@ -47,7 +47,16 @@ function AuthorizedReadinessActions({ companyId, employeeId, employeeName, gateE
   const [notice, setNotice] = useState('');
   const triggerRef = useRef<HTMLButtonElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
+  // Set by a save that moves focus on; used once the dialog has gone.
+  const [focusAfterSave, setFocusAfterSave] = useState(0);
   const loadOptions = !payPeriodId || action?.type === 'grant';
+
+  // After the dialog unmounts and releases the page (no longer inert), so a
+  // slow device can't run this before then and lose focus to the opener.
+  useEffect(() => {
+    if (!focusAfterSave || action) return;
+    (fallbackFocusRef?.current ?? noticeRef.current ?? triggerRef.current)?.focus();
+  }, [focusAfterSave, action, fallbackFocusRef]);
 
   useEffect(() => {
     if (!loadOptions) return;
@@ -103,9 +112,7 @@ function AuthorizedReadinessActions({ companyId, employeeId, employeeName, gateE
         setAction(null);
         setAttempt(current => current + 1);
         onUpdated(action.type);
-        if (action.type !== 'grant' || payPeriodId) {
-          requestAnimationFrame(() => (fallbackFocusRef?.current ?? noticeRef.current ?? triggerRef.current)?.focus());
-        }
+        if (action.type !== 'grant' || payPeriodId) setFocusAfterSave(current => current + 1);
       }} />}
   </div>;
 }
