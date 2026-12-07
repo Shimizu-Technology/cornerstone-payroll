@@ -10,6 +10,19 @@ class PayPeriodFulfillmentStep < ApplicationRecord
   STATUSES = %w[not_started in_progress blocked done not_applicable cancelled].freeze
   # Statuses a void or reopen_unpaid moves to cancelled.
   OPEN_STATUSES = %w[not_started in_progress blocked].freeze
+  # Statuses left out of the "done of applicable" progress count.
+  INAPPLICABLE_STATUSES = %w[not_applicable cancelled].freeze
+  # A dependent step can start only once its prerequisite is done (or not
+  # applicable), and the prerequisite can't be reopened while the dependent
+  # step is in progress or done.
+  PREREQUISITES = { "drop_tax_checks" => "prep_tax_checks", "deliver_payroll_checks" => "prep_payroll_checks" }.freeze
+  DEPENDENTS = PREREQUISITES.invert.freeze
+  LABELS = {
+    "prep_tax_checks" => "Prepare FIT/GRT checks",
+    "drop_tax_checks" => "Drop FIT/GRT checks (Treasurer of Guam)",
+    "prep_payroll_checks" => "Prepare payroll checks",
+    "deliver_payroll_checks" => "Deliver payroll checks to client"
+  }.freeze
   TEXT_MAX_LENGTH = 2_000
 
   belongs_to :company
@@ -29,6 +42,7 @@ class PayPeriodFulfillmentStep < ApplicationRecord
   validate :position_matches_step
   validate :pay_period_matches_company
   validate :proof_document_matches_company
+  validate :proof_document_linkable, if: -> { proof_document && will_save_change_to_proof_document_id? }
   validate :assignee_eligible
 
   scope :ordered, -> { order(:position, :id) }
@@ -36,6 +50,14 @@ class PayPeriodFulfillmentStep < ApplicationRecord
 
   def open?
     OPEN_STATUSES.include?(status)
+  end
+
+  def applicable?
+    !INAPPLICABLE_STATUSES.include?(status)
+  end
+
+  def label
+    LABELS.fetch(step_key)
   end
 
   private
@@ -54,6 +76,18 @@ class PayPeriodFulfillmentStep < ApplicationRecord
     return unless proof_document
 
     errors.add(:proof_document, "must belong to the same company") if proof_document.company_id != company_id
+  end
+
+  # Proof stays staff-only and must pass the same scan gate as any other
+  # linked file (an upload linked in this request may still be not_scanned).
+  def proof_document_linkable
+    if proof_document.archived?
+      errors.add(:proof_document, "must be an active file")
+    elsif proof_document.visible_to_client?
+      errors.add(:proof_document, "must be a staff-only file")
+    elsif !proof_document.linkable_scan_status?
+      errors.add(:proof_document, "cannot use a file whose safety check hasn't passed")
+    end
   end
 
   def assignee_eligible

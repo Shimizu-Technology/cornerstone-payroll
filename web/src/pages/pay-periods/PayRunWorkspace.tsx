@@ -58,6 +58,7 @@ const PaymentMethodDialog = lazy(() => import('@/components/payroll/PaymentMetho
 const ChecksPanel = lazy(() => import('@/components/payroll/ChecksPanel').then((module) => ({ default: module.ChecksPanel })));
 const UnifiedCheckPrintDialog = lazy(() => import('@/components/checks/UnifiedCheckPrintDialog').then((module) => ({ default: module.UnifiedCheckPrintDialog })));
 const PdfPreview = lazy(() => import('@/components/documents/PdfPreview').then((module) => ({ default: module.PdfPreview })));
+const PayRunFulfillmentPanel = lazy(() => import('@/components/payroll/fulfillment/PayRunFulfillmentPanel').then((module) => ({ default: module.PayRunFulfillmentPanel })));
 const RecordActivityTimeline = lazy(() => import('@/components/records/RecordActivityTimeline').then((module) => ({ default: module.RecordActivityTimeline })));
 
 const tabs: Array<{ id: PayRunWorkspaceTab; label: string; mobileLabel: string; icon: typeof ClipboardList }> = [
@@ -512,6 +513,9 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
 
   return (
     <>
+      {payRun.status === 'committed' && !isRehearsal && (
+        <Suspense fallback={null}><PayRunFulfillmentPanel key={`${companyId}:${payRun.id}`} companyId={companyId} payPeriodId={payRun.id} /></Suspense>
+      )}
       <PayrollPreviewCard key={payRun.id} payPeriod={payRun} onDownloaded={refreshPayRunSummary} />
       <PayrollItemReviewDialog companyId={companyId} payRunId={payRun.id} item={reviewingItem} returnTo={returnTo} onClose={() => setReviewingItem(null)} />
       {!readOnly && <Link to="/check-settings" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700">Check Settings ›</Link>}

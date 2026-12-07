@@ -3,7 +3,10 @@
 # C-03 firm-wide Payroll Run Board: every accessible payroll.firm_ops client's
 # next or active uncommitted regular run, plus overdue uncommitted runs, with
 # C-01 firm dates, a stage derived from Payroll's own records, the next owner,
-# the Account lead/backup contact and structured blockers.
+# the Account lead/backup contact and structured blockers. Recently committed
+# runs stay on the board while they have open post-commit fulfillment steps
+# or pending custom checklist items, with "done of applicable" progress, the
+# active step and its owner, and overdue or blocked step blockers.
 #
 # Companies come from ClientInboxQuery#companies (current access only, so an
 # expired assignment shows no rows and no counts), narrowed to operating
@@ -15,9 +18,17 @@
 # to TIME_BUDGET_SECONDS, matching RemittanceQueueQuery.
 class FirmPayrollRunBoardQuery
   TIME_BUDGET_SECONDS = 15
-  # Phase 2 fulfillment slices add post-commit stages after these.
   PRE_COMMIT_STAGES = %w[awaiting_files changes_requested draft awaiting_approval ready_to_commit].freeze
-  STAGES = PRE_COMMIT_STAGES
+  # A committed run's stage is its first open core step; checklist_pending
+  # means only custom checklist items are left.
+  POST_COMMIT_STAGES = %w[tax_checks_pending payroll_checks_pending delivery_pending checklist_pending].freeze
+  STAGES = (PRE_COMMIT_STAGES + POST_COMMIT_STAGES).freeze
+  STEP_STAGES = {
+    "prep_tax_checks" => "tax_checks_pending",
+    "drop_tax_checks" => "tax_checks_pending",
+    "prep_payroll_checks" => "payroll_checks_pending",
+    "deliver_payroll_checks" => "delivery_pending"
+  }.freeze
   NEXT_OWNERS = %w[client cornerstone approver].freeze
   UNCOMMITTED_STATUSES = %w[draft calculated approved].freeze
   FILES_RECEIVED_STATUSES = %w[submitted received in_review draft_ready approved changes_requested paid].freeze
@@ -28,9 +39,8 @@ class FirmPayrollRunBoardQuery
   SCHEDULE_LOOKBACK_DAYS = 35
   STALE_INTAKE_DAYS = 2
 
-  # Each rule reads one preloaded signal and returns a blocker or nil. Later
-  # slices append rules here (fulfillment steps) along with the signal they
-  # preload in #signals.
+  # Each rule reads one preloaded signal and returns a blocker or nil. These
+  # apply to uncommitted runs; committed runs use COMMITTED_BLOCKER_RULES.
   BLOCKER_RULES = %i[
     pay_date_blocker
     files_blocker
@@ -42,10 +52,16 @@ class FirmPayrollRunBoardQuery
     tax_deposit_blocker
     agency_notice_blocker
   ].freeze
+  COMMITTED_BLOCKER_RULES = %i[
+    overdue_fulfillment_blocker
+    blocked_fulfillment_blocker
+    tax_deposit_blocker
+  ].freeze
 
   SUMMARY_KEYS = %w[
     total_active_runs overdue_count awaiting_files_count changes_requested_count draft_count
     awaiting_approval_count ready_to_commit_count waiting_on_client_count blocked_count unassigned_count
+    fulfillment_count fulfillment_overdue_count
   ].freeze
 
   Run = Struct.new(:company, :start_date, :end_date, :pay_date, :pay_period, :submission, :schedule, :source, keyword_init: true)
@@ -82,7 +98,9 @@ class FirmPayrollRunBoardQuery
     packages = review_packages(runs)
     check_budget!
     rows = runs.map { |run| serialize(run, packages[run.pay_period&.id]) }
-      .sort_by { |row| [ row[:overdue] ? 0 : 1, row[:pay_date] || "9999-12-31", row[:company_name].to_s.downcase, row[:key] ] }
+    check_budget!
+    rows += committed_rows
+    rows.sort_by! { |row| [ row[:overdue] ? 0 : 1, row[:pay_date] || "9999-12-31", row[:company_name].to_s.downcase, row[:key] ] }
     check_budget!
 
     {
@@ -320,7 +338,103 @@ class FirmPayrollRunBoardQuery
       blockers: blockers,
       overdue: overdue,
       tax_deposits: tax_deposits,
-      links: links(run)
+      links: links(run),
+      fulfillment: nil
+    }
+  end
+
+  # Committed, non-voided runs paid or committed within the fulfillment
+  # window that still have an open core step or a pending custom item.
+  def committed_runs
+    cutoff = @today - FulfillmentSteps::Initializer::WINDOW_DAYS
+    PayPeriod.where(company_id: company_ids, status: "committed", voided_at: nil, test_workspace_role: nil)
+      .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
+      .where("pay_periods.pay_date >= :cutoff OR pay_periods.committed_at >= :since", cutoff: cutoff,
+        since: PayrollBusinessClock.zone.local(cutoff.year, cutoff.month, cutoff.day))
+      .where(
+        "EXISTS (SELECT 1 FROM pay_period_fulfillment_steps s WHERE s.pay_period_id = pay_periods.id AND s.company_id = pay_periods.company_id " \
+        "AND s.status IN (:open)) OR EXISTS (SELECT 1 FROM pay_period_custom_checklist_items i WHERE i.pay_period_id = pay_periods.id " \
+        "AND i.company_id = pay_periods.company_id AND i.status = 'pending')",
+        open: PayPeriodFulfillmentStep::OPEN_STATUSES
+      )
+      .order(:pay_date, :id).to_a
+  end
+
+  # Every committed run's steps, items and step owners load in three
+  # queries, whatever the number of companies or runs.
+  def committed_rows
+    periods = committed_runs
+    return [] if periods.empty?
+
+    ids = periods.map(&:id)
+    steps = PayPeriodFulfillmentStep.where(company_id: company_ids, pay_period_id: ids).ordered.to_a.group_by(&:pay_period_id)
+    items = PayPeriodCustomChecklistItem.where(company_id: company_ids, pay_period_id: ids).ordered.to_a.group_by(&:pay_period_id)
+    owners = step_owner_names(steps.values.flatten)
+    companies_by_id = companies.index_by(&:id)
+    periods.map do |period|
+      check_budget!
+      serialize_committed(period, companies_by_id.fetch(period.company_id), steps.fetch(period.id, []), items.fetch(period.id, []), owners)
+    end
+  end
+
+  # Owners named only when they belong to the company's own organization.
+  def step_owner_names(steps)
+    ids = steps.filter_map(&:assigned_to_id).uniq
+    return {} if ids.empty?
+
+    organization_ids = companies.map(&:organization_id).uniq
+    User.where(id: ids, organization_id: organization_ids).pluck(:id, :organization_id, :name, :email)
+      .to_h { |id, organization_id, name, email| [ id, { organization_id: organization_id, name: name.presence || email } ] }
+  end
+
+  def serialize_committed(period, company, steps, items, owners)
+    progress = FulfillmentSteps::Progress.call(steps, items)
+    active = steps.find(&:open?)
+    open_due = steps.select(&:open?).filter_map(&:due_on) + items.select(&:pending?).filter_map(&:due_on)
+    owner = active&.assigned_to_id && owners[active.assigned_to_id]
+    owner = nil if owner && owner[:organization_id] != company.organization_id
+    context = { company: company, steps: steps, items: items }
+    blockers = COMMITTED_BLOCKER_RULES.filter_map { |rule| send(rule, context) }
+    base = "/companies/#{company.id}/pay-runs/#{period.id}"
+
+    {
+      key: "pay_period:#{period.id}",
+      company_id: company.id,
+      company_name: company.name,
+      is_demo: company.demo?,
+      source: "committed",
+      pay_period_id: period.id,
+      pay_period_status: period.status,
+      correction_run: period.correction_status == "correction",
+      submission_period_id: nil,
+      submission_status: nil,
+      start_date: period.start_date.iso8601,
+      end_date: period.end_date.iso8601,
+      period_label: PayrollSubmissions::PeriodLabel.call(period.start_date, period.end_date),
+      files_open: true,
+      files_due_on: nil,
+      approval_due_on: nil,
+      pay_date: period.pay_date&.iso8601,
+      files_due_overridden: false,
+      approval_due_overridden: false,
+      warnings: steps.filter_map(&:calendar_warning).uniq,
+      stage: active ? STEP_STAGES.fetch(active.step_key) : "checklist_pending",
+      next_owner: "cornerstone",
+      portal_files_enabled: company.portal_payroll_files_enabled?,
+      staff_contact: signals[:contacts][company.id],
+      blockers: blockers,
+      overdue: blockers.any? { |blocker| blocker[:overdue] },
+      tax_deposits: signals[:tax_deposits][company.id] || { active: false },
+      links: { primary: "#{base}/checks", pay_period: "#{base}/work", submission_period: nil },
+      fulfillment: {
+        progress: progress,
+        active_step: active && {
+          id: active.id, step_key: active.step_key, label: active.label, status: active.status,
+          due_on: active.due_on&.iso8601, calendar_warning: active.calendar_warning,
+          assigned_to: active.assigned_to_id && { id: active.assigned_to_id, name: owner&.fetch(:name) }
+        },
+        earliest_due_on: open_due.min&.iso8601
+      }
     }
   end
 
@@ -420,8 +534,36 @@ class FirmPayrollRunBoardQuery
     )
   end
 
+  def overdue_fulfillment_blocker(context)
+    overdue = context[:steps].select { |step| step.open? && step.due_on && step.due_on < @today } +
+      context[:items].select { |item| item.pending? && item.due_on && item.due_on < @today }
+    return if overdue.empty?
+
+    count = overdue.size
+    blocker("overdue_fulfillment_step", "#{count} overdue fulfillment #{count == 1 ? 'step' : 'steps'}",
+      severity: "danger", overdue: true, count: count, due_on: overdue.map(&:due_on).min.iso8601)
+  end
+
+  def blocked_fulfillment_blocker(context)
+    blocked = context[:steps].select { |step| step.status == "blocked" }
+    return if blocked.empty?
+
+    label = blocked.one? ? "Blocked: #{blocked.first.label}" : "#{blocked.size} fulfillment steps blocked"
+    blocker("blocked_fulfillment_step", label, severity: "warning", count: blocked.size)
+  end
+
+  # A committed run is unassigned when its active step has no owner; one with
+  # only checklist items left has no step to own.
+  def unassigned?(row)
+    return row[:staff_contact].nil? unless row[:fulfillment]
+
+    active = row.dig(:fulfillment, :active_step)
+    active.present? && active[:assigned_to].nil?
+  end
+
   def summarize(rows)
     stage_counts = rows.group_by { |row| row[:stage] }.transform_values(&:size)
+    fulfillment = rows.select { |row| row[:fulfillment] }
     {
       "total_active_runs" => rows.size,
       "overdue_count" => rows.count { |row| row[:overdue] },
@@ -432,7 +574,9 @@ class FirmPayrollRunBoardQuery
       "ready_to_commit_count" => stage_counts.fetch("ready_to_commit", 0),
       "waiting_on_client_count" => rows.count { |row| %w[client approver].include?(row[:next_owner]) },
       "blocked_count" => rows.count { |row| row[:blockers].any? },
-      "unassigned_count" => rows.count { |row| row[:staff_contact].nil? }
+      "unassigned_count" => rows.count { |row| unassigned?(row) },
+      "fulfillment_count" => fulfillment.size,
+      "fulfillment_overdue_count" => fulfillment.count { |row| row[:overdue] }
     }
   end
 end
