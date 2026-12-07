@@ -3,6 +3,9 @@
 class CompanyPayScheduleChangeService
   class ChangeError < StandardError; end
 
+  FIRM_DEADLINE_OFFSET_KEYS = %i[client_files_due_days_before_payday client_approval_due_days_before_payday].freeze
+  FIRM_OPS_OFF_ERROR = "Turn on Run deadlines & cycle reminders for this company before changing Files due or Approve by."
+
   def self.call!(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:)
     new(
       company: company,
@@ -24,8 +27,13 @@ class CompanyPayScheduleChangeService
   def call!
     raise ChangeError, "Effective date is required" if @effective_on.blank?
 
-    Company.transaction do
-      @company.lock!
+    ModuleSwitch.with_open_locks(
+      @company,
+      [ ModuleSwitch::FIRM_OPS_KEY ],
+      expected_organization_id: @company.organization_id,
+      requires_new: true
+    ) do |locked|
+      @company = locked.fetch(:company)
       unless StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @company)
         raise ChangeError, "Client configuration access required"
       end
@@ -42,12 +50,15 @@ class CompanyPayScheduleChangeService
       validate_workweek_periods!(ends_on: nil, requested: requested_workweek) if @effective_on < configuration_date
 
       validate_aire_cutoff!
+      firm_ops_open = locked.fetch(:activations).key?(ModuleSwitch::FIRM_OPS_KEY)
+      firm_deadline_offsets = firm_deadline_offset_attributes!(current_schedule, firm_ops_open: firm_ops_open)
       close_record!(current_schedule)
       close_record!(current_workweek)
 
       schedule = @company.company_pay_schedules.create!(
-        @schedule_attributes.except(:payday_exception_reason, :payday_exception_ends_on).merge(
+        @schedule_attributes.except(:payday_exception_reason, :payday_exception_ends_on, *FIRM_DEADLINE_OFFSET_KEYS).merge(
           payday_exception_attributes,
+          firm_deadline_offsets,
           effective_on: @effective_on,
           source: "operator_confirmed",
           confirmation_status: "confirmed",
@@ -196,6 +207,28 @@ class CompanyPayScheduleChangeService
         raise ChangeError, "Choose a date that gives the draft one workweek setting for the whole pay period (#{period.period_description})."
       end
     end
+  end
+
+  # Offsets carry forward to each new schedule version unless the request sets
+  # them, and change only while payroll.firm_ops is on. nil (or "") means the
+  # PayrollOperationalDeadlines default.
+  def firm_deadline_offset_attributes!(current_schedule, firm_ops_open:)
+    carried = FIRM_DEADLINE_OFFSET_KEYS.index_with { |key| current_schedule&.public_send(key) }
+    requested = @schedule_attributes.slice(*FIRM_DEADLINE_OFFSET_KEYS).transform_values { |value| firm_deadline_offset!(value) }
+    resolved = carried.merge(requested)
+    if resolved != carried && !firm_ops_open
+      raise ChangeError, FIRM_OPS_OFF_ERROR
+    end
+
+    resolved
+  end
+
+  def firm_deadline_offset!(value)
+    return nil if value.nil? || value == ""
+    return value if value.is_a?(Integer)
+    return value.to_i if value.is_a?(String) && value.match?(/\A\d{1,2}\z/)
+
+    raise ChangeError, "Enter Files due and Approve by as whole calendar days before payday."
   end
 
   def payday_exception_attributes

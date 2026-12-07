@@ -36,12 +36,17 @@ RSpec.describe PlatformModuleCatalog do
   end
 
   it "maps the forthcoming M4.5 switches declaratively without requiring them in the registry" do
-    expect(switches.fetch("payroll.firm_ops")).to include(owning_module: "org.firm_ops", registry: :module_switch)
     expect(switches.fetch("payroll.register_import")).to include(
       owning_module: "company.register_import", also_entitled_by: %w[org.firm_ops], registry: :module_switch
     )
     forthcoming = switches.select { |_key, definition| definition[:forthcoming] && definition[:registry] == :module_switch }.keys
-    expect(forthcoming).to match_array(%w[payroll.firm_ops payroll.register_import])
+    expect(forthcoming).to match_array(%w[payroll.register_import])
+  end
+
+  it "registers payroll.firm_ops as a Firm Operations module switch" do
+    expect(switches.fetch("payroll.firm_ops")).to include(owning_module: "org.firm_ops", registry: :module_switch, forthcoming: false)
+    expect(ModuleSwitch::KEYS).to include("payroll.firm_ops")
+    expect(described_class.enforcement_scope_for_switch("payroll.firm_ops")).to eq(:organization)
   end
 
   it "gives every switch one known owning module, known also_entitled_by modules, and a known registry" do

@@ -5142,6 +5142,22 @@ export interface CompanyPayScheduleSetting {
   effective_on: string;
   ends_on?: string | null;
   notes?: string | null;
+  client_files_due_days_before_payday?: number | null;
+  client_approval_due_days_before_payday?: number | null;
+}
+
+/** C-01 firm schedule dates for one pay cycle (payroll.firm_ops). Not statutory tax deposit dates. */
+export interface FirmScheduleDates {
+  files_due_on: string | null;
+  approval_due_on: string | null;
+  pay_date: string | null;
+  files_due_overridden: boolean;
+  approval_due_overridden: boolean;
+  files_due_saved_override?: string | null;
+  approval_due_saved_override?: string | null;
+  files_due_clamped?: boolean;
+  approval_due_clamped?: boolean;
+  warnings: string[];
 }
 
 export interface CompanyWorkweekSetting {
@@ -5210,6 +5226,13 @@ export interface PayScheduleSettingsResponse {
     upcoming_pay_schedule?: CompanyPayScheduleSetting | null;
     aire_connected?: boolean;
     workweek: CompanyWorkweekSetting;
+    firm_ops_enabled?: boolean;
+    firm_deadline_defaults?: {
+      client_files_due_days_before_payday: number;
+      client_approval_due_days_before_payday: number;
+      max_days_before_payday: number;
+    };
+    next_firm_schedule?: (FirmScheduleDates & { start_date: string; end_date: string }) | null;
     payday_rule?: { rule: PaydayRuleKey; rule_label: string; calendar: PaydayCalendarKey };
   };
 }
@@ -5219,7 +5242,7 @@ export const payScheduleSettingsApi = {
   update: (data: {
     effective_on: string;
     workweek_only?: true;
-    pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on'>;
+    pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on' | 'client_files_due_days_before_payday' | 'client_approval_due_days_before_payday'>;
     workweek: Pick<CompanyWorkweekSetting, 'starts_on_weekday' | 'starts_at_minutes' | 'timezone' | 'notes'>;
   }) => api.put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
   paydayProposal: (startDate: string, endDate: string) =>
@@ -6615,6 +6638,8 @@ export interface PayrollReminderConfig {
   recipients: string[];
   days_before_due: number;
   send_overdue_alerts: boolean;
+  /** payroll.firm_ops: Files due / Approve by replace Create Payroll / Upcoming. */
+  firm_ops_enabled?: boolean;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -6625,6 +6650,10 @@ export interface PayrollReminderLog {
   sent_at: string;
   recipients_snapshot: string[];
   expected_pay_date: string | null;
+  /** Payday a files_due / approval_due reminder was sent for; kept if the pay period's payday changes later. */
+  scheduled_pay_date?: string | null;
+  cycle_start_date?: string | null;
+  cycle_end_date?: string | null;
   pay_period?: {
     id: number;
     start_date: string;
