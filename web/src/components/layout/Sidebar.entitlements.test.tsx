@@ -11,6 +11,9 @@ const actor = vi.hoisted(() => ({
   selectedId: 7,
   organizationId: 1,
   viewAs: false,
+  extraCapabilities: [] as string[],
+  clientConfiguration: true,
+  clientManagement: false,
 }));
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: vi.fn() } }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
@@ -27,14 +30,16 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   entitlements: actor.entitlements,
   isAccountant: actor.role === 'accountant',
   signOut: vi.fn(),
-  hasCapability: (capability: string) => actor.role !== 'client' && actor.role !== 'tax_only' && staffCapabilities.includes(capability),
+  hasCapability: (capability: string) => actor.role !== 'client' && actor.role !== 'tax_only'
+    && (staffCapabilities.includes(capability) || actor.extraCapabilities.includes(capability)),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompanyId: actor.selectedId,
   activeOrganizationId: actor.organizationId,
   companies: [],
-  activeCompany: { id: 7, active: true, demo: true, name: 'Example Client', client_capabilities: ['manage_client_configuration', 'manage_client_administration'] },
-  canViewClientManagement: false,
+  activeCompany: { id: 7, active: true, demo: true, name: 'Example Client',
+    client_capabilities: actor.clientConfiguration ? ['manage_client_configuration', 'manage_client_administration'] : ['manage_client_administration'] },
+  canViewClientManagement: actor.clientManagement,
 }) }));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
@@ -59,9 +64,9 @@ const staff = (overrides: Partial<StaffAuthEntitlements> = {}): StaffAuthEntitle
   ...overrides,
 });
 
-function renderSidebar(entitlements: AuthEntitlements | null | undefined) {
+function renderSidebar(entitlements: AuthEntitlements | null | undefined, path = '/app') {
   actor.entitlements = entitlements;
-  return render(<MemoryRouter><Sidebar /></MemoryRouter>);
+  return render(<MemoryRouter initialEntries={[path]}><Sidebar /></MemoryRouter>);
 }
 const link = (name: string) => screen.queryByRole('link', { name });
 
@@ -70,6 +75,9 @@ beforeEach(() => {
   actor.selectedId = 7;
   actor.organizationId = 1;
   actor.viewAs = false;
+  actor.extraCapabilities = [];
+  actor.clientConfiguration = true;
+  actor.clientManagement = false;
 });
 afterEach(cleanup);
 
@@ -173,6 +181,48 @@ describe('Sidebar entitlement adaptation', () => {
     expect(screen.getByText('Client portal')).toBeTruthy();
     expect(link('Company package')).toBeNull();
     expect(link('Invoice Center')).toBeNull();
+  });
+
+  it('links the selected client’s Close-out checklist under Settings only with its Client configuration grant', () => {
+    const view = renderSidebar(staff());
+    expect(link('Close-out checklist')?.getAttribute('href')).toBe('/companies/7/closeout-checklist');
+    view.unmount();
+    actor.clientConfiguration = false;
+    renderSidebar(staff());
+    expect(link('Close-out checklist')).toBeNull();
+  });
+
+  it('never shows a client login the Close-out checklist', () => {
+    actor.role = 'client';
+    renderSidebar({ company_modules: ['core.payroll'], enforcement_mode: 'advisory' });
+    expect(link('Close-out checklist')).toBeNull();
+  });
+
+  it('lists Firm defaults and Firm checklists under Administration for those who manage organization modules', () => {
+    actor.clientManagement = true;
+    const view = renderSidebar(staff());
+    for (const name of ['Organization package', 'Firm defaults', 'Firm checklists']) expect(link(name)).toBeNull();
+    view.unmount();
+    actor.extraCapabilities = ['manage_organization_modules'];
+    renderSidebar(staff());
+    expect(link('Organization package')?.getAttribute('href')).toBe('/settings/organization-package');
+    expect(link('Firm defaults')?.getAttribute('href')).toBe('/settings/organization-package?tab=firm-defaults');
+    expect(link('Firm checklists')?.getAttribute('href')).toBe('/settings/organization-package?tab=checklists');
+  });
+
+  it('marks only the entry for the open Organization Package tab as current', () => {
+    actor.clientManagement = true;
+    actor.extraCapabilities = ['manage_organization_modules'];
+    const current = () => ['Organization package', 'Firm defaults', 'Firm checklists'].filter((name) => link(name)?.getAttribute('aria-current') === 'page');
+    let view = renderSidebar(staff(), '/settings/organization-package?tab=firm-defaults');
+    expect(current()).toEqual(['Firm defaults']);
+    view.unmount();
+    view = renderSidebar(staff(), '/settings/organization-package?tab=checklists');
+    expect(current()).toEqual(['Firm checklists']);
+    view.unmount();
+    // Organization switches has no entry of its own, so Organization package stays current.
+    renderSidebar(staff(), '/settings/organization-package?tab=switches');
+    expect(current()).toEqual(['Organization package']);
   });
 
   it('keeps the existing navigation when /auth/me has no entitlements yet', () => {

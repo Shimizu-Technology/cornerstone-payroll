@@ -9,7 +9,7 @@ import { useGuamToday } from '@/lib/useGuamToday';
 import { ApiError } from '@/services/api';
 import { operatingProfileApi, type LayeredSetting, type OperatingProfileResponse } from '@/services/operating-profile';
 import { changesPay, settingsFor, type ProvenanceChange } from './provenanceChange';
-import { PROVENANCE_LABELS, settingValueLabel } from './settingLabels';
+import { PROVENANCE_LABELS, provenanceLabel, settingValueLabel } from './settingLabels';
 
 const NEXT_DRAFT = /Choose the start of the next draft pay period \((\d{4}-\d{2}-\d{2})\)/;
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
@@ -93,7 +93,7 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
         message = `${subject}, starting ${formatDate(effectiveOn)} (the start of a draft pay period, Guam ChST). Pay already calculated keeps its values, and the current values stay until then.`;
       } else {
         const now = rows.map((row) => after.find((setting) => setting.key === row.key)).filter((setting): setting is LayeredSetting => Boolean(setting));
-        message = `${subject}, in effect today. ${now.map((setting) => `${setting.label}: ${settingValueLabel(setting.key, setting.value)} (${setting.provenance})`).join('; ')}.`;
+        message = `${subject}, in effect today. ${now.map((setting) => `${setting.label}: ${settingValueLabel(setting.key, setting.value)} (${provenanceLabel(setting)})`).join('; ')}.`;
       }
       onDone(response, message);
     } catch (problem) {
@@ -116,8 +116,9 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
 
   return (
     <Dialog open dismissOnEscape={!saving} onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
-      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto">
-        <DialogHeader>
+      {/* Only the body scrolls, so Cancel and the action stay on screen at any viewport height. */}
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)]! sm:max-h-[calc(100dvh-5rem)]! w-[calc(100%-2rem)] max-w-xl flex-col overflow-hidden! p-0!">
+        <DialogHeader className="shrink-0 px-4 pt-4 sm:px-6 sm:pt-6">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
             {change.kind === 'adopt'
@@ -127,10 +128,10 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
                 : 'This client stops using its own value and inherits again; it then follows the firm or platform default when that changes.'}
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
           {change.kind === 'reset' && layered.legacy_pinned && (
             <p className="text-sm text-neutral-700">
-              This client is kept at its earlier values (Legacy pinned). Resetting this setting unpins it: every other firm-defaultable setting keeps
+              This client is kept at its earlier values (Pinned to client). Resetting this setting unpins it: every other firm-defaultable setting keeps
               exactly the value it has now, saved as this client’s own value.
             </p>
           )}
@@ -143,7 +144,7 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
                 {rows.map((row) => (
                   <tr key={row.key} className="border-t border-neutral-200">
                     <th scope="row" className="px-3 py-2 text-left font-medium text-neutral-900">{row.label}</th>
-                    <td className="px-3 py-2">{settingValueLabel(row.key, row.value)}<span className="block text-xs text-neutral-600">{row.provenance}</span></td>
+                    <td className="px-3 py-2">{settingValueLabel(row.key, row.value)}<span className="block text-xs text-neutral-600">{provenanceLabel(row)}</span></td>
                     <td className="px-3 py-2">{settingValueLabel(row.key, afterFor(row).inherited_value)}
                       <span className="block text-xs text-neutral-600">{afterFor(row).firm_default_value !== null && same(afterFor(row).firm_default_value, afterFor(row).inherited_value) ? PROVENANCE_LABELS.firm : 'Inherited'}</span>
                     </td>
@@ -196,9 +197,9 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
             </Alert>
           )}
         </div>
-        <DialogFooter>
-          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
-          <Button type="button" loading={saving} loadingLabel="Saving…" disabled={noDate || !reason.trim() || !effectiveOn} onClick={() => void confirm()}>
+        <DialogFooter className="shrink-0 gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:gap-0 sm:px-6 sm:py-4">
+          <Button type="button" variant="outline" className="min-h-11!" disabled={saving} onClick={onClose}>Cancel</Button>
+          <Button type="button" className="min-h-11!" loading={saving} loadingLabel="Saving…" disabled={noDate || !reason.trim() || !effectiveOn} onClick={() => void confirm()}>
             {change.kind === 'adopt' ? 'Adopt firm defaults' : 'Reset to inherited'}
           </Button>
         </DialogFooter>

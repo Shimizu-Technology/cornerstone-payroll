@@ -29,7 +29,7 @@ module PlatformModuleCatalog
     },
     "company.certified_payroll" => {
       scope: :company, label: "Certified Payroll", kind: :addon, placeholder: true,
-      description: "Reserved for certified payroll. No switches use it yet."
+      description: "Reserved for certified payroll."
     },
     "company.website" => {
       scope: :company, label: "Website", kind: :addon,
