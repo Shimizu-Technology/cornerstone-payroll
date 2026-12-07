@@ -13,10 +13,11 @@ require "csv"
 #   and a legacy_source_id column needs this mode, so a migration file can
 #   never land in a demo organization under another mode.
 #
-# The file must be UTF-8 (a byte order mark is ignored), at most MAX_BYTES and
-# MAX_ROWS data rows. Each row is validated as a TaxClient and checked for
-# duplicates within the file and against the organization's existing clients
-# (archived ones included) by email, name and legacy_source_id. Execute
+# The file must be UTF-8 text with no NUL bytes (a byte order mark is
+# ignored), at most MAX_BYTES and MAX_ROWS data rows. Each row is validated as
+# a TaxClient and checked for duplicates within the file and against the
+# organization's existing clients (archived ones included) by email, name and
+# legacy_source_id. Execute
 # imports nothing while any row fails unless skip_invalid_rows is set, and
 # then imports only the rows that pass. Dates of birth and bank details are
 # never imported from a CSV.
@@ -61,22 +62,37 @@ class TaxClientCsvImport
     @rows = []
   end
 
-  # Parses and checks every row. Raises Refused for a file-level problem.
+  # parse! then check!, for the dry run.
   def preview
+    parse!
+    check!
+  end
+
+  # The file-level checks, which need no database: mode, size, encoding,
+  # headers and row count. Raises Refused. The import controller runs this
+  # before taking the organization's lock.
+  def parse!
     refuse!("import_mode_invalid", "import_mode must be one of #{MODES.join(', ')}") unless MODES.include?(mode)
     if organization.demo? && mode == LIVE_MIGRATION
       refuse!("live_migration_refused_on_demo", "Live migration imports are refused on a demo organization")
     end
 
-    table = parse
-    headers = table.headers
-    if headers.include?("legacy_source_id") && mode != LIVE_MIGRATION
+    @headers, @records = parse
+    if @headers.include?("legacy_source_id") && mode != LIVE_MIGRATION
       code = organization.demo? ? "live_migration_refused_on_demo" : "legacy_source_id_requires_live_migration"
       refuse!(code, "A legacy_source_id column is a live migration import, which needs import_mode live_migration" \
         "#{' and is refused on a demo organization' if organization.demo?}")
     end
+    self
+  end
 
-    @rows = table.each.with_index(2).map { |record, number| build_row(record, number) }
+  # Validates every parsed row and detects duplicates against the file and
+  # the organization's clients. Call it inside the organization's Tax scope,
+  # after parse!.
+  def check!
+    raise ArgumentError, "Call parse! before check!" unless @records
+
+    @rows = @records.each.with_index(2).map { |record, number| build_row(record, number) }
     detect_duplicates
     self
   end
@@ -93,7 +109,7 @@ class TaxClientCsvImport
 
   # Imports the passing rows. Returns the created clients, or nil when rows
   # fail and skip_invalid_rows isn't set. Call it inside a transaction that
-  # holds the organization's lock, after preview.
+  # holds the organization's lock, after check!.
   def execute!(skip_invalid_rows: false)
     return nil if rows.any? { |row| !row.valid? } && !skip_invalid_rows
 
@@ -109,22 +125,33 @@ class TaxClientCsvImport
     raise Refused.new(code, message)
   end
 
+  # [headers, rows]. Rows are read one at a time and reading stops at the
+  # first row past MAX_ROWS, so an oversized file is never fully parsed.
   def parse
     refuse!("csv_missing", "Attach a CSV file as file") unless @upload.respond_to?(:read) && @upload.respond_to?(:size)
     refuse!("csv_too_large", "The CSV file is larger than #{MAX_BYTES / 1.megabyte} MB") if @upload.size > MAX_BYTES
 
     data = @upload.read(MAX_BYTES + 1).to_s
     refuse!("csv_too_large", "The CSV file is larger than #{MAX_BYTES / 1.megabyte} MB") if data.bytesize > MAX_BYTES
-    data = data.dup.force_encoding(Encoding::UTF_8).delete_prefix("﻿")
-    refuse!("csv_encoding_invalid", "The CSV file must be UTF-8 encoded") unless data.valid_encoding?
+    data = data.dup.force_encoding(Encoding::UTF_8).delete_prefix("\uFEFF")
+    unless data.valid_encoding? && !data.include?("\0")
+      refuse!("csv_encoding_invalid", "The CSV file must be UTF-8 encoded text")
+    end
     refuse!("csv_empty", "The CSV file is empty") if data.strip.empty?
 
-    table = CSV.parse(data, headers: true, header_converters: ->(header) { header.to_s.strip.downcase.gsub(/[\s-]+/, "_") },
+    csv = CSV.new(data, headers: true, header_converters: ->(header) { header.to_s.strip.downcase.gsub(/[\s-]+/, "_") },
       skip_blanks: true)
-    validate_headers!(table.headers)
-    refuse!("csv_no_rows", "The CSV file has no client rows") if table.empty?
-    refuse!("csv_too_many_rows", "The CSV file has more than #{MAX_ROWS} client rows") if table.size > MAX_ROWS
-    table
+    first = csv.shift
+    headers = csv.headers.is_a?(Array) ? csv.headers : []
+    validate_headers!(headers)
+    refuse!("csv_no_rows", "The CSV file has no client rows") if first.nil?
+
+    records = [ first ]
+    while (record = csv.shift)
+      records << record
+      refuse!("csv_too_many_rows", "The CSV file has more than #{MAX_ROWS} client rows") if records.size > MAX_ROWS
+    end
+    [ headers, records ]
   rescue CSV::MalformedCSVError => error
     line = error.message[/line (\d+)/, 1]
     refuse!("csv_malformed", "The CSV file couldn't be read#{" near line #{line}" if line}")

@@ -104,6 +104,16 @@ RSpec.describe "Api::V1::TaxPractice::ClientImports", type: :request do
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body).to include("code" => "csv_rows_invalid", "invalid_rows" => 5)
     expect(client_names).to eq([ "Person, Existing" ])
+    refusal = tax_audit_entries.last
+    expect(refusal).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+    expect(refusal.metadata).to include("invalid_rows" => 5, "dry_run" => false)
+    expect(refusal.metadata.to_json).not_to include("taken@example.test")
+
+    allow(TaxAuditLog).to receive(:append!).and_raise(ActiveRecord::StatementInvalid, "audit sink down")
+    post import_path, headers: tax_sign_in(tax_admin), params: { file: csv_upload(csv) }
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.body).not_to include("Duplicate of existing")
+    allow(TaxAuditLog).to receive(:append!).and_call_original
 
     post import_path, headers: tax_sign_in(tax_admin), params: { file: csv_upload(csv), skip_invalid_rows: "true" }
     expect(response).to have_http_status(:created), response.body
@@ -119,6 +129,7 @@ RSpec.describe "Api::V1::TaxPractice::ClientImports", type: :request do
     cases = {
       "csv_malformed" => "first_name,last_name\n\"Unclosed,Quote\nNext,Row\n",
       "csv_encoding_invalid" => "first_name,last_name\nJos\xE9,Sample\n".b,
+      "csv_encoding_invalid_nul" => "first_name,last_name\nNul\u0000Byte,Sample\n",
       "csv_headers_unknown" => "first_name,last_name,ssn\nA,B,123\n",
       "csv_headers_missing" => "email\nonly@example.test\n",
       "csv_headers_duplicate" => "first_name,last_name,email,Email\nA,B,a@example.test,b@example.test\n",
@@ -129,7 +140,7 @@ RSpec.describe "Api::V1::TaxPractice::ClientImports", type: :request do
     cases.each do |code, content|
       post preview_path, headers: headers, params: { file: csv_upload(content) }
       expect(response).to have_http_status(:unprocessable_content), "expected 422 for #{code}: #{response.body}"
-      expect(response.parsed_body).to include("code" => code)
+      expect(response.parsed_body).to include("code" => code.delete_suffix("_nul"))
     end
 
     stub_const("TaxClientCsvImport::MAX_BYTES", 32)
@@ -140,6 +151,19 @@ RSpec.describe "Api::V1::TaxPractice::ClientImports", type: :request do
     expect(response.parsed_body).to include("code" => "csv_missing")
     post preview_path, headers: headers, params: { file: csv_upload(sample_csv), import_mode: "bogus" }
     expect(response.parsed_body).to include("code" => "import_mode_invalid")
+  end
+
+  it "parses the file before taking the organization lock and stops reading past the row limit" do
+    stub_const("TaxClientCsvImport::MAX_ROWS", 2)
+    expect(OrganizationLock).not_to receive(:acquire!)
+    parsed = 0
+    allow_any_instance_of(CSV).to receive(:shift).and_wrap_original { |original| original.call.tap { parsed += 1 } }
+
+    post import_path, headers: tax_sign_in(tax_admin),
+      params: { file: csv_upload("first_name,last_name\n" + Array.new(50) { |i| "F#{i},L#{i}" }.join("\n")) }
+
+    expect(response.parsed_body).to include("code" => "csv_too_many_rows")
+    expect(parsed).to eq(3)
   end
 
   it "accepts a UTF-8 file with a byte order mark" do

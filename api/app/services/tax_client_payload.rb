@@ -62,7 +62,10 @@ module TaxClientPayload
     MASKED_DATE if value.present?
   end
 
+  # The last four digits, unless that would be the whole number.
   def masked_number(value)
-    "****#{value.to_s.last(4)}" if value.present?
+    return if value.blank?
+
+    value.to_s.length <= 4 ? "****" : "****#{value.to_s.last(4)}"
   end
 end

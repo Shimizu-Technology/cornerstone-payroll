@@ -160,6 +160,14 @@ RSpec.describe "Tax Client Master database guards", :rls do
       refused(/system_kind is set at creation/) do
         connection.execute("UPDATE tax_clients SET system_kind = 'internal' WHERE id = #{a[:client].id}")
       end
+      refused(/name and type cannot be changed/) do
+        connection.execute("UPDATE tax_clients SET business_name = 'Renamed' WHERE id = #{internal.id}")
+      end
+      refused(/name and type cannot be changed/) do
+        connection.execute("UPDATE tax_clients SET client_type = 'individual', first_name = 'A', last_name = 'B' " \
+          "WHERE id = #{internal.id}")
+      end
+      expect(connection.exec_update("UPDATE tax_clients SET comments = 'Office work' WHERE id = #{internal.id}")).to eq(1)
       refused(/internal firm client cannot be deleted/) do
         connection.execute("DELETE FROM tax_clients WHERE id = #{internal.id}")
       end
@@ -193,6 +201,29 @@ RSpec.describe "Tax Client Master database guards", :rls do
     TenantScope.with_public_tax_intake(org_a.id, SecureRandom.uuid) do
       expect(match.call(org_a, "alpha@example.test")).to eq(a[:client].id)
     end
+    TenantScope.with_tax_staff(org_a.id) { expect(match.call(org_a, "alpha@example.test")).to eq(a[:client].id) }
+    TenantScope.as_tax_system(reason: "Match an intake email", actor: "spec") do
+      expect(match.call(org_a, "alpha@example.test")).to eq(a[:client].id)
+    end
+    # Only Tax callers get an answer: never a Payroll scope, a Website system
+    # scope or a Tax portal scope.
+    TenantScope.with_company(company_a.id) { expect(match.call(org_a, "alpha@example.test")).to be_nil }
+    TenantScope.as_system(reason: "Prove Payroll system mode gets no taxpayer match") do
+      expect(match.call(org_a, "alpha@example.test")).to be_nil
+    end
+    TenantScope.with_tax_portal(org_a.id, a[:client].id) { expect(match.call(org_a, "alpha@example.test")).to be_nil }
+    connection.transaction(requires_new: true) do
+      connection.execute("SET LOCAL app.rls_mode = 'website_system'")
+      expect(match.call(org_a, "alpha@example.test")).to be_nil
+      raise ActiveRecord::Rollback
+    end
+    # The lookup repeats the partial index's predicate and expression, so
+    # idx_tax_clients_org_email can serve it.
+    body = connection.select_value("SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure(" \
+      "#{connection.quote(TaxClientMasterGuards::EMAIL_MATCH_SIGNATURE)})")
+    expect(body).to include("c.email IS NOT NULL", "lower(btrim(c.email))")
+    expect(connection.select_value("SELECT pg_get_indexdef('idx_tax_clients_org_email'::regclass)"))
+      .to include("lower(btrim((email)::text))", "WHERE (email IS NOT NULL)")
 
     expect(links.call(company_a)).to be(false)
     TenantScope.as_tax_system(reason: "Link a spec client to its company", actor: "spec") do

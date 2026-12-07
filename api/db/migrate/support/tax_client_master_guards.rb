@@ -9,8 +9,8 @@ require "pg"
 #   whoever runs the update, including the Tax system scope. Child tables are
 #   also pinned by their composite (parent_id, organization_id) foreign keys.
 # - protect_internal_tax_client (BEFORE UPDATE OR DELETE on tax_clients): the
-#   firm's internal client keeps its system_kind and is never deleted; the
-#   tax_clients_internal_not_archived check keeps it unarchived.
+#   firm's internal client keeps its system_kind, name and type and is never
+#   deleted; the tax_clients_internal_not_archived check keeps it unarchived.
 # - tax_intake_match_email_digest(organization_id, normalized_email): a narrow
 #   STABLE SECURITY DEFINER lookup returning only the matching active client's
 #   id (never PII), so public intake can stage a submission against an
@@ -20,9 +20,11 @@ require "pg"
 #   any tax client links to the company. p3.05 extends it to company-scoped
 #   Website sites.
 #
-# Both functions answer before any tenant scope and in the system scopes; in
-# a Tax scope only for that scope's organization, and in a Payroll company
-# scope only for that company.
+# The email match answers only Tax callers (the Tax system scope, a Tax staff
+# or intake scope for its own organization, or before any scope). The company
+# check answers before any scope and in the system scopes, in a Tax scope for
+# that organization's companies, and in a Payroll company scope for that
+# company.
 module TaxClientMasterGuards
   TABLES = %w[
     tax_clients tax_client_contacts tax_dependents practice_service_types practice_service_tasks tax_client_service_types
@@ -93,6 +95,11 @@ module TaxClientMasterGuards
           RAISE EXCEPTION 'A tax client''s system_kind is set at creation and cannot be changed'
             USING ERRCODE = 'check_violation';
         END IF;
+        IF OLD.system_kind IS NOT NULL AND (OLD.client_type, OLD.business_name, OLD.first_name, OLD.last_name)
+          IS DISTINCT FROM (NEW.client_type, NEW.business_name, NEW.first_name, NEW.last_name) THEN
+          RAISE EXCEPTION 'The internal firm client''s name and type cannot be changed'
+            USING ERRCODE = 'check_violation';
+        END IF;
         RETURN NEW;
       END;
       $$;
@@ -118,10 +125,10 @@ module TaxClientMasterGuards
         SELECT c.id
         FROM #{target}.tax_clients c
         WHERE p_organization_id IS NOT NULL AND nullif(btrim(p_normalized_email), '') IS NOT NULL
-          AND c.organization_id = p_organization_id
+          AND c.organization_id = p_organization_id AND c.email IS NOT NULL
           AND c.system_kind IS NULL AND c.archived_at IS NULL
           AND lower(btrim(c.email)) = lower(btrim(p_normalized_email))
-          AND #{scope_predicate(target, 'c.organization_id')}
+          AND #{email_match_scope_predicate(target)}
         ORDER BY c.id
         LIMIT 1
       $$;
@@ -149,7 +156,7 @@ module TaxClientMasterGuards
           )
           FROM #{target}.companies co
           WHERE p_company_id IS NOT NULL AND co.id = p_company_id
-            AND #{scope_predicate(target, 'co.organization_id', company: 'co.id')}
+            AND #{company_links_scope_predicate(target)}
         ), false)
       $$;
 
@@ -157,27 +164,43 @@ module TaxClientMasterGuards
     SQL
   end
 
-  # Before any scope (both GUCs unset) and in the system scopes: any
-  # organization. In a Tax scope: only its organization. In a Payroll company
-  # scope: only that company's organization, and with company: only that
-  # company.
-  def self.scope_predicate(target, organization, company: nil)
-    company_match = if company
-      "#{target}.app_try_company_id() = #{company}"
-    else
-      "EXISTS (SELECT 1 FROM #{target}.companies sc WHERE sc.id = #{target}.app_try_company_id() AND sc.organization_id = #{organization})"
-    end
+  # Taxpayer lookups answer only Tax callers: the Tax system scope, a Tax
+  # staff or intake scope for its own organization, or before any scope at
+  # all. Payroll with_company and as_system, website_system and a Tax portal
+  # scope get nothing.
+  def self.email_match_scope_predicate(target)
+    rls_mode = "coalesce(current_setting('app.rls_mode', true), '')"
     <<~SQL.squish
       (
-        coalesce(current_setting('app.rls_mode', true), '') IN (#{SYSTEM_RLS_MODES.map { |mode| "'#{mode}'" }.join(', ')})
+        (#{rls_mode} = 'tax_system' AND #{target}.app_try_tax_scope() = 'system')
         OR (
-          coalesce(#{target}.app_try_organization_id(), #{organization}) = #{organization}
-          AND (#{target}.app_try_company_id() IS NULL OR #{company_match})
+          #{rls_mode} = '' AND #{target}.app_try_tax_scope() IN ('staff', 'intake_write')
+          AND #{target}.app_try_organization_id() = c.organization_id AND #{target}.app_try_company_id() IS NULL
+        )
+        OR (
+          #{rls_mode} = '' AND #{target}.app_try_organization_id() IS NULL AND #{target}.app_try_company_id() IS NULL
+          AND #{target}.app_try_tax_scope() IS NULL
         )
       )
     SQL
   end
-  private_class_method :scope_predicate
+  private_class_method :email_match_scope_predicate
+
+  # Before any scope and in the system scopes: any company. In a Tax scope:
+  # only its organization's companies. In a Payroll company scope: only that
+  # company.
+  def self.company_links_scope_predicate(target)
+    <<~SQL.squish
+      (
+        coalesce(current_setting('app.rls_mode', true), '') IN (#{SYSTEM_RLS_MODES.map { |mode| "'#{mode}'" }.join(', ')})
+        OR (
+          coalesce(#{target}.app_try_organization_id(), co.organization_id) = co.organization_id
+          AND (#{target}.app_try_company_id() IS NULL OR #{target}.app_try_company_id() = co.id)
+        )
+      )
+    SQL
+  end
+  private_class_method :company_links_scope_predicate
 
   def self.grant_sql(signature, name)
     <<~SQL

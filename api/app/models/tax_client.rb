@@ -74,15 +74,21 @@ class TaxClient < ApplicationRecord
     SQL
   end
 
-  # Creates the organization's internal firm client if it's missing. Call it
-  # inside the organization's Tax staff scope. The savepoint keeps a lost
-  # race on idx_tax_clients_one_internal_per_organization from aborting the
-  # caller's transaction.
-  def self.ensure_internal!(organization)
-    for_organization(organization).find_by(system_kind: "internal") ||
-      transaction(requires_new: true) { create!(organization: organization, **INTERNAL_ATTRIBUTES) }
+  # The organization's internal firm client and whether this call created
+  # it. Call it inside the organization's Tax staff scope. The savepoint keeps
+  # a lost race on idx_tax_clients_one_internal_per_organization from aborting
+  # the caller's transaction; the loser gets the winner's client, not created.
+  def self.find_or_create_internal(organization)
+    existing = for_organization(organization).find_by(system_kind: "internal")
+    return [ existing, false ] if existing
+
+    [ transaction(requires_new: true) { create!(organization: organization, **INTERNAL_ATTRIBUTES) }, true ]
   rescue ActiveRecord::RecordNotUnique
-    for_organization(organization).find_by!(system_kind: "internal")
+    [ for_organization(organization).find_by!(system_kind: "internal"), false ]
+  end
+
+  def self.ensure_internal!(organization)
+    find_or_create_internal(organization).first
   end
 
   def individual?

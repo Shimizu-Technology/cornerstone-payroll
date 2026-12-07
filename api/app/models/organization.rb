@@ -96,9 +96,12 @@ class Organization < ApplicationRecord
     self.slug = slug.to_s.parameterize if slug.present?
   end
 
+  # A live organization's primary company must be a live client. A demo
+  # organization (#970) holds demo companies, so one may be its primary
+  # company, for example the target of the Tax service catalog sync (#971).
   def primary_company_must_belong_to_organization
     return if primary_company.blank? || id.blank?
-    if primary_company.demo?
+    if primary_company.demo? && !demo?
       errors.add(:primary_company, "must be a live client")
       return
     end

@@ -213,11 +213,15 @@ RSpec.describe "Api::V1::TaxPractice::Clients", type: :request do
     expect(response.parsed_body).to include("code" => "tax_admin_required")
 
     post "#{clients_path}/ensure_internal", headers: tax_sign_in(tax_admin)
-    expect(response).to have_http_status(:ok), response.body
+    expect(response).to have_http_status(:created), response.body
     internal_id = response.parsed_body.dig("client", "id")
     expect(response.parsed_body.fetch("client")).to include("internal" => true, "system_kind" => "internal")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", tax_client_id: internal_id)
     post "#{clients_path}/ensure_internal", headers: tax_sign_in(tax_admin)
+    expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("client", "id")).to eq(internal_id)
+    expect(tax_audit_entries.last).to have_attributes(event_category: "read", outcome: "success", tax_client_id: internal_id,
+      action: "api/v1/tax_practice/clients#ensure_internal")
     expect(as_tax_staff(organization) { TaxClient.where(system_kind: "internal").count }).to eq(1)
 
     post "#{clients_path}/#{internal_id}/archive", headers: tax_sign_in(tax_admin)
@@ -230,6 +234,36 @@ RSpec.describe "Api::V1::TaxPractice::Clients", type: :request do
     expect(response).to have_http_status(:unprocessable_content)
     patch "#{clients_path}/#{internal_id}", headers: tax_sign_in(tax_admin), as: :json, params: { client: { comments: "Office work" } }
     expect(response).to have_http_status(:ok)
+  end
+
+  it "logs a read, not a creation, when a concurrent request created the internal client first" do
+    winner = as_tax_staff(organization) { TaxClient.create!(organization: organization, **TaxClient::INTERNAL_ATTRIBUTES) }
+    # The first lookup misses, as if the other request committed just after it.
+    raced = false
+    allow_any_instance_of(ActiveRecord::Relation).to receive(:find_by).and_wrap_original do |original, *args, **kwargs|
+      criteria = args.first.is_a?(Hash) ? args.first : kwargs
+      if !raced && criteria.symbolize_keys == { system_kind: "internal" }
+        raced = true
+        next nil
+      end
+      original.call(*args, **kwargs)
+    end
+
+    post "#{clients_path}/ensure_internal", headers: tax_sign_in(tax_admin)
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("client", "id")).to eq(winner.id)
+    expect(tax_audit_entries.last).to have_attributes(event_category: "read", tax_client_id: winner.id)
+    expect(tax_audit_entries.map(&:event_category)).not_to include("mutation")
+  end
+
+  it "never shows a four-digit account number in full" do
+    client = create_client!(bank_account_number: "4321")
+
+    get "#{clients_path}/#{client.id}", headers: tax_sign_in(preparer)
+
+    expect(response.parsed_body.dig("client", "bank_account_number")).to eq("****")
+    expect(response.body).not_to include("4321")
   end
 
   it "answers 404 with a logged denial for another organization's client and for IDs beyond bigint" do
@@ -271,14 +305,17 @@ RSpec.describe "Api::V1::TaxPractice::Clients", type: :request do
       post path, headers: tax_sign_in(preparer), as: :json,
         params: { contact: { first_name: "Second", last_name: "Contact", is_primary: true, role: "Spouse" } }
       expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.dig("contact", "role")).to eq("Spouse")
       second_id = response.parsed_body.dig("contact", "id")
 
       get path, headers: tax_sign_in(preparer)
       contacts = response.parsed_body.fetch("contacts")
       expect(contacts.map { |contact| [ contact["id"], contact["is_primary"] ] }).to eq([ [ second_id, true ], [ first_id, false ] ])
 
-      patch "#{path}/#{first_id}", headers: tax_sign_in(preparer), as: :json, params: { contact: { is_primary: true } }
+      patch "#{path}/#{first_id}", headers: tax_sign_in(preparer), as: :json,
+        params: { contact: { is_primary: true, role: { "admin" => true } } }
       expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("contact", "role")).to be_nil
       expect(as_tax_staff(organization) { client.contacts.where(is_primary: true).pluck(:id) }).to eq([ first_id ])
 
       delete "#{path}/#{second_id}", headers: tax_sign_in(preparer)

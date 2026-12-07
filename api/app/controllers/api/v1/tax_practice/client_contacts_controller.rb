@@ -7,7 +7,7 @@ module Api
       # contact primary clears the client's previous primary in the same
       # transaction; idx_tax_client_contacts_one_primary backs it in SQL.
       class ClientContactsController < ClientRecordsController
-        PERMITTED = %i[first_name last_name email phone role is_primary].freeze
+        PERMITTED = %i[first_name last_name email phone is_primary].freeze
 
         before_action :set_contact, only: %i[update destroy]
 
@@ -51,8 +51,14 @@ module Api
           @contact = find_client_record!(TaxClientContact, params[:id])
         end
 
+        # role is a contact's free-text relationship (spouse, bookkeeper),
+        # never an access role; it's assigned on its own so mass assignment
+        # never carries a "role" key. A non-string value clears it.
         def contact_params
-          params.require(:contact).permit(*PERMITTED)
+          input = params.require(:contact)
+          attributes = input.permit(*PERMITTED)
+          attributes[:role] = input[:role].is_a?(String) ? input[:role] : nil if input.key?(:role)
+          attributes
         end
 
         def save_contact!(contact)

@@ -16,22 +16,33 @@ module Api
         end
 
         # POST /api/v1/tax_practice/clients/:client_id/service_types
+        # Assigning an inactive service type is refused. Assigning one the
+        # client already has (including one a concurrent request just
+        # assigned) changes nothing and is logged as a read.
         def create
           type = find_tax_record!(PracticeServiceType, params[:practice_service_type_id])
           return unless type
 
-          assignment = @client.client_service_types.find_or_initialize_by(practice_service_type: type)
-          created = assignment.new_record?
-          if created
-            assignment.organization = tax_organization
-            TaxClientServiceType.transaction do
+          existing = @client.client_service_types.find_by(practice_service_type_id: type.id)
+          return render_already_assigned(existing, type) if existing
+          unless type.is_active
+            return render json: { error: "Inactive service types can't be assigned", code: "service_type_inactive" },
+              status: :unprocessable_content
+          end
+
+          assignment = @client.client_service_types.new(practice_service_type: type, organization: tax_organization)
+          begin
+            TaxClientServiceType.transaction(requires_new: true) do
               assignment.save!
               record_mutation!(assignment, %w[practice_service_type_id])
             end
+          rescue ActiveRecord::RecordNotUnique
+            return render_already_assigned(@client.client_service_types.find_by!(practice_service_type_id: type.id), type)
           end
-          render json: { service_type: payload(type) }, status: created ? :created : :ok
+          render json: { service_type: payload(type) }, status: :created
         rescue ActiveRecord::RecordInvalid
-          render_tax_invalid(assignment)
+          raced = @client.client_service_types.find_by(practice_service_type_id: type.id)
+          raced ? render_already_assigned(raced, type) : render_tax_invalid(assignment)
         end
 
         # DELETE /api/v1/tax_practice/clients/:client_id/service_types/:id
@@ -49,6 +60,11 @@ module Api
         end
 
         private
+
+        def render_already_assigned(assignment, type)
+          tax_audit("read", resource: assignment, metadata: { already_assigned: true })
+          render json: { service_type: payload(type) }
+        end
 
         def payload(type)
           type.slice(:id, :name, :color, :is_active).symbolize_keys

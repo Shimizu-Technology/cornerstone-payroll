@@ -7,7 +7,8 @@ require "rails_helper"
 # switchover), never client data, and hand-made categories are left alone.
 RSpec.describe TaxServiceCatalogSyncJob, type: :job do
   let(:demo) { create(:organization, demo: true) }
-  let(:company) { create(:company, organization: demo) }
+  # A demo organization's companies are demo companies, like Harbor Finch's.
+  let(:company) { create_live_demo_company(organization: demo) }
   let(:actor) { create(:user, organization: demo, company: company, role: :org_admin) }
 
   before do
@@ -78,6 +79,46 @@ RSpec.describe TaxServiceCatalogSyncJob, type: :job do
 
     expect(categories.map(&:first)).not_to include("TAXSVC-#{type.id}")
     expect(categories.size).to eq(2)
+  end
+
+  it "lets a demo organization use a demo company as its primary company, and a live organization only a live one" do
+    expect(company.demo?).to be(true)
+    expect(demo.reload.primary_company_id).to eq(company.id)
+
+    live = create(:organization)
+    live_demo_company = create_live_demo_company(organization: live, fixture_key: "live-org-demo")
+    expect(live.update(primary_company: live_demo_company)).to be(false)
+    expect(live.errors[:primary_company]).to include("must be a live client")
+  end
+
+  it "skips the sync when the primary company is no longer in the organization" do
+    catalog!
+    other_org = create(:organization)
+    stray = create(:company, organization: other_org)
+    demo.update_column(:primary_company_id, stray.id)
+
+    described_class.perform_now(demo.id, actor.id)
+
+    expect(categories(stray.id)).to be_empty
+    expect(categories).to be_empty
+  end
+
+  it "adopts a hand-typed lowercase synced code instead of failing on it, and strips truncated names" do
+    type, task = as_tax_staff(demo) do
+      type = PracticeServiceType.create!(organization: demo, name: "A" * 118)
+      [ type, type.tasks.create!(organization: demo, name: "Review") ]
+    end
+    TenantScope.with_company(company.id) do
+      TimekeepingWorkCategory.create!(company: company, name: "Old name", code: "taxsvc-#{type.id}", created_by_user: actor)
+    end
+
+    described_class.perform_now(demo.id, actor.id)
+    described_class.perform_now(demo.id, actor.id)
+
+    expect(categories).to contain_exactly(
+      [ "taxsvc-#{type.id}", "A" * 118, "active" ],
+      [ "TAXTASK-#{task.id}", "#{'A' * 118}:", "active" ]
+    )
   end
 
   it "does nothing for a live organization" do

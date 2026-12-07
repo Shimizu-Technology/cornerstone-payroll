@@ -25,8 +25,13 @@ class TaxServiceCatalogSyncJob < ApplicationJob
       TaxServiceCatalogSync.desired_categories(organization)
     end
     result = TenantScope.with_company(company_id) do
-      TaxServiceCatalogSync.reconcile!(company_id: company_id, desired: desired, actor_id: actor.id)
+      TaxServiceCatalogSync.reconcile!(organization: organization, company_id: company_id, desired: desired, actor_id: actor.id)
     end
+    unless result
+      return PayrollTelemetry.log(:warn, "tax_service_catalog_sync_skipped", organization_id: organization.id,
+        reason: "primary_company_outside_organization")
+    end
+
     PayrollTelemetry.log(:info, "tax_service_catalog_synced", organization_id: organization.id, **result.to_h)
   end
 end

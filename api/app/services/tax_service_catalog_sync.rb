@@ -19,7 +19,9 @@ module TaxServiceCatalogSync
   TYPE_CODE_PREFIX = "TAXSVC-"
   TASK_CODE_PREFIX = "TAXTASK-"
   NAME_LIMIT = 120
-  SYNCED_CODE = /\A(?:#{TYPE_CODE_PREFIX}|#{TASK_CODE_PREFIX})\d+\z/
+  # Codes match case-insensitively, like idx_timekeeping_work_categories_active_code,
+  # so a hand-typed "taxsvc-5" is treated as the synced category it collides with.
+  SYNCED_CODE = /\A(?:#{TYPE_CODE_PREFIX}|#{TASK_CODE_PREFIX})\d+\z/i
 
   Result = Data.define(:created, :renamed, :reactivated, :archived, :skipped)
 
@@ -50,18 +52,28 @@ module TaxServiceCatalogSync
     tasks = PracticeServiceTask.for_organization(organization).active.where(practice_service_type_id: types.map(&:id))
       .ordered.group_by(&:practice_service_type_id)
     types.each_with_object({}) do |type, desired|
-      desired["#{TYPE_CODE_PREFIX}#{type.id}"] = type.name.first(NAME_LIMIT)
+      desired["#{TYPE_CODE_PREFIX}#{type.id}"] = category_name(type.name)
       tasks.fetch(type.id, []).each do |task|
-        desired["#{TASK_CODE_PREFIX}#{task.id}"] = "#{type.name}: #{task.name}".first(NAME_LIMIT)
+        desired["#{TASK_CODE_PREFIX}#{task.id}"] = category_name("#{type.name}: #{task.name}")
       end
     end
   end
 
-  # Applies desired to the company's categories. Call it inside
-  # TenantScope.with_company(company_id).
-  def reconcile!(company_id:, desired:, actor_id:)
-    counts = Hash.new(0)
+  # Truncated and stripped the way TimekeepingWorkCategory normalizes a name,
+  # so an unchanged name never reads as a rename.
+  def category_name(name)
+    name.first(NAME_LIMIT).strip
+  end
+
+  # Applies desired to the company's categories and returns a Result, or nil
+  # when the company is no longer in the organization. Call it inside
+  # TenantScope.with_company(company_id). The company row lock serializes
+  # concurrent syncs, including a first sync when no category exists yet.
+  def reconcile!(organization:, company_id:, desired:, actor_id:)
     TimekeepingWorkCategory.transaction do
+      next unless Company.lock("FOR NO KEY UPDATE").find_by(id: company_id, organization_id: organization.id)
+
+      counts = Hash.new(0)
       categories = TimekeepingWorkCategory.where(company_id: company_id).lock.to_a
       synced = categories.select { |category| category.code.to_s.match?(SYNCED_CODE) }
       active_by_code = synced.select(&:active?).index_by { |category| category.code.upcase }
@@ -98,7 +110,7 @@ module TaxServiceCatalogSync
           counts[:created] += 1
         end
       end
+      Result.new(**Result.members.to_h { |member| [ member, counts[member] ] })
     end
-    Result.new(**Result.members.to_h { |member| [ member, counts[member] ] })
   end
 end

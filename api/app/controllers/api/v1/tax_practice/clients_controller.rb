@@ -111,15 +111,18 @@ module Api
         end
 
         # POST /api/v1/tax_practice/clients/ensure_internal
+        # Creating the client is a logged mutation; finding it (already there,
+        # or created by a concurrent request) is a logged read.
         def ensure_internal
           client = nil
+          created = false
           TaxClient.transaction do
-            existing = TaxClient.for_organization(tax_organization).find_by(system_kind: "internal")
-            client = existing || TaxClient.ensure_internal!(tax_organization)
-            record_mutation!(client, %w[system_kind]) unless existing
+            client, created = TaxClient.find_or_create_internal(tax_organization)
+            record_mutation!(client, %w[system_kind]) if created
           end
           @tax_audit_tax_client_id = client.id
-          render json: { client: TaxClientPayload.summary(client) }
+          tax_audit("read", resource: client) unless created
+          render json: { client: TaxClientPayload.summary(client) }, status: created ? :created : :ok
         end
 
         private

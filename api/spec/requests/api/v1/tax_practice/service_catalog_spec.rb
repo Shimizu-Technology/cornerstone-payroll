@@ -106,6 +106,37 @@ RSpec.describe "Api::V1::TaxPractice service catalog", type: :request do
     expect(response.parsed_body).to include("work_category_sync" => true)
   end
 
+  it "refuses assigning an inactive service type and treats a concurrent duplicate assignment as already assigned" do
+    client = as_tax_staff(organization) { TaxClient.create!(organization: organization, first_name: "Ira", last_name: "Sample") }
+    inactive = as_tax_staff(organization) do
+      PracticeServiceType.create!(organization: organization, name: "Retired service", is_active: false)
+    end
+    active = as_tax_staff(organization) { PracticeServiceType.create!(organization: organization, name: "Current service") }
+    path = "/api/v1/tax_practice/clients/#{client.id}/service_types"
+
+    post path, headers: tax_sign_in(tax_admin), as: :json, params: { practice_service_type_id: inactive.id }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "service_type_inactive")
+
+    # Another request assigns the type between this request's check and its insert.
+    as_tax_staff(organization) do
+      TaxClientServiceType.create!(organization: organization, tax_client: client, practice_service_type: active)
+    end
+    raced = false
+    allow_any_instance_of(ActiveRecord::Associations::CollectionProxy).to receive(:find_by).and_wrap_original do |original, *args, **kwargs|
+      criteria = args.first.is_a?(Hash) ? args.first : kwargs
+      if !raced && criteria.symbolize_keys == { practice_service_type_id: active.id }
+        raced = true
+        next nil
+      end
+      original.call(*args, **kwargs)
+    end
+    post path, headers: tax_sign_in(tax_admin), as: :json, params: { practice_service_type_id: active.id }
+    expect(response).to have_http_status(:ok), response.body
+    expect(as_tax_staff(organization) { client.client_service_types.count }).to eq(1)
+    expect(tax_audit_entries.last.metadata).to include("already_assigned" => true)
+  end
+
   it "lets every Tax role list a client's service types but only Tax admins assign or remove them" do
     client = as_tax_staff(organization) { TaxClient.create!(organization: organization, first_name: "Sam", last_name: "Sample") }
     type = as_tax_staff(organization) { PracticeServiceType.create!(organization: organization, name: "Payroll filings") }
@@ -122,6 +153,9 @@ RSpec.describe "Api::V1::TaxPractice service catalog", type: :request do
     expect(response).to have_http_status(:created), response.body
     post path, headers: tax_sign_in(tax_admin), as: :json, params: { practice_service_type_id: type.id }
     expect(response).to have_http_status(:ok)
+    expect(tax_audit_entries.last).to have_attributes(event_category: "read", outcome: "success",
+      resource_type: "TaxClientServiceType", tax_client_id: client.id)
+    expect(tax_audit_entries.last.metadata).to include("already_assigned" => true)
 
     get path, headers: tax_sign_in(preparer)
     expect(response.parsed_body.fetch("service_types").pluck("name")).to eq([ "Payroll filings" ])
