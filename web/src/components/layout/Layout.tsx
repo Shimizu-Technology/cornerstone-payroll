@@ -174,7 +174,7 @@ export function Layout() {
       />
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden">
-        <div className="sticky top-0 z-20 flex items-center justify-between border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] pt-[calc(0.75rem+env(safe-area-inset-top))] lg:hidden">
+        <div data-app-top-bar className="sticky top-0 z-20 flex items-center justify-between border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] pt-[calc(0.75rem+env(safe-area-inset-top))] lg:hidden">
           <button
             type="button"
             className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-neutral-300 bg-white p-2 text-neutral-700 shadow-sm transition hover:bg-neutral-50"

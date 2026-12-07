@@ -64,6 +64,21 @@ test.describe('app shell on an iPhone', () => {
     const menu = page.getByRole('button', { name: 'Open navigation' });
     await expect(menu).toBeInViewport();
     expect((await menu.boundingBox())!.y).toBeLessThan(40);
+
+    // scrollIntoView lands below the top bar, not under it.
+    expect(await page.evaluate(() => {
+      const target = [...document.querySelectorAll('main h3, main p')].find((node) => node.textContent?.includes('demo.person7@example.test'))!;
+      target.scrollIntoView({ block: 'start' });
+      return target.getBoundingClientRect().top - document.querySelector('[data-app-top-bar]')!.getBoundingClientRect().bottom;
+    })).toBeGreaterThan(-1); // sub-pixel layout
+
+    // The page holds still behind the navigation drawer, and scrolls again once it closes.
+    await menu.click();
+    await expect(page.getByRole('dialog', { name: 'Navigation' })).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).toBe('hidden');
+    await page.getByRole('button', { name: 'Close navigation' }).click();
+    await expect(page.getByRole('dialog', { name: 'Navigation' })).toBeHidden();
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).not.toBe('hidden');
   });
 
   test('the employee form keeps its last field above the fixed save bar', async ({ page }) => {
@@ -91,8 +106,13 @@ test.describe('app shell on an iPhone', () => {
     await expectDocumentScrolls(page, main);
     await expectLastControlReachable(page, main);
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeInViewport();
-    // The header stays pinned while the document scrolls.
+    // The header stays pinned while the document scrolls, and anchor jumps land below it.
     expect((await page.locator('.emp-header').boundingBox())!.y).toBe(0);
+    expect(await page.evaluate(() => {
+      const target = document.querySelector('#emp-main h2')!;
+      target.scrollIntoView({ block: 'start' });
+      return target.getBoundingClientRect().top - document.querySelector('.emp-top')!.getBoundingClientRect().bottom;
+    })).toBeGreaterThan(-1); // sub-pixel layout
   });
 
   test('desktop keeps the sidebar and scrolls <main>', async ({ page }) => {

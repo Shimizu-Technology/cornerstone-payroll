@@ -47,7 +47,11 @@ export function useDisplayedMessages(thread: ClientPortalThread | null, enabled:
         else visible.delete(id);
       }
       flush();
-    }, { threshold: [0, 0.5, 1] });
+    }, {
+      threshold: [0, 0.5, 1],
+      // On phones the document scrolls under the sticky top bar, so a message behind it is not shown.
+      rootMargin: `-${Math.max(0, Math.round(document.querySelector('[data-app-top-bar]')?.getBoundingClientRect().bottom ?? 0))}px 0px 0px 0px`,
+    });
     node.querySelectorAll('[data-message-id]').forEach(element => observer.observe(element));
     const overlays = new MutationObserver(flush);
     overlays.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'inert'] });

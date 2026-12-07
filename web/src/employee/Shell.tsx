@@ -150,9 +150,26 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
   const online = useOnline();
   const { switchFailure } = useEmployeeSession();
   const signOut = useSignOut();
+  const top = useRef<HTMLDivElement>(null);
+
+  // The banner and status bars change the sticky top's height; anchor jumps land below it.
+  useEffect(() => {
+    const node = top.current;
+    if (!node) return;
+    const root = document.documentElement;
+    const update = () => root.style.setProperty('--emp-top-height', `${node.offsetHeight}px`);
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(node);
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty('--emp-top-height');
+    };
+  }, []);
+
   return (
     <div className="emp-shell" data-banner={viewAs ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'}>
-      <div className="emp-top">
+      <div ref={top} className="emp-top">
         {viewAs && <ViewOnlyBanner {...viewAs} />}
         <header className="emp-header">
           <div className="emp-header-inner">

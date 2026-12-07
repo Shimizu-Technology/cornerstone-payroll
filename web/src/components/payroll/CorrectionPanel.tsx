@@ -1096,15 +1096,16 @@ function CorrectionModal({
     returnFocusRef.current = activeElement instanceof HTMLElement && fallbackTarget?.contains(activeElement)
       ? activeElement : fallbackTarget;
     const panelElement = panelRef.current;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    // The root, not body: with html clipping overflow, a hidden body becomes its own scroll box and the page still scrolls.
+    const previousOverflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
     // Small delay so the DOM is fully mounted before focusing
     const t = setTimeout(() => {
       if (!panelElement?.contains(document.activeElement)) panelElement?.focus();
     }, 10);
     return () => {
       clearTimeout(t);
-      document.body.style.overflow = previousOverflow;
+      document.documentElement.style.overflow = previousOverflow;
       const target = returnFocusRef.current;
       if (target && document.body.contains(target)) {
         target.focus();

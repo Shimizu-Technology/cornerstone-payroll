@@ -163,8 +163,13 @@ body {
   z-index: 20;
 }
 
+/* Anchor jumps and focused fields land below the sticky top (height set in Shell.tsx). */
+html:has(.emp-shell) {
+  scroll-padding-top: var(--emp-top-height, 0px);
+}
+
 /* While a dialog is open, the page behind it holds still. */
-html:has(.emp-shell):has(.emp-dialog-backdrop, [data-dialog-portal]) {
+html:has(.emp-shell):has(.emp-dialog-backdrop, [data-dialog-portal], [aria-modal="true"]) {
   overflow: hidden;
 }
 

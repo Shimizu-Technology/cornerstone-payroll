@@ -620,10 +620,12 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
 
   useEffect(() => {
     if (!open) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    // The root, not body: with html clipping overflow, a hidden body becomes its own scroll box and the page still scrolls.
+    const root = document.documentElement;
+    const previous = root.style.overflow;
+    root.style.overflow = 'hidden';
     return () => {
-      document.body.style.overflow = previous;
+      root.style.overflow = previous;
     };
   }, [open]);
 
