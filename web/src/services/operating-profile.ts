@@ -72,7 +72,7 @@ export interface LayeredSetting {
   owning_module: string;
   pay_calc: boolean;
   value: SettingValue;
-  /** Platform default, Workbook default, Adapter/Legacy settings, Plan default, Firm default, Client override or Legacy pinned. */
+  /** Platform default, Workbook default, Adapter/Legacy settings, Plan default, Firm default, Client override or Pinned to client. */
   provenance: string;
   provenance_key: ProvenanceKey;
   explicit_override: boolean;

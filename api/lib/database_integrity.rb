@@ -94,7 +94,7 @@ module DatabaseIntegrity
       LoginEligibleLinkFunction.schema_sql(schema) + DemoEmailApprovalFunction.schema_sql(schema) +
       DemoShapeMigrationFunctions.schema_sql(schema, include_agency_notices: true, include_form_941x: true, include_w2c: true) +
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql +
-      TimekeepingBreaksAndRecoveryGuards.schema_sql +
+      TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true) +
       TimekeepingAssignmentGuards.schema_sql +
       TimekeepingKioskGuards.schema_sql(include_lock_events: true, include_settings: true) +
       TimekeepingShiftReviewGuards.schema_sql +

@@ -157,6 +157,8 @@ Rails.application.routes.draw do
         post "sessions/end", to: "kiosks#end_session"
         post "clock/in", to: "kiosks#clock_in"
         post "clock/out", to: "kiosks#clock_out"
+        post "breaks/start", to: "kiosks#start_break"
+        post "breaks/end", to: "kiosks#end_break"
       end if employee_routes
 
       # Company-scoped time supervisor workspace (#874): team review and the
@@ -645,6 +647,7 @@ Rails.application.routes.draw do
             post "drafts/:draft_id/post", action: :post_draft, as: :post_draft
             post :messages
             post :seen
+            patch :firm_deadlines
             get :activity
           end
         end

@@ -108,7 +108,7 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
   }, []);
 
   const companyLink = liveCompany && (
-    <Link className="font-medium text-primary-800 underline underline-offset-4" to={companyCloseoutChecklistPath(liveCompany.id)}>
+    <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={companyCloseoutChecklistPath(liveCompany.id)}>
       Open {liveCompany.name}’s close-out checklist
     </Link>
   );
@@ -139,7 +139,7 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
         </p>
         <p className="flex flex-wrap gap-x-4 gap-y-1">
           {companyLink}
-          <Link className="font-medium text-primary-800 underline underline-offset-4" to={`?tab=${FIRM_DEFAULTS_TAB}`}>Firm configuration defaults</Link>
+          <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={`?tab=${FIRM_DEFAULTS_TAB}`}>Firm defaults</Link>
         </p>
       </div>
       {!generation.firm_ops_permitted ? (
@@ -147,7 +147,7 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
       ) : !generation.firm_ops_switch_on ? (
         <Alert tone="info" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <span>New pay runs get this checklist once the Firm Operations switch is on.</span>
-          <Link className="font-medium text-primary-800 underline underline-offset-4" to="?tab=switches">Open organization switches</Link>
+          <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to="?tab=switches">Open organization switches</Link>
         </Alert>
       ) : <p className="text-sm font-medium text-success-800">On: new committed pay runs get this checklist.</p>}
       {saved && <Alert tone="success" role="status">{saved}</Alert>}

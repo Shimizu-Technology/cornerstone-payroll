@@ -6,7 +6,11 @@ module TimekeepingKioskGuards
     timekeeping_kiosk_settings
   ].freeze
   # Referencing tables first, matching the FK order of a running kiosk write.
-  KIOSK_EVIDENCE_TABLES = %w[timekeeping_work_choice_records timekeeping_clock_actions timekeeping_punches].freeze
+  # Breaks (M4) and review exceptions (M7a) carry kiosk ids from p1.08 B3.
+  KIOSK_EVIDENCE_TABLES = %w[
+    timekeeping_shift_exceptions timekeeping_breaks timekeeping_work_choice_records timekeeping_clock_actions
+    timekeeping_punches
+  ].freeze
 
   # Runs before any destructive step of a kiosk rollback, so a database with
   # retained kiosk state keeps its full schema and only application code rolls

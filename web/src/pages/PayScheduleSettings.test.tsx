@@ -329,3 +329,117 @@ describe('pay schedule effective configuration access', () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 });
+
+describe('C-01 firm schedule dates', () => {
+  const firmSettings: PayScheduleSettingsResponse = { pay_schedule_settings: {
+    ...retainedSettings.pay_schedule_settings,
+    firm_ops_enabled: true,
+    firm_deadline_defaults: { client_files_due_days_before_payday: 4, client_approval_due_days_before_payday: 2, max_days_before_payday: 31 },
+    next_firm_schedule: {
+      start_date: '2026-11-29', end_date: '2026-12-12', files_due_on: '2026-12-14', approval_due_on: '2026-12-16', pay_date: '2026-12-18',
+      files_due_overridden: false, approval_due_overridden: false, warnings: [],
+    },
+  } };
+
+  it('hides firm deadline controls and never sends offsets while payroll.firm_ops is off', async () => {
+    const user = userEvent.setup();
+    await openPage();
+    expect(screen.queryByText('Firm schedule dates')).toBeNull();
+    change('Effective date', '2099-02-01');
+    change('Confirmation source / notes', 'Confirmed revised employer agreement');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0].pay_schedule).not.toHaveProperty('client_files_due_days_before_payday');
+    expect(mocks.update.mock.calls[0][0].pay_schedule).not.toHaveProperty('client_approval_due_days_before_payday');
+  });
+
+  it('shows firm dates apart from tax deposit dates and saves ordered offsets', async () => {
+    mocks.get.mockResolvedValue(firmSettings);
+    const user = userEvent.setup();
+    await openPage();
+    expect(screen.getByText('Firm schedule dates')).toBeTruthy();
+    expect(screen.getByText(/These are not statutory tax deposit dates/)).toBeTruthy();
+    expect(screen.getByText('Files due')).toBeTruthy();
+    expect(screen.getByText('Approve by')).toBeTruthy();
+    expect(screen.getByText('Mon, Dec 14, 2026')).toBeTruthy();
+    expect(screen.getByText('Wed, Dec 16, 2026')).toBeTruthy();
+    expect(screen.getByText('Fri, Dec 18, 2026')).toBeTruthy();
+
+    change('Effective date', '2099-02-01');
+    change('Confirmation source / notes', 'Confirmed revised employer agreement');
+    change('Files due (calendar days before payday)', '1');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(screen.getByText('Files due must be at least as many days before payday as Approve by.')).toBeTruthy();
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    change('Files due (calendar days before payday)', '5');
+    change('Approve by (calendar days before payday)', '3');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0].pay_schedule).toMatchObject({
+      payroll_cutoff_days_before: 7, client_files_due_days_before_payday: 5, client_approval_due_days_before_payday: 3,
+    });
+  });
+
+  it('shows a non-blocking calendar warning', async () => {
+    mocks.get.mockResolvedValue({ pay_schedule_settings: { ...firmSettings.pay_schedule_settings, next_firm_schedule: {
+      ...firmSettings.pay_schedule_settings.next_firm_schedule!, warnings: ['Guam holidays for 2028 aren’t loaded yet, so firm dates in 2028 skip weekends only. Check them against the holiday calendar.'],
+    } } });
+    await openPage();
+    expect(screen.getByText(/Guam holidays for 2028 aren’t loaded yet/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Confirm & save schedule' }).matches(':disabled')).toBe(false);
+  });
+
+  it('keeps blank firm offsets null on focus/blur and lets staff clear saved offsets back to default', async () => {
+    const blankFirmSettings: PayScheduleSettingsResponse = {
+      pay_schedule_settings: {
+        ...firmSettings.pay_schedule_settings,
+        pay_schedule: {
+          ...firmSettings.pay_schedule_settings.pay_schedule,
+          client_files_due_days_before_payday: null,
+          client_approval_due_days_before_payday: null,
+        },
+      },
+    };
+    mocks.get.mockResolvedValue(blankFirmSettings);
+    mocks.update.mockResolvedValue(blankFirmSettings);
+    const user = userEvent.setup();
+    await openPage();
+
+    const filesInput = screen.getByLabelText('Files due (calendar days before payday)') as HTMLInputElement;
+    const approvalInput = screen.getByLabelText('Approve by (calendar days before payday)') as HTMLInputElement;
+    expect(filesInput.value).toBe('');
+    expect(approvalInput.value).toBe('');
+
+    fireEvent.focus(filesInput);
+    fireEvent.blur(filesInput);
+    fireEvent.focus(approvalInput);
+    fireEvent.blur(approvalInput);
+    expect(filesInput.value).toBe('');
+    expect(approvalInput.value).toBe('');
+
+    change('Effective date', '2099-02-01');
+    change('Confirmation source / notes', 'Confirmed revised employer agreement');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0].pay_schedule).toMatchObject({
+      client_files_due_days_before_payday: null,
+      client_approval_due_days_before_payday: null,
+    });
+
+    // Clearing previously saved offsets sends null (default), not 0.
+    mocks.update.mockClear();
+    change('Files due (calendar days before payday)', '5');
+    change('Approve by (calendar days before payday)', '3');
+    change('Files due (calendar days before payday)', '');
+    fireEvent.blur(filesInput);
+    change('Approve by (calendar days before payday)', '');
+    fireEvent.blur(approvalInput);
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0].pay_schedule).toMatchObject({
+      client_files_due_days_before_payday: null,
+      client_approval_due_days_before_payday: null,
+    });
+  });
+});

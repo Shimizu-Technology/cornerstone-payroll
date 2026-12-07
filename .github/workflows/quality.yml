@@ -38,6 +38,7 @@ jobs:
       backend: ${{ steps.detect.outputs.backend }}
       frontend: ${{ steps.detect.outputs.frontend }}
       browser: ${{ steps.detect.outputs.browser }}
+      kiosk: ${{ steps.detect.outputs.kiosk }}
       web_deps_changed: ${{ steps.detect.outputs.web_deps_changed }}
       api_deps_changed: ${{ steps.detect.outputs.api_deps_changed }}
       reason: ${{ steps.detect.outputs.reason }}
@@ -322,6 +323,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           LANE_NEEDED: ${{ needs.changes.outputs.frontend }}
+          KIOSK_NEEDED: ${{ needs.changes.outputs.kiosk }}
           SKIP_REASON: ${{ needs.changes.outputs.reason }}
           GATE_RESULT: ${{ needs.frontend-gate.result }}
           E2E_RESULT: ${{ needs.frontend-e2e.result }}
@@ -344,10 +346,18 @@ jobs:
             echo "::error::Frontend lane skip rejected for event='$EVENT_NAME' reason='${SKIP_REASON:-<empty>}'."
             exit 1
           fi
-          if [[ "$LANE_NEEDED" == "true" && "$GATE_RESULT" == "success" && "$E2E_RESULT" == "success" && "$KIOSK_RESULT" == "success" ]]; then
-            exit 0
+          if [[ "$LANE_NEEDED" == "true" && "$GATE_RESULT" == "success" && "$E2E_RESULT" == "success" ]]; then
+            if [[ "$KIOSK_RESULT" == "success" ]]; then
+              exit 0
+            fi
+            # Only a pull_request whose diff touches no kiosk path may skip kiosk-e2e; an empty
+            # or unknown KIOSK_NEEDED, merge_group and push all still require success.
+            if [[ "$EVENT_NAME" == "pull_request" && "${KIOSK_NEEDED:-}" == "false" && "$KIOSK_RESULT" == "skipped" ]]; then
+              echo "Kiosk E2E skipped: no kiosk-relevant path changed."
+              exit 0
+            fi
           fi
-          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} gate=$GATE_RESULT e2e=$E2E_RESULT kiosk=$KIOSK_RESULT."
+          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} kiosk_needed=${KIOSK_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} gate=$GATE_RESULT e2e=$E2E_RESULT kiosk=$KIOSK_RESULT."
           exit 1
 
   frontend-gate:
@@ -422,11 +432,13 @@ jobs:
   # clock and the fonts served from web/e2e/fonts (no internet). It runs beside
   # frontend-e2e, so the frontend lane's wall time doesn't grow: kiosk-tablet, the
   # largest project, in two shards, and the other two projects in one each. A matrix
-  # job reports one result: success only if every shard passed.
+  # job reports one result: success only if every shard passed. A pull_request whose
+  # diff touches no kiosk path (the `kiosk` output of `changes`) skips it; merge_group
+  # and every other event always run it.
   kiosk-e2e:
     name: Kiosk E2E (${{ matrix.project }} ${{ matrix.shard }})
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.kiosk != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     strategy:

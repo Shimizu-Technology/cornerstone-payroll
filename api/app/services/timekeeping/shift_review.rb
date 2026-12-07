@@ -359,7 +359,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
-          { shift_exceptions: :actor_user },
+          { shift_exceptions: %i[actor_user kiosk_device] },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
           { review_decisions: :actor_user },
@@ -471,7 +471,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
-          { shift_exceptions: :actor_user },
+          { shift_exceptions: %i[actor_user kiosk_device] },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
           { review_decisions: :actor_user },
@@ -1347,7 +1347,7 @@ module Timekeeping
 
       loaded = if combined_scope
         combined_scope
-          .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
+          .includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] }, :corrections, :work_choice_record)
           .to_a
       else
         []
@@ -1884,7 +1884,8 @@ module Timekeeping
             "evidence_summary" => exc.evidence_summary,
             "recorded_at" => self.class.format_precise_iso8601(exc.recorded_at, exc.timezone),
             "actor_user_id" => exc.actor_user_id,
-            "actor_name" => exc.actor_user&.name
+            "actor_name" => exc.actor_user&.name.presence,
+            "actor_label" => exc.actor_label
           }
         end,
         "recovery_events" => recovery_events.map do |ev|

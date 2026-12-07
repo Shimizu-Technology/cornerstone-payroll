@@ -255,6 +255,23 @@ describe('Organization package overview', () => {
     expect(screen.getByText('Over limit')).toBeTruthy();
   });
 
+  it('badges every company the Inactive chip counts, including an inactive demo or practice copy', async () => {
+    entitlementsApi.organization.mockResolvedValue({ ...firm, companies: [...firm.companies,
+      { id: 11, name: 'Retired Demo', active: false, live_payroll: false, demo: true, practice_copy: false, legacy: false, plan_key: 'base', addon_module_keys: [], payer_type: 'firm', enforcement_mode: 'advisory' },
+      { id: 12, name: 'Old Practice', active: false, live_payroll: false, demo: false, practice_copy: true, legacy: false, plan_key: null, addon_module_keys: [], payer_type: null, enforcement_mode: 'advisory' },
+    ] });
+    renderPage('/settings/organization-package?show=inactive');
+    const table = await screen.findByRole('table');
+    const chip = screen.getByRole('button', { name: /Inactive/ });
+    expect(chip.textContent).toBe('Inactive3');
+    const rows = within(table).getAllByRole('rowheader').map((cell) => cell.closest('tr')!);
+    expect(rows).toHaveLength(3);
+    for (const row of rows) expect(within(row).getByText('Inactive')).toBeTruthy();
+    const badges = (name: string) => within(within(table).getByRole('rowheader', { name }).closest('tr')!).getAllByText(/^(Demo|Practice copy|Inactive)$/).map((badge) => badge.textContent);
+    expect(badges('Retired Demo')).toEqual(['Demo', 'Inactive']);
+    expect(badges('Old Practice')).toEqual(['Practice copy', 'Inactive']);
+  });
+
   it('keeps search and filter in the URL, and shows an empty state that says how to recover', async () => {
     const user = userEvent.setup();
     renderPage('/settings/organization-package?show=live');
