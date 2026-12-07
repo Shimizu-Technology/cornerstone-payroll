@@ -8,6 +8,8 @@ import type { ActivityEvent, ActivityHistoryPage, TimekeepingActivityHistoryApi 
 vi.mock('@/lib/useGuamToday', () => ({ useGuamToday: () => '2026-12-19' }));
 const saveBlob = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/save-blob', () => ({ saveBlob }));
+const company = vi.hoisted(() => ({ id: 14 }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: company.id }) }));
 
 function event(id: string, overrides: Partial<ActivityEvent> = {}): ActivityEvent {
   return {
@@ -37,7 +39,7 @@ function fakeApi(): TimekeepingActivityHistoryApi {
 }
 
 describe('TimekeepingActivityHistory', () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => { vi.resetAllMocks(); company.id = 14; });
   afterEach(cleanup);
 
   it('lists events with who made them and loads more pages', async () => {
@@ -92,5 +94,77 @@ describe('TimekeepingActivityHistory', () => {
     vi.mocked(api.list).mockRejectedValue(new ApiError('no', 403, undefined, { code: 'review_group_unauthorized', error: 'You are not assigned to the requested review group.' }));
     render(<TimekeepingActivityHistory historyApi={api} />);
     expect(await screen.findByText('You are not assigned to the requested review group.')).toBeTruthy();
+  });
+  it('keeps the rows on screen, dimmed, while a changed filter reloads', async () => {
+    const api = fakeApi();
+    let resolveReload: (value: ActivityHistoryPage) => void = () => undefined;
+    vi.mocked(api.list)
+      .mockResolvedValueOnce(page([event('correction:1')]))
+      .mockImplementationOnce(() => new Promise<ActivityHistoryPage>((resolve) => { resolveReload = resolve; }));
+    render(<TimekeepingActivityHistory historyApi={api} />);
+    await screen.findByRole('table');
+
+    fireEvent.change(screen.getByLabelText('What changed'), { target: { value: 'review' } });
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('table')).toBeTruthy();
+    expect(screen.queryByText('Loading activity…')).toBeNull();
+    expect(screen.getByRole('table').closest('[aria-busy="true"]')).toBeTruthy();
+
+    resolveReload(page([event('decision:2', { action_label: 'Shift approved' })]));
+    expect(await screen.findByText('Shift approved')).toBeTruthy();
+    expect(screen.getByRole('table').closest('[aria-busy="true"]')).toBeNull();
+  });
+
+  it('shows a load-more failure below the button and keeps filter options from a page without them', async () => {
+    const api = fakeApi();
+    vi.mocked(api.list)
+      .mockResolvedValueOnce(page([event('correction:1')], 'cursor-2'))
+      .mockRejectedValueOnce(new ApiError('boom', 500, undefined, { error: 'More activity did not load.' }))
+      .mockResolvedValueOnce({ ...page([event('decision:9', { action_label: 'Shift approved' })]), filters: null });
+    render(<TimekeepingActivityHistory historyApi={api} />);
+    await screen.findByRole('table');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more activity' }));
+    const alert = await screen.findByRole('alert');
+    const retry = screen.getByRole('button', { name: 'Try again' });
+    expect(retry.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(retry);
+    expect(await screen.findByText('Shift approved')).toBeTruthy();
+    expect(within(screen.getByLabelText('Who made it')).getByText('Rosa Admin')).toBeTruthy();
+  });
+
+  it('forgets a pending load-more when the filters change', async () => {
+    const api = fakeApi();
+    vi.mocked(api.list)
+      .mockResolvedValueOnce(page([event('correction:1')], 'cursor-2'))
+      .mockImplementationOnce(() => new Promise<ActivityHistoryPage>(() => undefined))
+      .mockResolvedValueOnce(page([event('decision:2', { action_label: 'Shift approved' })], 'cursor-9'));
+    render(<TimekeepingActivityHistory historyApi={api} />);
+    await screen.findByRole('table');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more activity' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Load more activity' }) as HTMLButtonElement).disabled).toBe(true));
+
+    fireEvent.change(screen.getByLabelText('What changed'), { target: { value: 'review' } });
+    expect(await screen.findByText('Shift approved')).toBeTruthy();
+    const more = screen.getByRole('button', { name: 'Load more activity' }) as HTMLButtonElement;
+    expect(more.disabled).toBe(false);
+    expect(more.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('starts over when the company changes', async () => {
+    const api = fakeApi();
+    vi.mocked(api.list).mockResolvedValue(page([event('correction:1')], 'cursor-2'));
+    const { rerender } = render(<TimekeepingActivityHistory historyApi={api} />);
+    await screen.findByRole('table');
+    fireEvent.change(screen.getByLabelText('What changed'), { target: { value: 'review' } });
+    await waitFor(() => expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ category: 'review' })));
+
+    company.id = 15;
+    rerender(<TimekeepingActivityHistory historyApi={api} />);
+    await waitFor(() => expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ category: undefined })));
+    await screen.findByRole('table');
+    expect((screen.getByLabelText('What changed') as HTMLSelectElement).value).toBe('');
   });
 });

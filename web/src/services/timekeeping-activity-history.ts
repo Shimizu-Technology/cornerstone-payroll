@@ -22,12 +22,13 @@ export interface ActivityHistoryPage {
   company_id: number;
   timezone: string;
   audience: 'staff' | 'supervisor';
+  /** Filter options; null on a load-more page, which reuses the first page's. */
   filters: {
     categories: { key: ActivityCategory; label: string }[];
     review_groups: { id: number; name: string }[];
     actors: { id: number; name: string }[];
     workers: { id: number; name: string }[];
-  };
+  } | null;
   events: ActivityEvent[];
   pagination: { next_cursor: string | null };
 }

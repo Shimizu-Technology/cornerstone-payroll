@@ -10,6 +10,8 @@ module Api
       # the Roles & access guide, and team hours exports and activity history
       # (#883). Support view-as never enters it.
       class BaseController < ApplicationController
+        include RecentVerification
+
         # First, so every refusal below (401, 403, 404) is also no-store.
         prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
         before_action :require_time_supervisor!
@@ -33,9 +35,9 @@ module Api
         end
 
         def refuse_view_as!
-          return unless Current.view_as_grant || request.headers[ViewAsGrant::HEADER]
+          return unless impersonated_session? || request.headers[ViewAsGrant::HEADER].present?
 
-          render json: { error: "Support view sessions cannot open the supervisor workspace.", code: "view_as_forbidden" },
+          render json: { error: "Support view and Sign in as sessions cannot open the supervisor workspace.", code: "view_as_forbidden" },
             status: :forbidden
         end
 

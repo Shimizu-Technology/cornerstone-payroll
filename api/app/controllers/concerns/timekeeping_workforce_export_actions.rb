@@ -15,20 +15,20 @@ module TimekeepingWorkforceExportActions
       "formats" => Timekeeping::WorkforceHoursExport::FORMATS.map do |key|
         { "key" => key, "label" => Timekeeping::WorkforceHoursExport::FORMAT_LABELS.fetch(key) }
       end,
-      "review_group_options" => access.assigned_groups.map { |group| { "id" => group.id, "name" => group.name } },
+      "review_group_options" => access.available_groups.map { |group| { "id" => group.id, "name" => group.name } },
       "pay_periods" => workforce_pay_periods
     )
   end
 
   def download
-    return if refuse_workforce_view_as!
-
+    # Authorize first, so a caller who may not read hours learns nothing
+    # (not even which download kinds exist) from a validation error.
+    access = workforce_access!
     kind = params[:kind].to_s
     unless Timekeeping::WorkforceHoursExport::FORMATS.include?(kind)
       raise Timekeeping::ShiftReview::ValidationError.new("invalid_export_kind", "Choose one of the listed downloads.")
     end
 
-    access = workforce_access!
     payload = workforce_export(access).payload
     file = if kind.end_with?("_pdf")
       Timekeeping::WorkforceHoursExport::PdfFile.new(payload, kind: kind)
@@ -47,6 +47,7 @@ module TimekeepingWorkforceExportActions
     Timekeeping::WorkforceHoursExport.new(
       company: current_company,
       review_groups: access.review_groups,
+      include_unassigned: access.include_unassigned,
       from_date: from_date,
       to_date: to_date,
       employee_id: Timekeeping::WorkforceAccess.parse_optional_id(params[:employee_id], code: "invalid_employee", message: "Invalid worker.")
@@ -66,7 +67,9 @@ module TimekeepingWorkforceExportActions
     label = Timekeeping::WorkforceHoursExport::FORMAT_LABELS.fetch(kind)
     scope = payload.fetch("scope")
     totals = payload.fetch("totals")
-    groups = scope["review_groups"].map { |group| group["name"] }.join(", ")
+    groups = scope["review_groups"].map { |group| group["name"] }
+    groups << Timekeeping::WorkforceHoursExport::NO_GROUP_NAME if scope["unassigned_included"]
+    groups = groups.join(", ")
     {
       action: "timekeeping_workforce_exports#download",
       label: label,
@@ -77,6 +80,7 @@ module TimekeepingWorkforceExportActions
         "from_date" => scope["from_date"],
         "to_date" => scope["to_date"],
         "review_group_ids" => scope["review_groups"].map { |group| group["id"] },
+        "unassigned_included" => scope["unassigned_included"],
         "employee_id" => scope["employee_id"],
         "reference" => payload["reference"],
         "shift_count" => totals["shift_count"],

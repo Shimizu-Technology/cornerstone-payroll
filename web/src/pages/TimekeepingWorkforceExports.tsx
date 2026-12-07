@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useCompany } from '@/contexts/CompanyContext';
 import { saveBlob } from '@/lib/save-blob';
 import {
   ACCESS_ERROR_CODES,
@@ -36,7 +37,7 @@ const DOWNLOADS: { key: WorkforceExportKind; label: string; note: string }[] = [
 
 type LoadState =
   | { status: 'loading' }
-  | { status: 'ready'; preview: WorkforceHoursPreview }
+  | { status: 'ready'; preview: WorkforceHoursPreview; scopeKey: string }
   | { status: 'switched_off' }
   | { status: 'denied'; message: string }
   | { status: 'error'; message: string };
@@ -69,12 +70,18 @@ function figureCells(totals: WorkforceHoursTotals): string[] {
  * Workforce hours exports (#883): one scope (dates or a pay period, review
  * group, worker) and four downloads the API builds from the same numbers.
  * The API decides every company and review group question; a time
- * supervisor's files never carry pay rates or pay basis.
+ * supervisor's files never carry pay rates or pay basis. Switching company
+ * remounts the page, so no scope, preview or status carries over.
  */
-export default function TimekeepingWorkforceExports({
+export default function TimekeepingWorkforceExports(props: TimekeepingWorkforceExportsProps = {}): ReactElement {
+  const { activeCompanyId } = useCompany();
+  return <WorkforceExportsPage key={activeCompanyId ?? 'no-company'} {...props} />;
+}
+
+function WorkforceExportsPage({
   audience = 'staff',
   exportsApi = timekeepingWorkforceExportsApi,
-}: TimekeepingWorkforceExportsProps = {}): ReactElement {
+}: TimekeepingWorkforceExportsProps): ReactElement {
   const today = useGuamToday();
   const ranges = useMemo(() => quickRanges(today), [today]);
   const [range, setRange] = useState<DateRange>(() => quickRanges(today)[2].range);
@@ -96,15 +103,20 @@ export default function TimekeepingWorkforceExports({
     review_group_id: groupId ? Number(groupId) : undefined,
     employee_id: employeeId ? Number(employeeId) : undefined,
   }), [range, payPeriodId, groupId, employeeId]);
+  const scopeKey = useMemo(() => JSON.stringify(scope), [scope]);
 
   useEffect(() => {
-    if (invalidRange) return;
+    if (invalidRange) {
+      // Drop any request still in flight, so it cannot replace the page for dates that are no longer asked for.
+      loadSeq.current += 1;
+      return;
+    }
     const seq = ++loadSeq.current;
     setState((current) => (current.status === 'ready' ? current : { status: 'loading' }));
     exportsApi.preview(scope).then(
       (preview) => {
         if (seq !== loadSeq.current) return;
-        setState({ status: 'ready', preview });
+        setState({ status: 'ready', preview, scopeKey });
         if (!scope.employee_id) {
           setWorkerOptions(preview.workers.flatMap((worker) => (worker.employee_id ? [{ id: worker.employee_id, name: worker.name }] : [])));
         }
@@ -117,7 +129,7 @@ export default function TimekeepingWorkforceExports({
         else setState({ status: 'error', message: apiErrorMessage(error, 'Hours did not load. Try again.') });
       },
     );
-  }, [exportsApi, scope, invalidRange]);
+  }, [exportsApi, scope, scopeKey, invalidRange]);
 
   const download = async (kind: WorkforceExportKind, label: string): Promise<void> => {
     setDownloading(kind);
@@ -138,7 +150,10 @@ export default function TimekeepingWorkforceExports({
     <div>
       <h1 className="text-2xl font-semibold">{title}</h1>
       <p className="text-sm text-neutral-600">
-        Hours for your review groups in Pacific/Guam time. All four downloads come from the same numbers, so their totals always agree.
+        {audience === 'supervisor'
+          ? 'Hours for your review groups in Pacific/Guam time.'
+          : 'Hours for the whole company, including shifts with no review group, in Pacific/Guam time.'}
+        {' '}All four downloads come from the same numbers, so their totals always agree.
       </p>
     </div>
   );
@@ -164,6 +179,9 @@ export default function TimekeepingWorkforceExports({
 
   const preview = state.status === 'ready' ? state.preview : null;
   const totals = preview?.totals;
+  // The files are built for the scope on screen: hold them while it loads, is invalid or no longer matches the preview.
+  const previewIsCurrent = state.status === 'ready' && state.scopeKey === scopeKey;
+  const downloadsDisabled = downloading !== null || !previewIsCurrent || !!invalidRange;
 
   return (
     <div className="space-y-6">
@@ -212,8 +230,17 @@ export default function TimekeepingWorkforceExports({
               disabled={!!payPeriodId}
               onChange={(event) => setRange((current) => ({ ...current, to: event.target.value }))}
             />
-            <Select label="Review group" value={groupId} onChange={(event) => setGroupId(event.target.value)}>
-              <option value="">All my review groups</option>
+            <Select
+              label="Review group"
+              value={groupId}
+              onChange={(event) => {
+                // A worker picked under one group may not be in the next.
+                setGroupId(event.target.value);
+                setEmployeeId('');
+                setWorkerOptions([]);
+              }}
+            >
+              <option value="">{audience === 'supervisor' ? 'All my review groups' : 'All review groups'}</option>
               {preview?.review_group_options.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
             </Select>
             <Select label="Worker" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
@@ -227,6 +254,9 @@ export default function TimekeepingWorkforceExports({
 
       {state.status === 'error' && <Alert tone="error">{state.message}</Alert>}
       {state.status === 'loading' && <p role="status" className="text-sm text-neutral-600">Loading hours…</p>}
+      {state.status === 'ready' && !previewIsCurrent && !invalidRange && (
+        <p role="status" className="text-sm text-neutral-600">Updating hours…</p>
+      )}
 
       {preview && totals && (
         <>
@@ -241,7 +271,8 @@ export default function TimekeepingWorkforceExports({
             <CardHeader>
               <CardTitle>Downloads</CardTitle>
               <p className="text-sm text-neutral-600">
-                {preview.scope.from_date} to {preview.scope.to_date} · {preview.scope.review_groups.map((group) => group.name).join(', ')}.
+                {preview.scope.from_date} to {preview.scope.to_date} · {preview.scope.review_groups.map((group) => group.name).join(', ')}
+                {preview.scope.unassigned_included ? `${preview.scope.review_groups.length > 0 ? ', ' : ''}shifts with no review group` : ''}.
                 Every file shows reference <span className="font-mono">{preview.reference}</span>.
               </p>
             </CardHeader>
@@ -254,7 +285,7 @@ export default function TimekeepingWorkforceExports({
                     variant="outline"
                     className="min-h-11 justify-start whitespace-normal text-left"
                     loading={downloading === item.key}
-                    disabled={downloading !== null}
+                    disabled={downloadsDisabled}
                     onClick={() => { void download(item.key, item.label); }}
                   >
                     <Download className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -287,7 +318,7 @@ export default function TimekeepingWorkforceExports({
             </CardHeader>
             <CardContent className="px-0 sm:px-0">
               {preview.workers.length === 0 ? (
-                <p className="px-6 text-sm text-neutral-600">No completed shifts in this scope.</p>
+                <p className="px-6 text-sm text-neutral-600">No shifts in this scope.</p>
               ) : (
                 <Table stickyHeader containerClassName="max-h-[32rem]">
                   <TableHeader>
@@ -300,8 +331,15 @@ export default function TimekeepingWorkforceExports({
                   </TableHeader>
                   <TableBody>
                     {preview.workers.map((worker) => (
-                      <TableRow key={`${worker.employee_id ?? worker.name}`} className="bg-white">
-                        <TableCell stickyLeft className="font-medium">{worker.name}</TableCell>
+                      <TableRow key={worker.clock_subject_id} className="bg-white">
+                        <TableCell stickyLeft className="font-medium">
+                          {worker.name}
+                          {worker.open_shift_count > 0 && (
+                            <span className="block text-xs font-normal text-neutral-600">
+                              {worker.open_shift_count === 1 ? '1 open shift' : `${worker.open_shift_count} open shifts`}, not counted
+                            </span>
+                          )}
+                        </TableCell>
                         {figureCells(worker.totals).map((value, index) => (
                           <TableCell key={index} className="text-right tabular-nums">{value}</TableCell>
                         ))}

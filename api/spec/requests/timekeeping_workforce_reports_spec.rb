@@ -68,7 +68,7 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "sam.p310@demo-clock.example"
+    ENV[DemoOutbound::ENV_KEY] = %w[sam bea dee].map { |name| "#{name}.p310@demo-clock.example" }.join(",")
     travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 19, 18, 0))
     example.run
   ensure
@@ -292,6 +292,12 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
     format("%.2f", (seconds.to_d / 3600).round(2))
   end
 
+  def history(user: org_admin, prefix: "admin", **params)
+    get "/api/v1/#{prefix}/timekeeping_activity_history", params: { from_date: from_date, to_date: to_date }.merge(params), headers: headers_for(user)
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
   describe "four agreeing downloads" do
     it "gives the same totals in the summary PDF, timesheets PDF, summary CSV and the sum of the detailed CSV" do
       shifts = build_team!
@@ -463,12 +469,8 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
       expect(response).to have_http_status(:forbidden)
     end
 
-    it "refuses staff with no review group, other tenants, support view sessions and bad input" do
+    it "refuses other tenants, support view sessions and bad input" do
       build_team!
-
-      get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(unassigned_manager)
-      expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
 
       get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(cross_org_admin)
       expect(response.status).to be_in([ 403, 404 ])
@@ -519,14 +521,269 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
     end
   end
 
+  describe "company-wide staff scope and strict supervisor scope" do
+    let(:bare_admin) do
+      create(:user, role: :org_admin, organization: organization, company: company, name: "Ola Bare", clerk_id: "user_p310_bare_admin")
+    end
+    let(:bare_supervisor) do
+      create(:user, role: :time_supervisor, organization: organization, company: company, name: "Bea Supervisor",
+        email: "bea.p310@demo-clock.example", clerk_id: "user_p310_bare_supervisor")
+    end
+
+    def add_employee!(first, last, group: nil)
+      employee = create(:employee, company: company, department: nil, first_name: first, last_name: last, employment_type: "hourly", pay_rate: 19.10)
+      subject = TenantScope.with_company(company.id) do
+        TimekeepingClockSubject.create!(company: company, employee: employee).tap do |created|
+          next unless group
+
+          TimekeepingWorkerAssignment.create!(
+            company: company, clock_subject: created, employee: employee, review_group: group, version: 1,
+            assigned_at: guam.local(2026, 12, 1, 0, 0), assigned_by_user: org_admin, status: "active"
+          )
+        end
+      end
+      [ employee, subject ]
+    end
+
+    it "gives staff the whole company, shifts with no review group included, with no reviewer assignment at all" do
+      build_team!
+      _loose, subject_loose = add_employee!("Una", "Loose")
+      loose = create_shift!(subject: subject_loose, in_at: ts("2026-12-08", "06:00"), out_at: ts("2026-12-08", "10:00"))
+
+      expect(TimekeepingReviewGroupReviewer.where(user_id: [ bare_admin.id, unassigned_manager.id ])).to be_empty
+      everything = nil
+      [ bare_admin, unassigned_manager ].each do |staff|
+        get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(staff)
+        expect(response).to have_http_status(:ok), response.body
+        body = response.parsed_body
+        everything = body
+        expect(body["scope"]["unassigned_included"]).to be(true)
+        expect(body["scope"]["review_groups"].map { |group| group["id"] }).to contain_exactly(@north.id, @south.id)
+        expect(body["review_group_options"].map { |group| group["id"] }).to contain_exactly(@north.id, @south.id)
+        row = body["rows"].find { |candidate| candidate["shift_id"] == loose.id }
+        expect(row["review_group"]).to eq("id" => nil, "name" => "No review group")
+        expect(row["counted"]).to be(true)
+        expect(body["workers"].map { |worker| worker["name"] }).to include("Una Loose", "Ben Santos", "Ana Cruz")
+        expect(body["notes"].join(" ")).to include("1 shift in this export has no review group")
+      end
+
+      # Nothing is undercounted: the company is the groups plus the loose shift.
+      north, south = [ @north, @south ].map do |group|
+        get export_path, params: { from_date: from_date, to_date: to_date, review_group_id: group.id }, headers: headers_for(bare_admin)
+        expect(response.parsed_body["scope"]["unassigned_included"]).to be(false)
+        expect(response.parsed_body["rows"].map { |r| r["shift_id"] }).not_to include(loose.id)
+        response.parsed_body["totals"]["worked_seconds"]
+      end
+      expect(everything["totals"]["worked_seconds"]).to eq(north + south + 4 * 3600)
+
+      expect(download("detailed_csv", user: bare_admin)).to include("No review group", "Una Loose")
+      expect(download("summary_csv", user: bare_admin)).to include("Una Loose")
+      expect(pdf_text(download("hours_summary_pdf", user: bare_admin))).to include("Una Loose", "No review group")
+      expect(AuditLog.where(action: "timekeeping_workforce_exports#download").last.metadata).to include("unassigned_included" => true)
+
+      stub_const("Timekeeping::ActivityHistory::PAGE_SIZE", 10_000)
+      body = history(user: bare_admin)
+      expect(body["filters"]["review_groups"].map { |group| group["id"] }).to contain_exactly(@north.id, @south.id)
+      loose_events = body["events"].select { |event| event["shift_id"] == loose.id }
+      expect(loose_events.map { |event| event["action"] }).to include("clock_in", "clock_out")
+      expect(loose_events.map { |event| event["review_group"] }.uniq).to eq([ nil ])
+      expect(history(user: bare_admin, review_group_id: @north.id)["events"].map { |event| event["shift_id"] }).not_to include(loose.id)
+      expect(history(user: unassigned_manager)["events"].map { |event| event["shift_id"] }).to include(loose.id)
+
+      # A supervisor stays inside its groups and never sees the loose shift.
+      get export_path("supervisor"), params: { from_date: from_date, to_date: to_date }, headers: headers_for(supervisor)
+      expect(response.parsed_body["scope"]["unassigned_included"]).to be(false)
+      expect(response.parsed_body["workers"].map { |worker| worker["name"] }).not_to include("Una Loose")
+      expect(history(user: supervisor, prefix: "supervisor")["events"].map { |event| event["shift_id"] }).not_to include(loose.id)
+    end
+
+    it "keeps a time supervisor with no review group out, while a staff admin with none reads the company" do
+      build_team!
+      TenantScope.with_company(company.id) { CompanyAssignment.create!(user: bare_supervisor, company: company, granted_by: org_admin) }
+
+      %w[timekeeping_workforce_exports timekeeping_activity_history].each do |path|
+        get "/api/v1/supervisor/#{path}", params: { from_date: from_date, to_date: to_date }, headers: headers_for(bare_supervisor)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+      end
+      get "/api/v1/supervisor/timekeeping_workforce_exports/download", params: { kind: "summary_csv", from_date: from_date, to_date: to_date },
+        headers: headers_for(bare_supervisor)
+      expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+      get "/api/v1/supervisor/timekeeping_activity_history/export", params: { from_date: from_date, to_date: to_date }, headers: headers_for(bare_supervisor)
+      expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+
+      # Authorization comes before input validation: no hint about download kinds.
+      get "/api/v1/supervisor/timekeeping_workforce_exports/download", params: { kind: "payroll_register", from_date: from_date, to_date: to_date },
+        headers: headers_for(bare_supervisor)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+
+      get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(bare_admin)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["workers"].map { |worker| worker["name"] }).to include("Ana Cruz", "Ben Santos", "Mina Reyes")
+      expect(AuditLog.where(action: "timekeeping_workforce_exports#download")).to be_empty
+    end
+
+    it "refuses Clerk impersonation on every preview, download and activity read" do
+      build_team!
+      acting = ->(user) { headers_for(user, extra: bearer(user.clerk_id, act: { "sub" => "user_support" })) }
+
+      [ [ org_admin, "admin" ], [ supervisor, "supervisor" ] ].each do |user, prefix|
+        %w[timekeeping_workforce_exports timekeeping_workforce_exports/download timekeeping_activity_history timekeeping_activity_history/export].each do |path|
+          get "/api/v1/#{prefix}/#{path}", params: { kind: "summary_csv", from_date: from_date, to_date: to_date }, headers: acting.call(user)
+          expect(response).to have_http_status(:forbidden), "#{prefix}/#{path}: #{response.status} #{response.body}"
+          expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+        end
+      end
+      expect(AuditLog.where(action: [ "timekeeping_workforce_exports#download", "timekeeping_activity_history#export" ])).to be_empty
+
+      # The same people, not impersonated, are served.
+      get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok)
+    end
+  end
+
+  describe "open shifts, boundary weeks and mid-week changes" do
+    def add_open_only_worker!
+      employee = create(:employee, company: company, department: nil, first_name: "Opal", last_name: "Open", employment_type: "hourly", pay_rate: 18.00)
+      subject = TenantScope.with_company(company.id) do
+        TimekeepingClockSubject.create!(company: company, employee: employee).tap do |created|
+          TimekeepingWorkerAssignment.create!(
+            company: company, clock_subject: created, employee: employee, review_group: @north, version: 1,
+            assigned_at: guam.local(2026, 12, 1, 0, 0), assigned_by_user: org_admin, status: "active"
+          )
+        end
+      end
+      [ employee, subject, create_shift!(subject: subject, in_at: ts("2026-12-18", "22:00"), out_at: nil) ]
+    end
+
+    def squish(text)
+      text.gsub(/\s+/, " ")
+    end
+
+    it "lists a worker with only open shifts in all four files and keeps the open counts in step" do
+      build_team!
+      employee, subject, open = add_open_only_worker!
+
+      get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      preview = response.parsed_body
+      opal = preview["workers"].find { |worker| worker["name"] == "Opal Open" }
+      expect(opal).to include("clock_subject_id" => subject.id, "employee_id" => employee.id, "open_shift_count" => 1, "shift_ids" => [])
+      expect(opal["totals"]).to include("shift_count" => 0, "worked_seconds" => 0, "regular_seconds" => 0, "overtime_seconds" => 0)
+      expect(opal["review_groups"]).to eq([ "North Group" ])
+      expect(preview["open_shifts"].map { |row| row["shift_id"] }).to include(open.id)
+      expect(preview["workers"].sum { |worker| worker["open_shift_count"] }).to eq(preview["open_shifts"].size)
+      expect(preview["workers"].map { |worker| worker["name"].downcase }).to eq(preview["workers"].map { |worker| worker["name"].downcase }.sort)
+
+      header, rows = csv_table(download("summary_csv"), "Worker")
+      open_column = header.index("Open shifts")
+      total = rows.find { |row| row[0] == "Total" }
+      workers = rows.reject { |row| row[0] == "Total" }
+      expect(workers.sum { |row| row[open_column].to_i }).to eq(total[open_column].to_i)
+      expect(total[open_column].to_i).to eq(preview["open_shifts"].size)
+      expect(workers.find { |row| row[0] == "Opal Open" }.values_at(header.index("Shifts counted"), open_column)).to eq([ "0", "1" ])
+
+      timesheets = squish(pdf_text(download("timesheet_pdf")))
+      expect(timesheets).to include("Opal Open")
+      expect(timesheets).to match(/Open shifts, not counted: Opal Open \(Fri Dec 18, 2026, in 10:00 PM\)/)
+      expect(timesheets).not_to include("No counted or denied shifts")
+      expect(pdf_text(download("timesheet_pdf")).scan("Supervisor signature").size).to eq(preview["workers"].size)
+
+      summary = squish(pdf_text(download("hours_summary_pdf")))
+      expect(summary).to include("Opal Open")
+      expect(summary).to match(/Open shifts, not counted:.*Opal Open \(Fri Dec 18, 2026, in 10:00 PM\)/)
+
+      detailed = CSV.parse(download("detailed_csv"))
+      start = detailed.index { |row| row[0] == "Open shifts (not counted)" }
+      listed = detailed[(start + 1)..].take_while { |row| row.any? }
+      expect(listed.size).to eq(preview["open_shifts"].size)
+      expect(listed.map(&:first)).to include("Opal Open")
+    end
+
+    it "does not say there is nothing to show when the only shifts are open" do
+      build_team!
+      employee, = add_open_only_worker!
+
+      get export_path, params: { from_date: from_date, to_date: to_date, employee_id: employee.id }, headers: headers_for(org_admin)
+      expect(response.parsed_body["rows"]).to eq([])
+      expect(response.parsed_body["workers"].map { |worker| worker["name"] }).to eq([ "Opal Open" ])
+      timesheets = squish(pdf_text(download("timesheet_pdf", employee_id: employee.id)))
+      expect(timesheets).to include("Opal Open", "Open shifts, not counted")
+      expect(timesheets).not_to include("No counted or denied shifts")
+      expect(CSV.parse(download("summary_csv", employee_id: employee.id)).find { |row| row[0] == "Total" }[13]).to eq("1")
+    end
+
+    it "reads boundary-week evidence as completed, not-yet-loaded shifts only, and still caps it" do
+      build_team!
+      queries = []
+      callback = ->(*, payload) { queries << payload[:sql] if payload[:sql].include?("LATERAL") && payload[:sql].include?('FROM "timekeeping_shifts"') }
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        get export_path, params: { from_date: "2026-12-10", to_date: "2026-12-11" }, headers: headers_for(org_admin)
+      end
+      expect(response).to have_http_status(:ok), response.body
+      evidence = queries.select { |sql| sql.include?('"timekeeping_shifts"."status" =') && sql.include?('"timekeeping_shifts"."id" NOT IN') }
+      expect(evidence.size).to eq(1)
+
+      stub_const("Timekeeping::WorkforceHoursExport::MAX_SHIFTS", 5)
+      get export_path, params: { from_date: "2026-12-10", to_date: "2026-12-10" }, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("export_too_large")
+    end
+
+    it "preloads workweeks and work profiles for the whole batch" do
+      build_team!
+      counts = Hash.new(0)
+      callback = lambda do |*, payload|
+        counts[:workweeks] += 1 if payload[:sql].include?('FROM "company_workweeks"')
+        counts[:profiles] += 1 if payload[:sql].include?('FROM "employee_work_profiles"')
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(org_admin)
+      end
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["rows"].size).to be > 15
+      expect(counts[:workweeks]).to be <= 6
+      expect(counts[:profiles]).to be <= 6
+    end
+
+    it "names the worker and date when hours cannot be allocated across dates" do
+      build_team!
+      allow(Timekeeping::PolicyEvaluator).to receive(:affected_work_dates).and_raise(Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError)
+      get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("ambiguous_cross_date_unpaid_break")
+      expect(response.parsed_body["error"]).to match(/\((Ana Cruz|Ben Santos|Mina Reyes), shift on 2026-12-\d\d\)/)
+      expect(response.parsed_body).to include("worker_name", "work_date")
+    end
+
+    it "does not calculate overtime for a workweek that holds both exempt and nonexempt profile days" do
+      build_team!
+      TenantScope.with_company(company.id) do
+        EmployeeWorkProfile.find_by!(employee: employee_m).update!(ends_on: Date.new(2026, 12, 9))
+        EmployeeWorkProfile.create!(
+          company: company, employee: employee_m, effective_on: Date.new(2026, 12, 10), pay_basis: "salary", overtime_status: "nonexempt",
+          timekeeping_mode: "manual", source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: org_admin,
+          confirmed_at: Time.current, standard_weekly_hours: 40, salary_covers_weekly_hours: 40,
+          salary_coverage_reason: "Salary covers the first forty hours each week"
+        )
+      end
+
+      get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      mina = response.parsed_body["rows"].select { |row| row["worker_name"] == "Mina Reyes" }
+      expect(mina.sum { |row| row["overtime_seconds"] }).to eq(0)
+      expect(mina.sum { |row| row["regular_seconds"] }).to eq(mina.sum { |row| row["worked_seconds"] })
+      expect(mina.flat_map { |row| row["notes"] }.uniq).to eq([ "overtime_not_calculated" ])
+      expect(response.parsed_body["notes"].join(" ")).to include("exempt status changed mid-week")
+      ana = response.parsed_body["rows"].select { |row| row["worker_name"] == "Ana Cruz" }
+      expect(ana.sum { |row| row["overtime_seconds"] }).to be > 0
+    end
+  end
+
   describe "activity history" do
     let(:history_path) { "/api/v1/admin/timekeeping_activity_history" }
 
-    def history(user: org_admin, prefix: "admin", **params)
-      get "/api/v1/#{prefix}/timekeeping_activity_history", params: { from_date: from_date, to_date: to_date }.merge(params), headers: headers_for(user)
-      expect(response).to have_http_status(:ok), response.body
-      response.parsed_body
-    end
 
     it "shows timekeeping changes and who made them, for staff" do
       shifts = build_team!
@@ -649,6 +906,77 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
       expect(response).to have_http_status(:ok)
       expect(response.body).not_to include("Ben Santos", "South Group", "Rosa Admin downloaded")
       expect(AuditLog.where(action: "timekeeping_activity_history#export", user_id: supervisor.id).sole.metadata["audience"]).to eq("supervisor")
+    end
+
+    it "shows a supervisor only its own downloads that stayed inside its current review groups" do
+      build_team!
+      dual = create(:user, role: :time_supervisor, organization: organization, company: company, name: "Dee Dual",
+        email: "dee.p310@demo-clock.example", clerk_id: "user_p310_dual")
+      TenantScope.with_company(company.id) do
+        CompanyAssignment.create!(user: dual, company: company, granted_by: org_admin)
+        [ @north, @south ].each do |group|
+          TimekeepingReviewGroupReviewer.create!(company: company, review_group: group, user: dual, assigned_by_user: org_admin,
+            assigned_at: guam.local(2026, 12, 1, 9, 0), status: "active")
+        end
+      end
+      supervisor_download = lambda do |**params|
+        get "/api/v1/supervisor/timekeeping_workforce_exports/download", params: { kind: "summary_csv", from_date: from_date, to_date: to_date }.merge(params),
+          headers: headers_for(dual)
+        expect(response).to have_http_status(:ok), response.body
+      end
+      supervisor_download.call
+      supervisor_download.call(review_group_id: @north.id)
+      # A row with no recorded review groups (or someone else's) is never shown to a supervisor.
+      AuditLog.record!(user: dual, company_id: company.id, action: "timekeeping_activity_history#export", record_type: "timekeeping_workforce_report",
+        subject_name: "Legacy", event_category: "export", metadata: { "summary" => "Legacy row without review groups" })
+      AuditLog.record!(user: org_admin, company_id: company.id, action: "timekeeping_workforce_exports#download", record_type: "timekeeping_workforce_report",
+        subject_name: "Staff", event_category: "export", metadata: { "summary" => "Staff download", "review_group_ids" => [ @north.id ] })
+
+      details = history(user: dual, prefix: "supervisor", category: "export")["events"].map { |event| event["detail"] }
+      expect(details.size).to eq(2)
+      expect(details.join(" ")).not_to include("Legacy", "Staff download")
+
+      # Losing South drops the download that covered it, and keeps the North-only one.
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.find_by!(company_id: company.id, review_group_id: @south.id, user_id: dual.id)
+          .update!(status: "revoked", revoked_at: Time.current, revoked_by_user: org_admin)
+      end
+      details = history(user: dual, prefix: "supervisor", category: "export")["events"].map { |event| event["detail"] }
+      expect(details.size).to eq(1)
+      expect(details.first).to include("North Group")
+      expect(details.first).not_to include("South Group")
+
+      get "/api/v1/supervisor/timekeeping_activity_history/export", params: { from_date: from_date, to_date: to_date }, headers: headers_for(dual)
+      expect(response.body).not_to include("South Group")
+
+      # Staff see every download, and under a review group filter only the ones that covered it.
+      expect(history(category: "export")["events"].size).to eq(5)
+      download("summary_csv", review_group_id: @south.id)
+      logs = AuditLog.where(company_id: company.id, action: %w[timekeeping_workforce_exports#download timekeeping_activity_history#export]).to_a
+      ids_for = ->(group) { logs.select { |log| Array(log.metadata["review_group_ids"]).include?(group.id) }.map { |log| "download:#{log.id}" } }
+
+      filtered = history(category: "export", review_group_id: @north.id)["events"]
+      expect(filtered).to all(satisfy { |event| event.dig("review_group", "id") == @north.id })
+      expect(filtered.map { |event| event["id"] }).to match_array(ids_for.call(@north))
+      expect(filtered.map { |event| event["detail"] }.join(" ")).not_to include("Legacy")
+      south_only = history(category: "export", review_group_id: @south.id)["events"]
+      expect(south_only.map { |event| event["id"] }).to match_array(ids_for.call(@south))
+      expect(south_only.map { |event| event["id"] }).not_to match_array(filtered.map { |event| event["id"] })
+    end
+
+    it "leaves filter options out of load-more pages and bounds them to the requested dates" do
+      build_team!
+      stub_const("Timekeeping::ActivityHistory::PAGE_SIZE", 5)
+      first = history
+      expect(first["filters"]["actors"]).not_to be_empty
+      cursor = first.dig("pagination", "next_cursor")
+      expect(cursor).to be_present
+      expect(history(cursor: cursor)["filters"]).to be_nil
+
+      long_ago = history(from_date: "2026-11-01", to_date: "2026-11-10")
+      expect(long_ago["filters"]["actors"]).to eq([])
+      expect(long_ago["filters"]["workers"]).to eq([])
+      expect(first["filters"]["workers"].map { |worker| worker["name"] }).to include("Ana Cruz", "Ben Santos")
     end
 
     it "rejects malformed cursors and over-long searches" do

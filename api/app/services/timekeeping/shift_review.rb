@@ -1164,13 +1164,15 @@ module Timekeeping
     # Public batch seam for workforce hours exports (#883): each shift's
     # current review status by the same #914 material snapshot and decision
     # freshness check as the review queue, with policy context loaded once
-    # per worker. Shifts must preload breaks, punches, recovery_events,
+    # per worker and the company's workweeks and the workers' work profiles
+    # loaded once for the whole batch. Shifts must preload breaks, punches, recovery_events,
     # shift_exceptions, corrections, review_decisions, work_choice_record and
     # clock_subject. Context is complete worker evidence, used only to decide
     # freshness and never returned.
     def current_review_states_for(company:, shifts:, now:)
       return {} if shifts.empty?
 
+      preload_batch_policy_context(company: company, shifts: shifts)
       context_shifts_by_subject = load_effective_context_shifts_by_subject(company_id: company.id, shifts: shifts, now: now)
       dated_waivers_by_subject = load_dated_meal_waivers_by_subject(company_id: company.id, shifts: shifts, now: now)
 
@@ -1211,9 +1213,49 @@ module Timekeeping
         "ambiguous_cross_date_unpaid_break",
         Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
       )
+    ensure
+      @batch_policy_context = nil
     end
 
     private
+
+    # The company's workweek rows and the batch workers' work profiles, read
+    # once, so the per-shift policy facts do no queries of their own.
+    def preload_batch_policy_context(company:, shifts:)
+      employee_ids = shifts.filter_map { |shift| shift.clock_subject&.employee_id }.uniq
+      @batch_policy_context = {
+        company_id: company.id,
+        workweeks: CompanyWorkweek.where(company_id: company.id).order(effective_on: :desc, id: :desc).to_a,
+        profiles: EmployeeWorkProfile.where(company_id: company.id, employee_id: employee_ids)
+          .order(effective_on: :desc, id: :desc).group_by(&:employee_id)
+      }
+    end
+
+    def batch_policy_context_for(company_id)
+      context = @batch_policy_context
+      context if context && context[:company_id] == company_id
+    end
+
+    def policy_workweek_for(company_id, date)
+      context = batch_policy_context_for(company_id)
+      return CompanyWorkweek.for_date(company_id, date) unless context
+
+      context[:workweeks].find { |row| row.effective_on <= date && (row.ends_on.nil? || row.ends_on >= date) }
+    end
+
+    def policy_earliest_workweek_effective_on(company_id)
+      context = batch_policy_context_for(company_id)
+      return CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) unless context
+
+      context[:workweeks].map(&:effective_on).min
+    end
+
+    def policy_work_profile_for(company_id, employee_id, date)
+      context = batch_policy_context_for(company_id)
+      return EmployeeWorkProfile.for_date(employee_id, date) unless context
+
+      Array(context[:profiles][employee_id]).find { |row| row.effective_on <= date && (row.ends_on.nil? || row.ends_on >= date) }
+    end
 
     def require_module_on!(company)
       raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
@@ -2025,7 +2067,7 @@ module Timekeeping
       workweek_for_date = {}
       resolve_ww = lambda do |date|
         workweek_for_date[date] ||= begin
-          ww = CompanyWorkweek.for_date(company.id, date)
+          ww = policy_workweek_for(company.id, date)
           start_weekday = ww&.starts_on_weekday || 0
           date - ((date.wday - start_weekday) % 7).days
         end
@@ -2265,7 +2307,7 @@ module Timekeeping
       workweek_cache = {}
       workweek_for = lambda do |work_date|
         workweek_cache[work_date] ||= begin
-          ww = CompanyWorkweek.for_date(company.id, work_date)
+          ww = policy_workweek_for(company.id, work_date)
           start_weekday = ww&.starts_on_weekday || 0
           {
             row: ww,
@@ -2309,14 +2351,14 @@ module Timekeeping
         end
       end
 
-      work_profile = employee_id ? EmployeeWorkProfile.for_date(employee_id, effective[:clock_in_work_date]) : nil
+      work_profile = employee_id ? policy_work_profile_for(company.id, employee_id, effective[:clock_in_work_date]) : nil
       # Only a confirmed exempt work profile may suppress overtime evidence.
       exempt = work_profile&.confirmed? == true && work_profile.exempt? == true
 
       allocations_by_ww = {}
       midweek_change_by_ww = {}
       effective_row_by_ww = {}
-      earliest_ww_effective_on = CompanyWorkweek.where(company_id: company.id).minimum(:effective_on)
+      earliest_ww_effective_on = policy_earliest_workweek_effective_on(company.id)
       touched_workweeks.each do |ww_start|
         ww_rows = (ww_start..(ww_start + 6.days)).each_with_object([]) do |d, acc|
           row = workweek_for.call(d)[:row]

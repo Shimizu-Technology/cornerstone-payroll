@@ -12,8 +12,6 @@ module TimekeepingActivityHistoryActions
   end
 
   def export
-    return if refuse_workforce_view_as!
-
     history = activity_history
     events = history.csv_rows
     data = history.csv(events)

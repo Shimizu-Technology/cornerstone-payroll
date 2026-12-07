@@ -47,7 +47,9 @@ module Timekeeping
         csv << [ @kind == "detailed_csv" ? "Workforce hours: detailed shifts" : "Workforce hours: summary by worker" ]
         csv << [ "Company", text(@payload.dig("company", "name")) ]
         csv << [ "Dates", scope["from_date"], scope["to_date"] ]
-        csv << [ "Review groups", text(scope["review_groups"].map { |group| group["name"] }.join("; ")) ]
+        names = scope["review_groups"].map { |group| group["name"] }
+        names << WorkforceHoursExport::NO_GROUP_NAME if scope["unassigned_included"]
+        csv << [ "Review groups", text(names.join("; ")) ]
         csv << [ "Time zone", scope["timezone"] ]
         csv << [ "Reference", @payload["reference"] ]
         csv << [ "Generated", @payload["generated_at"] ]
@@ -123,9 +125,9 @@ module Timekeeping
         return if @payload.fetch("open_shifts").empty?
 
         csv << []
-        csv << [ "Open shifts (not counted)", "Work date", "Clock in" ]
+        csv << [ "Open shifts (not counted)", "Work date", "Clock in", "Review group" ]
         @payload.fetch("open_shifts").each do |row|
-          csv << [ text(row["worker_name"]), row["work_date"], local(row["clocked_in_at"]) ]
+          csv << [ text(row["worker_name"]), row["work_date"], local(row["clocked_in_at"]), text(row.dig("review_group", "name")) ]
         end
       end
     end

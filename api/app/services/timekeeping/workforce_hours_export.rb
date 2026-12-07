@@ -11,9 +11,12 @@ module Timekeeping
   #
   # Rows are completed shifts whose effective (corrected, when corrected)
   # clock-in date falls in the range and whose review group, resolved as
-  # shift review resolves it, is in the scope. Each row keeps its current
+  # shift review resolves it, is in the scope (a company-wide staff scope
+  # also covers shifts with no review group). Each row keeps its current
   # review status by the same freshness check as the review queue. Denied
-  # shifts are listed but never counted; open shifts are listed separately.
+  # shifts are listed but never counted; open shifts are listed separately,
+  # and a worker with only open shifts still appears in the workers list
+  # (with zero totals) so every file shows the same open shifts.
   #
   # Overtime comes from PolicyEvaluator.allocate_workweek_overtime per worker
   # and workweek, over the scope's counted shifts in each touched workweek
@@ -69,11 +72,14 @@ module Timekeeping
       format("%.2f", (seconds.to_d / 3600).round(2))
     end
 
-    def initialize(company:, review_groups:, from_date:, to_date:, employee_id: nil, now: Time.current.floor(6),
-      review: ShiftReview.new)
+    NO_GROUP_NAME = "No review group"
+
+    def initialize(company:, review_groups:, from_date:, to_date:, employee_id: nil, include_unassigned: false,
+      now: Time.current.floor(6), review: ShiftReview.new)
       @company = company
       @review_groups = review_groups
       @group_ids = review_groups.map(&:id)
+      @include_unassigned = include_unassigned
       @range = from_date..to_date
       @employee_id = employee_id
       @now = now
@@ -91,6 +97,7 @@ module Timekeeping
       raise too_large if shifts.size > MAX_SHIFTS
 
       completed = shifts.select(&:completed?)
+      open_records = shifts.reject(&:completed?)
       loaded = completed + load_evidence(completed)
       @shift_ids = loaded.to_set(&:id)
       @employee_ids = loaded.filter_map { |shift| shift.clock_subject&.employee_id }.uniq
@@ -98,9 +105,11 @@ module Timekeeping
       allocations = allocate(loaded.reject { |shift| states.fetch(shift.id)[:review_status] == "denied" })
 
       rows = completed.map { |shift| build_row(shift, states.fetch(shift.id), allocations[shift.id]) }
-      rows.sort_by! { |row| [ row["worker_name"].downcase, row["employee_id"].to_i, row["work_date"], row["clocked_in_at"], row["shift_id"] ] }
-      open_shifts = shifts.reject(&:completed?).map { |shift| open_row(shift) }
-        .sort_by { |row| [ row["worker_name"].downcase, row["clocked_in_at"], row["shift_id"] ] }
+      rows.sort_by! do |row|
+        [ row["worker_name"].downcase, row["employee_id"].to_i, row["clock_subject_id"], row["work_date"], row["clocked_in_at"], row["shift_id"] ]
+      end
+      open_shifts = open_records.map { |shift| open_row(shift) }
+        .sort_by { |row| [ row["worker_name"].downcase, row["clock_subject_id"], row["clocked_in_at"], row["shift_id"] ] }
 
       totals = totals_for(rows)
       {
@@ -109,6 +118,7 @@ module Timekeeping
           "from_date" => @range.begin.iso8601,
           "to_date" => @range.end.iso8601,
           "review_groups" => @review_groups.map { |group| { "id" => group.id, "name" => group.name } },
+          "unassigned_included" => @include_unassigned,
           "employee_id" => @employee_id,
           "timezone" => PayrollBusinessClock::TIME_ZONE
         },
@@ -118,7 +128,7 @@ module Timekeeping
         "workers" => workers(rows, open_shifts),
         "totals" => totals,
         "notes" => notes(rows, open_shifts),
-        "reference" => Digest::SHA256.hexdigest(JSON.generate([ rows, totals, open_shifts.size ]))[0, 12],
+        "reference" => Digest::SHA256.hexdigest(JSON.generate([ rows, totals, open_shifts.map { |row| row["shift_id"] } ]))[0, 12],
         "generated_at" => @now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601
       }
     end
@@ -129,7 +139,7 @@ module Timekeeping
 
     # Shifts in the scope's review groups whose effective clock-in date is in
     # from..to, with everything the review freshness check reads.
-    def scoped_shifts(from_date, to_date, employee_id: nil, subject_ids: nil)
+    def scoped_shifts(from_date, to_date, employee_id: nil, subject_ids: nil, completed_only: false, exclude_ids: nil)
       scope = TimekeepingShift.where(company_id: @company.id)
         .joins("LEFT JOIN timekeeping_work_choice_records wcr ON wcr.shift_id = timekeeping_shifts.id AND wcr.company_id = timekeeping_shifts.company_id")
         .joins(
@@ -144,16 +154,22 @@ module Timekeeping
           "WHERE c.company_id = timekeeping_shifts.company_id AND c.shift_id = timekeeping_shifts.id " \
           "ORDER BY c.revision_number DESC, c.id DESC LIMIT 1) latest_corr ON TRUE"
         )
-        .where("#{GROUP_SQL} IN (?)", @group_ids)
+        .where(group_condition, @group_ids)
         .where("#{EFFECTIVE_DATE_SQL} BETWEEN ? AND ?", from_date, to_date)
         .select("timekeeping_shifts.*", "#{GROUP_SQL} AS resolved_review_group_id")
       scope = scope.joins(:clock_subject).where(timekeeping_clock_subjects: { employee_id: employee_id }) if employee_id
       scope = scope.where(clock_subject_id: subject_ids) if subject_ids
+      scope = scope.where(status: "completed") if completed_only
+      scope = scope.where.not(id: exclude_ids) if exclude_ids.present?
       scope
         .preload(:breaks, :punches, :recovery_events, :shift_exceptions, :corrections, :review_decisions,
           :work_choice_record, clock_subject: :employee)
         .order(:clocked_in_at, :id)
         .limit(MAX_SHIFTS + 1)
+    end
+
+    def group_condition
+      @include_unassigned ? "(#{GROUP_SQL} IN (?) OR #{GROUP_SQL} IS NULL)" : "#{GROUP_SQL} IN (?)"
     end
 
     # The same workers' other completed shifts in the scope's review groups
@@ -162,9 +178,13 @@ module Timekeeping
       return [] if completed.empty?
 
       week_starts = completed.flat_map { |shift| slices(shift).map { |slice| workweek_start(slice[:date]) } }.uniq
-      loaded = completed.to_set(&:id)
-      extra = scoped_shifts(week_starts.min - 1.day, week_starts.max + 6.days, subject_ids: completed.map(&:clock_subject_id).uniq)
-        .to_a.select(&:completed?).reject { |shift| loaded.include?(shift.id) }
+      # Completed and not-yet-loaded shifts are chosen in SQL, so the row
+      # cap can only trip on shifts that really would be loaded and a
+      # boundary-week shift is never cut off by open shifts in the window.
+      extra = scoped_shifts(
+        week_starts.min - 1.day, week_starts.max + 6.days,
+        subject_ids: completed.map(&:clock_subject_id).uniq, completed_only: true, exclude_ids: completed.map(&:id)
+      ).to_a
       raise too_large if completed.size + extra.size > MAX_SHIFTS
 
       extra
@@ -196,6 +216,12 @@ module Timekeeping
           time = PolicyEvaluator.shift_compensable_time_on_day(effective, work_date: date, now: @now, breaks: breaks)
           { shift: shift, date: date, exact: time.exact_seconds.to_r, reported: time.reported_seconds.to_r }
         end
+      rescue PolicyEvaluator::AmbiguousCrossDateAllocationError
+        raise ShiftReview::ValidationError.new(
+          "ambiguous_cross_date_unpaid_break",
+          "#{PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE} (#{worker_name(shift)}, shift on #{shift.clock_in_work_date.iso8601}).",
+          details: { worker_name: worker_name(shift), work_date: shift.clock_in_work_date.iso8601, shift_id: shift.id }
+        )
       end
     end
 
@@ -207,7 +233,8 @@ module Timekeeping
         employee_id = week_slices.first[:shift].clock_subject&.employee_id
         week = workweek_policy(week_start)
 
-        if week[:midweek_change]
+        exempt_by_date = by_date.keys.to_h { |date| [ date, exempt_on?(employee_id, date) ] }
+        if week[:midweek_change] || mixed_exemption?(employee_id, week_start, exempt_by_date)
           by_date.each_value do |day_slices|
             worked = day_slices.sum(0r) { |slice| slice[:reported] }.round
             distribute(day_slices, worked: worked, regular: worked, result: result)
@@ -216,14 +243,15 @@ module Timekeeping
           next
         end
 
-        profile = work_profile(employee_id, by_date.keys.min)
         allocation = PolicyEvaluator.allocate_workweek_overtime(
           day_entries: by_date.map do |date, day_slices|
-            { work_date: date, exact_seconds: day_slices.sum(0r) { |s| s[:exact] }, reported_seconds: day_slices.sum(0r) { |s| s[:reported] } }
+            {
+              work_date: date, exact_seconds: day_slices.sum(0r) { |s| s[:exact] }, reported_seconds: day_slices.sum(0r) { |s| s[:reported] },
+              exempt: exempt_by_date.fetch(date)
+            }
           end,
           weekly_threshold_seconds: week[:weekly_threshold_hours].to_r * 3600,
-          daily_threshold_seconds: week[:daily_threshold_hours] ? week[:daily_threshold_hours].to_r * 3600 : nil,
-          exempt: profile&.confirmed? == true && profile.exempt? == true
+          daily_threshold_seconds: week[:daily_threshold_hours] ? week[:daily_threshold_hours].to_r * 3600 : nil
         )
         by_date.each do |date, day_slices|
           day = allocation[:days].fetch(date)
@@ -251,7 +279,14 @@ module Timekeeping
         entry[:regular] += regular_part
         entry[:overtime] += seconds - regular_part
       end
-      raise Error.new("allocation_mismatch", "Hours could not be allocated for this scope.", status: :internal_server_error) unless previous == worked
+      return if previous == worked
+
+      first = day_slices.first
+      raise Error.new(
+        "allocation_mismatch",
+        "Hours could not be allocated for this scope (#{worker_name(first[:shift])}, #{first[:date].iso8601}).",
+        status: :internal_server_error
+      )
     end
 
     def workweeks
@@ -292,8 +327,26 @@ module Timekeeping
     def work_profile(employee_id, date)
       return nil unless employee_id
 
-      @work_profiles ||= EmployeeWorkProfile.where(employee_id: @employee_ids).order(effective_on: :desc, id: :desc).group_by(&:employee_id)
+      @work_profiles ||= EmployeeWorkProfile.where(company_id: @company.id, employee_id: @employee_ids)
+        .order(effective_on: :desc, id: :desc).group_by(&:employee_id)
       Array(@work_profiles[employee_id]).find { |row| row.effective_on <= date && (row.ends_on.nil? || row.ends_on >= date) }
+    end
+
+    # Only a confirmed exempt profile suppresses overtime on a day.
+    def exempt_on?(employee_id, date)
+      profile = work_profile(employee_id, date)
+      profile&.confirmed? == true && profile.exempt? == true
+    end
+
+    # The same mixed-exemption test as the native hours worksheet preview:
+    # a workweek holding both exempt and nonexempt profile days gets no
+    # overtime allocation, and its worked time stays as regular.
+    def mixed_exemption?(employee_id, week_start, exempt_by_date)
+      return false unless employee_id
+
+      week_flags = (week_start..(week_start + 6.days)).filter_map { |date| work_profile(employee_id, date) }
+        .select { |profile| profile.confirmed? && profile.overtime_status != "needs_review" }.map(&:exempt?)
+      exempt_by_date.values.uniq.size > 1 || week_flags.uniq.size > 1
     end
 
     def worker_name(shift)
@@ -305,6 +358,8 @@ module Timekeeping
     end
 
     def group_name(group_id)
+      return NO_GROUP_NAME if group_id.nil?
+
       @group_names ||= @review_groups.to_h { |group| [ group.id, group.name ] }
       @group_names[group_id]
     end
@@ -321,6 +376,7 @@ module Timekeeping
       notes = allocation ? allocation[:notes].to_a.sort : []
       {
         "shift_id" => shift.id,
+        "clock_subject_id" => shift.clock_subject_id,
         "employee_id" => shift.clock_subject&.employee_id,
         "worker_name" => worker_name(shift),
         "review_group" => { "id" => shift.resolved_review_group_id, "name" => group_name(shift.resolved_review_group_id) },
@@ -351,8 +407,10 @@ module Timekeeping
     def open_row(shift)
       {
         "shift_id" => shift.id,
+        "clock_subject_id" => shift.clock_subject_id,
         "employee_id" => shift.clock_subject&.employee_id,
         "worker_name" => worker_name(shift),
+        "review_group" => { "id" => shift.resolved_review_group_id, "name" => group_name(shift.resolved_review_group_id) },
         "work_date" => shift.clock_in_work_date.iso8601,
         "clocked_in_at" => format_time(shift.clocked_in_at, shift.timezone),
         "status" => shift.status
@@ -370,18 +428,27 @@ module Timekeeping
       totals
     end
 
+    # One entry per clock subject with a counted, denied or open shift, so a
+    # worker with only open shifts is listed with zero totals. Keyed by the
+    # subject, never the employee, because an unlinked subject has no
+    # employee ID and two of them must not merge.
     def workers(rows, open_shifts)
-      open_counts = open_shifts.group_by { |row| row["employee_id"] }.transform_values(&:size)
-      rows.group_by { |row| [ row["employee_id"], row["worker_name"] ] }.map do |(employee_id, name), worker_rows|
+      rows_by_subject = rows.group_by { |row| row["clock_subject_id"] }
+      open_by_subject = open_shifts.group_by { |row| row["clock_subject_id"] }
+      (rows_by_subject.keys | open_by_subject.keys).map do |subject_id|
+        worker_rows = rows_by_subject.fetch(subject_id, [])
+        open_rows = open_by_subject.fetch(subject_id, [])
+        first = worker_rows.first || open_rows.first
         {
-          "employee_id" => employee_id,
-          "name" => name,
-          "review_groups" => worker_rows.map { |row| row.dig("review_group", "name") }.compact.uniq.sort,
+          "clock_subject_id" => subject_id,
+          "employee_id" => first["employee_id"],
+          "name" => first["worker_name"],
+          "review_groups" => (worker_rows + open_rows).map { |row| row.dig("review_group", "name") }.compact.uniq.sort,
           "totals" => totals_for(worker_rows),
-          "open_shift_count" => open_counts.fetch(employee_id, 0),
+          "open_shift_count" => open_rows.size,
           "shift_ids" => worker_rows.map { |row| row["shift_id"] }
         }
-      end
+      end.sort_by { |worker| [ worker["name"].downcase, worker["employee_id"].to_i, worker["clock_subject_id"] ] }
     end
 
     def notes(rows, open_shifts)
@@ -393,8 +460,13 @@ module Timekeeping
         "Hours are rounded to two decimals per shift and per total. The seconds columns are exact and add up to the totals."
       ]
       list << "Open shifts are not counted until the worker clocks out." if open_shifts.any?
+      unassigned = (rows + open_shifts).count { |row| row.dig("review_group", "id").nil? }
+      if unassigned.positive?
+        list << "#{unassigned} shift#{'s' unless unassigned == 1} in this export #{unassigned == 1 ? 'has' : 'have'} no review group. " \
+                "#{unassigned == 1 ? 'It is' : 'They are'} counted with the rest of the company and shown as \"#{NO_GROUP_NAME}\"."
+      end
       if rows.any? { |row| row["notes"].include?("overtime_not_calculated") }
-        list << "Overtime was not calculated for a workweek whose settings changed mid-week; its time is shown as regular."
+        list << "Overtime was not calculated for a workweek whose settings or exempt status changed mid-week; its time is shown as regular."
       end
       if rows.any? { |row| row["notes"].include?("workweek_unconfirmed") }
         list << "The company's workweek is not confirmed yet, so overtime may change once it is."

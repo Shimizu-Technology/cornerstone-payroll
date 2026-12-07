@@ -28,9 +28,11 @@ export interface WorkforceHoursTotals {
 
 export interface WorkforceHoursRow {
   shift_id: number;
+  clock_subject_id: number;
   employee_id: number | null;
   worker_name: string;
-  review_group: { id: number; name: string | null };
+  /** `id` is null for a shift with no review group (staff company-wide scope). */
+  review_group: { id: number | null; name: string | null };
   work_category: string | null;
   site: string | null;
   work_date: string;
@@ -49,6 +51,8 @@ export interface WorkforceHoursRow {
 }
 
 export interface WorkforceHoursWorker {
+  /** Identifies the worker even when no employee record is linked. */
+  clock_subject_id: number;
   employee_id: number | null;
   name: string;
   review_groups: string[];
@@ -63,6 +67,8 @@ export interface WorkforceHoursPreview {
     from_date: string;
     to_date: string;
     review_groups: { id: number; name: string }[];
+    /** True when shifts with no review group are included (staff, no group picked). */
+    unassigned_included: boolean;
     employee_id: number | null;
     timezone: string;
   };
@@ -71,7 +77,15 @@ export interface WorkforceHoursPreview {
   review_group_options: { id: number; name: string }[];
   pay_periods: { id: number; start_date: string; end_date: string }[];
   rows: WorkforceHoursRow[];
-  open_shifts: { shift_id: number; employee_id: number | null; worker_name: string; work_date: string; clocked_in_at: string }[];
+  open_shifts: {
+    shift_id: number;
+    clock_subject_id: number;
+    employee_id: number | null;
+    worker_name: string;
+    review_group: { id: number | null; name: string | null };
+    work_date: string;
+    clocked_in_at: string;
+  }[];
   workers: WorkforceHoursWorker[];
   totals: WorkforceHoursTotals;
   notes: string[];

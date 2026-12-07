@@ -70,7 +70,9 @@ module Timekeeping
         lines = [ [ "Company", @payload.dig("company", "name") ] ]
         lines << [ "Worker", worker ] if worker
         lines << [ "Dates", "#{date_label(scope['from_date'])} to #{date_label(scope['to_date'])} (#{scope['timezone']})" ]
-        lines << [ "Review groups", scope["review_groups"].map { |group| group["name"] }.join(", ") ]
+        names = scope["review_groups"].map { |group| group["name"] }
+        names << WorkforceHoursExport::NO_GROUP_NAME if scope["unassigned_included"]
+        lines << [ "Review groups", names.join(", ") ]
         lines << [ "Reference", @payload["reference"] ]
         pdf.table(lines, cell_style: { size: 9, borders: [], padding: [ 1, 6, 1, 0 ] }, column_widths: { 0 => 90 }) do |table|
           table.column(0).font_style = :bold
@@ -119,7 +121,7 @@ module Timekeeping
         workers = @payload.fetch("workers")
         if workers.empty?
           render_title(pdf, "Timesheet")
-          pdf.text "No counted or denied shifts in this scope.", size: 10
+          pdf.text "No counted, denied or open shifts in this scope.", size: 10
           render_notes(pdf)
           return
         end
@@ -128,24 +130,30 @@ module Timekeeping
         workers.each_with_index do |worker, index|
           pdf.start_new_page if index.positive?
           render_title(pdf, "Timesheet", worker: worker["name"])
-          table = [ [ "Date", "In", "Out", "Paid break", "Unpaid break", "Regular", "Overtime", "Worked", "Category", "Review status" ] ]
-          worker["shift_ids"].each do |shift_id|
-            row = rows_by_id.fetch(shift_id)
-            table << [
-              date_label(row["work_date"]), time_label(row["clocked_in_at"]), time_label(row["clocked_out_at"]),
-              hours(row["paid_break_seconds"]), hours(row["unpaid_break_seconds"]), hours(row["regular_seconds"]),
-              hours(row["overtime_seconds"]), hours(row["worked_seconds"]), row["work_category"].to_s,
-              WorkforceHoursExport::STATUS_LABELS.fetch(row["review_status"])
-            ]
-          end
           totals = worker["totals"]
-          table << [ "Total", "", "", totals["paid_break_hours"], totals["unpaid_break_hours"], totals["regular_hours"],
-                     totals["overtime_hours"], totals["worked_hours"], "", "#{totals['shift_count']} counted" ]
-          styled_table(pdf, table, total_row: true)
-          pdf.move_down 6
-          pdf.text "Approved #{totals['approved_hours']} · Waiting for review #{totals['pending_hours']} · " \
-                   "Needs correction #{totals['needs_correction_hours']} · Denied, not counted #{totals['denied_hours']}", size: 8
-          render_open_shifts(pdf, @payload.fetch("open_shifts").select { |row| row["employee_id"] == worker["employee_id"] })
+          if worker["shift_ids"].empty?
+            # A worker whose only shifts are still open: nothing is counted,
+            # and the open shifts below say why.
+            pdf.text "No completed shifts in this scope. Time worked is counted once the worker clocks out.", size: 9
+          else
+            table = [ [ "Date", "In", "Out", "Paid break", "Unpaid break", "Regular", "Overtime", "Worked", "Category", "Review status" ] ]
+            worker["shift_ids"].each do |shift_id|
+              row = rows_by_id.fetch(shift_id)
+              table << [
+                date_label(row["work_date"]), time_label(row["clocked_in_at"]), time_label(row["clocked_out_at"]),
+                hours(row["paid_break_seconds"]), hours(row["unpaid_break_seconds"]), hours(row["regular_seconds"]),
+                hours(row["overtime_seconds"]), hours(row["worked_seconds"]), row["work_category"].to_s,
+                WorkforceHoursExport::STATUS_LABELS.fetch(row["review_status"])
+              ]
+            end
+            table << [ "Total", "", "", totals["paid_break_hours"], totals["unpaid_break_hours"], totals["regular_hours"],
+                       totals["overtime_hours"], totals["worked_hours"], "", "#{totals['shift_count']} counted" ]
+            styled_table(pdf, table, total_row: true)
+            pdf.move_down 6
+            pdf.text "Approved #{totals['approved_hours']} · Waiting for review #{totals['pending_hours']} · " \
+                     "Needs correction #{totals['needs_correction_hours']} · Denied, not counted #{totals['denied_hours']}", size: 8
+          end
+          render_open_shifts(pdf, @payload.fetch("open_shifts").select { |row| row["clock_subject_id"] == worker["clock_subject_id"] })
           render_signatures(pdf)
         end
         render_notes(pdf)

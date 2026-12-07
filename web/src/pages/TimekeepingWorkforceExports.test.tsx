@@ -8,6 +8,8 @@ import type { TimekeepingWorkforceExportsApi, WorkforceHoursPreview, WorkforceHo
 vi.mock('@/lib/useGuamToday', () => ({ useGuamToday: () => '2026-12-19' }));
 const saveBlob = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/save-blob', () => ({ saveBlob }));
+const company = vi.hoisted(() => ({ id: 14 }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: company.id }) }));
 
 function totals(worked: string, overtime = '0.00'): WorkforceHoursTotals {
   return {
@@ -21,14 +23,20 @@ function totals(worked: string, overtime = '0.00'): WorkforceHoursTotals {
 function preview(overrides: Partial<WorkforceHoursPreview> = {}): WorkforceHoursPreview {
   return {
     company: { id: 14, name: 'Harbor Finch Kitchen', demo: true },
-    scope: { from_date: '2026-12-06', to_date: '2026-12-19', review_groups: [{ id: 3, name: 'North Group' }], employee_id: null, timezone: 'Pacific/Guam' },
+    scope: {
+      from_date: '2026-12-06', to_date: '2026-12-19', review_groups: [{ id: 3, name: 'North Group' }], unassigned_included: false,
+      employee_id: null, timezone: 'Pacific/Guam',
+    },
     audience: 'staff',
     formats: [],
     review_group_options: [{ id: 3, name: 'North Group' }, { id: 4, name: 'South Group' }],
     pay_periods: [{ id: 77, start_date: '2026-12-06', end_date: '2026-12-19' }],
     rows: [],
-    open_shifts: [{ shift_id: 9, employee_id: 1, worker_name: 'Ana Cruz', work_date: '2026-12-19', clocked_in_at: '2026-12-19T17:00:00+10:00' }],
-    workers: [{ employee_id: 1, name: 'Ana Cruz', review_groups: ['North Group'], totals: totals('62.17', '6.50'), open_shift_count: 1, shift_ids: [] }],
+    open_shifts: [{
+      shift_id: 9, clock_subject_id: 21, employee_id: 1, worker_name: 'Ana Cruz', review_group: { id: 3, name: 'North Group' },
+      work_date: '2026-12-19', clocked_in_at: '2026-12-19T17:00:00+10:00',
+    }],
+    workers: [{ clock_subject_id: 21, employee_id: 1, name: 'Ana Cruz', review_groups: ['North Group'], totals: totals('62.17', '6.50'), open_shift_count: 1, shift_ids: [] }],
     totals: totals('62.17', '6.50'),
     notes: ['Hours are rounded to two decimals per shift and per total.'],
     reference: 'abc123def456',
@@ -42,7 +50,7 @@ function fakeApi(): TimekeepingWorkforceExportsApi {
 }
 
 describe('TimekeepingWorkforceExports', () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => { vi.resetAllMocks(); company.id = 14; });
   afterEach(cleanup);
 
   it('loads the last 14 days, shows totals by worker and downloads each file for the same scope', async () => {
@@ -106,5 +114,87 @@ describe('TimekeepingWorkforceExports', () => {
     }));
     render(<TimekeepingWorkforceExports exportsApi={api} />);
     expect(await screen.findByText('You are not assigned to any timekeeping review group for this company.')).toBeTruthy();
+  });
+  it('shows an open-only worker with their open shift count', async () => {
+    const api = fakeApi();
+    const open = totals('0.00');
+    open.shift_count = 0;
+    open.denied_shift_count = 0;
+    vi.mocked(api.preview).mockResolvedValue(preview({
+      workers: [{ clock_subject_id: 30, employee_id: null, name: 'Open Only', review_groups: ['North Group'], totals: open, open_shift_count: 2, shift_ids: [] }],
+    }));
+    render(<TimekeepingWorkforceExports exportsApi={api} />);
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('Open Only')).toBeTruthy();
+    expect(within(table).getByText('2 open shifts, not counted')).toBeTruthy();
+  });
+
+  it('holds the downloads while the scope reloads and when the dates are invalid', async () => {
+    const api = fakeApi();
+    let resolveReload: (value: WorkforceHoursPreview) => void = () => undefined;
+    vi.mocked(api.preview)
+      .mockResolvedValueOnce(preview())
+      .mockImplementationOnce(() => new Promise<WorkforceHoursPreview>((resolve) => { resolveReload = resolve; }));
+    render(<TimekeepingWorkforceExports exportsApi={api} />);
+    await screen.findByRole('table');
+    const summary = (): HTMLButtonElement => screen.getByRole('button', { name: /Summary by worker/ });
+    expect(summary().disabled).toBe(false);
+
+    fireEvent.change(screen.getByLabelText('Review group'), { target: { value: '4' } });
+    await waitFor(() => expect(summary().disabled).toBe(true));
+    expect(screen.getByText('Updating hours…')).toBeTruthy();
+    resolveReload(preview());
+    await waitFor(() => expect(summary().disabled).toBe(false));
+
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-25' } });
+    await waitFor(() => expect(summary().disabled).toBe(true));
+    expect(screen.getByText('The end date must be on or after the start date.')).toBeTruthy();
+  });
+
+  it('ignores a reload that finishes after the dates became invalid', async () => {
+    const api = fakeApi();
+    let resolveReload: (value: WorkforceHoursPreview) => void = () => undefined;
+    vi.mocked(api.preview)
+      .mockResolvedValueOnce(preview())
+      .mockImplementationOnce(() => new Promise<WorkforceHoursPreview>((resolve) => { resolveReload = resolve; }));
+    render(<TimekeepingWorkforceExports exportsApi={api} />);
+    await screen.findByRole('table');
+
+    fireEvent.change(screen.getByLabelText('Review group'), { target: { value: '4' } });
+    await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2));
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-25' } });
+    resolveReload(preview({ reference: 'late00000000' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: /Summary by worker/ }) as HTMLButtonElement).disabled).toBe(true));
+    expect(screen.queryByText('late00000000')).toBeNull();
+    expect(screen.getByText('abc123def456')).toBeTruthy();
+  });
+
+  it('clears the worker when the review group changes', async () => {
+    const api = fakeApi();
+    vi.mocked(api.preview).mockResolvedValue(preview());
+    render(<TimekeepingWorkforceExports exportsApi={api} />);
+    await screen.findByRole('table');
+
+    fireEvent.change(screen.getByLabelText('Worker'), { target: { value: '1' } });
+    await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ employee_id: 1 })));
+    fireEvent.change(screen.getByLabelText('Review group'), { target: { value: '4' } });
+    await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ review_group_id: 4, employee_id: undefined })));
+    expect((screen.getByLabelText('Worker') as HTMLSelectElement).value).toBe('');
+    await waitFor(() => expect(within(screen.getByLabelText('Worker')).getByText('Ana Cruz')).toBeTruthy());
+  });
+
+  it('starts over when the company changes', async () => {
+    const api = fakeApi();
+    vi.mocked(api.preview).mockResolvedValue(preview());
+    const { rerender } = render(<TimekeepingWorkforceExports exportsApi={api} />);
+    await screen.findByRole('table');
+    fireEvent.change(screen.getByLabelText('Review group'), { target: { value: '4' } });
+    await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ review_group_id: 4 })));
+
+    company.id = 15;
+    rerender(<TimekeepingWorkforceExports exportsApi={api} />);
+    await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ review_group_id: undefined })));
+    await screen.findByRole('table');
+    expect((screen.getByLabelText('Review group') as HTMLSelectElement).value).toBe('');
   });
 });

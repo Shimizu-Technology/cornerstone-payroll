@@ -6,6 +6,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useCompany } from '@/contexts/CompanyContext';
 import { saveBlob } from '@/lib/save-blob';
 import {
   ACCESS_ERROR_CODES,
@@ -45,11 +46,18 @@ interface TimekeepingActivityHistoryProps {
  * Timekeeping activity history (#883): who changed what, searchable and
  * filterable, with the filtered view downloadable as CSV. The API limits a
  * time supervisor to its review groups' shift events and its own downloads.
+ * Switching company remounts the page, so no filter, row or cursor carries
+ * over.
  */
-export default function TimekeepingActivityHistory({
+export default function TimekeepingActivityHistory(props: TimekeepingActivityHistoryProps = {}): ReactElement {
+  const { activeCompanyId } = useCompany();
+  return <ActivityHistoryPage key={activeCompanyId ?? 'no-company'} {...props} />;
+}
+
+function ActivityHistoryPage({
   audience = 'staff',
   historyApi = timekeepingActivityHistoryApi,
-}: TimekeepingActivityHistoryProps = {}): ReactElement {
+}: TimekeepingActivityHistoryProps): ReactElement {
   const today = useGuamToday();
   const [range, setRange] = useState<DateRange>(() => ({ from: shiftDate(today, -13), to: today }));
   const [category, setCategory] = useState('');
@@ -62,6 +70,8 @@ export default function TimekeepingActivityHistory({
   const [options, setOptions] = useState<ActivityHistoryPage['filters'] | null>(null);
   const [events, setEvents] = useState<ActivityEvent[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
+  // True while a changed filter reloads: the rows stay on screen, dimmed.
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -86,20 +96,31 @@ export default function TimekeepingActivityHistory({
   }), [range, category, actorId, employeeId, groupId, search]);
 
   useEffect(() => {
-    if (invalidRange) return;
+    if (invalidRange) {
+      // Drop anything still in flight for dates that are no longer asked for.
+      loadSeq.current += 1;
+      setRefreshing(false);
+      setLoadingMore(false);
+      return;
+    }
     const seq = ++loadSeq.current;
-    setState({ status: 'loading' });
+    setState((current) => (current.status === 'ready' ? current : { status: 'loading' }));
+    setRefreshing(true);
+    // A load-more for the previous filters can no longer land, so it can no longer be "loading".
+    setLoadingMore(false);
     setMoreError(null);
     historyApi.list(filters).then(
       (page) => {
         if (seq !== loadSeq.current) return;
-        setOptions(page.filters);
+        if (page.filters) setOptions(page.filters);
         setEvents(page.events);
         setNextCursor(page.pagination.next_cursor);
         setState({ status: 'ready' });
+        setRefreshing(false);
       },
       (error: unknown) => {
         if (seq !== loadSeq.current) return;
+        setRefreshing(false);
         const code = apiErrorCode(error);
         if (code === 'module_switched_off') setState({ status: 'switched_off' });
         else if (code && ACCESS_ERROR_CODES.has(code)) setState({ status: 'denied', message: apiErrorMessage(error, 'You cannot see this activity.') });
@@ -121,7 +142,7 @@ export default function TimekeepingActivityHistory({
     } catch (error) {
       if (seq === loadSeq.current) setMoreError(apiErrorMessage(error, 'More activity did not load. Try again.'));
     } finally {
-      setLoadingMore(false);
+      if (seq === loadSeq.current) setLoadingMore(false);
     }
   };
 
@@ -143,7 +164,7 @@ export default function TimekeepingActivityHistory({
     <div>
       <h1 className="text-2xl font-semibold">Activity history</h1>
       <p className="text-sm text-neutral-600">
-        Every clock, break, correction, review and exception{audience === 'staff' ? ', kiosk lock and access change' : ''} for your review groups, and who made it. Times are Pacific/Guam.
+        Every clock, break, correction, review and exception{audience === 'staff' ? ', kiosk lock and access change' : ''} for {audience === 'staff' ? 'the whole company' : 'your review groups'}, and who made it. Times are Pacific/Guam.
       </p>
     </div>
   );
@@ -197,7 +218,7 @@ export default function TimekeepingActivityHistory({
               {options?.workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.name}</option>)}
             </Select>
             <Select label="Review group" value={groupId} onChange={(event) => setGroupId(event.target.value)}>
-              <option value="">All my review groups</option>
+              <option value="">{audience === 'supervisor' ? 'All my review groups' : 'All review groups'}</option>
               {options?.review_groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
             </Select>
           </div>
@@ -208,7 +229,7 @@ export default function TimekeepingActivityHistory({
               variant="outline"
               className="min-h-11"
               loading={exporting}
-              disabled={exporting || !!invalidRange || state.status !== 'ready'}
+              disabled={exporting || refreshing || !!invalidRange || state.status !== 'ready'}
               onClick={() => { void exportCsv(); }}
             >
               <Download className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -225,8 +246,8 @@ export default function TimekeepingActivityHistory({
       {state.status === 'loading' && <p role="status" className="text-sm text-neutral-600">Loading activity…</p>}
 
       {state.status === 'ready' && (
-        <Card>
-          <CardContent className="px-0 pt-0 sm:px-0">
+        <Card aria-busy={refreshing}>
+          <CardContent className={`px-0 pt-0 transition-opacity sm:px-0 ${refreshing ? 'opacity-60' : ''}`}>
             {events.length === 0 ? (
               <p className="px-6 py-6 text-sm text-neutral-600">No activity matches these filters.</p>
             ) : (
@@ -261,11 +282,12 @@ export default function TimekeepingActivityHistory({
               </Table>
             )}
             {(nextCursor || moreError) && (
-              <div className="flex flex-col items-center gap-3 border-t border-neutral-200 px-4 py-4">
-                {moreError && <p role="alert" className="text-sm text-danger-700">{moreError}</p>}
-                <Button type="button" variant="outline" className="min-h-11" loading={loadingMore} onClick={() => { void loadMore(); }}>
+              <div className="flex flex-col items-center gap-2 border-t border-neutral-200 px-4 py-4">
+                <Button type="button" variant="outline" className="min-h-11" loading={loadingMore} disabled={refreshing} onClick={() => { void loadMore(); }}>
                   {moreError ? 'Try again' : 'Load more activity'}
                 </Button>
+                {/* Reserved line below the button, so an error never pushes it down (UI-07). */}
+                <p role={moreError ? 'alert' : undefined} className="min-h-5 text-sm text-danger-700">{moreError ?? ''}</p>
               </div>
             )}
           </CardContent>

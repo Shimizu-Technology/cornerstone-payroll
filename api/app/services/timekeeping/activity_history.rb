@@ -16,8 +16,11 @@ module Timekeeping
   # a page never loads per-row records. Shift events are limited to shifts
   # whose review group (resolved as shift review resolves it) is in the
   # scope, and an exception whose paired shift is outside the scope is left
-  # out. A time supervisor sees shift events and its own downloads only.
-  # No source exposes pay rates, pay basis, wages or identifiers. Callers
+  # out. Staff read the whole company (every review group, plus shifts with
+  # no review group). A time supervisor sees shift events in its assigned
+  # groups and only its own downloads that covered nothing outside them, read
+  # fresh against its current assignments, so a revoked group's downloads
+  # drop out of its history. No source exposes pay rates, pay basis, wages or identifiers. Callers
   # run it inside the company's tenant scope.
   class ActivityHistory
     MAX_RANGE_DAYS = 92
@@ -100,7 +103,8 @@ module Timekeeping
         "company_id" => @company.id,
         "timezone" => PayrollBusinessClock::TIME_ZONE,
         "audience" => @supervisor ? "supervisor" : "staff",
-        "filters" => filter_options,
+        # Load-more pages reuse the first page's filter options.
+        "filters" => cursor.present? ? nil : filter_options,
         "events" => rows.map { |row| serialize(row) },
         "pagination" => { "next_cursor" => has_more && rows.any? ? encode_cursor(rows.last) : nil }
       }
@@ -120,7 +124,7 @@ module Timekeeping
         csv << [ "Timekeeping activity history" ]
         csv << [ "Company", text(@company.name) ]
         csv << [ "Dates", @from_date.iso8601, @to_date.iso8601 ]
-        csv << [ "Review groups", text(@access.review_groups.map(&:name).join("; ")) ]
+        csv << [ "Review groups", text(review_group_label) ]
         csv << [ "Filters", text(filter_summary) ]
         csv << [ "Time zone", PayrollBusinessClock::TIME_ZONE ]
         csv << []
@@ -142,7 +146,7 @@ module Timekeeping
     def filter_summary
       parts = []
       parts << "Category: #{CATEGORY_LABELS.fetch(@category)}" if @category
-      parts << "Review group: #{@access.review_groups.map(&:name).join(', ')}" if @filters[:review_group_id].present?
+      parts << "Review group: #{@access.review_groups.map(&:name).join(', ')}" if review_group_filtered?
       parts << "Actor ID: #{@actor_id}" if @actor_id
       parts << "Worker ID: #{@employee_id}" if @employee_id
       parts << "Search: #{@query}" if @query.present?
@@ -163,17 +167,41 @@ module Timekeeping
       value
     end
 
+    def review_group_filtered?
+      @filters[:review_group_id].present?
+    end
+
+    def review_group_label
+      names = @access.review_groups.map(&:name)
+      names << WorkforceHoursExport::NO_GROUP_NAME if @access.include_unassigned
+      names.join("; ")
+    end
+
     def sql(fragment, binds = {})
       ActiveRecord::Base.sanitize_sql_array([ fragment, binds ])
     end
 
     def binds
-      @binds ||= { company_id: @company.id, group_ids: @access.group_ids, actor_user_id: @access.actor.id }
+      @binds ||= {
+        company_id: @company.id, group_ids: @access.group_ids, actor_user_id: @access.actor.id,
+        allowed_group_ids: JSON.generate(@access.available_group_ids),
+        selected_group_ids: JSON.generate(@access.group_ids), selected_group_id: @access.group_ids.first
+      }
     end
 
     GROUP_SQL = "(CASE WHEN wcr.id IS NOT NULL THEN wcr.review_group_id ELSE hist_wa.review_group_id END)"
 
-    def scoped_shifts_cte
+    # Shifts in the scope's groups (and, for a company-wide staff scope, the
+    # shifts with no group). bounded: only shifts worked during the range.
+    def scoped_shifts_cte(bounded: false)
+      group_clause = "#{GROUP_SQL} IN (:group_ids)"
+      group_clause = "(#{group_clause} OR #{GROUP_SQL} IS NULL)" if @access.include_unassigned
+      range_clause = ""
+      if bounded
+        from_start, = PolicyEvaluator.guam_day_bounds(@from_date)
+        _, to_end = PolicyEvaluator.guam_day_bounds(@to_date)
+        range_clause = sql("AND s.clocked_in_at < :to AND (s.clocked_out_at IS NULL OR s.clocked_out_at >= :from)", from: from_start, to: to_end)
+      end
       sql(<<~SQL.squish, binds)
         SELECT s.id, cs.employee_id, #{GROUP_SQL} AS review_group_id
         FROM timekeeping_shifts s
@@ -185,7 +213,7 @@ module Timekeeping
             AND wa.assigned_at <= s.clocked_in_at AND (wa.superseded_at IS NULL OR wa.superseded_at > s.clocked_in_at)
           ORDER BY wa.version DESC, wa.assigned_at DESC, wa.id DESC LIMIT 1
         ) hist_wa ON TRUE
-        WHERE s.company_id = :company_id AND #{GROUP_SQL} IN (:group_ids)
+        WHERE s.company_id = :company_id AND #{group_clause} #{range_clause}
       SQL
     end
 
@@ -238,13 +266,28 @@ module Timekeeping
       list.map { |fragment| sql(fragment.squish, binds) }
     end
 
+    # Downloads recorded in AuditLog. Staff read the company's. A supervisor
+    # sees only its own, and only those whose recorded review groups are a
+    # non-empty subset of the groups it is assigned to right now. With a
+    # review group filter, only downloads that covered that group (shown
+    # under it).
     def export_source
-      own = @supervisor ? "AND a.user_id = :actor_user_id" : ""
+      conditions = [ "a.company_id = :company_id", "a.action IN (#{EXPORT_ACTIONS.map { |action| ActiveRecord::Base.connection.quote(action) }.join(', ')})" ]
+      groups = "(a.metadata -> 'review_group_ids')"
+      if @supervisor
+        conditions << "a.user_id = :actor_user_id"
+        conditions << "jsonb_typeof(#{groups}) = 'array' AND jsonb_array_length(#{groups}) > 0 AND #{groups} <@ CAST(:allowed_group_ids AS jsonb)"
+      end
+      selected = "NULL::bigint"
+      if review_group_filtered?
+        conditions << "jsonb_typeof(#{groups}) = 'array' AND #{groups} @> CAST(:selected_group_ids AS jsonb)"
+        selected = ":selected_group_id::bigint"
+      end
       <<~SQL
         SELECT a.created_at, 'download'::text, a.id, 'export'::text, a.action::text, a.user_id, NULL::bigint, NULL::bigint,
-          NULL::bigint, NULL::bigint, NULL::bigint, NULL::text, (a.metadata ->> 'summary')::text
+          #{selected}, NULL::bigint, NULL::bigint, NULL::text, (a.metadata ->> 'summary')::text
         FROM audit_logs a
-        WHERE a.company_id = :company_id AND a.action IN (#{EXPORT_ACTIONS.map { |action| ActiveRecord::Base.connection.quote(action) }.join(', ')}) #{own}
+        WHERE #{conditions.join(' AND ')}
       SQL
     end
 
@@ -295,7 +338,7 @@ module Timekeeping
       conditions << sql("u.category = :category", category: @category) if @category
       conditions << sql("u.actor_user_id = :actor", actor: @actor_id) if @actor_id
       conditions << sql("u.employee_id = :employee", employee: @employee_id) if @employee_id
-      conditions << sql("u.review_group_id IN (:groups)", groups: @access.group_ids) if @filters[:review_group_id].present?
+      conditions << sql("u.review_group_id IN (:groups)", groups: @access.group_ids) if review_group_filtered?
       conditions << search_condition if @query.present?
       <<~SQL.squish
         WITH ws AS (#{scoped_shifts_cte}),
@@ -338,23 +381,30 @@ module Timekeeping
     def filter_options
       @filter_options ||= {
         "categories" => categories.map { |key| { "key" => key, "label" => CATEGORY_LABELS.fetch(key) } },
-        "review_groups" => @access.assigned_groups.map { |group| { "id" => group.id, "name" => group.name } },
+        "review_groups" => @access.available_groups.map { |group| { "id" => group.id, "name" => group.name } },
         "actors" => actor_options,
         "workers" => worker_options
       }
     end
 
+    # People who acted during the requested dates, so a filter option never
+    # scans all-time history.
     def actor_options
+      from_start, = PolicyEvaluator.guam_day_bounds(@from_date)
+      _, to_end = PolicyEvaluator.guam_day_bounds(@to_date)
       query = <<~SQL.squish
         WITH ws AS (#{scoped_shifts_cte}), u (#{UNION_COLUMNS}) AS (#{sources.join(' UNION ALL ')})
-        SELECT DISTINCT au.id, au.name FROM u JOIN users au ON au.id = u.actor_user_id ORDER BY au.name, au.id LIMIT 200
+        SELECT DISTINCT au.id, au.name FROM u JOIN users au ON au.id = u.actor_user_id
+        WHERE #{sql('u.occurred_at >= :from AND u.occurred_at < :to', from: from_start, to: to_end)}
+        ORDER BY au.name, au.id LIMIT 200
       SQL
       ActiveRecord::Base.connection.select_all(query).to_a.map { |row| { "id" => row["id"], "name" => row["name"] } }
     end
 
+    # Workers with shift time during the requested dates.
     def worker_options
       query = <<~SQL.squish
-        WITH ws AS (#{scoped_shifts_cte})
+        WITH ws AS (#{scoped_shifts_cte(bounded: true)})
         SELECT DISTINCT em.id, em.first_name, em.middle_name, em.last_name FROM ws
         JOIN employees em ON em.id = ws.employee_id AND em.company_id = #{@company.id.to_i}
         ORDER BY em.last_name, em.first_name, em.id LIMIT 500

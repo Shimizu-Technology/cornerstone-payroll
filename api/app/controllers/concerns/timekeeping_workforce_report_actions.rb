@@ -4,13 +4,18 @@
 # controllers and the company-scoped time supervisor controllers. Every
 # authorization decision is made by Timekeeping::WorkforceAccess, which
 # re-reads the actor, company and review groups on each request. Downloads
-# are recorded in AuditLog (and so appear in the activity history), and a
-# support view session can never download.
+# are recorded in AuditLog (and so appear in the activity history). A support
+# view session or Clerk impersonation can neither read nor download.
 module TimekeepingWorkforceReportActions
   extend ActiveSupport::Concern
 
   included do
+    include RecentVerification
+
     prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
+    # After authentication (the including controller's own before_actions),
+    # so the Clerk token claims are known.
+    before_action :refuse_workforce_view_as!
 
     rescue_from ModuleSwitch::Off, with: :render_workforce_module_off
     rescue_from Timekeeping::ShiftReview::Error, with: :render_workforce_error
@@ -30,9 +35,9 @@ module TimekeepingWorkforceReportActions
   end
 
   def refuse_workforce_view_as!
-    return false unless Current.view_as_grant.present? || request.headers[ViewAsGrant::HEADER].present?
+    return false unless impersonated_session? || request.headers[ViewAsGrant::HEADER].present?
 
-    render json: { code: "view_as_forbidden", error: "Support view sessions cannot download timekeeping hours or activity." },
+    render json: { code: "view_as_forbidden", error: "Support view and Sign in as sessions cannot read or download timekeeping hours or activity." },
       status: :forbidden
     true
   end
