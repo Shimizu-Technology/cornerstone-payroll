@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
+import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   timekeepingKiosksApi,
   type AdminKioskDevice,
@@ -188,6 +190,8 @@ export default function TimekeepingKiosks() {
           </p>
         </section>
       )}
+
+      {workspace && <KioskPinHelpPanel helpApi={staffKioskPinHelpApi} audience="staff" />}
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-lg font-semibold text-slate-900">Pair a new kiosk</h2>

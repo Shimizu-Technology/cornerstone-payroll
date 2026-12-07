@@ -5,7 +5,7 @@
 // - Legal name and SSN stay with Cornerstone.
 // Former employees and view-only "Sign in as" see everything read-only.
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
-import { BadgeCheck, LogOut, Pencil, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react';
+import { BadgeCheck, KeyRound, LogOut, Pencil, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
 import { askManager } from './brand';
 import type { Address, AddressRequest, EmergencyContact, EmployeeProfile } from './contracts';
@@ -15,6 +15,7 @@ import { MyJobCard } from './job';
 import { formatPhone } from '@/lib/display-phone';
 import { addressLines, longDate } from './format';
 import { useSignOut } from './hooks';
+import { changeKioskPin, guamDate, guamTime, kioskPinProblems, loadKioskPin, type KioskPinProblems, type KioskPinStatus } from './kiosk-pin';
 import { SECURITY_PATH } from './security';
 import { Card, Chip, EmpButton, EmpButtonLink, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
@@ -594,6 +595,157 @@ function AccountCard(): ReactElement {
   );
 }
 
+// ---------- Time clock PIN (#877) ----------
+
+/** Why a PIN change didn't save. It never says anything about another worker's PIN. */
+function kioskPinChangeMessage(error: unknown): string {
+  if (error instanceof StepUpCancelledError) return "Not saved. To change your PIN, confirm it's you.";
+  if (error instanceof EmployeeApiError) {
+    switch (error.kind) {
+      case 'invalid': return "That PIN can't be used. Choose a different one.";
+      case 'conflict': return 'Your time clock gives out PINs. Ask your manager for a new one.';
+      case 'rate_limited': return "You've changed your PIN too many times today. Try again tomorrow, or ask your manager.";
+      case 'resource_not_found': return 'Your time clock number was turned off. Ask your manager.';
+      case 'offline': return "You're offline. Connect to Wi-Fi or data, then try again.";
+      case 'network': return "We couldn't reach the server. Check your Wi-Fi or signal, then try again.";
+      case 'employee_app_unavailable': return EMPLOYEE_APP_UNAVAILABLE_MESSAGE;
+      default: break;
+    }
+  }
+  return "Couldn't change your PIN. Try again in a minute.";
+}
+
+function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; onSaved: (next: KioskPinStatus) => void; onClose: () => void }): ReactElement {
+  const { api, state, reportError } = useReadySession();
+  const { stepUp, openAccountSettings } = useEmployeeAuth();
+  const [pin, setPin] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [problems, setProblems] = useState<KioskPinProblems>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [needsTwoStep, setNeedsTwoStep] = useState(false);
+  const digits = (value: string): string => value.replace(/\D/g, '').slice(0, 8);
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    const next = kioskPinProblems(pin, confirmation, status.workerCode);
+    setProblems(next);
+    setError(null);
+    setNeedsTwoStep(false);
+    if (next.pin || next.confirmation) return;
+    setSaving(true);
+    try {
+      const saved = await stepUp(() => changeKioskPin(api, state.link.id, pin, confirmation));
+      if (!saved) throw new EmployeeApiError('server');
+      onSaved(saved);
+    } catch (failure) {
+      if (failure instanceof EmployeeApiError && failure.kind === 'mfa_enrollment_required') {
+        setNeedsTwoStep(true);
+        setError('Not saved. To change your PIN, set up two-step sign-in first.');
+      } else if (isSessionError(failure)) {
+        reportError(failure);
+      } else {
+        setError(kioskPinChangeMessage(failure));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <form className="emp-form" onSubmit={(event) => { void submit(event); }} noValidate aria-label="New time clock PIN">
+      <Field
+        label="New PIN"
+        hint="4 to 8 digits. Avoid 1234, 1111 and your worker number."
+        type="password"
+        inputMode="numeric"
+        autoComplete="new-password"
+        maxLength={8}
+        value={pin}
+        onChange={(event) => setPin(digits(event.target.value))}
+        error={problems.pin}
+        className="emp-field-short"
+        autoFocus
+      />
+      <Field
+        label="Type the new PIN again"
+        type="password"
+        inputMode="numeric"
+        autoComplete="new-password"
+        maxLength={8}
+        value={confirmation}
+        onChange={(event) => setConfirmation(digits(event.target.value))}
+        error={problems.confirmation}
+        className="emp-field-short"
+      />
+      <StepUpNote />
+      {error && (
+        <FormMessage tone="bad">
+          <p>{error}</p>
+          {needsTwoStep && <EmpButton variant="secondary" className="emp-btn-small mt-2" onClick={openAccountSettings}>Set up two-step sign-in</EmpButton>}
+        </FormMessage>
+      )}
+      <FormButtons saving={saving} label="Save new PIN" onCancel={onClose} />
+    </form>
+  );
+}
+
+/**
+ * The worker's own time clock number and PIN. Shown only while the phone
+ * clock is on and the worker can make changes; hidden for a worker staff
+ * haven't given a time clock number.
+ */
+export function KioskPinCard(): ReactElement | null {
+  const { readOnly, state: session } = useReadySession();
+  const brand = useBrand();
+  const enabled = session.info.features.phoneClock === true && !readOnly;
+  const { state, reload, update } = useEmployeeData<KioskPinStatus | null>(enabled ? 'kiosk-pin' : null, loadKioskPin);
+  const [editing, setEditing] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  if (!enabled || state.status === 'loading') return null;
+  if (state.status === 'error') return <Card title="Time clock PIN"><LoadProblem kind={state.kind} onRetry={reload} what="your time clock PIN" /></Card>;
+  const status = state.data;
+  if (!status) return null;
+  const manager = askManager(brand, 'ask your manager');
+  return (
+    <Card title="Time clock PIN">
+      <div className="space-y-4">
+        {!editing && <SavedNotice notice={notice} />}
+        {status.lockedUntil && !editing && (
+          <FormMessage tone="bad">
+            <p>
+              Your number is locked until {guamTime(status.lockedUntil)} after too many wrong PINs.
+              {status.canChange ? ' Changing your PIN unlocks it now.' : ` To get in sooner, ${manager}`}
+            </p>
+          </FormMessage>
+        )}
+        <div className="emp-details-list">
+          <DetailRow label="Worker number" value={status.workerCode} />
+          {editing ? <KioskPinForm
+            status={status}
+            onClose={() => setEditing(false)}
+            onSaved={(next) => {
+              update(next);
+              setEditing(false);
+              setNotice('PIN changed. Use your new PIN at the time clock.');
+            }}
+          /> : (
+            <DetailRow
+              label="PIN"
+              value={status.setBy === 'you' ? `Set by you on ${guamDate(status.configuredAt)}` : `Set by your manager on ${guamDate(status.configuredAt)}`}
+              badge={status.setBy === 'staff' ? <Chip tone="warn" icon={KeyRound}>Change it to one only you know</Chip> : undefined}
+              action={status.canChange ? <ChangeButton label="Change time clock PIN" onClick={() => { setNotice(null); setEditing(true); }} /> : undefined}
+            />
+          )}
+        </div>
+        <p className="emp-hint">
+          {status.canChange
+            ? `Use this number and PIN at the time clock. Keep your PIN private. Forgot it? Change it here, or ${manager}`
+            : `Your time clock gives out PINs. Keep yours private. Forgot it? ${askManager(brand, 'Ask your manager')}`}
+        </p>
+      </div>
+    </Card>
+  );
+}
+
 function ProfileCards(): ReactElement {
   const { readOnly, isFormer, isViewOnly } = useReadySession();
   const brand = useBrand();
@@ -638,6 +790,7 @@ export function MyInfoTab(): ReactElement {
     <Page title="My info">
       <div className="emp-cards-grid">
         <MyJobCard />
+        <KioskPinCard />
         {state.info.features.profileRequests ? <ProfileCards /> : (
           <Card>
             <Placeholder icon={UserRound} title="Your contact details will show here">

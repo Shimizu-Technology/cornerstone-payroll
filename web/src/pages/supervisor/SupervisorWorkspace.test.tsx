@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SupervisorWorkspace from '@/pages/supervisor/SupervisorWorkspace';
 import api from '@/services/api';
+import { supervisorKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import { timekeepingRolesAccessApi } from '@/services/timekeeping-roles-access';
 
 const signOut = vi.fn();
@@ -25,6 +26,11 @@ vi.mock('@/services/timekeeping-roles-access', async () => {
   };
 });
 
+vi.mock('@/services/timekeeping-kiosk-pins', async () => {
+  const actual = await vi.importActual<typeof import('@/services/timekeeping-kiosk-pins')>('@/services/timekeeping-kiosk-pins');
+  return { ...actual, supervisorKioskPinHelpApi: { getHelp: vi.fn(), unlock: vi.fn(), reset: vi.fn() } };
+});
+
 function renderAt(path: string) {
   return render(<MemoryRouter initialEntries={[path]}><SupervisorWorkspace /></MemoryRouter>);
 }
@@ -32,6 +38,9 @@ function renderAt(path: string) {
 describe('SupervisorWorkspace', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({
+      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true, locked_count: 0, workers: [],
+    });
     authUser.value = { name: 'Sam Supervisor', employee_app_url: null };
     api.setActiveCompanyId(null);
   });
@@ -139,5 +148,24 @@ describe('SupervisorWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(signOut).toHaveBeenCalledTimes(2);
+  });
+  it('opens time clock PIN help for its groups and flags a locked worker on its other pages (#877)', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }],
+      employee_app_url: null,
+    });
+    vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({
+      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true, locked_count: 1,
+      workers: [{ employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: '2026-12-07T23:15:00Z' }],
+    });
+    renderAt('/supervisor');
+    expect(await screen.findByText('Kai Reyes is locked out of the time clock.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Time clock PINs' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Help them sign in' }));
+    expect(await screen.findByRole('heading', { name: 'Time clock PINs', level: 1 })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' })).toBeTruthy();
+    expect(screen.queryByText('Kai Reyes is locked out of the time clock.')).toBeNull();
   });
 });

@@ -8,6 +8,7 @@ import {
   type CreateKioskDeviceResponse,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
+import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import TimekeepingKiosks from './TimekeepingKiosks';
 
 const baseWorkspace: TimekeepingKiosksWorkspace = {
@@ -67,6 +68,9 @@ const savedCredential: AdminKioskCredential = {
 describe('TimekeepingKiosks', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(staffKioskPinHelpApi, 'getHelp').mockResolvedValue({
+      scope: 'company', review_groups_assigned: true, module_open: true, can_reset: true, locked_count: 0, workers: [],
+    });
   });
 
   afterEach(() => {
@@ -320,5 +324,16 @@ describe('TimekeepingKiosks', () => {
       expect(screen.getByText('Saved worker kiosk credential.')).toBeTruthy();
     });
     expect(screen.queryByLabelText('Worker code')).toBeNull();
+  });
+  it('puts the locked-PIN alert and PIN help on the page (#877)', async () => {
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(baseWorkspace);
+    vi.spyOn(staffKioskPinHelpApi, 'getHelp').mockResolvedValue({
+      scope: 'company', review_groups_assigned: true, module_open: true, can_reset: true, locked_count: 1,
+      workers: [{ employee_id: '21', full_name: 'Ana Cruz', worker_code: 'W101', locked_until: '2026-12-07T23:15:00Z' }],
+    });
+    render(<TimekeepingKiosks />);
+    expect(await screen.findByRole('heading', { name: 'Time clock PINs' })).toBeTruthy();
+    expect((await screen.findByRole('alert')).textContent).toContain('1 worker is locked out of the time clock');
+    expect(screen.getByRole('button', { name: "Unlock Ana Cruz's number" })).toBeTruthy();
   });
 });

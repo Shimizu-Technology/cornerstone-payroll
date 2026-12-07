@@ -109,6 +109,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/schedule" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/kiosk_pin" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "PATCH",  "/api/v1/employee/kiosk_pin" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
     [ "POST",   "/api/v1/employee/links/claim" ] =>
@@ -314,6 +318,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil)
       end
     end
+    # Worker A has a time clock number for the kiosk PIN routes; worker B has none.
+    TenantScope.with_company(clock_demo_alpha.id) do
+      Timekeeping::Kiosk.new.configure_worker_credential!(company: clock_demo_alpha, employee_id: clock_emp_a.id,
+        worker_code: "7101", pin: "2468", authorize: ->(_locked) { staff })
+    end
     allow(R2StorageService).to receive(:new).and_return(storage)
     allow(storage).to receive(:download) do |key|
       key.include?("w2gu") ? w2_pdf_bytes : stub_pdf_bytes
@@ -454,6 +463,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         typed_name: "Jordan Reyes",
         ceremony_version_id: @w9_ceremony.id
       }
+    when "/api/v1/employee/kiosk_pin"
+      { pin: "5821", pin_confirmation: "5821" }
     when "/api/v1/employee/clock/in"
       { action_key: "ck-iso-in-#{SecureRandom.hex(6)}" }
     when "/api/v1/employee/clock/out"
@@ -1012,6 +1023,15 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
         expect(TimekeepingRecoveryEvent.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "PATCH", "/api/v1/employee/kiosk_pin" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          credential_a = TimekeepingKioskWorkerCredential.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+          expect(credential_a.configured_by_user_id).to eq(clock_worker_a.id)
+          expect(Timekeeping::KioskPinVerifier.verify_pin("5821", credential_a.pin_verifier)).to be(true)
+          expect(TimekeepingKioskWorkerCredential.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+        end
+        expect(response.body).not_to include("5821")
       }
     }
     locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }
