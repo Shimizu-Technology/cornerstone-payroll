@@ -1,0 +1,198 @@
+import type { ReactElement } from 'react';
+import { Link } from 'react-router';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
+import { formatDate, formatDateRange } from '@/lib/display-date';
+import { clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
+import { employeesPath, payRunPath, payRunsPath } from '@/lib/routes';
+import type { ClientAttentionItem, ClientNextAction } from '@/services/api';
+
+const PRIMARY_LINK = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full bg-primary-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2';
+const SECONDARY_LINK = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full border border-neutral-300 bg-white px-5 py-2.5 text-sm font-semibold text-neutral-900 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2';
+const TEXT_LINK = 'inline-flex min-h-11 items-center font-semibold text-primary-800 underline';
+
+type ActionCopy = { eyebrow: string; title: string; body: string; link?: { to: string; label: string; primary: boolean } };
+
+function filesPath(ref: string): string {
+  return `/payroll-files/${encodeURIComponent(ref)}`;
+}
+
+// readOnly: a client viewer or a View As session, who can never act here.
+function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: boolean, readOnly: boolean): ActionCopy {
+  const canAct = action.can_act === true;
+  switch (action.kind) {
+    case 'approve_payroll':
+      return {
+        eyebrow: 'Next step',
+        title: canAct ? 'Approve payroll' : 'Payroll is waiting for approval',
+        body: canAct
+          ? 'Cornerstone published a payroll preview. Review it and approve it, or ask for a change.'
+          : readOnly
+            ? 'Cornerstone published a payroll preview. A client manager approves it; you can view it.'
+            : 'Cornerstone published a payroll preview. An authorized approver reviews and approves payroll.',
+        link: action.pay_period_id
+          ? { to: payRunPath(companyId, action.pay_period_id), label: canAct ? 'Open payroll preview' : 'View payroll preview', primary: canAct }
+          : undefined,
+      };
+    case 'send_files':
+      if (action.status === 'files_requested') {
+        const one = action.requested_count === 1;
+        const files = one ? 'a file' : `${action.requested_count ?? 'some'} files`;
+        return {
+          eyebrow: 'Next step',
+          title: canAct ? 'Send requested files' : 'Cornerstone requested files',
+          body: canAct
+            ? `Cornerstone asked for ${files} for this pay period and is waiting on ${one ? 'it' : 'them'}. Reply with ${one ? 'it' : 'them'} in the period’s conversation in Messages.`
+            : `Cornerstone asked for ${files} for this pay period. A client manager sends ${one ? 'it' : 'them'}; you can view the request in Messages.`,
+          link: action.thread_id
+            ? { to: `/messages?thread_id=${action.thread_id}`, label: canAct ? 'Send requested files' : 'View request in Messages', primary: canAct }
+            : acceptsFiles && action.period_ref ? { to: filesPath(action.period_ref), label: 'Open pay period files', primary: canAct } : undefined,
+        };
+      }
+      return {
+        eyebrow: 'Next step',
+        title: canAct ? 'Send payroll files' : 'Payroll files are due',
+        body: canAct
+          ? action.status === 'changes_requested'
+            ? 'Cornerstone needs updated files for this pay period.'
+            : 'This pay period is open. Send your payroll files so Cornerstone can prepare payroll.'
+          : 'This pay period is open for files. A client manager sends them; you can view the period.',
+        link: action.period_ref
+          ? { to: filesPath(action.period_ref), label: canAct ? 'Send payroll files' : 'View pay period files', primary: canAct }
+          : undefined,
+      };
+    case 'waiting_on_cornerstone': {
+      const body = action.status === 'files_sent'
+        ? 'Cornerstone has your files and is preparing payroll. You don’t need to do anything right now.'
+        : action.status === 'approved'
+          ? 'This payroll is approved. Cornerstone is finishing it.'
+          : action.status === 'changes_requested'
+            ? 'Cornerstone is updating payroll with the changes you asked for.'
+            : 'Cornerstone is preparing this payroll. You don’t need to do anything right now.';
+      // Without portal files there is nothing to open on the files page while Cornerstone prepares payroll.
+      const filesLink = action.period_ref && (acceptsFiles || action.status !== 'being_prepared')
+        ? { to: filesPath(action.period_ref), label: action.status === 'files_sent' ? 'View what you sent' : 'Open pay period files', primary: false }
+        : undefined;
+      const link = action.pay_period_id
+        ? { to: payRunPath(companyId, action.pay_period_id), label: 'View payroll preview', primary: false }
+        : filesLink;
+      return { eyebrow: 'Payroll status', title: 'Waiting on Cornerstone', body, link };
+    }
+    case 'schedule_only':
+      return {
+        eyebrow: 'Coming up',
+        title: 'Next payroll',
+        body: acceptsFiles
+          ? `This pay period opens for files on ${formatDate(action.opens_on)}. Nothing to send before then.`
+          : 'Cornerstone prepares this payroll after the pay period ends.',
+      };
+    default:
+      return { eyebrow: 'Payroll', title: 'No payroll in progress', body: 'Cornerstone will set up the next pay period.' };
+  }
+}
+
+// Green only when the client's part is done; preparing and change requests stay neutral.
+function badgeVariant(action: ClientNextAction, highlighted: boolean): 'success' | 'info' | 'warning' | 'outline' {
+  if (action.kind === 'waiting_on_cornerstone') {
+    if (action.status === 'files_sent' || action.status === 'approved') return 'success';
+    return action.status === 'being_prepared' ? 'info' : 'outline';
+  }
+  return highlighted ? 'warning' : 'outline';
+}
+
+/** B-04: the one next step the server chose for this company. */
+export function ClientNextActionCard({ action, companyId, acceptsFiles, readOnly }: { action: ClientNextAction; companyId: number; acceptsFiles: boolean; readOnly: boolean }): ReactElement {
+  const copy = actionCopy(action, companyId, acceptsFiles, readOnly);
+  const purposeLabel = action.kind === 'approve_payroll' ? clientRunPurposeLabel({ run_purpose: action.run_purpose }) : null;
+  const range = action.start_date && action.end_date ? formatDateRange(action.start_date, action.end_date) : '';
+  const badge = action.kind === 'schedule_only' && action.opens_on ? `Opens ${formatDate(action.opens_on)}` : action.status_label;
+  const highlighted = action.can_act === true;
+  return (
+    <Card role="region" aria-labelledby="next-action-heading" className={highlighted ? 'border-primary-300 bg-primary-50/60' : undefined}>
+      <CardHeader>
+        <p className={`text-xs font-semibold uppercase tracking-[0.14em] ${highlighted ? 'text-primary-700' : 'text-neutral-600'}`}>{copy.eyebrow}</p>
+        <h2 id="next-action-heading" className="mt-1 font-display text-xl font-bold tracking-tight text-neutral-950">{copy.title}</h2>
+      </CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        {range && (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-base font-semibold text-neutral-900">Payroll {range}</p>
+            {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+            {badge && <Badge variant={badgeVariant(action, highlighted)}>{badge}</Badge>}
+          </div>
+        )}
+        <p className="text-neutral-700">{copy.body}</p>
+        {action.firm_schedule ? (
+          <section aria-labelledby="next-action-firm-dates" className="space-y-2">
+            <h3 id="next-action-firm-dates" className="text-sm font-semibold text-neutral-900">Firm schedule dates</h3>
+            <FirmScheduleDatesList dates={action.firm_schedule} />
+          </section>
+        ) : action.pay_date ? <p className="text-neutral-700">Pay date {formatDate(action.pay_date, { includeWeekday: true })}</p> : null}
+        {copy.link && (
+          <div className="flex flex-col sm:flex-row">
+            <Link to={copy.link.to} className={copy.link.primary ? PRIMARY_LINK : SECONDARY_LINK}>{copy.link.label}</Link>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function attentionRow(item: ClientAttentionItem, companyId: number): { text: string; link: { to: string; label: string } } {
+  switch (item.kind) {
+    case 'payroll_approvals':
+      return {
+        text: `${plural(item.count, 'payroll preview', 'payroll previews')} waiting for approval`,
+        link: {
+          to: item.count === 1 && item.pay_period_id ? payRunPath(companyId, item.pay_period_id) : payRunsPath(companyId),
+          label: item.can_act ? 'Review and approve' : 'View payroll',
+        },
+      };
+    case 'employee_change_requests':
+      return {
+        text: `${plural(item.count, 'employee address change', 'employee address changes')} to review`,
+        link: { to: '/change-requests', label: item.can_act ? 'Review address changes' : 'View change requests' },
+      };
+    case 'returned_employee_updates':
+      return {
+        text: `${plural(item.count, 'employee update', 'employee updates')} sent back by Cornerstone`,
+        link: { to: employeesPath(companyId, 'needs_attention=true'), label: item.can_act ? 'Fix employee updates' : 'View employees' },
+      };
+  }
+}
+
+/** B-04: everything waiting on the client, with the live pending count. */
+export function ClientAttentionCard({ items, pendingChanges, companyId }: { items: ClientAttentionItem[]; pendingChanges: number; companyId: number }): ReactElement {
+  return (
+    <Card role="region" aria-labelledby="attention-heading">
+      <CardHeader>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="attention-heading" className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
+          <Badge variant={pendingChanges ? 'warning' : 'outline'}>
+            <span className="tabular-nums">{pendingChanges}</span>{` pending ${pendingChanges === 1 ? 'item' : 'items'}`}
+          </Badge>
+        </div>
+      </CardHeader>
+      <CardContent className="text-sm">
+        {items.length ? (
+          <ul className="divide-y divide-neutral-100">
+            {items.map(item => {
+              const row = attentionRow(item, companyId);
+              return (
+                <li key={item.kind} className="flex flex-col gap-1 py-2 first:pt-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                  <p className="font-medium text-neutral-900">{row.text}</p>
+                  <Link className={TEXT_LINK} to={row.link.to}>{row.link.label}</Link>
+                </li>
+              );
+            })}
+          </ul>
+        ) : <p className="text-neutral-700">Nothing needs your attention right now.</p>}
+      </CardContent>
+    </Card>
+  );
+}

@@ -103,6 +103,7 @@ RSpec.describe "Client viewer access", type: :request do
 
   it "lets a viewer read payroll, employees, reports, documents and messages" do
     reads = %W[
+      /api/v1/client/dashboard_summary
       /api/v1/client/pay_periods
       /api/v1/client/employees
       /api/v1/client/employees/#{employee.id}

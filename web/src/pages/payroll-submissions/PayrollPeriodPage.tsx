@@ -161,7 +161,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         </section>
 
         {period.firm_schedule && <section aria-labelledby="firm-schedule" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
-          <h2 id="firm-schedule" className="text-base font-semibold text-neutral-950">Firm schedule</h2>
+          <h2 id="firm-schedule" className="text-base font-semibold text-neutral-950">Firm schedule dates</h2>
           <FirmScheduleDatesList dates={period.firm_schedule} />
           {canSetFirmDates && <details className="rounded-lg border border-neutral-200 p-3">
             <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-primary-800">Change dates for this period</summary>
