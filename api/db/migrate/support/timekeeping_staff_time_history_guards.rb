@@ -56,6 +56,11 @@ module TimekeepingStaffTimeHistoryGuards
             USING ERRCODE = 'check_violation';
         END IF;
 
+        IF OLD.status <> 'in_progress' AND NEW.status IS DISTINCT FROM OLD.status THEN
+          RAISE EXCEPTION 'A finished or stopped staff time history import cannot be reopened'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
         IF NEW.next_chunk < OLD.next_chunk THEN
           RAISE EXCEPTION 'Staff time history import cursor only moves forward'
             USING ERRCODE = 'check_violation';

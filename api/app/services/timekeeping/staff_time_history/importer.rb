@@ -36,10 +36,10 @@ module Timekeeping
             raise ConflictError.new("export_changed",
               "Payroll already has export #{manifest['export_id']} with different contents. Ask Tax for a new export instead of changing this one.")
           end
-          if latest && !latest.completed?
+          if latest&.in_progress?
             raise ConflictError.new("import_in_progress",
-              "Export #{latest.export_id} hasn't finished importing. Resume it before starting another.",
-              details: { import_id: latest.id })
+              "Export #{latest.export_id} hasn't finished importing. Resume it, or stop it before starting another.",
+              details: { import_id: latest.id, export_id: latest.export_id })
           end
 
           TimekeepingHistoryImport.create!(
@@ -47,6 +47,22 @@ module Timekeeping
             manifest_checksum: manifest_checksum, range_start: Date.iso8601(manifest.dig("range", "start")),
             range_end: Date.iso8601(manifest.dig("range", "end")), chunk_count: manifest["chunk_count"], started_by_user: actor
           )
+        end
+      end
+
+      # Ends an unfinished import so a new export can start (for example when
+      # Tax has to regenerate a damaged export). Chunks it applied stay staged.
+      def stop!(import_id:, reason:)
+        StaffTimeHistory.require_available!(company)
+        reason = reason.to_s.strip
+        raise ValidationError.new("reason_required", "Say why, in a few words.") if reason.empty?
+        raise ValidationError.new("reason_too_long", "Keep the reason under 500 characters.") if reason.length > 500
+
+        StaffTimeHistory.with_history_locks(company, authorize: authorize) do |_locked_company, latest|
+          raise ConflictError.new("import_not_in_progress", "Only an unfinished import can be stopped.") unless latest&.id == import_id.to_i && latest.in_progress?
+
+          latest.update!(status: "stopped", stopped_at: Time.current, stopped_by_user: actor, stop_reason: reason)
+          latest
         end
       end
 
@@ -90,6 +106,7 @@ module Timekeeping
 
       def check_chunk!(import, index, chunk, chunk_checksum)
         raise ConflictError.new("import_completed", "This import has already finished.") if import.completed?
+        raise ConflictError.new("import_stopped", "This import was stopped. Start the export again under a new export id.") unless import.in_progress?
         unless index == import.next_chunk
           raise ConflictError.new("chunk_out_of_order",
             "Chunk #{index + 1} can't be imported yet. Resume from chunk #{import.next_chunk + 1}.",

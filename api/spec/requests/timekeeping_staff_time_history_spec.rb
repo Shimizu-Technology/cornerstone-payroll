@@ -118,6 +118,24 @@ RSpec.describe "Timekeeping staff time history", type: :request do
     expect(response.parsed_body["code"]).to eq("chunk_checksum_mismatch")
   end
 
+  it "names the unfinished export when another is started, and stops it on request" do
+    start_import
+    import_id = response.parsed_body.dig("import", "id")
+    other, = history_export([ history_chunk("req-2", 0, entries: [ history_entry(9) ]) ], export_id: "req-2")
+
+    post "/api/v1/admin/timekeeping_staff_time_history/imports", params: { manifest: other }, as: :json, headers: headers_for(org_admin)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "import_in_progress", "details" => { "import_id" => import_id.to_i, "export_id" => "req-1" })
+
+    post "/api/v1/admin/timekeeping_staff_time_history/imports/#{import_id}/stop", params: { reason: "Wrong file" }, as: :json, headers: headers_for(org_admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["import"]).to include("status" => "stopped", "stop_reason" => "Wrong file")
+    expect(AuditLog.where(action: "timekeeping_staff_time_history#stop_import").count).to eq(1)
+
+    post "/api/v1/admin/timekeeping_staff_time_history/imports", params: { manifest: other }, as: :json, headers: headers_for(org_admin)
+    expect(response).to have_http_status(:created)
+  end
+
   it "is refused for a company that isn't the practice company and for a role without client administration" do
     CompanyAssignment.create!(user: accountant, company: other_company)
     enable_phone_clock!(other_company)

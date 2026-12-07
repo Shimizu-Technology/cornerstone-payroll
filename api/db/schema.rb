@@ -6777,19 +6777,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_170000) do
     t.datetime "last_failed_at"
     t.bigint "started_by_user_id", null: false
     t.datetime "completed_at"
+    t.bigint "stopped_by_user_id"
+    t.datetime "stopped_at"
+    t.text "stop_reason"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["company_id", "source_instance", "export_id"], name: "idx_tk_history_imports_export", unique: true
     t.index ["company_id"], name: "idx_tk_history_imports_one_in_progress", unique: true, where: "((status)::text = 'in_progress'::text)"
     t.index ["id", "company_id"], name: "idx_tk_history_imports_tenant_key", unique: true
     t.index ["started_by_user_id"], name: "index_timekeeping_history_imports_on_started_by_user_id"
+    t.index ["stopped_by_user_id"], name: "index_timekeeping_history_imports_on_stopped_by_user_id"
     t.check_constraint "(status::text = 'completed'::text) = (completed_at IS NOT NULL) AND (status::text <> 'completed'::text OR next_chunk = chunk_count)", name: "tk_history_imports_completion_check"
+    t.check_constraint "(status::text = 'stopped'::text) = (stopped_at IS NOT NULL) AND (stopped_at IS NULL) = (stopped_by_user_id IS NULL) AND (stopped_at IS NULL OR char_length(btrim(stop_reason)) >= 1 AND char_length(btrim(stop_reason)) <= 500)", name: "tk_history_imports_stop_check"
     t.check_constraint "chunk_count >= 1 AND chunk_count <= 10000", name: "tk_history_imports_chunk_count_check"
     t.check_constraint "export_id::text ~ '^[A-Za-z0-9._:-]{1,128}$'::text", name: "tk_history_imports_export_id_check"
     t.check_constraint "manifest_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_history_imports_checksum_check"
     t.check_constraint "next_chunk >= 0 AND next_chunk <= chunk_count", name: "tk_history_imports_cursor_check"
     t.check_constraint "range_end >= range_start", name: "tk_history_imports_range_check"
-    t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying, 'completed'::character varying]::text[])", name: "tk_history_imports_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying, 'completed'::character varying, 'stopped'::character varying]::text[])", name: "tk_history_imports_status_check"
   end
 
   create_table "timekeeping_history_practice_references", force: :cascade do |t|
@@ -8913,6 +8918,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_170000) do
   add_foreign_key "timekeeping_history_exports", "timekeeping_history_imports", column: ["import_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_history_exports_import", on_delete: :restrict
   add_foreign_key "timekeeping_history_imports", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_history_imports", "users", column: "started_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_history_imports", "users", column: "stopped_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_history_practice_references", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_history_practice_references", "timekeeping_history_imports", column: ["import_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_history_practice_references_import", on_delete: :restrict
   add_foreign_key "timekeeping_history_reconciliation_items", "companies", on_delete: :restrict

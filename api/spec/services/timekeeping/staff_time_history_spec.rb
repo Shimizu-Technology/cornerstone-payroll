@@ -112,7 +112,7 @@ RSpec.describe Timekeeping::StaffTimeHistory do
         { "count" => "approved entries", "expected" => 4, "received" => 3 },
         { "count" => "denied entries", "expected" => 0, "received" => 1 },
         { "count" => "pending entries", "expected" => 0, "received" => 1 },
-        { "count" => "none entries", "expected" => 0, "received" => 1 }
+        { "count" => "unreviewed entries", "expected" => 0, "received" => 1 }
       )
     end
 
@@ -208,7 +208,29 @@ RSpec.describe Timekeeping::StaffTimeHistory do
         .to raise_error(Timekeeping::StaffTimeHistory::ConflictError, /different contents/)
       other, = history_export([ history_chunk("tax-hist-other", 0, entries: [ history_entry(9) ]) ], export_id: "tax-hist-other")
       expect { in_company { importer.start!(manifest: other) } }
-        .to raise_error(Timekeeping::StaffTimeHistory::ConflictError) { |error| expect(error.details).to eq(import_id: import.id) }
+        .to raise_error(Timekeeping::StaffTimeHistory::ConflictError) { |error| expect(error.details).to eq(import_id: import.id, export_id: "tax-hist-retry") }
+    end
+
+    it "lets an authorized person stop an unfinished import so a new export can start, keeping what it applied" do
+      importer = history_importer(company, admin)
+      import = in_company { importer.start!(manifest: manifest) }
+      in_company { importer.apply_chunk!(import_id: import.id, index: 0, chunk: chunks[0]) }
+
+      expect { in_company { importer.stop!(import_id: import.id, reason: " ") } }
+        .to raise_error(Timekeeping::StaffTimeHistory::ValidationError, /Say why/)
+      in_company { importer.stop!(import_id: import.id, reason: "Tax regenerated a damaged export") }
+
+      expect(import.reload).to have_attributes(status: "stopped", stopped_by_user_id: admin.id, stop_reason: "Tax regenerated a damaged export", next_chunk: 1)
+      expect { in_company { importer.apply_chunk!(import_id: import.id, index: 1, chunk: chunks[1]) } }
+        .to raise_error(Timekeeping::StaffTimeHistory::ConflictError, /was stopped/)
+      expect { in_company { importer.stop!(import_id: import.id, reason: "again") } }
+        .to raise_error(Timekeeping::StaffTimeHistory::ConflictError, /Only an unfinished import/)
+
+      replacement = history_export([ history_chunk("tax-hist-retry-2", 0, entries: [ history_entry(1), history_entry(3) ]) ], export_id: "tax-hist-retry-2")
+      fresh = import_history!(company, admin, *replacement)
+      expect(fresh).to have_attributes(status: "completed")
+      expect(fresh.counts).to include("unchanged_revisions" => 1, "new_entries" => 1)
+      expect(in_company { TimekeepingHistoryEntryRevision.where(company_id: company.id).pluck(:source_entry_id) }).to contain_exactly(1, 2, 3)
     end
 
     it "re-imports an overlapping later export without duplicating unchanged entries" do

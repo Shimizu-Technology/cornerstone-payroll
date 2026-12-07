@@ -30,6 +30,7 @@ const EmployeeAppStatus = lazy(() => import('@/pages/EmployeeAppStatus').then(mo
 const EmployeeAppSettings = lazy(() => import('@/pages/EmployeeAppSettings').then(module => ({ default: module.EmployeeAppSettings })));
 const TimekeepingAssignments = lazy(() => import('@/pages/TimekeepingAssignments'));
 const TimekeepingPracticeChoices = lazy(() => import('@/pages/TimekeepingPracticeChoices'));
+const TimekeepingStaffTimeHistory = lazy(() => import('@/pages/TimekeepingStaffTimeHistory'));
 const TimekeepingKiosks = lazy(() => import('@/pages/TimekeepingKiosks'));
 const TimekeepingShiftReview = lazy(() => import('@/pages/TimekeepingShiftReview'));
 const EmployeeAppSwitch = lazy(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
@@ -455,6 +456,7 @@ function AppRoutes() {
           <Route path="employee-app/switch" element={<StaffOnlyRoute><CapabilityRoute capability="manage_employee_app_switch"><EmployeeAppSwitch /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-assignments" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingAssignments /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-practice-choices" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingPracticeChoices /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-staff-time-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingStaffTimeHistory /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-kiosks" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingKiosks /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-review" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingShiftReview /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />

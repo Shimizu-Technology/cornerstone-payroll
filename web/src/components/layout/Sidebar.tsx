@@ -19,6 +19,7 @@ import {
   WalletCards,
   FolderOpen,
   HandCoins,
+  History,
   ListPlus,
   SlidersHorizontal,
   Printer,
@@ -129,6 +130,7 @@ const clientSettingsNavigation: NavItem[] = [
   { name: 'Employee app switch', href: '/employee-app/switch', icon: <ToggleRight className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Schedules & work choices', href: '/timekeeping-assignments', hint: 'Sites and work categories for hourly staff', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Client & task choices', href: '/timekeeping-practice-choices', hint: 'The practice’s clients, categories and tasks', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Tax time history', href: '/timekeeping-staff-time-history', hint: 'Imported Tax staff time and what didn’t reconcile', icon: <History className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Site kiosks', href: '/timekeeping-kiosks', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Shift review & corrections', href: '/timekeeping-review', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'My Printer & Checks', href: '/check-settings', icon: <Printer className="h-[18px] w-[18px] shrink-0" /> },
@@ -330,6 +332,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/employee-app/switch') return !!activeCompanyId && hasCapability('manage_employee_app_switch');
     if (item.href === '/timekeeping-assignments') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
     if (item.href === '/timekeeping-practice-choices') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
+    if (item.href === '/timekeeping-staff-time-history') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
     if (item.href === '/timekeeping-kiosks') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
     if (item.href === '/timekeeping-review') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (!canManageClientConfiguration) return false;
@@ -340,6 +343,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/employee-app/switch' && activeCompanyId) return { ...item, href: employeeAppSwitchPath(activeCompanyId) };
     if (item.href === '/timekeeping-assignments' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-assignments` };
     if (item.href === '/timekeeping-practice-choices' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-practice-choices` };
+    if (item.href === '/timekeeping-staff-time-history' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-staff-time-history` };
     if (item.href === '/timekeeping-kiosks' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-kiosks` };
     if (item.href === '/timekeeping-review' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-review` };
     return item;

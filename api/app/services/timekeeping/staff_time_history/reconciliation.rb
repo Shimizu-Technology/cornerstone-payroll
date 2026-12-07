@@ -28,10 +28,12 @@ module Timekeeping
         @company = company
       end
 
-      # Returns the reconciliation summary stored on the import.
-      def refresh!(import:)
+      # Returns the reconciliation summary stored on the import. include_counts
+      # compares the import with its manifest, which only means something once
+      # every chunk has arrived.
+      def refresh!(import:, include_counts: true)
         found = derived_problems
-        found.concat(count_problems(import))
+        found.concat(count_problems(import)) if include_counts
         found.each do |problem|
           self.class.record_item!(company: company, import: import, **problem)
         end
@@ -222,7 +224,7 @@ module Timekeeping
             next if expected_states[state].to_i == received_states[state].to_i
 
             problems << { kind: "count_mismatch", subject_key: "import:#{import.id}:approval:#{state}", source_entry_id: nil,
-                          detail: { "export_id" => import.export_id, "count" => "#{state} entries", "expected" => expected_states[state].to_i,
+                          detail: { "export_id" => import.export_id, "count" => "#{state == 'none' ? 'unreviewed' : state} entries", "expected" => expected_states[state].to_i,
                                     "received" => received_states[state].to_i } }
           end
         end

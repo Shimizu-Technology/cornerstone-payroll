@@ -30,7 +30,7 @@ module Timekeeping
           item.update!(status: "resolved", disposition: disposition, disposition_reason: reason,
                        disposed_by_user: actor, disposed_at: Time.current)
           # The held revision now counts, so mappings and splits are checked against it.
-          Reconciliation.new(company: locked_company).refresh!(import: latest) if disposition == "accept_correction" && latest&.completed?
+          Reconciliation.new(company: locked_company).refresh!(import: latest, include_counts: false) if disposition == "accept_correction" && latest
           item
         end
       end

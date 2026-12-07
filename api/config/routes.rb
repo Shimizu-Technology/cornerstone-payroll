@@ -759,6 +759,7 @@ Rails.application.routes.draw do
         get "timekeeping_staff_time_history/entries/:source_entry_id", to: "timekeeping_staff_time_history#entry"
         post "timekeeping_staff_time_history/imports", to: "timekeeping_staff_time_history#create_import"
         post "timekeeping_staff_time_history/imports/:import_id/chunks", to: "timekeeping_staff_time_history#apply_chunk"
+        post "timekeeping_staff_time_history/imports/:import_id/stop", to: "timekeeping_staff_time_history#stop_import"
         post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
         get "timekeeping_assignments", to: "timekeeping_assignments#index"
         get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"

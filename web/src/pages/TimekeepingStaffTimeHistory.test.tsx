@@ -1,0 +1,243 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/services/api';
+import {
+  timekeepingStaffTimeHistoryApi as historyApi,
+  type HistoryEntry,
+  type HistoryImport,
+  type HistoryItem,
+  type HistoryWorkspace,
+} from '@/services/timekeeping-staff-time-history';
+import TimekeepingStaffTimeHistory from './TimekeepingStaffTimeHistory';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const unmappedClient: HistoryItem = {
+  id: '11', kind: 'unmapped_client', subject_key: 'client:77', status: 'open', source_entry_id: null,
+  detail: { source_id: 77, entries: 2 }, allowed_dispositions: ['accept_as_is', 'exclude'], disposition: null,
+  disposition_reason: null, disposed_by: null, disposed_at: null, updated_at: '2026-12-07T00:00:00Z',
+};
+const heldCorrection: HistoryItem = {
+  id: '12', kind: 'unauthorized_correction', subject_key: 'entry:1:rev:1', status: 'open', source_entry_id: 1,
+  detail: { revision: 1, prior_revision: 0, minutes: 180, prior_minutes: 150, reason: 'exported', revision_id: 9 },
+  allowed_dispositions: ['accept_correction', 'keep_prior_revision'], disposition: null, disposition_reason: null,
+  disposed_by: null, disposed_at: null, updated_at: '2026-12-07T00:00:00Z',
+};
+
+function importRow(overrides: Partial<HistoryImport> = {}): HistoryImport {
+  return {
+    id: '5', export_id: 'tax-hist-1', status: 'completed', range_start: '2026-01-01', range_end: '2026-11-30', chunk_count: 2,
+    next_chunk: 2, expected: { entries: 6 }, received: { entries: 6 }, changes: {}, failed_attempts: 0, last_error_message: null,
+    last_failed_at: null, started_at: '2026-12-07T00:00:00Z', completed_at: '2026-12-07T00:05:00Z', stopped_at: null, stop_reason: null, ...overrides,
+  };
+}
+
+function workspace(overrides: Partial<HistoryWorkspace> = {}): HistoryWorkspace {
+  return {
+    imports: [importRow()],
+    summary: {
+      totals: { entries: 6, revisions: 7, held_revisions: 1, recorded_minutes: 840, allocations: 3, duration_only_entries: 1,
+        unassigned_entries: 1, exports: 1, practice_references: 3 },
+      review_states: [{ value: 'approved', entries: 3, minutes: 570 }, { value: 'denied', entries: 1, minutes: 45 }],
+      entry_statuses: [], overtime_statuses: [],
+      by_worker: [
+        { tax_user_id: 502, email: 'former-staff@demo.example', role: 'client', entries: 1, minutes: 75, mapping: null },
+        { tax_user_id: 501, email: 'ana@demo.example', role: 'employee', entries: 5, minutes: 765, mapping: { disposition: 'employee', employee_name: 'Ana Cruz' } },
+      ],
+      by_client: [],
+      items: { by_status: { open: 2, resolved: 1 }, open_by_kind: {} },
+    },
+    items: [unmappedClient, heldCorrection],
+    items_total: 2,
+    dispositions: { accept_as_is: 'Accept as recorded', exclude: 'Leave out of reconciliation', accept_correction: 'Accept the correction', keep_prior_revision: 'Keep the earlier revision' },
+    practice_link_available: true,
+    ...overrides,
+  };
+}
+
+const entry: HistoryEntry = {
+  source_entry_id: 1,
+  revisions: [
+    { id: '8', revision: 0, acceptance: 'accepted', current: true, work_date: '2026-03-02', tax_user_id: 501, staff_role: 'employee', recorded_minutes: 150,
+      approval_status: 'approved', overtime_status: null, entry_status: 'completed', entry_method: 'clock', client_source_id: 2, locked_at: null,
+      allocations: [], correction: null, payload_checksum: 'a'.repeat(64), imported_at: '2026-12-07T00:00:00Z' },
+    { id: '9', revision: 1, acceptance: 'held', current: false, work_date: '2026-03-02', tax_user_id: 501, staff_role: 'employee', recorded_minutes: 180,
+      approval_status: 'approved', overtime_status: null, entry_status: 'completed', entry_method: 'clock', client_source_id: 2, locked_at: null,
+      allocations: [], correction: null, payload_checksum: 'b'.repeat(64), imported_at: '2026-12-07T00:10:00Z' },
+  ],
+  practice_references: [
+    { id: '3', kind: 'tax_return', source_ref_id: 700, client_source_id: null, label: '2025 1040 · Alpha Co', status: null,
+      practice_path: '/admin/returns/700', practice_url: 'https://tax.example.com/admin/returns/700' },
+  ],
+  exports: [
+    { public_id: 'exp-1', export_type: 'payroll_hours_pdf', tax_checksum: 'c'.repeat(64), state: 'active', protects_entries: true,
+      generated_at: '2026-03-16T00:00:00Z', stale_at: null, stale_reason: null, start_date: '2026-03-01', end_date: '2026-03-15' },
+  ],
+  items: [heldCorrection],
+};
+
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{location.search}</output>;
+}
+
+function renderPage(initial = '/companies/7/timekeeping-staff-time-history') {
+  return render(
+    <MemoryRouter initialEntries={[initial]}>
+      <Routes>
+        <Route path="/companies/:id/timekeeping-staff-time-history" element={<><TimekeepingStaffTimeHistory /><LocationProbe /></>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function exportFile(chunkCount = 3): File {
+  const manifest = { export_id: 'tax-hist-2', chunk_count: chunkCount };
+  const chunks = Array.from({ length: chunkCount }, (_, index) => ({ export_id: 'tax-hist-2', index, entries: [] }));
+  const file = new File([JSON.stringify({ manifest, chunks })], 'export.json', { type: 'application/json' });
+  return file;
+}
+
+describe('TimekeepingStaffTimeHistory', () => {
+  it('shows what was imported, which staff are linked, and what still needs a decision', async () => {
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace());
+    renderPage();
+
+    expect(await screen.findByRole('heading', { name: 'Tax time history' })).toBeTruthy();
+    expect(screen.getByText(/Nothing here is approved, billed or paid/)).toBeTruthy();
+    expect(screen.getByText('14.00')).toBeTruthy();
+    expect(screen.getByText(/approved: 3 entries, 9.50 h · denied: 1 entries, 0.75 h/)).toBeTruthy();
+    expect(screen.getByText('Ana Cruz')).toBeTruthy();
+    expect(screen.getByText('Not linked')).toBeTruthy();
+    expect(screen.getByText("Client isn't in Payroll's copy of Tax's clients")).toBeTruthy();
+    expect(screen.getByText('Tax id 77 · used on 2 entries')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Needs a decision (2)', pressed: true })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Show' }).hasAttribute('data-scroll-row')).toBe(true);
+  });
+
+  it('records a decision with a reason without moving the Save button', async () => {
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace());
+    const dispose = vi.spyOn(historyApi, 'disposeItem').mockRejectedValueOnce(new Error('Someone already settled this item. Reload to see their decision.'))
+      .mockResolvedValueOnce({ item: { ...unmappedClient, status: 'resolved', disposition: 'exclude', disposition_reason: 'Closed client', disposed_by: 'Leon', disposed_at: '2026-12-07T01:00:00Z' } });
+    renderPage();
+
+    const row = (await screen.findByText("Client isn't in Payroll's copy of Tax's clients")).closest('li')!;
+    const save = within(row).getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await userEvent.selectOptions(within(row).getByLabelText('Decision'), 'exclude');
+    await userEvent.type(within(row).getByLabelText('Why'), 'Closed client');
+    const errorSlot = row.querySelector('p.min-h-5')!;
+    await userEvent.click(save);
+
+    expect(await within(row).findByRole('alert')).toBeTruthy();
+    // The error fills a slot that was already there; the button stays put.
+    expect(row.querySelector('p.min-h-5')).toBe(errorSlot);
+    expect(within(row).getByRole('button', { name: 'Save' })).toBe(save);
+
+    await userEvent.click(save);
+    expect(dispose).toHaveBeenLastCalledWith('11', 'exclude', 'Closed client');
+    expect(await screen.findByText(/Leave out of reconciliation · “Closed client” · Leon/)).toBeTruthy();
+  });
+
+  it('opens an entry from its item, shows every revision and the practice record in Tax, and returns to the items', async () => {
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace());
+    const getEntry = vi.spyOn(historyApi, 'getEntry').mockResolvedValue(entry);
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Tax entry 1' }));
+    expect(screen.getByTestId('location').textContent).toBe('?entry=1');
+    expect(getEntry).toHaveBeenCalledWith(1);
+
+    expect(await screen.findByRole('heading', { name: 'Tax entry 1' })).toBeTruthy();
+    expect(screen.getByText('Counts now')).toBeTruthy();
+    expect(screen.getByText('Held')).toBeTruthy();
+    const link = screen.getByRole('link', { name: /2025 1040 · Alpha Co/ });
+    expect(link.getAttribute('href')).toBe('https://tax.example.com/admin/returns/700');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(screen.getByText(/payroll hours pdf · 2026-03-01 to 2026-03-15 · active/)).toBeTruthy();
+    expect(screen.getByText('Questions about this entry')).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Back to items' }));
+    expect(screen.getByTestId('location').textContent).toBe('');
+    expect(await screen.findByText("Client isn't in Payroll's copy of Tax's clients")).toBeTruthy();
+  });
+
+  it('keeps the item filter in the address so it survives a reload', async () => {
+    const get = vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace());
+    renderPage('/companies/7/timekeeping-staff-time-history?status=resolved');
+
+    expect(await screen.findByRole('button', { name: 'Decided (1)', pressed: true })).toBeTruthy();
+    expect(get).toHaveBeenCalledWith('resolved');
+    await userEvent.click(screen.getByRole('button', { name: 'All' }));
+    await waitFor(() => expect(get).toHaveBeenLastCalledWith('all'));
+    expect(screen.getByTestId('location').textContent).toBe('?status=all');
+  });
+
+  it('imports an export chunk by chunk and resumes from where the server says it stopped', async () => {
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace({ imports: [importRow({ id: '6', export_id: 'tax-hist-2', status: 'in_progress', chunk_count: 3, next_chunk: 1, last_error_message: 'The chunk stopped before it finished.' })] }));
+    vi.spyOn(historyApi, 'startImport').mockResolvedValue({ import: importRow({ id: '6', export_id: 'tax-hist-2', status: 'in_progress', chunk_count: 3, next_chunk: 1 }) });
+    const apply = vi.spyOn(historyApi, 'applyChunk')
+      .mockResolvedValueOnce({ import: importRow({ id: '6', export_id: 'tax-hist-2', status: 'in_progress', chunk_count: 3, next_chunk: 2 }), applied: true, completed: false })
+      .mockResolvedValueOnce({ import: importRow({ id: '6', export_id: 'tax-hist-2', chunk_count: 3, next_chunk: 3 }), applied: true, completed: true });
+    const { container } = renderPage();
+
+    expect(await screen.findByText(/Export tax-hist-2 stopped at chunk 2 of 3/)).toBeTruthy();
+    const button = screen.getByRole('button', { name: 'Choose export file' });
+    expect(button.className).toContain('w-44');
+    await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, exportFile());
+
+    await waitFor(() => expect(screen.getByText('Export tax-hist-2 imported: 3 of 3 chunks.')).toBeTruthy());
+    expect(apply.mock.calls.map(([id, index]) => [id, index])).toEqual([['6', 1], ['6', 2]]);
+  });
+
+  it('says where an import stopped and how to resume when a chunk fails', async () => {
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace({ imports: [] }));
+    vi.spyOn(historyApi, 'startImport').mockResolvedValue({ import: importRow({ id: '7', export_id: 'tax-hist-2', status: 'in_progress', chunk_count: 3, next_chunk: 0 }) });
+    vi.spyOn(historyApi, 'applyChunk')
+      .mockResolvedValueOnce({ import: importRow({ id: '7', export_id: 'tax-hist-2', status: 'in_progress', chunk_count: 3, next_chunk: 1 }), applied: true, completed: false })
+      .mockRejectedValueOnce(new ApiError('Network down', 503));
+    const { container } = renderPage();
+
+    await screen.findByRole('heading', { name: 'Tax time history' });
+    await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, exportFile());
+
+    expect(await screen.findByText('Network down')).toBeTruthy();
+    expect(screen.getByText(/Stopped at chunk 2 of 3\. Choose the same file again to resume from there; nothing is imported twice\./)).toBeTruthy();
+  });
+
+  it('offers to stop an unfinished export, with a reason, before importing a different one', async () => {
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(workspace({ imports: [] }));
+    const start = vi.spyOn(historyApi, 'startImport')
+      .mockRejectedValueOnce(new ApiError('Export tax-hist-1 hasn\'t finished importing.', 409, undefined, { code: 'import_in_progress', details: { import_id: 5, export_id: 'tax-hist-1' } }))
+      .mockResolvedValueOnce({ import: importRow({ id: '8', export_id: 'tax-hist-2', status: 'in_progress', chunk_count: 1, next_chunk: 0 }) });
+    vi.spyOn(historyApi, 'applyChunk').mockResolvedValue({ import: importRow({ id: '8', export_id: 'tax-hist-2', chunk_count: 1, next_chunk: 1 }), applied: true, completed: true });
+    const stop = vi.spyOn(historyApi, 'stopImport').mockResolvedValue({ import: importRow({ status: 'stopped' }) });
+    const { container } = renderPage();
+
+    await screen.findByRole('heading', { name: 'Tax time history' });
+    await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, exportFile(1));
+
+    expect(await screen.findByText(/Export tax-hist-1 hasn't finished/)).toBeTruthy();
+    const stopButton = screen.getByRole('button', { name: 'Stop it and import this file' }) as HTMLButtonElement;
+    expect(stopButton.disabled).toBe(true);
+    await userEvent.type(screen.getByLabelText('Why stop it'), 'Tax regenerated a damaged export');
+    await userEvent.click(stopButton);
+
+    expect(stop).toHaveBeenCalledWith('5', 'Tax regenerated a damaged export');
+    await waitFor(() => expect(screen.getByText('Export tax-hist-2 imported: 1 of 1 chunks.')).toBeTruthy());
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('explains when the page is only for the practice company', async () => {
+    vi.spyOn(historyApi, 'getWorkspace').mockRejectedValue(new ApiError('Not found', 404, undefined, { code: 'practice_company_only' }));
+    renderPage();
+
+    expect(await screen.findByText("Tax time history is only available to the organization's practice company.")).toBeTruthy();
+  });
+});

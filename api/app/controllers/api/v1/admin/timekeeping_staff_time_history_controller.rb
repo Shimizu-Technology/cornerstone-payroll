@@ -41,6 +41,12 @@ module Api
           render json: { import: presenter.import_json(result.import), applied: result.applied, completed: result.completed }
         end
 
+        def stop_import
+          import = importer.stop!(import_id: params[:import_id], reason: params[:reason])
+          record_audit!("timekeeping_staff_time_history#stop_import", import, export_id: import.export_id, chunk: import.next_chunk)
+          render json: { import: presenter.import_json(import) }
+        end
+
         def dispose_item
           item = Timekeeping::StaffTimeHistory::Disposition.new(company: current_company, actor: current_user, authorize: authorize_write)
                                                            .record!(item_id: params[:item_id], disposition: params[:disposition].to_s,

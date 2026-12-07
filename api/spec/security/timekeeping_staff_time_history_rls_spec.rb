@@ -58,7 +58,8 @@ RSpec.describe "Timekeeping staff time history RLS isolation", :rls, type: :mode
         "DELETE FROM timekeeping_history_practice_references WHERE id = #{reference_id}" => /append-only/,
         "DELETE FROM timekeeping_history_imports WHERE id = #{import_a.id}" => /cannot be deleted/,
         "UPDATE timekeeping_history_imports SET manifest = '{}' WHERE id = #{import_a.id}" => /identity is immutable/,
-        "UPDATE timekeeping_history_imports SET next_chunk = 0, status = 'in_progress', completed_at = NULL WHERE id = #{import_a.id}" => /only moves forward/,
+        "UPDATE timekeeping_history_imports SET next_chunk = 0 WHERE id = #{import_a.id}" => /only moves forward/,
+        "UPDATE timekeeping_history_imports SET status = 'in_progress', completed_at = NULL WHERE id = #{import_a.id}" => /cannot be reopened/,
         "DELETE FROM timekeeping_history_reconciliation_items WHERE id = #{item_id}" => /cannot be deleted/,
         "UPDATE timekeeping_history_reconciliation_items SET subject_key = 'x' WHERE id = #{item_id}" => /identity is immutable/
       }

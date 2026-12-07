@@ -58,7 +58,7 @@ module Timekeeping
           "changes" => import.counts.except(*EXPECTED_KEYS, "by_approval_status"),
           "failed_attempts" => import.failed_attempts, "last_error_message" => import.last_error_message,
           "last_failed_at" => import.last_failed_at&.iso8601, "started_at" => import.created_at.iso8601,
-          "completed_at" => import.completed_at&.iso8601
+          "completed_at" => import.completed_at&.iso8601, "stopped_at" => import.stopped_at&.iso8601, "stop_reason" => import.stop_reason
         }
       end
 

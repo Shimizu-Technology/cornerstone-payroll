@@ -61,7 +61,11 @@ manifest's, and an export id whose manifest changed.
 ## How Payroll applies it
 
 1. **Start.** The manifest is stored with its checksum. Starting the same
-   export again returns the same import. Only one import runs at a time.
+   export again returns the same import. Only one import runs at a time. If
+   an unfinished import can't be completed (for example Tax has to
+   regenerate a damaged export), an authorized person can **stop** it with a
+   reason. The chunks it applied stay, and a stopped import can't be
+   reopened.
 2. **Chunks, in order.** Each chunk commits whole or not at all. The import's
    cursor says which chunk comes next. A chunk sent again with the same
    checksum is acknowledged and changes nothing, so a lost response or a

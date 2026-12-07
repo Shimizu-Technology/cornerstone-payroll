@@ -72,6 +72,8 @@ class CreateTimekeepingStaffTimeHistory < ActiveRecord::Migration[8.1]
       # The next chunk to apply; chunks before it are in applied_chunks with their checksums.
       t.integer :next_chunk, null: false, default: 0
       t.jsonb :applied_chunks, null: false, default: {}
+      # stopped: an authorized person ended an unfinished import so another can
+      # start; the chunks it applied stay.
       t.string :status, null: false, default: "in_progress"
       t.jsonb :counts, null: false, default: {}
       t.jsonb :reconciliation, null: false, default: {}
@@ -81,13 +83,16 @@ class CreateTimekeepingStaffTimeHistory < ActiveRecord::Migration[8.1]
       t.datetime :last_failed_at
       t.references :started_by_user, null: false, foreign_key: { to_table: :users, on_delete: :restrict }
       t.datetime :completed_at
+      t.references :stopped_by_user, foreign_key: { to_table: :users, on_delete: :restrict }
+      t.datetime :stopped_at
+      t.text :stop_reason
       t.timestamps
 
       t.index %i[id company_id], unique: true, name: :idx_tk_history_imports_tenant_key
       t.index %i[company_id source_instance export_id], unique: true, name: :idx_tk_history_imports_export
       # One import at a time per company, so every history write is serialized on that row.
       t.index %i[company_id], unique: true, where: "status = 'in_progress'", name: :idx_tk_history_imports_one_in_progress
-      t.check_constraint "status IN ('in_progress', 'completed')", name: :tk_history_imports_status_check
+      t.check_constraint "status IN ('in_progress', 'completed', 'stopped')", name: :tk_history_imports_status_check
       t.check_constraint "manifest_checksum ~ '^[0-9a-f]{64}$'", name: :tk_history_imports_checksum_check
       t.check_constraint "export_id ~ '^[A-Za-z0-9._:-]{1,128}$'", name: :tk_history_imports_export_id_check
       t.check_constraint "chunk_count BETWEEN 1 AND 10000", name: :tk_history_imports_chunk_count_check
@@ -95,6 +100,9 @@ class CreateTimekeepingStaffTimeHistory < ActiveRecord::Migration[8.1]
       t.check_constraint "range_end >= range_start", name: :tk_history_imports_range_check
       t.check_constraint "(status = 'completed') = (completed_at IS NOT NULL) AND (status <> 'completed' OR next_chunk = chunk_count)",
         name: :tk_history_imports_completion_check
+      t.check_constraint "(status = 'stopped') = (stopped_at IS NOT NULL) AND (stopped_at IS NULL) = (stopped_by_user_id IS NULL) AND " \
+                         "(stopped_at IS NULL OR char_length(btrim(stop_reason)) BETWEEN 1 AND 500)",
+        name: :tk_history_imports_stop_check
     end
   end
 
