@@ -11,7 +11,10 @@ require "pg"
 # SECURITY DEFINER function runs as its owner (the migration role, which
 # bypasses RLS) and returns only a boolean for the exact company and address
 # it's given: never rows, ids, or who added them. The runtime role may only
-# EXECUTE it.
+# EXECUTE it. Inside a company scope it answers only about demos in that
+# company's organization, so a tenant session can't probe another firm's
+# list; outside any scope (sign-in checks) and in system mode it answers for
+# any demo.
 #
 # Same safety shape as LoginEligibleLinkFunction: row_security = off so a
 # lost BYPASSRLS raises instead of silently filtering, search_path pinned,
@@ -44,6 +47,14 @@ module DemoEmailApprovalFunction
             WHERE a.company_id = p_company_id
               AND a.email = lower(btrim(p_email))
               AND (c.demo = TRUE OR (c.payroll_environment = 'migration_rehearsal' AND c.test_workspace_purpose = 'demo'))
+              AND (
+                current_setting('app.rls_mode', true) = 'system'
+                OR nullif(current_setting('app.current_company_id', true), '') IS NULL
+                OR c.organization_id = (
+                  SELECT scoped.organization_id FROM #{target}.companies scoped
+                  WHERE scoped.id = nullif(current_setting('app.current_company_id', true), '')::bigint
+                )
+              )
           )
       $$;
       REVOKE ALL ON FUNCTION #{qualified_signature(schema)} FROM PUBLIC;

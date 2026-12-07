@@ -922,7 +922,8 @@ module Api
         # can open. This admin's invite approves it while the demo's "Only
         # allow listed addresses" switch is off (DemoAccess).
         def authorize_demo_access!(user, companies)
-          demos = companies.select(&:demo?)
+          # Ascending id, so two invites naming the same demos lock them in one order.
+          demos = companies.select(&:demo?).uniq(&:id).sort_by(&:id)
           return if demos.empty? || !user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
 
           demos.each do |company|

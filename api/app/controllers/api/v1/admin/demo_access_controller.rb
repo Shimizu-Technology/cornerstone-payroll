@@ -50,7 +50,10 @@ module Api
 
         # DELETE /api/v1/admin/demo_access/:company_id/emails/:id
         def destroy_email
-          DemoAccess.remove!(company: demo_company, approval_id: params[:id].to_i, actor: current_user)
+          id = params[:id].to_s
+          raise ActiveRecord::RecordNotFound unless bigint_id?(id)
+
+          DemoAccess.remove!(company: demo_company, approval_id: id.to_i, actor: current_user)
           render json: { data: DemoAccess.summary(demo_company, viewer: current_user) }
         rescue ActiveRecord::RecordNotFound
           render json: { error: "That address is no longer on this demo's list. Refresh to see the current list." }, status: :not_found
@@ -66,7 +69,11 @@ module Api
           return @demo_company if defined?(@demo_company)
 
           id = params[:company_id].to_s
-          @demo_company = (demo_companies.find_by(id: id.to_i) if id.match?(/\A[1-9]\d{0,18}\z/))
+          @demo_company = (demo_companies.find_by(id: id.to_i) if bigint_id?(id))
+        end
+
+        def bigint_id?(id)
+          id.match?(/\A[1-9]\d{0,18}\z/) && id.to_i <= 2**63 - 1
         end
 
         def require_demo_company!

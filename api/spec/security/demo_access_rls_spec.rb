@@ -63,6 +63,18 @@ RSpec.describe "Demo access RLS isolation", :rls, type: :model do
     end
   end
 
+  it "never answers about another organization's demo from inside a company scope" do
+    other_org_demo = create_demo_company(organization: create(:organization), name: "Elsewhere Demo", fixture_key: "demo-access-rls-x")
+    TenantScope.as_system(reason: "Spec fixture") do
+      DemoEmailApproval.create!(company: other_org_demo, email: "prospect@example.org", source: "admin_added")
+    end
+    TenantScope.with_company(demo_a.id) do
+      expect(DemoEmailApproval.approved?(company_id: other_org_demo.id, email: "prospect@example.org")).to be(false)
+    end
+    # Sign-in checks run before any tenant scope.
+    expect(DemoEmailApproval.approved?(company_id: other_org_demo.id, email: "prospect@example.org")).to be(true)
+  end
+
   it "treats the switch as on when it is read from another company's scope" do
     TenantScope.with_company(demo_b.id) { expect(DemoAccess.only_listed?(demo_b)).to be(false) }
     # Demo B's switch is off, but demo A's scope can't read it.

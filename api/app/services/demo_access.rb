@@ -146,11 +146,14 @@ module DemoAccess
   end
 
   # Active or pending client and employee-app logins that can use this demo:
-  # its own logins, and client logins from another demo assigned to it.
+  # its own logins, client logins from another demo assigned to it, and
+  # employee-app logins with an open link to it.
   def login_emails(company)
     logins = User.where(role: %w[client portal_employee], practice_company_id: nil, active: true)
+    links = EmployeeAccountLink.where(company_id: company.id).where.not(status: %w[revoked former]).where.not(user_id: nil)
     logins.where(company_id: company.id)
       .or(logins.where(id: CompanyAssignment.active_access.where(company_id: company.id).select(:user_id)))
+      .or(logins.where(id: links.select(:user_id)))
       .pluck(:email).filter_map { |email| DemoOutbound.normalize(email) }.to_set
   end
 

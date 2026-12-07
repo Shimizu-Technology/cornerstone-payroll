@@ -163,6 +163,10 @@ RSpec.describe "Demo access", type: :request do
 
       delete "/api/v1/admin/demo_access/#{demo.id}/emails/#{entry['id']}"
       expect(response).to have_http_status(:not_found)
+      delete "/api/v1/admin/demo_access/#{demo.id}/emails/99999999999999999999"
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/admin/demo_access/9999999999999999999"
+      expect(response).to have_http_status(:not_found)
 
       expect(AuditLog.where(company_id: demo.id, user_id: admin.id).order(:id).pluck(:action))
         .to eq(%w[demo_access#email_approved demo_access#only_listed_changed demo_access#email_removed])

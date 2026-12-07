@@ -164,6 +164,21 @@ RSpec.describe DemoAccess, :portal_notifications do
       expect(AuditLog.where(action: "demo_access#email_removed").last.metadata).to include("had_login" => true)
     end
 
+    it "closes an employee app link on a demo that no longer lists the login's address" do
+      other_demo
+      described_class.add!(company: demo, email: "worker@example.org", actor: admin)
+      approval = described_class.add!(company: other_demo, email: "worker@example.org", actor: admin)
+      login = create(:user, company: demo, organization: organization, role: "portal_employee", email: "worker@example.org")
+      link = instance_double(EmployeeAccountLink, activation_locked?: false, portal_enabled?: true, company: other_demo, company_id: other_demo.id)
+      allow(EmployeeLinks).to receive_messages(origin_allows_company?: true, demo_boundary_allows?: true,
+        demo_request_allowed?: true, demo_origin_allowed?: true)
+
+      expect(EmployeeLinks.openable?(login, link, azp: "https://example.test")).to be(true)
+      described_class.remove!(company: other_demo, approval_id: approval.id, actor: admin)
+      expect(User.find(login.id).payroll_access_allowed?).to be(true)
+      expect(EmployeeLinks.openable?(login, link, azp: "https://example.test")).to be(false)
+    end
+
     it "says only that an address is invalid, once" do
       login = build(:user, company: demo, organization: organization, role: "client", email: "not-an-email")
       expect(login).not_to be_valid
