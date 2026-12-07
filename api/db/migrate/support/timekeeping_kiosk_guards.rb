@@ -92,10 +92,10 @@ module TimekeepingKioskGuards
     SQL
   end
 
-  # The kiosk tables migration installs the guards without lock events or
-  # settings, which arrive in later migrations; the integrity snapshot
-  # includes them.
-  def self.schema_sql(include_lock_events: false, include_settings: false)
+  # The kiosk tables migration installs the guards without lock events,
+  # settings or session extension, which arrive in later migrations; the
+  # integrity snapshot includes them.
+  def self.schema_sql(include_lock_events: false, include_settings: false, include_session_extension: false)
     sql = <<~SQL
       CREATE OR REPLACE FUNCTION protect_timekeeping_kiosk_device_lifecycle() RETURNS trigger
       LANGUAGE plpgsql AS $$
@@ -165,6 +165,36 @@ module TimekeepingKioskGuards
         BEFORE TRUNCATE ON timekeeping_kiosk_worker_credentials
         FOR EACH STATEMENT EXECUTE FUNCTION protect_timekeeping_kiosk_credential_lifecycle();
 
+    SQL
+    sql += session_lifecycle_sql(extension: include_session_extension)
+    sql += lock_events_schema_sql if include_lock_events
+    sql += settings_schema_sql if include_settings
+    sql
+  end
+
+  # With extension (p1.08 B4a, spec 8.1 M5), an active session's expires_at
+  # may move forward, up to 15 minutes from its start. The function never
+  # reads the wall clock: expires_at has no time zone, so comparing it with
+  # now() would depend on the session's zone and break every spec that uses
+  # travel_to. The extend service refuses an expired session under its lock
+  # instead. Closing a session changes only status and ended_at.
+  def self.session_lifecycle_sql(extension: false)
+    expires_new = extension ? "" : ", NEW.expires_at"
+    expires_old = extension ? "" : ", OLD.expires_at"
+    extension_guard = if extension
+      <<~SQL.gsub(/^(?=.)/, "  ").prepend("\n")
+        IF NEW.expires_at IS DISTINCT FROM OLD.expires_at
+           AND NOT (NEW.status = 'active' AND NEW.expires_at > OLD.expires_at
+                    AND NEW.expires_at <= OLD.started_at + interval '15 minutes') THEN
+          RAISE EXCEPTION 'Timekeeping kiosk session expiry can only move forward, up to 15 minutes from start'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      SQL
+    else
+      ""
+    end
+
+    <<~SQL
       CREATE OR REPLACE FUNCTION protect_timekeeping_kiosk_session_lifecycle() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
@@ -174,10 +204,10 @@ module TimekeepingKioskGuards
         END IF;
 
         IF (NEW.id, NEW.company_id, NEW.kiosk_device_id, NEW.site_id, NEW.clock_subject_id,
-            NEW.employee_id, NEW.module_switch_id, NEW.started_at, NEW.expires_at, NEW.created_at)
+            NEW.employee_id, NEW.module_switch_id, NEW.started_at#{expires_new}, NEW.created_at)
            IS DISTINCT FROM
            (OLD.id, OLD.company_id, OLD.kiosk_device_id, OLD.site_id, OLD.clock_subject_id,
-            OLD.employee_id, OLD.module_switch_id, OLD.started_at, OLD.expires_at, OLD.created_at) THEN
+            OLD.employee_id, OLD.module_switch_id, OLD.started_at#{expires_old}, OLD.created_at) THEN
           RAISE EXCEPTION 'Timekeeping kiosk session identity is immutable'
             USING ERRCODE = 'check_violation';
         END IF;
@@ -186,7 +216,7 @@ module TimekeepingKioskGuards
           RAISE EXCEPTION 'Closed timekeeping kiosk sessions cannot be modified or reopened'
             USING ERRCODE = 'check_violation';
         END IF;
-
+      #{extension_guard}
         RETURN NEW;
       END;
       $$;
@@ -201,8 +231,5 @@ module TimekeepingKioskGuards
         BEFORE TRUNCATE ON timekeeping_kiosk_sessions
         FOR EACH STATEMENT EXECUTE FUNCTION protect_timekeeping_kiosk_session_lifecycle();
     SQL
-    sql += lock_events_schema_sql if include_lock_events
-    sql += settings_schema_sql if include_settings
-    sql
   end
 end

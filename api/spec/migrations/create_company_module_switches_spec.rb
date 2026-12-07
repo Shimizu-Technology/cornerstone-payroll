@@ -37,6 +37,8 @@ require Rails.root.join("db/migrate/20261207120200_validate_kiosk_break_constrai
 require Rails.root.join("db/migrate/20261207120300_allow_review_exceptions")
 require Rails.root.join("db/migrate/20261207120400_index_review_exceptions")
 require Rails.root.join("db/migrate/20261207120500_validate_review_exception_constraints")
+require Rails.root.join("db/migrate/20261207130000_allow_kiosk_session_extension")
+require Rails.root.join("db/migrate/20261207130100_add_renewal_reminders_to_kiosk_devices")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -82,6 +84,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         review_exceptions = AllowReviewExceptions.new
         review_exceptions_index = KioskPlainIndexMigration.wrap(IndexReviewExceptions.new)
         review_exceptions_validate = ValidateReviewExceptionConstraints.new
+        allow_kiosk_session_extension = AllowKioskSessionExtension.new
+        add_renewal_reminders = AddRenewalRemindersToKioskDevices.new
+        add_renewal_reminders.suppress_messages { add_renewal_reminders.down }
+        allow_kiosk_session_extension.suppress_messages { allow_kiosk_session_extension.down }
         firm_ops_key = AddPayrollFirmOpsModuleSwitchKey.new
         validate_firm_ops_key = ValidatePayrollFirmOpsModuleSwitchKey.new
         review_exceptions_validate.suppress_messages { review_exceptions_validate.down }
@@ -179,6 +185,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         shift_review_tables.suppress_messages { shift_review_tables.up }
         firm_ops_key.suppress_messages { firm_ops_key.up }
         validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
+        allow_kiosk_session_extension.suppress_messages { allow_kiosk_session_extension.up }
+        add_renewal_reminders.suppress_messages { add_renewal_reminders.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -209,6 +217,8 @@ RSpec.describe CreateCompanyModuleSwitches do
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
       dependent_migrations = [
+        AddRenewalRemindersToKioskDevices.new,
+        AllowKioskSessionExtension.new,
         CreateTimekeepingShiftReviewTables.new,
         ValidateReviewExceptionConstraints.new,
         KioskPlainIndexMigration.wrap(IndexReviewExceptions.new),

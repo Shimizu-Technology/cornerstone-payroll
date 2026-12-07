@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
   include EnforcedRlsHelpers
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:connection) { ActiveRecord::Base.connection }
   let!(:company_a) do
@@ -194,5 +195,45 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
     end
 
     expect { TimekeepingKioskSetting.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_settings/)
+  end
+
+  # p1.08 B4a: extend and renew stay inside the device's company, and the
+  # renewal reminder job reaches every company's tablets only by finding them
+  # as system and writing each under its own scope [R4-SF2].
+  it "keeps session extension and renewal reminders inside each company, and the reminder job reaches both" do
+    kiosk = Timekeeping::Kiosk.new
+    paired = [ [ company_a, admin_a ], [ company_b, create(:user, role: :org_admin, organization: company_b.organization, company: company_b) ] ]
+      .to_h do |company, admin|
+        TenantScope.with_company(company.id) do
+          auth = ->(_locked) { admin }
+          ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+          site_id = Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
+          created = kiosk.create_device!(company: company, site_id: site_id, name: "Lobby #{company.id}", authorize: auth)
+          device_id = created[:device][:id].to_i
+          kiosk.pair_device!(company_id: company.id, device_id: device_id, pairing_code: created[:pairing_code])
+          [ company.id, device_id ]
+        end
+      end
+
+    TenantScope.with_company(company_b.id) do
+      expect(TimekeepingKioskDevice.where(id: paired[company_a.id]).update_all(renewal_7d_reminded_at: Time.current)).to eq(0)
+      expect(TimekeepingKioskSession.where(kiosk_device_id: paired[company_a.id]).update_all(expires_at: 10.minutes.from_now)).to eq(0)
+      expect do
+        kiosk.renew_device!(company: company_b, device_id: paired[company_a.id], authorize: ->(_locked) { admin_a })
+      end.to raise_error(Timekeeping::Kiosk::NotFoundError)
+    end
+    expect { TimekeepingKioskDevice.where(renewal_7d_reminded_at: nil).limit(1).load }
+      .to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_devices/)
+
+    travel_to(23.days.from_now + 1.minute) do
+      expect(TenantScope.current).to be_nil
+      TimekeepingKioskRenewalReminderJob.perform_now
+    end
+    paired.each do |company_id, device_id|
+      TenantScope.with_company(company_id) do
+        expect(TimekeepingKioskDevice.find(device_id).renewal_7d_reminded_at).to be_present
+        expect(PortalNotificationEvent.where(company_id: company_id, event_type: "timekeeping_kiosk_renewal_due").count).to eq(1)
+      end
+    end
   end
 end

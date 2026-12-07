@@ -8,6 +8,8 @@ module Timekeeping
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     PAIRING_CODE_TTL = 15.minutes
     DEFAULT_DEVICE_TTL_DAYS = 30
+    # Renew never keeps a pairing past this; then the tablet is paired again.
+    MAX_PAIRING_AGE = 90.days
     SESSION_TTL = 2.minutes
     MAX_ACTION_KEY_LENGTH = Timekeeping::PhoneClock::MAX_ACTION_KEY_LENGTH
     ACTION_KEY_PATTERN = Timekeeping::PhoneClock::ACTION_KEY_PATTERN
@@ -16,6 +18,10 @@ module Timekeeping
     # 4.20). They're recorded, never required.
     BREAK_CHECKS = %w[still_on_break forgot_break_end].freeze
     SHIFT_CHECKS = %w[still_working forgot_clock_out].freeze
+    # Failures of the tablet itself; extend leaves them on their usual path.
+    DEVICE_FAILURE_CODES = %w[kiosk_device_unauthorized kiosk_device_expired].freeze
+    # Errors from a work choice the tablet chose from an old list (spec 8.4).
+    STALE_CATEGORY_CODES = %w[assignment_changed work_category_archived work_category_not_assigned].freeze
 
     class Error < StandardError
       attr_reader :code, :status, :details, :retry_after
@@ -633,6 +639,67 @@ module Timekeeping
       end
     end
 
+    # Renew (spec 8.8): moves a paired tablet's expiry to min(now + 30 days,
+    # paired_at + 90 days) and clears both renewal reminders in the same
+    # update. Past 90 days the tablet must be paired again with a new code,
+    # which also rotates its token.
+    def renew_device!(company:, device_id:, authorize:)
+      parsed_device_id = parse_positive_id!(device_id, code: "invalid_device", message: "Invalid kiosk device ID.")
+
+      with_admin_locked_company(company, authorize: authorize) do |locked_company, activation, actor|
+        device = TimekeepingKioskDevice.where(company_id: locked_company.id)
+          .lock("FOR UPDATE")
+          .find_by(id: parsed_device_id)
+        raise NotFoundError.new("device_not_found", "Kiosk device not found.") unless device
+
+        site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: device.site_id)
+        now = Time.current
+        limit = device.paired_at && device.paired_at + MAX_PAIRING_AGE
+        reason = if device.revoked? then "revoked"
+        elsif device.pending_pairing? then "pending"
+        elsif device.module_switch_id != activation.id then "re_pair_required"
+        elsif device.expired?(now) then "expired"
+        elsif !site&.active? then "site_archived"
+        elsif now >= limit then "pairing_age_limit"
+        end
+        raise renew_not_allowed_error(reason) if reason
+
+        new_expires_at = [ now + DEFAULT_DEVICE_TTL_DAYS.days, limit ].min
+        if new_expires_at > device.expires_at
+          previous_expires_at = device.expires_at
+          device.update!(expires_at: new_expires_at, renewal_7d_reminded_at: nil, renewal_1d_reminded_at: nil)
+
+          AuditLog.record!(
+            user: actor,
+            organization_id: locked_company.organization_id,
+            company_id: locked_company.id,
+            action: "timekeeping_kiosk#device_renewed",
+            record_type: "TimekeepingKioskDevice",
+            record_id: device.id,
+            event_category: "configuration",
+            metadata: {
+              kiosk_device_id: device.id,
+              site_id: device.site_id,
+              name: device.name,
+              previous_expires_at: previous_expires_at.iso8601,
+              expires_at: new_expires_at.iso8601
+            }
+          )
+        # Already at the 90-day limit: renewing again can't move it. A repeat
+        # that doesn't advance a tablet short of the limit (the same instant
+        # as pairing or the last renewal) is harmless and changes nothing.
+        elsif device.expires_at >= limit
+          raise renew_not_allowed_error("pairing_age_limit")
+        end
+
+        active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
+          .active
+          .where("expires_at > ?", now)
+          .exists?
+        serialize_admin_device(device, active_session: active_session, current_activation_id: activation.id)
+      end
+    end
+
     # Manager unlocks (spec 7.2, 8.8). Each writes an append-only unlock event
     # and an audit row; counts covered by it start again. They work while the
     # switch is paused so a paused site can always be reopened.
@@ -777,7 +844,9 @@ module Timekeeping
           device_token_digest: token_digest,
           paired_at: now,
           expires_at: expires_at,
-          last_seen_at: now
+          last_seen_at: now,
+          renewal_7d_reminded_at: nil,
+          renewal_1d_reminded_at: nil
         )
 
         audit_kiosk_event!(
@@ -960,11 +1029,7 @@ module Timekeeping
           .includes(:punches, work_choice_record: %i[site work_category schedule review_group])
           .first
 
-        allowed_categories = assignment.assignment_categories
-          .includes(:work_category)
-          .select { |ac| ac.work_category&.active? }
-          .sort_by { |ac| [ ac.work_category.name.downcase, ac.work_category.id ] }
-          .map { |ac| { "id" => ac.work_category.id.to_s, "name" => ac.work_category.name, "code" => ac.work_category.code } }
+        allowed_categories = allowed_work_categories(assignment)
 
         active_break = active_break_for(locked_company, active_shift)
         calendar = resolve_calendar(locked_company.id, now)
@@ -1003,12 +1068,15 @@ module Timekeeping
           "worker" => {
             "display_name" => worker_display_name(employee),
             "status" => active_shift ? active_shift.status : "clocked_out",
-            "active_shift" => active_shift ? serialize_shift(active_shift) : nil,
+            "active_shift" => active_shift ? serialize_shift(active_shift).merge(
+              "open_check" => StaleShiftCheck.open_check(active_shift, at: now)
+            ) : nil,
             "active_break" => active_break ? serialize_active_break(active_break, at: now) : nil,
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
             "break_types" => settings.break_types
-          }
+          },
+          "session_max_expires_at" => session_max_expires_at(session, device).in_time_zone(calendar[:timezone]).iso8601(3)
         }
       end
 
@@ -1052,6 +1120,47 @@ module Timekeeping
       end
     end
 
+    # "Still here?" (spec 8.5): moves the session's expiry to
+    # min(now + 2 min, started_at + 15 min, device expiry), under the punch
+    # lock order with every punch check. A failed check closes the session
+    # and the close commits before the error is raised. Repeating it is
+    # harmless, so it takes no idempotency key and writes no audit row.
+    def extend_worker_session!(company_id:, device_id:, device_token:, session_token:)
+      with_fenced_kiosk_punch_locks(
+        company_id: company_id,
+        device_id: device_id,
+        device_token: device_token,
+        session_token: session_token,
+        on_revalidation_failure: :close_session
+      ) do |locked_company, _activation, device, session, _site, _employee, _subject, _assignment, _recheck, now|
+        calendar = resolve_calendar(locked_company.id, now)
+        max_expires_at = session_max_expires_at(session, device)
+        if session.expires_at >= max_expires_at
+          raise ConflictError.new(
+            "session_extension_limit",
+            "This sign-in can't be extended any further. Sign in again.",
+            details: { "session_max_expires_at" => max_expires_at.in_time_zone(calendar[:timezone]).iso8601(3) }
+          )
+        end
+
+        # Before the cap, a same-instant repeat or a small clock step-back
+        # can't move the expiry forward; the stored expiry stays and the
+        # repeat is harmless.
+        expires_at = [ now + SESSION_TTL, max_expires_at ].min
+        if expires_at > session.expires_at
+          session.update!(expires_at: expires_at)
+        else
+          expires_at = session.expires_at
+        end
+        {
+          "expires_at" => expires_at.in_time_zone(calendar[:timezone]).iso8601(3),
+          "server_now" => now.in_time_zone(calendar[:timezone]).iso8601(3),
+          "ttl_seconds" => (expires_at - now).floor,
+          "session_max_expires_at" => max_expires_at.in_time_zone(calendar[:timezone]).iso8601(3)
+        }
+      end
+    end
+
     def clock_in!(company_id:, device_id:, device_token:, session_token:, action_key:, work_category_id: nil, assignment_version: nil)
       key = normalize_action_key!(action_key)
       parsed_category_id = normalize_optional_positive_id!(
@@ -1070,7 +1179,7 @@ module Timekeeping
         device_id: device_id,
         device_token: device_token,
         session_token: session_token
-      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck|
+      ) do |locked_company, activation, device, session, site, employee, subject, assignment, recheck|
         fingerprint = build_fingerprint(
           action_type: "clock_in",
           company_id: locked_company.id,
@@ -1088,13 +1197,22 @@ module Timekeeping
         end
 
         validated_choice = if parsed_category_id
-          validate_kiosk_work_choice!(
-            company: locked_company,
-            subject: subject,
-            site_id: site.id,
-            work_category_id: parsed_category_id,
-            assignment_version: parsed_version
-          )
+          begin
+            validate_kiosk_work_choice!(
+              company: locked_company,
+              subject: subject,
+              site_id: site.id,
+              work_category_id: parsed_category_id,
+              assignment_version: parsed_version
+            )
+          rescue ConflictError, ValidationError => error
+            raise unless STALE_CATEGORY_CODES.include?(error.code)
+
+            # The current choices, read under the same locks, so the tablet
+            # can redraw them without signing in again.
+            worker = { "assignment_version" => assignment.version, "allowed_work_categories" => allowed_work_categories(assignment) }
+            raise error.class.new(error.code, error.message, details: error.details.merge("worker" => worker))
+          end
         end
 
         active = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
@@ -1106,7 +1224,7 @@ module Timekeeping
             action_type: "clock_in",
             code: "already_clocked_in",
             message: "You are already clocked in.",
-            details: active_shift_details(locked_company, active),
+            details: worker_state_details(locked_company, active, Time.current),
             company: locked_company,
             subject: subject,
             employee: employee,
@@ -1130,7 +1248,7 @@ module Timekeeping
             action_type: "clock_in",
             code: "overlapping_shift",
             message: "This clock-in overlaps an existing shift.",
-            details: { "conflicting_shift" => serialize_shift(overlapping) },
+            details: worker_state_details(locked_company, nil, Time.current).merge("conflicting_shift" => serialize_shift(overlapping)),
             company: locked_company,
             subject: subject,
             employee: employee,
@@ -1173,12 +1291,22 @@ module Timekeeping
       end
     end
 
-    def clock_out!(company_id:, device_id:, device_token:, session_token:, action_key:, shift_id: nil)
+    # shift_check is the answer to the stale-shift question (spec 4.20, 8.4).
+    # It is recorded, never required: a forgotten clock-out, or no answer on a
+    # shift that is stale at the recorded time, saves and writes a
+    # stale_shift_review in the same transaction, and so does a clock-out of
+    # a long unscheduled shift (8.12).
+    def clock_out!(company_id:, device_id:, device_token:, session_token:, action_key:, shift_id: nil, shift_check: nil)
       key = normalize_action_key!(action_key)
       requested_shift_id = normalize_optional_positive_id!(
         shift_id,
         code: "invalid_shift_id",
         message: "Supply a valid shift ID."
+      )
+      normalized_shift_check = normalize_optional_choice!(
+        shift_check, SHIFT_CHECKS,
+        code: "invalid_shift_check",
+        message: "Supply still_working or forgot_clock_out for shift_check."
       )
 
       with_fenced_kiosk_punch_locks(
@@ -1193,7 +1321,8 @@ module Timekeeping
           clock_subject_id: subject.id,
           kiosk_device_id: device.id,
           site_id: site.id,
-          shift_id: requested_shift_id
+          shift_id: requested_shift_id,
+          extra: normalized_shift_check ? { shift_check: normalized_shift_check } : {}
         )
 
         if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_out", fingerprint))
@@ -1205,12 +1334,12 @@ module Timekeeping
           .lock("FOR UPDATE")
           .first
         occurred_at = recheck.call(capture_punch_at!(employee))
-
-        unless shift
-          next record_rejected_outcome!(
+        reject = lambda do |code, message, details = nil|
+          record_rejected_outcome!(
             action_type: "clock_out",
-            code: "not_clocked_in",
-            message: "You are not currently clocked in.",
+            code: code,
+            message: message,
+            details: details || worker_state_details(locked_company, shift, occurred_at),
             company: locked_company,
             subject: subject,
             employee: employee,
@@ -1221,51 +1350,13 @@ module Timekeeping
           )
         end
 
-        if shift.on_break?
-          next record_rejected_outcome!(
-            action_type: "clock_out",
-            code: "shift_on_break",
-            message: "End your break before clocking out.",
-            details: active_shift_details(locked_company, shift, at: occurred_at),
-            company: locked_company,
-            subject: subject,
-            employee: employee,
-            device: device,
-            session: session,
-            action_key: key,
-            fingerprint: fingerprint
-          )
-        end
-
+        next reject.call("not_clocked_in", "You are not currently clocked in.") unless shift
+        next reject.call("shift_on_break", "End your break before clocking out.") if shift.on_break?
         if requested_shift_id && shift.id != requested_shift_id
-          next record_rejected_outcome!(
-            action_type: "clock_out",
-            code: "shift_mismatch",
-            message: "Your active shift changed. Refresh and try again.",
-            details: { "active_shift" => serialize_shift(shift) },
-            company: locked_company,
-            subject: subject,
-            employee: employee,
-            device: device,
-            session: session,
-            action_key: key,
-            fingerprint: fingerprint
-          )
+          next reject.call("shift_mismatch", "Your active shift changed. Refresh and try again.")
         end
-
         if occurred_at < shift.clocked_in_at
-          next record_rejected_outcome!(
-            action_type: "clock_out",
-            code: "invalid_clock_out_time",
-            message: "Clock-out time cannot be earlier than clock-in time.",
-            company: locked_company,
-            subject: subject,
-            employee: employee,
-            device: device,
-            session: session,
-            action_key: key,
-            fingerprint: fingerprint
-          )
+          next reject.call("invalid_clock_out_time", "Clock-out time cannot be earlier than clock-in time.")
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
@@ -1276,20 +1367,16 @@ module Timekeeping
           .order(:id)
           .first
         if overlapping
-          next record_rejected_outcome!(
-            action_type: "clock_out",
-            code: "overlapping_shift",
-            message: "This clock-out overlaps an existing shift.",
-            details: { "conflicting_shift" => serialize_shift(overlapping) },
-            company: locked_company,
-            subject: subject,
-            employee: employee,
-            device: device,
-            session: session,
-            action_key: key,
-            fingerprint: fingerprint
+          next reject.call(
+            "overlapping_shift",
+            "This clock-out overlaps an existing shift.",
+            worker_state_details(locked_company, shift, occurred_at).merge("conflicting_shift" => serialize_shift(overlapping))
           )
         end
+
+        # Decided before the shift completes, from the clock-in and its
+        # captured schedule only.
+        stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at)
 
         # Same policy totals as phone clock-out, including breaks taken by phone.
         completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
@@ -1308,6 +1395,21 @@ module Timekeeping
           unpaid_break_seconds: computed[:unpaid_break_seconds]
         )
 
+        reviews = [
+          record_automatic_stale_review!(
+            shift: shift,
+            employee: employee,
+            action_kind: "clock_out",
+            brk: nil,
+            clock_out: true,
+            check: stale_check,
+            shift_check: normalized_shift_check,
+            recorded_at: occurred_at,
+            action_key: key,
+            channel: kiosk_review_channel(device, session)
+          )
+        ].compact
+
         record_kiosk_clock_evidence!(
           action_type: "clock_out",
           response_status: 200,
@@ -1323,20 +1425,31 @@ module Timekeeping
           calendar: calendar,
           action_key: key,
           fingerprint: fingerprint,
-          existing_punches: nil
+          existing_punches: nil,
+          extra_payload: { "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) } },
+          extra_audit_metadata: { shift_check: normalized_shift_check, review_exception_ids: reviews.map(&:id) }
         )
       end
     end
 
     # Breaks mirror PhoneClock#start_break! and #end_break! inside the punch
     # lock order, with the replay check after full revalidation (spec 8.6).
-    def start_break!(company_id:, device_id:, device_token:, session_token:, action_key:, break_type:, shift_id: nil)
+    # A break started on a stale shift with no answer starts anyway and
+    # writes a stale_shift_review naming the new break.
+    def start_break!(company_id:, device_id:, device_token:, session_token:, action_key:, break_type:, shift_id: nil,
+                     shift_check: nil)
       key = normalize_action_key!(action_key)
       normalized_type = normalize_kiosk_break_type!(break_type)
       requested_shift_id = normalize_optional_positive_id!(
         shift_id,
         code: "invalid_shift_id",
         message: "Supply a valid shift ID."
+      )
+      # A forgotten clock-out is a clock-out, never a break start.
+      normalized_shift_check = normalize_optional_choice!(
+        shift_check, %w[still_working],
+        code: "invalid_shift_check",
+        message: "Supply still_working for shift_check, or leave it out."
       )
 
       with_fenced_kiosk_punch_locks(
@@ -1352,7 +1465,7 @@ module Timekeeping
           kiosk_device_id: device.id,
           site_id: site.id,
           shift_id: requested_shift_id,
-          extra: { break_type: normalized_type }
+          extra: { break_type: normalized_type, shift_check: normalized_shift_check }.compact
         )
 
         if (replayed = replay_or_conflict!(locked_company, subject, key, "break_start", fingerprint))
@@ -1398,6 +1511,7 @@ module Timekeeping
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
+        stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at)
         shift.update!(status: "on_break")
         brk = TimekeepingBreak.create!(
           company: locked_company,
@@ -1422,6 +1536,20 @@ module Timekeeping
           start_action_key: key,
           metadata: { "site_id" => site.id, "site_name" => site.name, "kiosk_device_name" => device.name }
         )
+        reviews = [
+          record_automatic_stale_review!(
+            shift: shift,
+            employee: employee,
+            action_kind: "break_start",
+            brk: brk,
+            clock_out: false,
+            check: stale_check,
+            shift_check: normalized_shift_check,
+            recorded_at: occurred_at,
+            action_key: key,
+            channel: kiosk_review_channel(device, session)
+          )
+        ].compact
 
         payload = {
           "action" => "break_start",
@@ -1431,7 +1559,8 @@ module Timekeeping
           "timezone" => shift.timezone,
           "site" => { "id" => site.id.to_s, "name" => site.name },
           "break" => serialize_kiosk_break(brk),
-          "shift" => serialize_shift(shift)
+          "shift" => serialize_shift(shift),
+          "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
         }
         record_kiosk_break_action!(
           action_type: "break_start",
@@ -1446,7 +1575,13 @@ module Timekeeping
           action_key: key,
           fingerprint: fingerprint,
           payload: payload,
-          audit_metadata: { break_id: brk.id, break_type: brk.break_type, work_date: brk.start_work_date.iso8601 }
+          audit_metadata: {
+            break_id: brk.id,
+            break_type: brk.break_type,
+            shift_check: normalized_shift_check,
+            review_exception_ids: reviews.map(&:id),
+            work_date: brk.start_work_date.iso8601
+          }
         )
       end
     end
@@ -1603,6 +1738,7 @@ module Timekeeping
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
+        stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at)
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: brk.break_type,
           started_at: brk.started_at,
@@ -1628,13 +1764,7 @@ module Timekeeping
           unpaid_break_seconds: totals.fetch("unpaid_break_seconds")
         )
 
-        review_channel = {
-          capture_channel: "kiosk",
-          actor_user: nil,
-          employee_account_link: nil,
-          kiosk_device: device,
-          kiosk_session: session
-        }
+        review_channel = kiosk_review_channel(device, session)
         reviews = []
         if rule[:long]
           reviews << LongBreakRule.record_review!(
@@ -1679,16 +1809,20 @@ module Timekeeping
             fingerprint: Digest::SHA256.hexdigest("#{fingerprint}/clock_out"),
             existing_punches: nil
           ).payload
-          if forgot_clock_out
-            reviews << record_stale_shift_review!(
-              shift: shift,
-              brk: brk,
-              recorded_at: occurred_at,
-              action_key: key,
-              channel: review_channel
-            )
-          end
         end
+        stale_review = record_automatic_stale_review!(
+          shift: shift,
+          employee: employee,
+          action_kind: clock_out_requested ? "break_end_clock_out" : "break_end",
+          brk: brk,
+          clock_out: clock_out_requested == true,
+          check: stale_check,
+          shift_check: normalized_shift_check,
+          recorded_at: occurred_at,
+          action_key: key,
+          channel: review_channel
+        )
+        reviews << stale_review if stale_review
 
         payload = {
           "action" => clock_out_requested ? "break_end_clock_out" : "break_end",
@@ -1814,14 +1948,22 @@ module Timekeeping
     # Employee -> ClockSubject -> credential -> session is the same worker order
     # sign-in and staff credential changes use, so they serialize on the
     # clock subject instead of deadlocking. The yielded recheck re-reads the
-    # clock after any later lock wait.
-    def with_fenced_kiosk_punch_locks(company_id:, device_id:, device_token:, session_token:)
+    # clock after any later lock wait, and verified_at is the time the last
+    # check passed.
+    #
+    # With on_revalidation_failure: :close_session (session extension, spec
+    # 8.5), a worker, credential, site, assignment or session failure closes
+    # the session in this transaction, lets it commit, and raises the error
+    # afterwards, so the close survives the error response [R2-NB3]. Device
+    # failures keep their usual path.
+    def with_fenced_kiosk_punch_locks(company_id:, device_id:, device_token:, session_token:, on_revalidation_failure: :raise)
       device_digest = KioskPinVerifier.digest_token(device_token)
       session_digest = KioskPinVerifier.digest_token(session_token)
       raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless device_digest
       raise UnauthorizedError.new("kiosk_session_unauthorized", "Sign in with your worker code and PIN first.") unless session_digest
 
-      with_kiosk_company_lock(company_id) do |locked_company, activation|
+      failure_to_raise = nil
+      result = with_kiosk_company_lock(company_id) do |locked_company, activation|
         device = lock_and_verify_device!(
           company: locked_company,
           activation: activation,
@@ -1840,53 +1982,95 @@ module Timekeeping
         end
         probed_session_id, probed_employee_id, probed_subject_id = probe
 
-        site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+        begin
+          site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
 
-        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: probed_employee_id)
-        subject = TimekeepingClockSubject
-          .where(company_id: locked_company.id, employee_id: probed_employee_id)
-          .lock("FOR UPDATE")
-          .find_by(id: probed_subject_id)
-        credential = TimekeepingKioskWorkerCredential
-          .where(company_id: locked_company.id, employee_id: probed_employee_id, clock_subject_id: probed_subject_id)
-          .lock("FOR SHARE")
-          .first
+          employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: probed_employee_id)
+          subject = TimekeepingClockSubject
+            .where(company_id: locked_company.id, employee_id: probed_employee_id)
+            .lock("FOR UPDATE")
+            .find_by(id: probed_subject_id)
+          credential = TimekeepingKioskWorkerCredential
+            .where(company_id: locked_company.id, employee_id: probed_employee_id, clock_subject_id: probed_subject_id)
+            .lock("FOR SHARE")
+            .first
 
-        session = TimekeepingKioskSession
-          .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
-          .lock("FOR UPDATE")
-          .find_by(id: probed_session_id)
-        unless session&.active? && session.module_switch_id == activation.id && session.site_id == site.id
-          raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
-        end
+          session = TimekeepingKioskSession
+            .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
+            .lock("FOR UPDATE")
+            .find_by(id: probed_session_id)
+          unless session&.active? && session.module_switch_id == activation.id && session.site_id == site.id
+            raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
+          end
 
-        unless employee && employee_eligible_for_kiosk?(employee, Time.current)
-          raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
-        end
-        unless credential&.active? && !credential.locked?
-          raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.")
-        end
-        raise ForbiddenError.new("worker_ineligible", "Worker clock profile is unavailable.") unless subject
-
-        assignment = lock_and_verify_site_assignment!(
-          company: locked_company,
-          clock_subject: subject,
-          site_id: site.id
-        )
-
-        recheck = lambda do |at|
-          assert_worker_session_current!(device, session, at)
-          unless employee_eligible_for_kiosk?(employee, at)
+          unless employee && employee_eligible_for_kiosk?(employee, Time.current)
             raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
           end
-          raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.") if credential.locked?(at)
+          unless credential&.active? && !credential.locked?
+            raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.")
+          end
+          raise ForbiddenError.new("worker_ineligible", "Worker clock profile is unavailable.") unless subject
 
-          at
+          assignment = lock_and_verify_site_assignment!(
+            company: locked_company,
+            clock_subject: subject,
+            site_id: site.id
+          )
+
+          recheck = lambda do |at|
+            assert_worker_session_current!(device, session, at)
+            unless employee_eligible_for_kiosk?(employee, at)
+              raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
+            end
+            raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.") if credential.locked?(at)
+
+            at
+          end
+          verified_at = recheck.call(Time.current.floor(6))
+        rescue ForbiddenError, UnauthorizedError => error
+          raise unless on_revalidation_failure == :close_session && DEVICE_FAILURE_CODES.exclude?(error.code)
+
+          close_session_after_failed_revalidation!(
+            locked_company: locked_company,
+            device: device,
+            session_digest: session_digest,
+            session_id: probed_session_id,
+            employee_id: probed_employee_id,
+            clock_subject_id: probed_subject_id,
+            error: error
+          )
+          failure_to_raise = error
+          next
         end
-        recheck.call(Time.current)
 
-        yield locked_company, activation, device, session, site, employee, subject, assignment, recheck
+        yield locked_company, activation, device, session, site, employee, subject, assignment, recheck, verified_at
       end
+      raise failure_to_raise if failure_to_raise
+
+      result
+    end
+
+    # Takes the worker locks still missing in canonical order (Employee ->
+    # ClockSubject -> session), then closes the session if it is still
+    # active. A session that fails because it expired closes as expired.
+    def close_session_after_failed_revalidation!(locked_company:, device:, session_digest:, session_id:, employee_id:,
+                                                 clock_subject_id:, error:)
+      Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: employee_id)
+      TimekeepingClockSubject.where(company_id: locked_company.id, employee_id: employee_id)
+        .lock("FOR UPDATE")
+        .find_by(id: clock_subject_id)
+      session = TimekeepingKioskSession
+        .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
+        .lock("FOR UPDATE")
+        .find_by(id: session_id)
+      return unless session&.active?
+
+      session.update!(
+        status: error.code == "kiosk_session_expired" ? "expired" : "revoked",
+        session_token_digest: nil,
+        ended_at: Time.current,
+        ended_reason: "extend_revalidation_failed"
+      )
     end
 
     # A device paired under an earlier activation stays unusable after the
@@ -2096,7 +2280,7 @@ module Timekeeping
     def record_kiosk_clock_evidence!(
       action_type:, response_status:, company:, activation:, subject:, employee:, shift:,
       device:, session:, site:, occurred_at:, calendar:, action_key:, fingerprint:,
-      existing_punches:, validated_choice: nil
+      existing_punches:, validated_choice: nil, extra_payload: {}, extra_audit_metadata: {}
     )
       punch = TimekeepingPunch.create!(
         company: company,
@@ -2166,7 +2350,7 @@ module Timekeeping
         "site" => { "id" => site.id.to_s, "name" => site.name },
         "punch" => serialize_punch(punch),
         "shift" => serialize_shift(shift, punches: punches, work_choice: work_choice_record)
-      }
+      }.merge(extra_payload)
 
       TimekeepingClockAction.create!(
         company: company,
@@ -2203,6 +2387,7 @@ module Timekeeping
         audit_metadata[:work_choice_record_id] = work_choice_record.id
         audit_metadata[:work_category_id] = work_choice_record.work_category_id
       end
+      audit_metadata.merge!(extra_audit_metadata)
 
       audit_kiosk_event!(
         company: company,
@@ -2293,21 +2478,13 @@ module Timekeeping
       raise ModuleSwitch::Off, "This module is off" unless locked_company.demo?
     end
 
-    # Every stored break rejection, and a clock rejection on a break, says
-    # where the worker stands, so the tablet can show the break correctly.
+    # Every stored break and clock rejection says where the worker stands,
+    # so the tablet can show the shift and break correctly (spec 8.4).
     def worker_state_details(locked_company, shift, at)
       details = {
         "worker_status" => shift ? shift.status : "clocked_out",
         "active_shift" => shift ? serialize_shift(shift) : nil
       }
-      brk = active_break_for(locked_company, shift)
-      details["active_break"] = serialize_active_break(brk, at: at) if brk
-      details
-    end
-
-    # Clock rejections keep their shape and add the break when on one.
-    def active_shift_details(locked_company, shift, at: Time.current)
-      details = { "active_shift" => serialize_shift(shift) }
       brk = active_break_for(locked_company, shift)
       details["active_break"] = serialize_active_break(brk, at: at) if brk
       details
@@ -2384,13 +2561,50 @@ module Timekeeping
       Result.new(status_code: response_status, payload: payload, replayed: false)
     end
 
-    # "No, I forgot to clock out" on a break (spec 4.20). The automatic write
-    # for an unanswered stale shift needs StaleShiftCheck and ships later.
-    def record_stale_shift_review!(shift:, brk:, recorded_at:, action_key:, channel:)
+    STALE_REVIEW_ACTION_LABELS = {
+      "clock_out" => "Clocked out",
+      "break_start" => "Started a break",
+      "break_end" => "Ended a break",
+      "break_end_clock_out" => "Ended a break and clocked out"
+    }.freeze
+    STALE_REVIEW_REASONS = {
+      "forgot_clock_out" => "The worker said they forgot to clock out, so the clock-out time is when they reported it.",
+      "none" => "The shift was still open past its expected end, and the worker didn't say whether they were still working.",
+      "long_unscheduled" => "The shift was open 12 hours or more with no matching schedule, so a manager should check the clock-out time."
+    }.freeze
+
+    # The stale-shift writes (spec 4.20, 8.4, 8.6, 8.12), at the recorded
+    # time, in the action's transaction:
+    # - "No, I forgot to clock out": always, worker_answer forgot_clock_out;
+    # - no answer on a stale shift: worker_answer none;
+    # - otherwise a clock-out of a shift with no matching schedule occurrence,
+    #   open 12 hours or more: check_reason long_unscheduled, with whatever
+    #   the worker answered.
+    # At most one per action, so an answered 15-hour shift gets one, not two.
+    def record_automatic_stale_review!(shift:, employee:, action_kind:, brk:, clock_out:, check:, shift_check:,
+                                       recorded_at:, action_key:, channel:)
+      answer, check_reason = if shift_check == "forgot_clock_out"
+        [ "forgot_clock_out", check[:reason] || "worker_report" ]
+      elsif shift_check.nil? && StaleShiftCheck.stale?(check)
+        [ "none", check[:reason] ]
+      elsif clock_out && StaleShiftCheck.long_unscheduled?(check)
+        [ shift_check || "none", "long_unscheduled" ]
+      end
+      return nil unless answer
+
+      metadata = {
+        "action_kind" => action_kind,
+        "worker_answer" => answer,
+        "check_reason" => check_reason,
+        "open_seconds" => check[:open_seconds],
+        "occurrence" => StaleShiftCheck.serialize_occurrence(check[:occurrence], shift.timezone)
+      }
+      metadata["break_id"] = brk.id.to_s if brk
+      open_label = "#{check[:open_seconds] / 3600} h #{(check[:open_seconds] % 3600) / 60} min"
       ReviewExceptions.record!(
         company_id: shift.company_id,
         clock_subject_id: shift.clock_subject_id,
-        employee_id: brk.employee_id,
+        employee_id: employee.id,
         shift_id: shift.id,
         module_switch_id: shift.module_switch_id,
         exception_type: "stale_shift_review",
@@ -2399,17 +2613,35 @@ module Timekeeping
         work_date: shift.clock_in_work_date,
         workweek_started_on: shift.workweek_started_on,
         timezone: shift.timezone,
-        reason: "The worker said they forgot to clock out, so the clock-out time is when they reported it.",
-        evidence_summary: "Clocked out from a break at the report time. Worker answer: forgot to clock out.",
+        reason: STALE_REVIEW_REASONS.fetch(check_reason == "long_unscheduled" ? "long_unscheduled" : answer),
+        evidence_summary: "#{STALE_REVIEW_ACTION_LABELS.fetch(action_kind)} #{open_label} after clock-in. " \
+          "Worker answer: #{answer.tr('_', ' ')}.",
         client_action_key: derived_child_action_key(action_key, "stale_shift_review"),
-        metadata: {
-          "action_kind" => "break_end_clock_out",
-          "break_id" => brk.id.to_s,
-          "worker_answer" => "forgot_clock_out",
-          "open_seconds" => TimekeepingBreak.actual_interval_seconds(shift.clocked_in_at, recorded_at)
-        },
+        metadata: metadata,
         **channel
       )
+    end
+
+    def kiosk_review_channel(device, session)
+      {
+        capture_channel: "kiosk",
+        actor_user: nil,
+        employee_account_link: nil,
+        kiosk_device: device,
+        kiosk_session: session
+      }
+    end
+
+    def session_max_expires_at(session, device)
+      [ session.started_at + TimekeepingKioskSession::MAX_LIFETIME, device.expires_at ].min
+    end
+
+    def allowed_work_categories(assignment)
+      assignment.assignment_categories
+        .includes(:work_category)
+        .select { |ac| ac.work_category&.active? }
+        .sort_by { |ac| [ ac.work_category.name.downcase, ac.work_category.id ] }
+        .map { |ac| { "id" => ac.work_category.id.to_s, "name" => ac.work_category.name, "code" => ac.work_category.code } }
     end
 
     # Fixed length (89 to 100 characters) whatever the client key's length,
@@ -2490,6 +2722,8 @@ module Timekeeping
         pairing_expires_at: device.pairing_expires_at&.iso8601,
         paired_at: device.paired_at&.iso8601,
         expires_at: device.expires_at&.iso8601,
+        # Renew can't move expires_at past this (spec 8.8).
+        renew_limit_at: device.paired_at && (device.paired_at + MAX_PAIRING_AGE).iso8601,
         last_seen_at: device.last_seen_at&.iso8601,
         revoked_at: device.revoked_at&.iso8601,
         revocation_reason: device.revocation_reason,
@@ -2500,6 +2734,19 @@ module Timekeeping
         # A session issued under an earlier activation can no longer punch.
         active_session_present: active_session && device.paired? && !expired && !re_pair_required && device.site.active?
       }
+    end
+
+    RENEW_REFUSALS = {
+      "revoked" => "This time clock was removed. Set up a new one.",
+      "pending" => "This time clock hasn't been set up yet.",
+      "re_pair_required" => "This time clock must be set up again with a new code.",
+      "expired" => "This time clock's setup has ended. Set it up again with a new code.",
+      "site_archived" => "This time clock's site is archived.",
+      "pairing_age_limit" => "This time clock has reached its 90-day limit. Set it up again with a new code."
+    }.freeze
+
+    def renew_not_allowed_error(reason)
+      ValidationError.new("renew_not_allowed", RENEW_REFUSALS.fetch(reason), details: { "reason" => reason })
     end
 
     def identification_mode_for(company)

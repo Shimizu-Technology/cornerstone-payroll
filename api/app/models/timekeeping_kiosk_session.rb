@@ -2,6 +2,8 @@
 
 class TimekeepingKioskSession < ApplicationRecord
   STATUSES = %w[active ended expired revoked].freeze
+  # Extend moves expires_at forward, never past this from sign-in (spec 7.1).
+  MAX_LIFETIME = 15.minutes
   DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
 
   belongs_to :company
@@ -52,6 +54,9 @@ class TimekeepingKioskSession < ApplicationRecord
   def lifecycle_fields_consistent
     if started_at && expires_at && expires_at <= started_at
       errors.add(:expires_at, "must be after started_at")
+    end
+    if started_at && expires_at && expires_at > started_at + MAX_LIFETIME
+      errors.add(:expires_at, "must be within 15 minutes of started_at")
     end
 
     if active?

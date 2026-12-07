@@ -67,6 +67,19 @@ module Api
           end
         end
 
+        # "Still here?" (spec 8.5). No body and no idempotency key.
+        def extend_session
+          with_resolved_device do |company_id, device_id, device_token|
+            payload = service.extend_worker_session!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header
+            )
+            render json: payload, status: :ok
+          end
+        end
+
         def clock_in
           input = request.request_parameters
           with_resolved_device do |company_id, device_id, device_token|
@@ -93,7 +106,8 @@ module Api
               device_token: device_token,
               session_token: session_token_header,
               action_key: extract_action_key!,
-              shift_id: input["shift_id"]
+              shift_id: input["shift_id"],
+              shift_check: input["shift_check"]
             )
             response.headers["X-Idempotent-Replay"] = "true" if result.replayed
             render json: result.payload, status: result.status_code
@@ -110,7 +124,8 @@ module Api
               session_token: session_token_header,
               action_key: extract_action_key!,
               break_type: input["break_type"],
-              shift_id: input["shift_id"]
+              shift_id: input["shift_id"],
+              shift_check: input["shift_check"]
             )
             response.headers["X-Idempotent-Replay"] = "true" if result.replayed
             render json: result.payload, status: result.status_code
