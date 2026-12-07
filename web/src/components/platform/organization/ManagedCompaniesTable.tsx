@@ -1,0 +1,185 @@
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router';
+import { LockKeyhole, Search } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components/ui/table';
+import { companyPackagePath } from '@/lib/routes';
+import { cn } from '@/lib/utils';
+import {
+  ENFORCEMENT_LABELS, PAYER_LABELS, PLAN_LABELS, moduleLabel,
+  type ManagedCompanyEntitlement, type PlatformCatalog,
+} from '@/services/platform-entitlements';
+
+const COMPANY_FILTERS = [
+  { id: 'all', label: 'All companies' },
+  { id: 'live', label: 'Live payroll' },
+  { id: 'no_plan', label: 'No plan yet' },
+  { id: 'demo_practice', label: 'Demo & practice' },
+  { id: 'inactive', label: 'Inactive' },
+] as const;
+type CompanyFilter = typeof COMPANY_FILTERS[number]['id'];
+
+const SEARCH_DELAY_MS = 250;
+// Opaque on every header cell, so rows scrolling underneath never show through.
+const HEADER_CELL = 'sticky top-0 whitespace-nowrap bg-neutral-50 px-4 py-3 text-left text-xs font-medium text-neutral-600';
+const STICKY_COLUMN_EDGE = 'border-r border-neutral-200 shadow-[12px_0_18px_-14px_rgba(15,23,42,0.45)]';
+
+/** Counted against the client limit: active, live payroll, not a demo or practice copy. */
+const countsAsLiveClient = (company: ManagedCompanyEntitlement) =>
+  company.active && company.live_payroll && !company.demo && !company.practice_copy;
+
+function matchesFilter(company: ManagedCompanyEntitlement, filter: CompanyFilter): boolean {
+  if (filter === 'live') return countsAsLiveClient(company);
+  if (filter === 'no_plan') return company.legacy && !company.practice_copy;
+  if (filter === 'demo_practice') return company.demo || company.practice_copy;
+  if (filter === 'inactive') return !company.active;
+  return true;
+}
+
+function statusOf(company: ManagedCompanyEntitlement): { label: string; variant: 'success' | 'info' | 'outline' | 'default' } {
+  if (company.practice_copy) return { label: 'Practice copy', variant: 'outline' };
+  if (company.demo) return { label: 'Demo', variant: 'info' };
+  if (!company.active) return { label: 'Inactive', variant: 'default' };
+  if (company.live_payroll) return { label: 'Live payroll', variant: 'success' };
+  return { label: 'Not live yet', variant: 'default' };
+}
+
+function readCompanyFilter(value: string | null): CompanyFilter {
+  return COMPANY_FILTERS.some((item) => item.id === value) ? value as CompanyFilter : 'all';
+}
+
+/**
+ * Every company the organization manages, with its plan, add-ons, payer and
+ * enforcement. Search and filter live in the URL (q, show) so they survive
+ * reload and Back; each name opens that company's package and offers a way
+ * back here.
+ */
+export function ManagedCompaniesTable({ companies, catalog }: { companies: ManagedCompanyEntitlement[]; catalog: PlatformCatalog | null }) {
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const searchId = useId();
+  const captionId = useId();
+  const query = params.get('q') ?? '';
+  const filter = readCompanyFilter(params.get('show'));
+  const [search, setSearch] = useState(query);
+  // The q this box last wrote, so its own debounced write landing never overwrites what's being typed.
+  const written = useRef<string | null>(null);
+
+  // Back and Forward change the URL under the box; follow it.
+  useEffect(() => {
+    if (query === written.current) return;
+    written.current = null;
+    setSearch(query);
+  }, [query]);
+
+  // Typing replaces the history entry instead of adding one per letter.
+  useEffect(() => {
+    if (search === query) return;
+    const timer = window.setTimeout(() => {
+      written.current = search.trim() ? search : '';
+      setParams((current) => {
+        const next = new URLSearchParams(current);
+        if (search.trim()) next.set('q', search); else next.delete('q');
+        return next;
+      }, { replace: true });
+    }, SEARCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [query, search, setParams]);
+
+  function selectFilter(next: CompanyFilter) {
+    setParams((current) => {
+      const updated = new URLSearchParams(current);
+      if (next === 'all') updated.delete('show'); else updated.set('show', next);
+      return updated;
+    });
+  }
+
+  const needle = query.trim().toLowerCase();
+  const visible = useMemo(() => companies.filter((company) =>
+    matchesFilter(company, filter) && (!needle || company.name.toLowerCase().includes(needle))), [companies, filter, needle]);
+  const returnTo = `${location.pathname}${location.search}`;
+  const counts = useMemo(() => Object.fromEntries(COMPANY_FILTERS.map((item) =>
+    [item.id, companies.filter((company) => matchesFilter(company, item.id)).length])) as Record<CompanyFilter, number>, [companies]);
+
+  return (
+    <Card>
+      <CardHeader className="space-y-1">
+        <CardTitle>Managed companies</CardTitle>
+        <p className="text-sm text-neutral-600">Each company’s plan, add-ons, who pays, and whether its plan is enforced. Choose a name to open its package.</p>
+      </CardHeader>
+      <CardContent className="min-w-0 space-y-3">
+        <div className="relative max-w-md">
+          <label htmlFor={searchId} className="sr-only">Search companies</label>
+          <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" />
+          <input id={searchId} type="search" value={search} placeholder="Search companies" autoComplete="off"
+            onChange={(event) => setSearch(event.target.value)}
+            className="min-h-11 w-full rounded-full border border-neutral-300 bg-white pl-9 pr-4 text-base focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:min-h-10 sm:text-sm" />
+        </div>
+        {/* A chip row that scrolls sideways on its own, never the page (UI-01). */}
+        <div role="group" aria-label="Filter companies" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
+          {COMPANY_FILTERS.map((item) => (
+            <button key={item.id} type="button" aria-pressed={filter === item.id} onClick={() => selectFilter(item.id)}
+              className={cn('inline-flex min-h-11 flex-none items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-9',
+                filter === item.id ? 'border-primary-300 bg-primary-50 text-primary-900' : 'border-neutral-300 bg-white text-neutral-700 hover:border-neutral-400')}>
+              {item.label}
+              <span className="tabular-nums text-neutral-600">{counts[item.id]}</span>
+            </button>
+          ))}
+        </div>
+        <p id={captionId} className="text-sm text-neutral-600" aria-live="polite">
+          Showing {visible.length} of {companies.length} {companies.length === 1 ? 'company' : 'companies'}
+        </p>
+        {visible.length === 0
+          ? <div className="rounded-xl border border-dashed border-neutral-300 p-6 text-center text-sm text-neutral-700">
+            {companies.length === 0
+              ? 'This organization doesn’t manage any companies yet. Add one from Client Management.'
+              : 'No companies match. Clear the search or choose All companies.'}
+          </div>
+          // The table scrolls inside its own box both ways; its header row and company column stay put (UI-03).
+          // Plain cells with their own sticky classes: the corner (30) sits over the header (20), which sits over the company column (10).
+          : <Table aria-describedby={captionId} containerClassName="max-h-[28rem] rounded-xl border border-neutral-200">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <th scope="col" className={cn(HEADER_CELL, STICKY_COLUMN_EDGE, 'left-0 z-30')}>Company</th>
+                {['Status', 'Plan', 'Add-ons', 'Who pays', 'Plan enforcement'].map((label) => (
+                  <th key={label} scope="col" className={cn(HEADER_CELL, 'z-20')}>{label}</th>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {visible.map((company) => {
+                const status = statusOf(company);
+                return (
+                  <TableRow key={company.id} className="bg-white">
+                    <th scope="row" className={cn(STICKY_COLUMN_EDGE, 'sticky left-0 z-10 max-w-[11rem] whitespace-normal bg-inherit px-4 py-3 text-left text-sm font-medium text-neutral-900 sm:max-w-[16rem]')}>
+                      <Link to={`${companyPackagePath(company.id)}?${new URLSearchParams({ return_to: returnTo })}`}
+                        className="break-words text-primary-800 underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                        {company.name}
+                      </Link>
+                    </th>
+                    <TableCell className="px-4 py-3"><Badge variant={status.variant}>{status.label}</Badge></TableCell>
+                    <TableCell className="px-4 py-3">
+                      {company.practice_copy ? <span className="text-neutral-600">No package</span>
+                        : company.legacy || !company.plan_key ? <Badge variant="warning">No plan yet</Badge>
+                          : <span className="font-medium text-neutral-900">{PLAN_LABELS[company.plan_key]}</span>}
+                    </TableCell>
+                    <TableCell className="px-4 py-3 text-neutral-700">
+                      {company.addon_module_keys.length ? company.addon_module_keys.map((key) => moduleLabel(key, catalog)).join(', ') : 'None'}
+                    </TableCell>
+                    <TableCell className="px-4 py-3 text-neutral-700">{company.payer_type ? PAYER_LABELS[company.payer_type] : 'Not set'}</TableCell>
+                    <TableCell className="px-4 py-3">
+                      <span className="inline-flex items-center gap-1 text-neutral-800">
+                        {company.enforcement_mode === 'enforced' && <LockKeyhole aria-hidden="true" className="h-3.5 w-3.5" />}
+                        {ENFORCEMENT_LABELS[company.enforcement_mode]}
+                      </span>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>}
+      </CardContent>
+    </Card>
+  );
+}

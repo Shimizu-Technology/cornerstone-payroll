@@ -50,6 +50,9 @@ export interface KioskDeviceFields {
 export interface KioskPairResponse extends KioskDeviceFields {
   device_token: string;
   device: KioskDeviceInfo;
+  timezone?: string;
+  server_now?: string;
+  local_date?: string;
 }
 
 export interface KioskStatusResponse extends KioskDeviceFields {
@@ -112,6 +115,8 @@ export interface KioskLastActionProblem {
 export type KioskWorkerStatus = 'clocked_out' | 'working' | 'on_break';
 
 export interface KioskWorker {
+  /** Opaque worker id, when the server sends one. Two workers can share a display name; never match on it. */
+  id?: string;
   display_name: string;
   status: KioskWorkerStatus;
   active_shift: KioskShiftSummary | null;

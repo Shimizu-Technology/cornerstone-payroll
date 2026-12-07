@@ -129,7 +129,7 @@ describe('IdleScreen exit messages (4.14, 11.2 #16)', () => {
     [{ kind: 'breakNotEnded' }, 'Your break did NOT end.', 'brk'],
     [{ kind: 'closedMidCount', action: 'clock_out', slept: false }, 'Your clock-out was NOT saved.', 'err'],
     [{ kind: 'closedMidCount', action: 'clock_out', slept: true }, 'Your clock-out was NOT saved.', 'err'],
-    [{ kind: 'keepTrying', action: 'clock_in' }, "We don't know if your clock-in was saved.", 'info'],
+    [{ kind: 'keepTrying', action: 'clock_in', actionKey: 'kiosk-in-1' }, "We don't know if your clock-in was saved.", 'info'],
     [{ kind: 'unconfirmed', action: 'clock_in' }, "We don't know if your clock-in was saved.", 'err'],
     [{ kind: 'savedLate', action: 'clock_in' }, 'Your clock-in was saved.', 'ok'],
   ])('%o shows "%s" in the information column', (message, title, tone) => {
