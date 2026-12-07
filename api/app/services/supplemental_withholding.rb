@@ -213,7 +213,11 @@ class SupplementalWithholding
       end
       if snapshot["method_used"] == "standalone" && snapshot["classification"] == "supplemental"
         year = snapshot["tax_year"].to_i
-        lines << "No regular pay in #{year} to combine with. Withholding may be $0. Review the warning or enter an override."
+        lines << if snapshot["warning"] == STANDALONE_WARNING
+          "No regular pay in #{year} to combine with, so it withholds $0. Review the warning or enter an override."
+        else
+          "No regular pay in #{year} to combine with, so it was taxed on its own."
+        end
         if snapshot["requested_method"] == "aggregate" && snapshot.dig("eligibility", "eligible")
           lines << "Flat #{flat_rate} is allowed for this employee (withholding on #{snapshot.dig('eligibility', 'pay_date')}); set it on this run if you want it."
         end
@@ -369,7 +373,8 @@ class SupplementalWithholding
       else
         method_used = "standalone"
         method_withholding = standard_withholding(method_wages)
-        warning = STANDALONE_WARNING unless tips
+        # Approval needs a review only when that withholds nothing.
+        warning = STANDALONE_WARNING unless tips || method_withholding.positive?
       end
     end
 

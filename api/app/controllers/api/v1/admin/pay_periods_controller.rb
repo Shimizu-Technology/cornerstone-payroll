@@ -69,22 +69,14 @@ module Api
             return render json: { error: "Enter a review reason of 1 to 1,000 characters." }, status: :unprocessable_entity
           end
 
-          warnings = wage_warnings_for(@pay_period)
-          warning = warnings.find { |entry| entry.fetch(:key) == params[:warning_key] }
-          unless warning
+          result = PayrollWageWarnings.record_review!(period: @pay_period, warning_key: params[:warning_key], reason: reason,
+            user: current_user, audit_logs: pay_period_audit_logs(@pay_period))
+          unless result
             return render json: { error: "This warning has changed. Reload payroll and review the current warning." }, status: :conflict
           end
 
-          unless warning[:review]
-            log = AuditLog.record!(
-              user: current_user, company_id: @pay_period.company_id,
-              action: PayrollWageWarnings::REVIEW_ACTION, record_type: "pay_periods", record_id: @pay_period.id,
-              metadata: { warning_key: warning.fetch(:key), warning_code: warning.fetch(:code), reason: reason }
-            )
-            warnings = PayrollWageWarnings.new(@pay_period).warnings(audit_logs: [ *pay_period_audit_logs(@pay_period), log ])
-          end
-
-          render json: { wage_warnings: warnings }
+          logs = result.is_a?(AuditLog) ? [ *pay_period_audit_logs(@pay_period), result ] : pay_period_audit_logs(@pay_period)
+          render json: { wage_warnings: PayrollWageWarnings.new(@pay_period).warnings(audit_logs: logs) }
         end
 
         # PATCH /api/v1/admin/pay_periods/:id/supplemental_withholding_method

@@ -27,6 +27,22 @@ class PayrollWageWarnings
     annual_salary / (52 * covered_hours.to_d) if annual_salary
   end
 
+  # Records a staff review of one current warning, as the pay run's Record
+  # review does. nil when the warning changed (reload and review again).
+  def self.record_review!(period:, warning_key:, reason:, user:, audit_logs: nil)
+    audit_logs ||= AuditLog.where(company_id: period.company_id, record_type: "pay_periods", record_id: period.id,
+      action: REVIEW_ACTION).to_a
+    warning = new(period).warnings(audit_logs: audit_logs).find { |entry| entry.fetch(:key) == warning_key }
+    return unless warning
+    return warning if warning[:review]
+
+    AuditLog.record!(
+      user: user, company_id: period.company_id,
+      action: REVIEW_ACTION, record_type: "pay_periods", record_id: period.id,
+      metadata: { warning_key: warning.fetch(:key), warning_code: warning.fetch(:code), reason: reason }
+    )
+  end
+
   def initialize(period)
     @period = period
   end
@@ -79,7 +95,7 @@ class PayrollWageWarnings
   end
 
   # A bonus, commission or back-pay payment with no regular paycheck this
-  # year to aggregate with is taxed on its own and can withhold $0.
+  # year to aggregate with, taxed on its own to $0 income tax.
   def supplemental_standalone_warnings
     return [] unless SupplementalWithholding.applies_to_run?(@period)
 
@@ -88,7 +104,7 @@ class PayrollWageWarnings
       withheld = BigDecimal(snapshot.fetch("method_withholding"))
       warning(SUPPLEMENTAL_STANDALONE, [ @period.pay_date, item.employee_id, snapshot["method_wages"], snapshot["method_withholding"] ],
         "#{item.employee.full_name}: no regular pay in #{@period.pay_date.year} to combine this payment with, so it was taxed " \
-        "on its own (\$#{money(withheld)} income tax). Review the amount or enter a withholding override.")
+        "on its own and withholds \$#{money(withheld)} income tax. Review the amount or enter a withholding override.")
     end
   end
 

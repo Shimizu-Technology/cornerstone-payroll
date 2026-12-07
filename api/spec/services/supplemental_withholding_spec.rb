@@ -198,7 +198,7 @@ RSpec.describe SupplementalWithholding do
       expect(item.withholding_tax).to eq(0)
       expect(snapshot(item)).to include("method_used" => "standalone", "warning" => described_class::STANDALONE_WARNING)
       expect(described_class.explanation(snapshot(item))).to include(
-        "No regular pay in 2026 to combine with. Withholding may be $0. Review the warning or enter an override.",
+        "No regular pay in 2026 to combine with, so it withholds $0. Review the warning or enter an override.",
         "Flat 22% is allowed for this employee (withholding on 2025-12-19); set it on this run if you want it."
       )
       expect(PayrollWageWarnings.new(period).warnings.map { |warning| warning.fetch(:code) })
@@ -311,6 +311,10 @@ RSpec.describe SupplementalWithholding do
 
       expect(snapshot(item)).to include("requested_method" => "aggregate", "method_used" => "standalone")
       expect(item.withholding_tax).to eq(standard_withholding(10_000))
+      # It withholds, so approval doesn't wait on a review.
+      expect(snapshot(item)).not_to have_key("warning")
+      expect(described_class.explanation(snapshot(item))).to include("No regular pay in 2026 to combine with, so it was taxed on its own.")
+      expect(PayrollWageWarnings.new(item.pay_period).warnings).to be_empty
     end
   end
 
@@ -842,7 +846,7 @@ RSpec.describe SupplementalWithholding do
       company_method!("aggregate")
       period = supplemental_run!(Date.new(2026, 1, 9))
       calculate!(period, bonus: 250)
-      expect { validate!(period) }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /no regular pay in 2026/)
+      expect { validate!(period) }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /withholds \$0\.00 income tax/)
 
       warning = PayrollWageWarnings.new(period).warnings.find { |entry| entry.fetch(:code) == PayrollWageWarnings::SUPPLEMENTAL_STANDALONE }
       AuditLog.record!(user: actor, company_id: company.id, action: PayrollWageWarnings::REVIEW_ACTION, record_type: "pay_periods",
