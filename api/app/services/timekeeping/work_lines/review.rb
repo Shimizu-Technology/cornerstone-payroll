@@ -125,8 +125,8 @@ module Timekeeping
           end
           require_enabled!(locked_company)
           raise ConflictError.new("shift_not_completed", "This session is still open.") unless shift.completed?
-          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: session[:work_date], to: session[:work_date],
-            error_class: ConflictError)
+          lock_from, lock_to = WorkLines.session_lock_range(shift, session)
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: lock_from, to: lock_to, error_class: ConflictError)
           raise ValidationError.new("session_too_short", "This session is under a minute, so there's nothing to allocate.") if session[:minutes] < 1
 
           log = TimekeepingWorkLog.lock("FOR UPDATE").find_by(company_id: locked_company.id, shift_id: shift.id)

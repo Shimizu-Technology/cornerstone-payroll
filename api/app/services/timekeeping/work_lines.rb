@@ -288,10 +288,20 @@ module Timekeeping
         {
           minutes: (seconds.to_i / 60.0).round,
           work_date: correction ? correction.corrected_clock_in_work_date : shift.clock_in_work_date,
+          clock_in_work_date: correction ? correction.corrected_clock_in_work_date : shift.clock_in_work_date,
+          clock_out_work_date: correction ? correction.corrected_clock_out_work_date : shift.clock_out_work_date,
           clocked_in_at: correction ? correction.corrected_clocked_in_at : shift.clocked_in_at,
           clocked_out_at: correction ? correction.corrected_clocked_out_at : shift.clocked_out_at,
           timezone: correction ? correction.timezone : shift.timezone
         }
+      end
+
+      # Every work date a session counts on: its raw dates and its effective
+      # (corrected) dates, so an overnight session touching a locked day is caught.
+      def session_lock_range(shift, session)
+        Timekeeping::PeriodLocks.shift_dates(
+          shift, { clock_in_work_date: session[:clock_in_work_date], clock_out_work_date: session[:clock_out_work_date] }
+        )
       end
 
       def current_lines_by_log(logs)

@@ -178,13 +178,19 @@ module Timekeeping
       parsed_shift_id = parse_positive_id!(shift_id, code: "invalid_shift_id", message: "Choose the open shift to clock out.")
       parsed_out = parse_instant!(clocked_out_at, code: "invalid_clock_out_time", message: "Enter when the worker stopped.")
       normalized_reason = normalize_reason!(reason)
-      # Start facts never change, so the review group is resolved where the
-      # shift began. An unknown shift is reported only after authorization.
-      probed_in = TimekeepingShift.where(company_id: company.id, id: parsed_shift_id).pick(:clocked_in_at) || Time.current
-
-      with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: probed_in) do |ctx|
+      # The shift is read and authorized under the subject and shift locks, by
+      # the review group the shift itself records. An unknown shift is
+      # reported only to a reviewer assigned to the worker today.
+      with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: nil) do |ctx|
         shift = ctx[:subject].shifts.where(company_id: ctx[:company].id).lock("FOR UPDATE").find_by(id: parsed_shift_id)
-        raise NotFoundError.new("shift_not_found", "That shift wasn't found for this worker.") unless shift
+        unless shift
+          authorize_worker_group!(ctx[:company], ctx[:subject], ctx[:assigned_group_ids], Time.current)
+          raise NotFoundError.new("shift_not_found", "That shift wasn't found for this worker.")
+        end
+        unless Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], lock: "FOR SHARE")
+          raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
+        end
+        ctx = ctx.merge(review_group_id: Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE"))
 
         fingerprint = build_fingerprint(
           company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, actor_user_id: ctx[:actor].id,
@@ -402,15 +408,7 @@ module Timekeeping
               end
 
               subject = lock_or_create_subject!(locked_company, locked_employee)
-              group_id = TimekeepingWorkerAssignment
-                .where(company_id: locked_company.id, clock_subject_id: subject.id)
-                .where("assigned_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)", clocked_in_at, clocked_in_at)
-                .order(version: :desc, assigned_at: :desc, id: :desc)
-                .lock("FOR SHARE")
-                .pick(:review_group_id)
-              unless group_id && assigned_group_ids.include?(group_id)
-                raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
-              end
+              group_id = clocked_in_at && authorize_worker_group!(locked_company, subject, assigned_group_ids, clocked_in_at)
 
               yield(
                 company: locked_company,
@@ -425,6 +423,22 @@ module Timekeeping
           end
         end
       end
+    end
+
+    # The review group the worker was assigned to at `at`, which the reviewer
+    # must hold. Reads the assignment under a FOR SHARE lock.
+    def authorize_worker_group!(company, subject, assigned_group_ids, at)
+      group_id = TimekeepingWorkerAssignment
+        .where(company_id: company.id, clock_subject_id: subject.id)
+        .where("assigned_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)", at, at)
+        .order(version: :desc, assigned_at: :desc, id: :desc)
+        .lock("FOR SHARE")
+        .pick(:review_group_id)
+      unless group_id && assigned_group_ids.include?(group_id)
+        raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
+      end
+
+      group_id
     end
 
     def lock_or_create_subject!(company, employee)

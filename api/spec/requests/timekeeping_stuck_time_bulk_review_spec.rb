@@ -443,13 +443,78 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       decide(locked_shift, "needs_correction", "Recheck the break", revision_of(locked_shift))
       expect(response).to have_http_status(:created), response.body
 
-      # A lock that covers today refuses the worker's clock-in.
-      json_post("/api/v1/admin/timekeeping_period_locks", lock_body.merge(action_key: "lock-today", starts_on: "2026-12-06", ends_on: "2026-12-08"),
+      # Today and later days can't be locked from the app, so nobody strands a live shift.
+      json_post("/api/v1/admin/timekeeping_period_locks", lock_body.merge(action_key: "lock-today", starts_on: "2026-12-06", ends_on: "2026-12-07"),
         staff_headers(reviewer))
-      expect(response).to have_http_status(:created)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("period_not_ended")
+
+      # A lock that covers today (made directly) refuses the worker's clock-in.
+      TenantScope.with_company(demo_company.id) do
+        TimekeepingPeriodLock.create!(company: demo_company, starts_on: Date.new(2026, 12, 6), ends_on: Date.new(2026, 12, 8), status: "locked",
+          lock_reason: "Seeded", locked_by_user: org_admin, locked_at: Time.current, action_key: "lock-today-direct", request_fingerprint: "c" * 64)
+      end
       json_post("/api/v1/employee/clock/in", { action_key: "ana-in-locked" }, worker_headers(ana_user, ana_link))
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("period_locked")
+    end
+  end
+
+  describe "locking with live shifts and Sign in as" do
+    it "refuses a lock that covers a worker still clocked in, and locks once the shift is closed" do
+      set_up_groups!
+      shift = TenantScope.with_company(demo_company.id) do
+        subject = TimekeepingClockSubject.find_or_create_by!(company: demo_company, employee: ana, subject_kind: "employee")
+        TimekeepingShift.create!(
+          company: demo_company, clock_subject: subject,
+          module_switch: CompanyModuleSwitch.open.find_by!(company_id: demo_company.id, key: Timekeeping::PhoneClock::SWITCH_KEY),
+          status: "working", timezone: "Pacific/Guam", clocked_in_at: guam.local(2026, 12, 4, 9, 0, 0), clock_in_work_date: Date.new(2026, 12, 4),
+          workweek_started_on: Date.new(2026, 12, 3)
+        )
+      end
+      body = { action_key: "lock-open", starts_on: "2026-12-01", ends_on: "2026-12-05", reason: "Pay period reviewed" }
+
+      json_post("/api/v1/admin/timekeeping_period_locks", body, staff_headers(reviewer))
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "period_has_open_shifts", "open_shift_count" => 1)
+      expect(TenantScope.with_company(demo_company.id) { TimekeepingPeriodLock.count }).to eq(0)
+
+      TenantScope.with_company(demo_company.id) do
+        shift.update!(status: "completed", clocked_out_at: guam.local(2026, 12, 4, 17, 0, 0), clock_out_work_date: Date.new(2026, 12, 4),
+          worked_seconds: 8 * 3600)
+      end
+      json_post("/api/v1/admin/timekeeping_period_locks", body, staff_headers(reviewer))
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    it "refuses review writes and locked-period overrides from a Sign in as session" do
+      set_up_groups!
+      shift_id = staff_entry!(ana, 3, 9, 17)
+      impersonated = ->(user) { staff_headers(user).merge(bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true, act: { "sub" => "user_support" })) }
+
+      json_post("/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        { action_key: "imp-bulk", review_status: "approved", reason: "Fine", items: [ bulk_item(shift_id) ] }, impersonated.call(reviewer))
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+
+      json_post("/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
+        { action_key: "imp-cor", corrected_clocked_in_at: iso(3, 9), corrected_clocked_out_at: iso(3, 15), reason: "Timesheet",
+          locked_period_override: true }.merge(revision_of(shift_id, user: org_admin)), impersonated.call(org_admin))
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+
+      json_post("/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/decisions",
+        { action_key: "imp-dec", review_status: "approved", reason: "Fine", locked_period_override: true }.merge(revision_of(shift_id, user: org_admin)),
+        impersonated.call(org_admin))
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+
+      # Reads stay open to the same session, and carry the override flag the screen needs on first load.
+      get "/api/v1/admin/timekeeping_reviews", headers: impersonated.call(org_admin)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["can_correct_locked_time"]).to be(true)
+      get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(reviewer)
+      expect(response.parsed_body["can_correct_locked_time"]).to be(false)
     end
   end
 

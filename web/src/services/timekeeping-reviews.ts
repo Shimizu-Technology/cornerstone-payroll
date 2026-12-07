@@ -259,6 +259,8 @@ export interface TimekeepingReviewWorkspace {
     period_locked_count?: number;
   };
   filters?: { flag: ReviewQueueFlag; sort: ReviewQueueSort };
+  /** The reviewer may change locked time with an acknowledged override (organization admins). */
+  can_correct_locked_time?: boolean;
   stuck_after_hours?: number;
   shifts: TimekeepingShiftReviewItem[];
   pagination?: { next_cursor: string | null };

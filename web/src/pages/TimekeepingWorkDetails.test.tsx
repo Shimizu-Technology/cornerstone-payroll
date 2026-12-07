@@ -294,6 +294,21 @@ describe('TimekeepingWorkDetails', () => {
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy();
   });
 
+  it('says a locked period is locked, without reloading as if the version were stale', async () => {
+    const user = userEvent.setup();
+    const getWorkspace = vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace());
+    const approve = vi.spyOn(timekeepingWorkDetailsApi, 'approveDayLog')
+      .mockRejectedValueOnce(new ApiError('Conflict', 409, undefined, { code: 'period_locked', error: 'This time is in a locked period.' }));
+    render(<TimekeepingWorkDetails />);
+    const row = await screen.findByTestId('work-detail-day_log:900');
+    await user.click(within(row).getByRole('button', { name: 'Approve' }));
+
+    expect(await within(row).findByText(/This time is in a locked period\. An organization admin can unlock the period in Shift review/)).toBeTruthy();
+    expect(within(row).queryByText(/We refreshed the list/)).toBeNull();
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(getWorkspace).toHaveBeenCalledTimes(1);
+  });
+
   it('explains in words why Approve is off, and leaves a reviewer\'s own time to someone else', async () => {
     vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace({
       pending_day_logs: [

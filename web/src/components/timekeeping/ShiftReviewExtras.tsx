@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { formatGuamInstant, readableSummary } from '@/lib/guam-instant';
 import { ApiError } from '@/services/api';
 import {
   timekeepingPeriodLocksApi,
@@ -34,13 +35,6 @@ const CHANNEL_LABEL: Record<string, string> = {
   manual_recovery: 'Worker recovery',
 };
 
-function formatGuamInstant(iso: string | null): string {
-  if (!iso) return '';
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
-  }).format(new Date(iso));
-}
-
 /** Everything that happened to a shift, oldest first, with who and why. */
 export function ShiftHistory({ events }: { events: TimekeepingShiftHistoryEvent[] }) {
   return (
@@ -56,7 +50,7 @@ export function ShiftHistory({ events }: { events: TimekeepingShiftHistoryEvent[
             {events.map((event, index) => (
               <li key={`${event.kind}-${index}`} className="rounded border p-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium">{event.summary}</span>
+                  <span className="font-medium">{readableSummary(event.summary)}</span>
                   <Badge variant={event.channel === 'system' ? 'warning' : 'default'}>{CHANNEL_LABEL[event.channel] ?? event.channel}</Badge>
                 </div>
                 <p className="text-muted-foreground">
@@ -187,15 +181,23 @@ export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
   const lockKeyRef = useRef(generateReviewActionKey('lock'));
   const unlockKeyRef = useRef('');
 
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
-      setWorkspace(await timekeepingPeriodLocksApi.list());
+      const next = await timekeepingPeriodLocksApi.list();
+      if (seq === loadSeqRef.current) setWorkspace(next);
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 403 || err.status === 404)) setHidden(true);
+      if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) setHidden(true);
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    // A load still in flight when the panel goes away must not set state.
+    return () => { loadSeqRef.current += 1; };
+  }, [load]);
 
   if (hidden || !workspace) return null;
 
@@ -244,7 +246,7 @@ export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
       <CardHeader>
         <CardTitle>Locked periods</CardTitle>
         <p className="text-sm text-muted-foreground">
-          Time in a locked period can&apos;t be clocked, split, recorded, corrected or approved. An organization admin can still correct it here by acknowledging the lock, or unlock it with a reason.
+          Only days that have ended can be locked, and not while someone is still clocked in. Time in a locked period can&apos;t be clocked, split, recorded, corrected or approved. An organization admin can still correct it here by acknowledging the lock, or unlock it with a reason.
         </p>
       </CardHeader>
       <CardContent className="space-y-3">

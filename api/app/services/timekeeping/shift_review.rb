@@ -374,6 +374,7 @@ module Timekeeping
           "period_locked_count" => bounded_shifts.count { |r| r["period_lock"] }
         },
         "filters" => { "flag" => flag, "sort" => sort },
+        "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(user: actor, company: company),
         "stuck_after_hours" => Timekeeping::StuckShifts::THRESHOLD.in_hours.to_i,
         "pagination" => {
           "next_cursor" => next_cursor
@@ -403,8 +404,6 @@ module Timekeeping
       shift = TimekeepingShift.where(company_id: company.id)
         .includes(
           :breaks,
-          :punches,
-          :recovery_events,
           :attendance,
           :auto_closure,
           { punches: :actor_user },

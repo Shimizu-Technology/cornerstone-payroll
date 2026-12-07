@@ -914,7 +914,6 @@ module Timekeeping
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .lock("FOR UPDATE").find_by(id: requested_shift_id)
         recorded_at = capture_punch_at!(fresh_employee)
-        refuse_locked_period!(locked_company.id, shift, recorded_at)
 
         unless shift
           next record_rejected_outcome!(
@@ -930,6 +929,14 @@ module Timekeeping
             fingerprint: fingerprint
           )
         end
+
+        paired_shift = if normalized_type == "split_shift_emergency" && requested_related_shift_id
+          TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id).find_by(id: requested_related_shift_id)
+        end
+        refuse_locked_exception_dates!(
+          locked_company.id, shift,
+          work_date: (requested_work_date if normalized_type == "meal_waiver"), related_shift: paired_shift
+        )
 
         related = load_related_shifts(locked_company, subject, shift, recorded_at)
         shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
@@ -1358,6 +1365,27 @@ module Timekeeping
       to = shift&.clock_out_work_date || PayrollBusinessClock.date_for(instant)
       from = shift&.clock_in_work_date || (from_instant ? PayrollBusinessClock.date_for(from_instant) : to)
       Timekeeping::PeriodLocks.assert_unlocked!(company_id: company_id, from: [ from, to ].min, to: [ from, to ].max, error_class: ConflictError)
+    end
+
+    # An exception touches its shift (raw and latest corrected dates), the
+    # meal-waiver work date, and a paired split-shift. Each is checked on its
+    # own so a far-off date doesn't widen the range into a neighbouring lock.
+    def refuse_locked_exception_dates!(company_id, shift, work_date: nil, related_shift: nil)
+      ranges = [ exception_lock_range(company_id, shift) ]
+      ranges << [ work_date, work_date ] if work_date
+      ranges << exception_lock_range(company_id, related_shift) if related_shift
+      ranges.each do |from, to|
+        Timekeeping::PeriodLocks.assert_unlocked!(company_id: company_id, from: from, to: to, error_class: ConflictError)
+      end
+    end
+
+    def exception_lock_range(company_id, shift)
+      latest = shift.corrections.where(company_id: company_id).latest_first.first
+      correction_dates = latest && {
+        clock_in_work_date: latest.corrected_clock_in_work_date,
+        clock_out_work_date: latest.corrected_clock_out_work_date
+      }
+      Timekeeping::PeriodLocks.shift_dates(shift, correction_dates)
     end
 
     def capture_punch_at!(fresh_employee)
@@ -2678,9 +2706,6 @@ module Timekeeping
                 end
               end
 
-              locked_from, locked_to = Timekeeping::PeriodLocks.shift_dates(shift)
-              Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: locked_from, to: locked_to, error_class: ConflictError)
-
               fp_params = {
                 actor_user_id: fresh_actor.id,
                 shift_id: requested_shift_id,
@@ -2788,6 +2813,12 @@ module Timekeeping
                   replayed: true
                 )
               end
+
+              refuse_locked_exception_dates!(
+                locked_company.id, shift,
+                work_date: (requested_work_date if normalized_type == "meal_waiver"),
+                related_shift: (locked_shifts.find { |row| row.id == requested_related_shift_id } if normalized_type == "split_shift_emergency")
+              )
 
               if normalized_revision_token.nil?
                 raise ValidationError.new(

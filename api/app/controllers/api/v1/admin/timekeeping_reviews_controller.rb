@@ -4,12 +4,15 @@ module Api
   module V1
     module Admin
       class TimekeepingReviewsController < BaseController
+        include RecentVerification
+
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::ShiftReview::Error, with: :render_review_error
         rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
 
         prepend_before_action :set_no_store_cache_headers
         before_action :require_module_enabled!
+        before_action :forbid_impersonated_writes!, only: %i[create_decision bulk_decisions create_correction attest_exception]
 
         def index
           render json: service.workspace_payload(
@@ -146,6 +149,16 @@ module Api
           end
 
           body_value.presence || header_value
+        end
+
+        # View As keeps its own refusal; a Clerk "Sign in as" (an "act" claim)
+        # session is read-only here, like locking and unlocking periods.
+        def forbid_impersonated_writes!
+          return unless impersonated_session?
+          return render_view_as_forbidden if Current.view_as_grant.present?
+
+          render json: { code: "impersonation_forbidden", error: "Exit Sign in as before reviewing or correcting time." },
+            status: :forbidden
         end
 
         def render_view_as_forbidden

@@ -45,10 +45,17 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+/** The time is in a period a reviewer locked: nothing is stale, and reloading changes nothing. */
+function isPeriodLocked(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && (error.data as { code?: string } | undefined)?.code === 'period_locked';
+}
+
 /** The server refused because the screen's version was behind: the rules or the work changed after it loaded. */
 function isConflict(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 409;
+  return error instanceof ApiError && error.status === 409 && !isPeriodLocked(error);
 }
+
+const LOCKED_HELP = 'An organization admin can unlock the period in Shift review, then you can correct this.';
 
 const CONFLICT_HELP = 'We refreshed the list with the latest. Check it, then try again.';
 
@@ -203,7 +210,10 @@ function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
       else if (item.work_log_id) await timekeepingWorkDetailsApi.correctDayLog(item.work_log_id, body);
       onDone(`Corrected ${item.employee.name}'s time for ${dayLabel(item.work_date)}.`);
     } catch (err) {
-      if (isConflict(err)) {
+      if (isPeriodLocked(err)) {
+        // Not a stale version: keep the form as typed and say where the lock can be lifted.
+        setError(`${errorText(err, 'This time is in a locked period.')} ${LOCKED_HELP}`);
+      } else if (isConflict(err)) {
         // The version is stale: reload so a second Save carries the current one.
         setActionKey(null);
         setError(`${errorText(err, 'This work changed after you opened it.')} ${CONFLICT_HELP}`);
@@ -257,7 +267,9 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
       await timekeepingWorkDetailsApi.approveDayLog(item.work_log_id, { expected_version: item.version });
       onChanged(`Approved ${item.employee.name}'s day for ${dayLabel(item.work_date)}.`);
     } catch (err) {
-      if (isConflict(err)) {
+      if (isPeriodLocked(err)) {
+        setApproveError(`${errorText(err, 'This time is in a locked period.')} ${LOCKED_HELP}`);
+      } else if (isConflict(err)) {
         setApproveError(`${errorText(err, 'This day log changed after you opened it.')} ${CONFLICT_HELP}`);
         onConflict();
       } else {

@@ -303,7 +303,7 @@ export default function TimekeepingTeam() {
                       {row.work_category_name && ` · ${row.work_category_name}`}
                     </span>
                   </span>
-                  <span className="flex items-center gap-2">
+                  <span className="flex flex-wrap items-center gap-2">
                     <Badge variant={row.status === 'on_break' ? 'info' : 'success'}>{row.status === 'on_break' ? 'On break' : 'Working'}</Badge>
                     <AttendanceBadge attendance={row.attendance} />
                     <Button

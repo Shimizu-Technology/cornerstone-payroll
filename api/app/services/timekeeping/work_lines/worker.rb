@@ -116,8 +116,8 @@ module Timekeeping
           end
           require_enabled!(locked_company)
           require_splittable!(locked_company, shift, session)
-          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: session[:work_date], to: session[:work_date],
-            error_class: ConflictError)
+          lock_from, lock_to = WorkLines.session_lock_range(shift, session)
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: lock_from, to: lock_to, error_class: ConflictError)
 
           total = parsed.sum(&:minutes)
           unless total == session[:minutes]

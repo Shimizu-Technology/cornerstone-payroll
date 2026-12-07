@@ -21,7 +21,7 @@ module Timekeeping
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     CONTROLLER_PATH = "api/v1/admin/timekeeping_period_locks"
     LOCKED_CODE = "period_locked"
-    LOCKED_MESSAGE = "This time is in a locked period. Unlock the period, or have an authorized admin use the locked-period correction."
+    LOCKED_MESSAGE = "This time is in a locked period. An organization admin can unlock the period before it is changed."
     # Locking only narrows what can change, so a company reviewer can do it.
     LOCK_CAPABILITY = :manage_client_administration
     # Unlocking and amending locked time reopen reviewed totals: platform and
@@ -133,6 +133,9 @@ module Timekeeping
       if (to - from).to_i > TimekeepingPeriodLock::MAX_SPAN_DAYS
         raise ValidationError.new("invalid_period", "Lock at most #{TimekeepingPeriodLock::MAX_SPAN_DAYS} days at a time.")
       end
+      if to >= PayrollBusinessClock.today
+        raise ValidationError.new("period_not_ended", "Lock only days that have ended. Today and later days are still open for time.")
+      end
 
       with_lock_writes(company: company, actor: actor, action_name: "create") do |locked_company, fresh_actor|
         unless self.class.can_lock?(user: fresh_actor, company: locked_company)
@@ -156,6 +159,13 @@ module Timekeeping
         if overlapping
           raise ConflictError.new("period_lock_overlap", "Part of this range is already locked.",
             details: { "locked_period" => self.class.serialize_brief(overlapping) })
+        end
+
+        open_shifts = TimekeepingShift.active.where(company_id: locked_company.id).where(clock_in_work_date: ..to)
+        if open_shifts.exists?
+          raise ConflictError.new("period_has_open_shifts",
+            "Someone is still clocked in during this range. Close or correct their open shift before locking it.",
+            details: { "open_shift_count" => open_shifts.count })
         end
 
         now = Time.current.floor(6)
@@ -193,7 +203,8 @@ module Timekeeping
         raise NotFoundError.new("period_lock_not_found", "That lock wasn't found.") unless lock
 
         unless lock.locked?
-          if lock.unlock_action_key == key && lock.unlocked_by_user_id == fresh_actor.id && lock.unlock_reason == normalized_reason
+          if lock.unlock_action_key.present? && ActiveSupport::SecurityUtils.secure_compare(lock.unlock_action_key, key) &&
+              lock.unlocked_by_user_id == fresh_actor.id && lock.unlock_reason == normalized_reason
             next Result.new(status_code: 200, payload: { "lock" => self.class.serialize(lock) }, replayed: true)
           end
 
