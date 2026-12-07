@@ -80,7 +80,9 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
     const result = await onChanged(saved);
     if (result === 'failed') {
       setFailurePending(true);
-    } else {
+    } else if (result !== 'superseded') {
+      // A superseded load says nothing: the newer one decides. A load that
+      // succeeds also hands over a new run, which clears the notice anyway.
       setFailurePending(false);
       setFailedFor(null);
     }
