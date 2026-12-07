@@ -36,6 +36,9 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/app/aire-account-connection' },
   { path: '/app/time-account-connection' },
   { path: '/app/aire-history-approval' },
+  // Company-scoped time supervisor workspace (#874)
+  { path: '/supervisor' },
+  { path: '/supervisor/roles-access' },
   { path: '/employees' },
   { path: '/employees/contact-details' },
   { path: '/contact-details' },
@@ -66,6 +69,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'timekeeping-assignments' },
       { path: 'timekeeping-kiosks' },
       { path: 'timekeeping-review' },
+      { path: 'timekeeping-roles-access' },
       { path: 'messages' },
       { path: 'documents' },
       { path: 'change-requests' },

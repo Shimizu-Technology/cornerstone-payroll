@@ -50,6 +50,7 @@ const allRoleOptions: RoleOption[] = [
   { value: 'accountant', label: 'Accountant', scope: 'Only assigned payroll clients', can: 'Run payroll, manage employees and payroll fields, view employee verification queues and assigned-client history, and create, select, or copy printer profiles.', cannot: 'Client management (including verifying client employee changes) is off by default. An administrator can grant it separately for each assigned client. This never grants Users, employee readiness overrides, source credentials, firm-wide settings, or another person’s printer-profile access.', assignment: 'At least one payroll client should be assigned.' },
   { value: 'client', label: 'Client Portal User', scope: 'Only assigned client portal workspaces', can: 'As a Client manager: add, edit, terminate, and rehire employees (directly in client-managed mode, where incomplete setup blocks pay unless an Organization Admin overrides it and Cornerstone verifies afterwards), upload documents, review payroll and reports, and submit approvals or change requests. A Client viewer can only view.', cannot: 'Cannot enter the internal payroll workspace, print checks, override incomplete setup, or see firm-wide settings and audit history.', assignment: 'Assign only the client companies this person represents.' },
   { value: 'tax_only', label: 'Tax-Only Staff', scope: 'Cornerstone Tax staff entrance only', can: 'Sign in at the Cornerstone Tax staff entrance with two-step sign-in (MFA) using an explicit Tax staff access grant.', cannot: 'Cannot open the Payroll console, access any payroll client company, view employee records, or see pay data.', assignment: 'No payroll client assignment allowed.' },
+  { value: 'time_supervisor', label: 'Time Supervisor', scope: 'Team time in assigned review groups at assigned companies', can: 'Review, correct and approve team shifts in the review groups an Organization Admin assigns, and open their own employee view with the same sign-in.', cannot: 'Cannot see pay, pay statements, identity or tax details, run payroll, change settings or open other companies.', assignment: 'Invite from a company’s Roles & access page.', separateInvite: true },
   { value: 'employee', label: 'Employee', scope: 'No payroll workspace access today', can: 'Reserved for a future employee self-service experience.', cannot: 'Cannot currently sign in to staff or client payroll workspaces.', assignment: 'Do not use for active access until the employee portal is released.' },
 ];
 
@@ -171,8 +172,8 @@ export function Users() {
   // grants, removes or resends Organization Admin or Super Admin (the API
   // enforces it).
   const roleAssignable = (role: UserRole | undefined) => isSuperAdmin || !PRIVILEGED_ROLES.includes(role as UserRole);
-  const invitationRoleOptions = roleOptions.filter((role) => !role.legacy && role.value !== 'employee' && roleAssignable(role.value));
-  const roleGuideOptions = roleOptions.filter((role) => !role.legacy);
+  const invitationRoleOptions = roleOptions.filter((role) => !role.legacy && !role.separateInvite && role.value !== 'employee' && roleAssignable(role.value));
+  const roleGuideOptions = roleOptions.filter((role) => !role.legacy && !role.separateInvite);
 
   const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -227,8 +228,12 @@ export function Users() {
   const [editOpenedGrantUpdatedAt, setEditOpenedGrantUpdatedAt] = useState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  // A time supervisor's role is fixed (invited from Roles & access): its option
+  // comes from the saved account, not the editor's draft, so it always shows.
+  const editOriginalRole = users.find((candidate) => candidate.id === editingId)?.role;
   const editRoleOptions = roleOptions.filter((role) =>
-    (!role.legacy && role.value !== 'employee' && roleAssignable(role.value)) || editRole === role.value);
+    (!role.legacy && !role.separateInvite && role.value !== 'employee' && roleAssignable(role.value))
+    || editRole === role.value || editOriginalRole === role.value);
 
   const [resendingId, setResendingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -458,7 +463,8 @@ export function Users() {
         };
       } = {
         name: editName.trim(),
-        role: editRole,
+        // A time supervisor's role never changes from this editor.
+        role: editingUser?.role === 'time_supervisor' ? 'time_supervisor' : editRole,
         // Only an access level the admin changed is sent, with the level they
         // saw, so a stale form can't quietly undo someone else's change.
         ...(editRole === 'client' && editClientAccess !== loadedAccess
@@ -1002,7 +1008,7 @@ export function Users() {
                       {editingId === user.id ? (
                         <div className="space-y-3">
                           <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                             {editRoleOptions.map((role) => (
                               <option key={role.value} value={role.value}>{role.label}</option>
                             ))}
@@ -1100,7 +1106,7 @@ export function Users() {
                       <TableCell className="min-w-[10rem] whitespace-normal">
                         {editingId === user.id ? (
                           <div className="space-y-2">
-                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                               {editRoleOptions.map((role) => (
                                 <option key={role.value} value={role.value}>{role.label}</option>
                               ))}

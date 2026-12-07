@@ -33,6 +33,8 @@ const EmployeeAppSettings = lazy(() => import('@/pages/EmployeeAppSettings').the
 const TimekeepingAssignments = lazy(() => import('@/pages/TimekeepingAssignments'));
 const TimekeepingKiosks = lazy(() => import('@/pages/TimekeepingKiosks'));
 const TimekeepingShiftReview = lazy(() => import('@/pages/TimekeepingShiftReview'));
+const TimekeepingRolesAccess = lazy(() => import('@/pages/TimekeepingRolesAccess'));
+const SupervisorWorkspace = lazy(() => import('@/pages/supervisor/SupervisorWorkspace'));
 const EmployeeAppSwitch = lazy(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
 const ClientInbox = lazy(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
 const AgencyNotices = lazy(() => import('@/pages/AgencyNotices').then(module => ({ default: module.AgencyNotices })));
@@ -461,6 +463,7 @@ function AppRoutes() {
           <Route path="timekeeping-assignments" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingAssignments /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-kiosks" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingKiosks /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-review" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingShiftReview /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
           <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
           <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />
@@ -573,6 +576,17 @@ function StaffWorkspace(): ReactElement {
   }
   if (isAuthenticated && user?.role === 'tax_only') {
     return isPublicPath(pathname) ? content : <TaxOnlyAccessNotice />;
+  }
+  // A company-scoped time supervisor (#874) gets its own workspace and never
+  // mounts the staff or client shell.
+  if (isAuthenticated && user?.role === 'time_supervisor') {
+    return isPublicPath(pathname) ? content : (
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <SupervisorWorkspace />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
   }
 
   return <CompanyProvider>{content}</CompanyProvider>;
