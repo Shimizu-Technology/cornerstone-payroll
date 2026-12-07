@@ -12,8 +12,9 @@ import path from 'path'
 // ordinary tests then miss their timeouts although nothing is wrong. Unless the caller
 // (CI sets VITEST_MAX_WORKERS) or the command line says otherwise, use half the CPUs.
 function localTestWorkers(env: NodeJS.ProcessEnv): number | undefined {
-  if (env.VITEST_MAX_WORKERS || env.CI) return undefined
-  return Math.max(2, Math.floor(availableParallelism() / 2))
+  const inCi = Boolean(env.CI) && env.CI !== 'false' && env.CI !== '0'
+  if (env.VITEST_MAX_WORKERS || inCi) return undefined
+  return Math.max(1, Math.floor(availableParallelism() / 2))
 }
 
 // A test that renders a page, types with userEvent and awaits several mocked requests

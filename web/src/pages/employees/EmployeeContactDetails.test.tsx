@@ -160,7 +160,7 @@ describe('EmployeeContactDetails', () => {
   // instead of racing them on a busy machine (same fix as the analytics test, PR #808).
   beforeAll(async () => {
     await import('@/components/employees/SharedInboxReportPanel');
-  });
+  }, 30_000); // cold transform; Vitest's hook timeout is 10s
 
   beforeEach(() => {
     vi.clearAllMocks();
