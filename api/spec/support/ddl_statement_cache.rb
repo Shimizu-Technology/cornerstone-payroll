@@ -13,9 +13,10 @@
 # `pool.connections` and calling `active?` on each one raced the pool reaper
 # thread: a socket closed mid-call segfaulted the pg extension
 # (PG::UnableToSend: invalid socket, then SIGSEGV) and killed a CI worker.
-# `flush!` reaps dead threads' connections and disconnects idle ones under the
-# pool lock (they reconnect with no cached plans); the current thread's leased
-# connection is the only live one left to clear.
+# `flush!` reaps dead threads' connections, then takes every idle one out of
+# the pool under the pool lock and disconnects it (they reconnect with no
+# cached plans); the current thread's leased connection is the only live one
+# left to clear.
 module DdlStatementCache
   SPEC_PATHS = %r{\A\./spec/(migrations|db)/}
   MODELS_TO_RESET = %w[
