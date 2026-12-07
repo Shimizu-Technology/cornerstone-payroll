@@ -665,10 +665,11 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
               {notice.linked_w2c_batch && (
                 <Link
                   to={w2cBatchLinkPath(notice.company_id, notice.linked_w2c_batch.id)}
+                  data-testid={`notice-linked-w2c-link-${notice.id}`}
                   className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  {notice.linked_w2c_batch.label}
+                  {notice.linked_w2c_batch.label} ({notice.linked_w2c_batch.status_label ?? notice.linked_w2c_batch.status.replace(/_/g, ' ')})
                   <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                 </Link>
               )}
@@ -1618,7 +1619,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                   className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  Linked W-2c: {notice.linked_w2c_batch.label}
+                  Linked W-2c: {notice.linked_w2c_batch.label} ({notice.linked_w2c_batch.status_label ?? notice.linked_w2c_batch.status.replace(/_/g, ' ')})
                   <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                 </Link>
               )}

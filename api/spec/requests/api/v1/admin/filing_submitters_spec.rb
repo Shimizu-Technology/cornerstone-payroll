@@ -29,6 +29,7 @@ RSpec.describe "Practice filing profile", type: :request do
     company.update_columns(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox", migration_source_company_id: create(:company).id, migration_rehearsal_status: "ready", test_workspace_expires_at: 1.day.from_now, migration_rehearsal_created_by_id: user.id)
     patch "/api/v1/admin/filing_submitter", params: { profile: { name: "Changed" } }
     expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include("code" => Company::CONTAINED_COMPANY_RESTRICTED_CODE)
     expect(FilingSubmitter.where(organization: company.organization)).to be_empty
   end
 
@@ -66,6 +67,10 @@ RSpec.describe "Practice filing profile", type: :request do
     )
     patch "/api/v1/admin/filing_submitter", params: { profile: { name: "Blocked Demo Update" } }
     expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include(
+      "code" => Company::CONTAINED_COMPANY_RESTRICTED_CODE,
+      "error" => Company::DEMO_UNAVAILABLE_MESSAGE
+    )
     expect(FilingSubmitter.where(organization: company.organization)).to be_empty
   end
 end
