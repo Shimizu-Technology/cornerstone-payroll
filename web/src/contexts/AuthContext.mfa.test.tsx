@@ -186,9 +186,9 @@ it('shows short setup steps, keeps them while account settings are open, then ve
 
   expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
   expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-    'Tap Set up now, then add your mobile number.',
+    'Tap Set up now and add your mobile number. Enter the first code we text you. It confirms the phone is yours.',
     'Copy or print your backup codes, and keep them somewhere safe.',
-    'Tap Finish and close the window, and we’ll text you one last code.',
+    'Tap Finish and close the window. Enter the second code we text you to finish signing in.',
   ]);
   expect(screen.getByText(/ask your Cornerstone administrator/i)).toBeTruthy();
   expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Set up now', troubleLink]);
@@ -229,7 +229,7 @@ it('waits for account settings already open when the setup screen appears', asyn
   await act(async () => { modal.remove(); });
   expect(await screen.findByRole('heading', { name: verifyTitle }, { timeout: 5000 })).toBeTruthy();
   await waitFor(() => expect(clerk.reverify).toHaveBeenCalledTimes(1));
-  expect(screen.getByRole('status').textContent).toBe('Last step. Enter the new code we text you.');
+  expect(screen.getByRole('status').textContent).toBe('Last step: enter the second code we just texted you.');
 });
 
 it('does not open the verify step while the fresh token still shows no phone set up', async () => {
