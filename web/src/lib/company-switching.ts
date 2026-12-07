@@ -1,5 +1,5 @@
 import { matchPath } from 'react-router';
-import { companyPackagePath, employeeContactDetailsPath, employeesPath, newEmployeePath, payRunsPath } from '@/lib/routes';
+import { companyCloseoutChecklistPath, companyPackagePath, employeeContactDetailsPath, employeesPath, newEmployeePath, payRunsPath } from '@/lib/routes';
 
 export interface CompanySwitchRedirect {
   notice: string;
@@ -11,6 +11,13 @@ export function getCompanySwitchRedirect(pathname: string, nextCompanyId?: numbe
     return {
       notice: 'Switched clients. Showing the operating profile for the selected client.',
       to: `/companies/${nextCompanyId}/operating-profile`,
+    };
+  }
+  if (nextCompanyId && matchPath('/companies/:companyId/closeout-checklist', pathname)) {
+    // Unsaved checklist drafts are stored per client, so nothing carries across.
+    return {
+      notice: 'Switched clients. Showing the close-out checklist for the selected client.',
+      to: companyCloseoutChecklistPath(nextCompanyId),
     };
   }
   if (nextCompanyId && matchPath('/companies/:companyId/package', pathname)) {

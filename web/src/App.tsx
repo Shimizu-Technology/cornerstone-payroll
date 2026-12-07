@@ -23,6 +23,7 @@ import { TaxOnlyAccessNotice } from '@/components/auth/TaxOnlyAccessNotice';
 import { isMfaRequiredCode } from '@/services/api';
 
 const ClientOperatingProfile = lazy(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
+const CompanyCloseoutChecklist = lazy(() => import('@/pages/CompanyCloseoutChecklist').then(module => ({ default: module.CompanyCloseoutChecklist })));
 const CompanyPackage = lazy(() => import('@/pages/CompanyPackage').then(module => ({ default: module.CompanyPackage })));
 const CompanyPolicies = lazy(() => import('@/pages/CompanyPolicies').then(module => ({ default: module.CompanyPolicies })));
 const CompanyCredentials = lazy(() => import('@/pages/CompanyCredentials').then(module => ({ default: module.CompanyCredentials })));
@@ -65,6 +66,7 @@ import { ClientGrant, ClientSupportView } from '@/support/ClientSupportView';
 import { StartSupportView } from '@/support/StartSupportView';
 import { SupportAccessLogs } from '@/support/SupportAccessLogs';
 import { supportToken } from '@/support/grant';
+import { reverificationCopy } from '@/lib/clerkReverificationCopy';
 
 const ClientDashboard = lazy(() => import('@/pages/client/ClientDashboard').then((module) => ({ default: module.ClientDashboard })));
 const ClientPayPeriods = lazy(() => import('@/pages/client/ClientPayPeriods').then((module) => ({ default: module.ClientPayPeriods })));
@@ -81,6 +83,7 @@ const AdminEmployeeChangeRequestsPage = lazy(() => import('@/pages/AdminEmployee
 const TaxConfigs = lazy(() => import('@/pages/TaxConfigs'));
 const Users = lazy(() => import('@/pages/Users').then((module) => ({ default: module.Users })));
 const Organizations = lazy(() => import('@/pages/Organizations').then((module) => ({ default: module.Organizations })));
+const OrganizationPackage = lazy(() => import('@/pages/OrganizationPackage').then((module) => ({ default: module.OrganizationPackage })));
 const AuditLogs = lazy(() => import('@/pages/AuditLogs').then((module) => ({ default: module.AuditLogs })));
 const Activity = lazy(() => import('@/pages/Activity').then((module) => ({ default: module.Activity })));
 const CheckSettingsPage = lazy(() => import('@/pages/CheckSettings').then((module) => ({ default: module.CheckSettingsPage })));
@@ -447,6 +450,7 @@ function AppRoutes() {
           <Route path="historical-payroll" element={<HistoricalPayrollRoute><HistoricalPayroll /></HistoricalPayrollRoute>} />
           <Route path="aire-history-approval" element={<CapabilityRoute capability="payroll_operations"><AireHistoryApproval /></CapabilityRoute>} />
           <Route path="operating-profile" element={<StaffOnlyRoute><ClientOperatingProfile /></StaffOnlyRoute>} />
+          <Route path="closeout-checklist" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><CompanyCloseoutChecklist /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="package" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CompanyPackage /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="policies" element={<CompanyPolicies />} />
           <Route path="credentials" element={<CompanyCredentials />} />
@@ -507,6 +511,8 @@ function AppRoutes() {
         <Route path="tools/invoices/billing-profiles/:profileId/style" element={<AdminOnlyRoute><FinanceBookGate><InvoiceStyleSettings /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="settings/users" element={<AdminOnlyRoute><Users /></AdminOnlyRoute>} />
         <Route path="settings/organizations" element={<SuperAdminOnlyRoute><Organizations /></SuperAdminOnlyRoute>} />
+        {/* A support view signs in as a client, so it skips the admin gate to show the page's explanation instead of a silent redirect. */}
+        <Route path="settings/organization-package" element={supportToken ? <OrganizationPackage /> : <AdminOnlyRoute><OrganizationPackage /></AdminOnlyRoute>} />
         <Route path="settings/tax-config" element={<AdminOnlyRoute><TaxConfigs /></AdminOnlyRoute>} />
         <Route path="settings/audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />
         <Route path="settings/activity" element={<AdminOnlyRoute><Activity /></AdminOnlyRoute>} />
@@ -532,6 +538,7 @@ function AppRoutes() {
 }
 
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
+const staffClerkLocalization = { reverification: reverificationCopy };
 
 function AppWithClerk({ children }: { children: React.ReactNode }) {
   if (!clerkPubKey) {
@@ -539,7 +546,7 @@ function AppWithClerk({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
   return (
-    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi}>
+    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={staffClerkLocalization}>
       {children}
     </ClerkProvider>
   );

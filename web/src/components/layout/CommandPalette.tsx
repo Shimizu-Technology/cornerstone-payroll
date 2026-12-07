@@ -17,6 +17,7 @@ import {
   HandCoins,
   LayoutDashboard,
   Link2,
+  ListChecks,
   Mail,
   Package,
   Printer,
@@ -37,7 +38,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { companyPackagePath, employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, newEmployeePath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
+import { FIRM_CHECKLISTS_TAB, FIRM_DEFAULTS_TAB, ORGANIZATION_PACKAGE_PATH, companyCloseoutChecklistPath, companyPackagePath, organizationPackagePath, employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, newEmployeePath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 
 type CommandPaletteMode = 'all' | 'companies';
@@ -327,6 +328,19 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         });
       }
 
+      if (canManageClientConfiguration && activeCompanyId) {
+        add({
+          id: 'company-closeout-checklist',
+          label: 'Close-out checklist',
+          description: 'This client’s pay-run close-out items: firm items, its changes to them, and its own.',
+          group: 'Settings',
+          keywords: ['close-out checklist', 'closeout', 'checklist', 'custom checklist', 'checklist overrides', 'fulfillment', 'eftps', 'remittance'],
+          icon: <ListChecks className="h-4 w-4" />,
+          kind: 'navigation',
+          href: companyCloseoutChecklistPath(activeCompanyId),
+        });
+      }
+
       if (hasCapability('manage_payroll_fields')) {
         add({
           id: 'payroll-fields',
@@ -409,6 +423,39 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         icon: <Building2 className="h-4 w-4" />,
         kind: 'navigation',
         href: '/settings/organizations',
+      });
+    }
+
+    if (hasCapability('manage_organization_modules')) {
+      add({
+        id: 'organization-package',
+        label: 'Organization package',
+        description: 'Firm modules, client and staff limits, managed companies, and organization switches.',
+        group: 'Administration',
+        keywords: ['organization', 'firm', 'package', 'limits', 'seats', 'seasonal', 'switches', 'firm operations', 'tax practice', 'firm defaults'],
+        icon: <Package className="h-4 w-4" />,
+        kind: 'navigation',
+        href: ORGANIZATION_PACKAGE_PATH,
+      });
+      add({
+        id: 'firm-configuration-defaults',
+        label: 'Firm configuration defaults',
+        description: 'Tip, overtime and portal defaults every inheriting client follows, with Guam effective dates.',
+        group: 'Administration',
+        keywords: ['firm configuration defaults', 'firm defaults', 'organization defaults', 'tips default', 'overtime', 'workweek alignment', 'former employee access', 'sensitive documents'],
+        icon: <SlidersHorizontal className="h-4 w-4" />,
+        kind: 'navigation',
+        href: organizationPackagePath(FIRM_DEFAULTS_TAB),
+      });
+      add({
+        id: 'firm-closeout-checklists',
+        label: 'Firm close-out checklists',
+        description: 'Core close-out steps and the firm’s custom checklist items for every committed pay run.',
+        group: 'Administration',
+        keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'fulfillment steps', 'firm checklist', 'eftps'],
+        icon: <ListChecks className="h-4 w-4" />,
+        kind: 'navigation',
+        href: organizationPackagePath(FIRM_CHECKLISTS_TAB),
       });
     }
 

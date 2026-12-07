@@ -766,8 +766,11 @@ Rails.application.routes.draw do
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
+        post "timekeeping_kiosks/:id/unlock", to: "timekeeping_kiosks#unlock"
+        post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
         put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
+        post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"
 
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
@@ -805,6 +808,7 @@ Rails.application.routes.draw do
         post "payroll_job_retry", to: "pay_periods#retry_stuck_job"
         resources :pay_periods do
           post :review_wage_warning, on: :member
+          patch :supplemental_withholding_method, on: :member
 
           resource :aire_payroll_calendar, only: [ :show ], controller: :aire_payroll_calendars do
             post :publish

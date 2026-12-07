@@ -28,6 +28,7 @@ class TimekeepingShiftCorrection < ApplicationRecord
   validates :corrected_paid_break_seconds, :corrected_unpaid_break_seconds, :corrected_worked_seconds,
     numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validate :lineage_consistent
+  validate :unpaid_meal_intervals_is_list
   validate :interval_and_calendar_consistent
   validate :tenant_relations_match
 
@@ -35,6 +36,12 @@ class TimekeepingShiftCorrection < ApplicationRecord
 
   def assign_employee_from_subject
     self.employee_id ||= clock_subject&.employee_id
+  end
+
+  def unpaid_meal_intervals_is_list
+    return if corrected_unpaid_meal_intervals.is_a?(Array)
+
+    errors.add(:corrected_unpaid_meal_intervals, "must be a list")
   end
 
   def lineage_consistent

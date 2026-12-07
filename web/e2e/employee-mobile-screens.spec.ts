@@ -413,29 +413,38 @@ test.describe('employee app on a phone', () => {
     await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
   });
 
-  test('two-step sign-in: set it up, or finish it, never "access ended"', async ({ page }) => {
+  test('two-step sign-in: set it up, then verify in place, never "access ended"', async ({ page }) => {
     await signIn(page);
     await mockEmployeeApi(page);
     await page.route('**/api/v1/employee/links', (route) => json(route, { error: 'Set up two-step sign-in.', code: 'mfa_enrollment_required' }, 403));
     await page.goto(`/?${tenantQuery}`);
-    await expect(page.getByRole('heading', { level: 1, name: 'Set up two-step sign-in' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Add your phone to keep your pay secure' })).toBeVisible();
     await expect(page.getByText('Your access has ended')).toHaveCount(0);
     await expectPhoneBasics(page);
     await snap(page, '18-two-step-setup');
 
     // Sign-in & security (/security) opens without the employee session the API is refusing.
-    await page.getByRole('link', { name: 'Set up two-step sign-in' }).click();
+    await page.getByRole('link', { name: 'Set up now' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Sign-in & security' })).toBeVisible();
     await expect(page.getByTestId('dev-preview-account-settings')).toBeVisible();
     await expectPhoneBasics(page);
     await snap(page, '18b-sign-in-security');
     await page.getByRole('link', { name: 'Done' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Set up two-step sign-in' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Add your phone to keep your pay secure' })).toBeVisible();
 
+    // Set up, but this sign-in hasn't used it: the verify prompt opens by itself, no sign-out.
     await page.route('**/api/v1/employee/links', (route) => json(route, { error: 'Multi-factor authentication is required before accessing payroll.', code: 'mfa_required' }, 403));
-    await page.getByRole('button', { name: "I've set it up, try again" }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Complete two-step sign-in' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Sign out and sign in again' })).toBeVisible();
+    await page.getByRole('button', { name: "I've set it up" }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'One more step to keep your pay secure' })).toBeVisible();
+    const prompt = page.getByTestId('dev-preview-step-up');
+    await expect(prompt).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Having trouble? Sign out and start over' })).toBeVisible();
+
+    // Finishing the prompt goes straight into the app.
+    await page.unroute('**/api/v1/employee/links');
+    await prompt.getByRole('button', { name: 'Confirm' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'One more step to keep your pay secure' })).toHaveCount(0);
+    await expect(page.getByText('Your access has ended')).toHaveCount(0);
   });
 
   test('Tax forms: download, how the paper copy comes, and a corrected form being prepared', async ({ page }) => {

@@ -65,6 +65,7 @@ class OperatingProfileCatalog
   TIPS_DEFAULTS = %w[paid_in_check already_paid_out].freeze
   OVERTIME_MODES = %w[source_reports weekly_split total_as_regular_warn_over_80 daily_records].freeze
   WORKWEEK_ALIGNMENTS = %w[aligned warn_if_offset].freeze
+  SUPPLEMENTAL_WITHHOLDING_METHODS = %w[flat_rate aggregate].freeze
   CONFIGURABLE_REVIEW_FIRST_GROUPS = %w[profile contact address pay termination].freeze
   ALWAYS_REVIEWED_GROUPS = %w[bank w4 identity].freeze
   ALL_REVIEW_FIRST_GROUPS = (CONFIGURABLE_REVIEW_FIRST_GROUPS + ALWAYS_REVIEWED_GROUPS).freeze
@@ -246,6 +247,20 @@ class OperatingProfileCatalog
       what: "Controls how intake handles a pay period whose start weekday differs from the client's saved legal workweek.",
       example: "warn_if_offset for MoSa's where Revel splits overtime; aligned when Payroll calculates weekly overtime itself.",
       effect: "Determines whether an offset pay period blocks weekly overtime calculation or proceeds with an explicit warning.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: "withholding.supplemental_method",
+      label: "Bonus and commission withholding",
+      section: "payroll",
+      storage: :option,
+      type: "enum",
+      default: "flat_rate",
+      allowed: SUPPLEMENTAL_WITHHOLDING_METHODS,
+      capability: :manage_client_configuration,
+      what: "How income tax is withheld on bonus and commission runs paid separately from regular wages (IRS Pub. 15 section 7, applied to Guam territorial income tax).",
+      example: "flat_rate withholds 22% of a separate bonus; aggregate adds the bonus to the most recent regular paycheck and withholds the difference.",
+      effect: "flat_rate falls back to aggregate for an employee with no income tax withheld from regular pay this year or last. Back-pay runs always use aggregate, off-cycle tips are combined with regular pay, and 37% always applies above $1 million of supplemental wages in a year. A draft run can override this with a reason.",
       requires: [].freeze
     ),
     Entry.new(

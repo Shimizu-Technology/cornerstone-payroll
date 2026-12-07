@@ -4,7 +4,8 @@ module Api
   module V1
     module Admin
       class PriorProviderHistoriesController < BaseController
-        rescue_from ArgumentError, ActiveRecord::RecordInvalid, QuickbooksHistory::SourceFileStorageService::StorageError do |error|
+        rescue_from ArgumentError, ActiveRecord::RecordInvalid, QuickbooksHistory::SourceFileStorageService::StorageError,
+                    ClientDocumentScanner::Blocked do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
         rescue_from PriorProviderHistory::Authorization::NotAuthorized do |error|
@@ -129,6 +130,7 @@ module Api
           record = scoped_record
           batch = record.historical_import_batch
           file = batch.historical_import_source_files.find(params[:source_file_id])
+          file.ensure_upload_usable!(:download)
           bytes = QuickbooksHistory::SourceFileVerificationService.new(batch: batch, actor: current_user).verified_bytes!(file)
           AuditLog.record!(user: current_user, organization_id: current_company.organization_id, company_id: current_company_id,
             action: "prior_provider_histories#source_file", record_type: "historical_import_source_files", record_id: file.id,
