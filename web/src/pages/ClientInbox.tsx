@@ -11,6 +11,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { clientInboxApi, formatHrTaskDueDate, HR_DUE_WINDOW_LABEL, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow } from '@/services/clientInbox';
 import { RemittanceQueueLink } from '@/components/payroll/RemittanceQueueLink';
+import { appScroller, onAppScroll } from '@/lib/app-scroll';
 
 const labels = {
   message: 'Message',
@@ -62,7 +63,7 @@ export function ClientInbox(): ReactElement {
   const hrClientId = hrEnabledClients.some(company => String(company.id) === requestedClientId) ? requestedClientId : '';
   const showHrQueue = rawKind === 'hr_task' && hrTasksAvailable && !companiesLoading;
   const deferLoad = showHrQueue || unavailableKind || (companiesLoading && gatedKind);
-  const getScroll = () => container.current?.closest('main');
+  const getScroll = () => appScroller(container.current);
 
   const load = useCallback(async (next?: string, preserveWindow = false): Promise<void> => {
     const request = ++version.current;
@@ -87,7 +88,7 @@ export function ClientInbox(): ReactElement {
       const summary = await clientInboxApi.counts({ ...filters, status: 'all' });
       if (version.current !== request) return;
       if (preserveWindow) {
-        scrollPositions.set(scrollKey, container.current?.closest('main')?.scrollTop || 0);
+        scrollPositions.set(scrollKey, getScroll().scrollTop);
         setRestoring(true);
       }
       setRows(current => mergeInboxRows(next ? current : [], incoming));
@@ -127,16 +128,14 @@ export function ClientInbox(): ReactElement {
     if (showHrQueue || busy || !restoring || !rows.length) return;
     const top = scrollPositions.get(scrollKey) || 0;
     const main = getScroll();
-    if (main && main.scrollHeight - main.clientHeight < top && cursor) { void load(cursor); return; }
-    main?.scrollTo({ top, behavior: 'instant' });
+    if (main.scrollHeight - main.clientHeight < top && cursor) { void load(cursor); return; }
+    main.scrollTo({ top, behavior: 'instant' });
     setRestoring(false);
   }, [showHrQueue, rows, busy, cursor, load, restoring, scrollKey]);
 
   useEffect(() => {
-    const main = getScroll();
-    const save = () => { if (!restoring) scrollPositions.set(scrollKey, main?.scrollTop || 0); };
-    main?.addEventListener('scroll', save);
-    return () => main?.removeEventListener('scroll', save);
+    const save = () => { if (!restoring) scrollPositions.set(scrollKey, getScroll().scrollTop); };
+    return onAppScroll(container.current, save);
   }, [scrollKey, restoring]);
 
   useEffect(() => {
@@ -188,7 +187,7 @@ export function ClientInbox(): ReactElement {
 
   const openHrTask = (companyId: number, employeeId: number): void => {
     if (!switchCompany(companyId)) return;
-    scrollPositions.set(scrollKey, getScroll()?.scrollTop || 0);
+    scrollPositions.set(scrollKey, getScroll().scrollTop);
     const returnTarget = new URLSearchParams({ return_to: location.pathname + location.search });
     navigate(`/companies/${companyId}/employees/${employeeId}/pay-setup?${returnTarget}`);
   };
@@ -203,7 +202,7 @@ export function ClientInbox(): ReactElement {
       return;
     }
     if (!switchCompany(row.company_id)) return;
-    scrollPositions.set(scrollKey, getScroll()?.scrollTop || 0);
+    scrollPositions.set(scrollKey, getScroll().scrollTop);
     const target = new URLSearchParams({ inbox: location.pathname + location.search });
     if (row.kind === 'employee_verification') {
       target.set('item_id', String(row.id));

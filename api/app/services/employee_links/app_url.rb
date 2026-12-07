@@ -17,6 +17,34 @@ module EmployeeLinks
       TenantSubdomainRegistry.https_url(ENV["EMPLOYEE_APP_URL"].to_s.strip.delete_suffix("/")).presence
     end
 
+    # The companies a signed-in login can open its own employee view at: each
+    # has an active, portal-enabled link inside the demo boundary. Shared by the
+    # auth bootstrap and the supervisor workspace.
+    def employee_companies_for_login(user)
+      user.employee_account_links.portal_eligible.active.includes(company: :organization).filter_map do |link|
+        link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(user, link.company)
+      end.uniq
+    end
+
+    # Where a login opens its own employee view: the one company it has a link
+    # to, or, with several employers, the preferred (active) company's when it
+    # is one of them. Nil when there is no single answer; employee_views_for_login
+    # lists every entrance.
+    def origin_for_login(user, preferred_company_id: nil)
+      companies = employee_companies_for_login(user)
+      company = companies.one? ? companies.first : companies.find { |candidate| candidate.id == preferred_company_id }
+      origin_for(company) if company
+    end
+
+    # One entrance per employer, so a login with two or more employers still
+    # has a working employee view link.
+    def employee_views_for_login(user)
+      employee_companies_for_login(user).filter_map do |company|
+        url = origin_for(company)
+        { company_id: company.id, company_name: company.name, url: url } if url
+      end
+    end
+
     def subdomain_live?(company)
       slug = company.subdomain_slug
       slug.present? && TenantSubdomainRegistry::SLUG_PATTERN.match?(slug) &&

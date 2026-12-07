@@ -24,6 +24,8 @@
 # locking (SELECT ... FOR UPDATE) on the pay period to prevent concurrent
 # double-voids / duplicate correction-run creation.
 class PayPeriodCorrectionService
+  SUPPLEMENTAL_WITHHOLDING_METHOD_FIELDS = %w[supplemental_withholding_method supplemental_withholding_method_reason
+    supplemental_withholding_method_set_by_id supplemental_withholding_method_set_at].freeze
   # Errors specific to correction workflow
   class CorrectionError < StandardError; end
   class AlreadyVoidedError       < CorrectionError; end
@@ -214,7 +216,9 @@ class PayPeriodCorrectionService
         includes_recurring_items: locked_source.includes_recurring_items,
         run_purpose_source: "system_correction",
         source_pay_period_id: locked_source.id,
-        notes:              build_correction_notes(locked_source, reason, notes)
+        notes:              build_correction_notes(locked_source, reason, notes),
+        # The redo withholds a bonus run the way the run it copies did (#1057).
+        **correction_copy_source(locked_source).attributes.slice(*SUPPLEMENTAL_WITHHOLDING_METHOD_FIELDS).symbolize_keys
       )
 
       # Copy payroll items from the source so operators can adjust hours/amounts.
@@ -302,6 +306,14 @@ class PayPeriodCorrectionService
     raise AdminOverrideService::AccessDenied, "Payroll rollback requires an authorized admin override"
   end
 
+  # The last voided correction run of this payroll, or the payroll itself.
+  private_class_method def self.correction_copy_source(source)
+    previous = PayPeriodCorrectionEvent.where(pay_period: source, action_type: "correction_run_committed")
+      .includes(:resulting_pay_period).order(id: :desc).filter_map(&:resulting_pay_period)
+      .find { |period| period.voided? && period.company_id == source.company_id }
+    previous || source
+  end
+
   private_class_method def self.copy_payroll_items!(source:, target:)
     # Copy every payroll row into the correction run, even if the original paper
     # check was voided. Check voiding is an issuance/audit concern, not a payroll
@@ -310,10 +322,7 @@ class PayPeriodCorrectionService
     # A later correction retains the last corrected inputs, not the first
     # superseded payroll's obsolete inputs. The native audit chain identifies
     # the actual generation even when its void event belongs to the root.
-    previous = PayPeriodCorrectionEvent.where(pay_period: source, action_type: "correction_run_committed")
-      .includes(:resulting_pay_period).order(id: :desc).filter_map(&:resulting_pay_period)
-      .find { |period| period.voided? && period.company_id == source.company_id }
-    copy_source = previous || source
+    copy_source = correction_copy_source(source)
     copy_source.payroll_items.where(payroll_reversed_at: nil).reportable.find_each(batch_size: 500) do |source_item|
       copied = target.payroll_items.create!(
         company_id:               target.company_id,

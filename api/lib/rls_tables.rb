@@ -27,8 +27,8 @@ module RlsTables
     historical_tax_wage_reports historical_workers historical_ytd_bridges loan_transactions
     new_hire_report_submission_items new_hire_report_submissions
     non_employee_check_edits non_employee_check_line_items non_employee_check_supersessions
-    non_employee_checks organization_entitlements organization_fulfillment_step_defaults organization_module_switches pay_component_tax_rules pay_period_correction_events
-    pay_period_custom_checklist_items
+    non_employee_checks organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
+    pay_component_tax_rules pay_period_correction_events pay_period_custom_checklist_items
     pay_period_excluded_employees pay_period_verification_acknowledgements pay_periods payroll_bridge_overlap_decisions payroll_bridge_overlap_heads payroll_entry_resolutions payroll_field_definitions
     payroll_filing_events payroll_filing_records payroll_filing_responsibilities payroll_go_live_reviews
     payroll_history_review_items payroll_imports payroll_intake_documents payroll_intake_rows
@@ -106,7 +106,8 @@ module RlsTables
 
   RLS_SHARED_READ_TABLES = %w[pay_component_tax_rules].freeze
   RLS_ORG_PROTECTED_TABLES = %w[
-    organization_entitlements organization_fulfillment_step_defaults organization_module_switches tax_staff_access_grants
+    organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
+    tax_staff_access_grants
   ].freeze
 
   PROTECTED_TABLES = (RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES.keys).to_set.freeze

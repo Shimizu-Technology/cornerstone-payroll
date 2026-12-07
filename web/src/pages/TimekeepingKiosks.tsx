@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
+import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   timekeepingKiosksApi,
   type AdminKioskDevice,
@@ -29,6 +31,8 @@ export default function TimekeepingKiosks() {
   const [workerPin, setWorkerPin] = useState('');
   const [savingWorker, setSavingWorker] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // Bumped when worker PINs change here, so the PIN help panel below reloads.
+  const [pinHelpRefresh, setPinHelpRefresh] = useState(0);
 
   // Only the latest load may update the page, so an older response cannot
   // replace data refreshed after a revoke or save.
@@ -110,6 +114,7 @@ export default function TimekeepingKiosks() {
         pin: workerPin,
       });
       setNotice('Saved worker kiosk credential.');
+      setPinHelpRefresh((count) => count + 1);
       setEditingWorkerId(null);
       setWorkerCode('');
       setWorkerPin('');
@@ -127,6 +132,7 @@ export default function TimekeepingKiosks() {
     try {
       await timekeepingKiosksApi.disableWorkerCredential(employeeId);
       setNotice('Disabled worker kiosk credential.');
+      setPinHelpRefresh((count) => count + 1);
       await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to disable worker kiosk credential.');
@@ -188,6 +194,8 @@ export default function TimekeepingKiosks() {
           </p>
         </section>
       )}
+
+      {workspace && <KioskPinHelpPanel helpApi={staffKioskPinHelpApi} audience="staff" refreshKey={pinHelpRefresh} />}
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-lg font-semibold text-slate-900">Pair a new kiosk</h2>
