@@ -283,6 +283,34 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       expect(client_user.reload.accessible_company_ids).to eq([ payroll_company.id ])
     end
 
+    it "blocks transferring a company whose operating profiles inherit firm defaults, but not a legacy-pinned one (p1.11)" do
+      base = ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(payroll_company, effective_on: Date.new(2026, 1, 1))
+      pinned = ClientOperatingProfile.create!(base.merge(version: 1))
+      blocker = "Company has operating profiles inheriting firm defaults; transfer is blocked until firm-default timeline copy is enabled"
+      transfer = { company_id: payroll_company.id, billing_profile_id: profile.id, source_organization_id: platform_org.id,
+        name: "Shimizu Technology LLC", slug: "shimizu-technology", issuer_legal_name: "Shimizu Technology LLC" }
+
+      expect(OrganizationCompanyTransfer.new(company: payroll_company, billing_profile: profile).preview.fetch(:blockers))
+        .not_to include(blocker)
+
+      pinned.update_columns(legacy_pinned: false)
+      get "/api/v1/admin/organizations/company_transfer_preview",
+          params: { company_id: payroll_company.id, billing_profile_id: profile.id }
+      expect(response.parsed_body.dig("transfer", "blockers")).to include(blocker)
+      expect do
+        OrganizationCompanyTransfer.new(company: payroll_company, billing_profile: profile)
+          .transfer!(name: "Shimizu Technology LLC", slug: "shimizu-technology", expected_source_organization_id: platform_org.id,
+            actor: super_admin, issuer_legal_name: "Shimizu Technology LLC")
+      end.to raise_error(OrganizationCompanyTransfer::Conflict, /inheriting firm defaults/)
+      post "/api/v1/admin/organizations/transfer_company", params: { transfer: transfer }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(payroll_company.reload.organization_id).to eq(platform_org.id)
+
+      pinned.update_columns(legacy_pinned: true)
+      post "/api/v1/admin/organizations/transfer_company", params: { transfer: transfer }
+      expect(response).to have_http_status(:created), response.body
+    end
+
     it "refuses a stale source or a company that is the source primary" do
       post "/api/v1/admin/organizations/transfer_company", params: { transfer: {
         company_id: payroll_company.id, billing_profile_id: profile.id,
