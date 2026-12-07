@@ -5,14 +5,17 @@
 import type {
   KioskActionKind,
   KioskBreakEndResponse,
+  KioskBreakType,
   KioskBreakStartResponse,
   KioskClockActionResponse,
   KioskDeviceFields,
   KioskDeviceInfo,
   KioskIdentification,
   KioskSessionResponse,
+  KioskWorker,
   KioskWorkerStatus,
 } from '../kiosk-api';
+import type { ActionBody } from './delivery';
 import type { StringKey } from './strings.en';
 
 // Timer values from spec 7.1. Each is a named constant so it changes in one place.
@@ -25,7 +28,23 @@ export const GRACE_MS = 5_000;
 export const SUCCESS_MS = 15_000;
 export const SUCCESS_MAX_MS = 60_000;
 export const UNCONFIRMED_MS = 60_000;
-export const PUNCH_ATTEMPTS = 3;
+/** "More time added" shows this long after a tap restarts the success countdown (4.12). */
+export const SUCCESS_BUMP_MS = 1_200;
+/** Still here (4.13): 45 s without a tap, then 20 s to answer, opening at least 25 s before the server session ends. */
+export const IDLE_WARN_MS = 45_000;
+export const STILL_HERE_MS = 20_000;
+export const STILL_HERE_LEAD_MS = 25_000;
+/** A tap with under 60 s left extends the session in the background (7.1). */
+export const EXTEND_BELOW_MS = 60_000;
+/** Before a countdown: extend when under GRACE + 15 s are left; at the cap, refuse a count without GRACE + 3 s (4.10). */
+export const COVER_MS = GRACE_MS + 15_000;
+export const COVER_MIN_MS = GRACE_MS + 3_000;
+/** Short-shift step (4.21) and the leaving offer (4.6) [J]. */
+export const SHORT_SHIFT_MS = 60 * 60_000;
+/** The meal question asks from 29:00 (4.9). */
+export const MEAL_QUESTION_MS = 29 * 60_000;
+/** Job tiles per page: tablet, phone, short phone (4.7). */
+export const PAGE_TILES = { tablet: 6, phone: 3, shortPhone: 2 } as const;
 export const OFFLINE_RETRY_STEPS_S = [5, 10, 20, 30] as const;
 export const CODE_MIN_DIGITS = 2;
 export const CODE_MAX_DIGITS = 24;
@@ -69,7 +88,7 @@ export type IdleMessage =
   | { kind: 'breakNotEnded' }
   | { kind: 'closedMidCount'; action: ActionKind; slept: boolean }
   | { kind: 'unconfirmed'; action: ActionKind }
-  | { kind: 'keepTrying'; action: ActionKind }
+  | { kind: 'keepTrying'; action: ActionKind; actionKey: string }
   | { kind: 'savedLate'; action: ActionKind };
 
 export interface WorkerNotice {
@@ -78,6 +97,8 @@ export interface WorkerNotice {
   titleParams?: Record<string, string | number>;
   bodyKey?: StringKey;
   bodyParams?: Record<string, string | number>;
+  /** One more sentence, such as the way home after a lost clock-in (4.5). */
+  extraKey?: StringKey;
 }
 
 export interface Session {
@@ -88,17 +109,36 @@ export interface Session {
   /** Monotonic ms of the 15-minute cap, when the server sent it. */
   maxDeadline: number | null;
   grant: { token: string; expiresAt: number } | null;
+  /** The server's clock when the session arrived, for elapsed times on the worker screens. */
+  serverAt?: { serverMs: number; atMono: number } | null;
+  /** The server said the session can't be extended again (409 session_extension_limit). */
+  atCap?: boolean;
+}
+
+/** What the countdown and success screens repeat back; never sent. */
+export interface PendingDetail {
+  categoryName?: string | null;
+  /** The lost clock-in's time, for "I'm going home now". */
+  lostAt?: string | null;
 }
 
 export interface PendingAction {
   epoch: number;
   kind: ActionKind;
   actionKey: string;
-  body: Record<string, unknown>;
+  body: ActionBody;
   countdownStartedAt: number;
+  detail?: PendingDetail;
+  /** The server's time when the count ended, for "Your clock-in time: 7:00 AM". */
+  atServerMs?: number | null;
 }
 
-export type ActionResult = KioskClockActionResponse | KioskBreakStartResponse | KioskBreakEndResponse;
+export interface LeavingResult {
+  action: 'leaving';
+  reported_at: string;
+}
+
+export type ActionResult = KioskClockActionResponse | KioskBreakStartResponse | KioskBreakEndResponse | LeavingResult;
 
 export interface StillHere {
   until: number;
@@ -139,29 +179,54 @@ export type KioskState =
     keyedAt: number | null;
   }
   | { kind: 'checking'; entry: Entry; startedAt: number; slow: boolean }
-  | {
-    kind: 'worker';
-    session: Session;
-    view: WorkerView;
-    page: number;
-    mealKind: 'break_end' | 'break_end_clock_out' | null;
-    over30: boolean;
-    breakCheck: 'still_on_break' | 'forgot_break_end' | null;
-    shiftCheck: 'still_working' | 'forgot_clock_out' | null;
-    notice: WorkerNotice | null;
-    stillHere: StillHere | null;
-    /** A punch is in flight, or one failed on the network and keeps its key for a retry. */
-    busy: boolean;
-    retryPending: boolean;
-  }
+  | WorkerState
   | { kind: 'countdown'; session: Session; pending: PendingAction; commitAt: number }
   | { kind: 'saving'; session: Session; pending: PendingAction; attemptAt: number; attempts: number }
-  | { kind: 'saveFailed'; session: Session; pending: PendingAction; attemptAt: number; attempts: number; stillHere: StillHere | null }
+  | {
+    kind: 'saveFailed';
+    session: Session;
+    pending: PendingAction;
+    attemptAt: number;
+    attempts: number;
+    /** A retry is on the wire ("Trying again now…"), or the next one is due at nextAt. */
+    inFlight: boolean;
+    nextAt: number | null;
+    stillHere: StillHere | null;
+  }
   | { kind: 'unconfirmed'; pending: PendingAction; attemptAt: number; clearsAt: number }
-  | { kind: 'success'; session: Session | null; result: ActionResult; clearsAt: number; shownAt: number; keepSession: boolean };
+  | {
+    kind: 'success';
+    session: Session | null;
+    pending: PendingAction | null;
+    result: ActionResult;
+    clearsAt: number;
+    shownAt: number;
+    /** A forgotten clock-out handed back a fresh session for "Clock in for a new shift" (8.10). */
+    keepSession: boolean;
+    nextSession: Session | null;
+    /** "More time added" until then (4.12). */
+    bumpUntil: number | null;
+  };
+
+export interface WorkerState {
+  kind: 'worker';
+  session: Session;
+  view: WorkerView;
+  page: number;
+  mealKind: 'break_end' | 'break_end_clock_out' | null;
+  over30: boolean;
+  breakCheck: 'still_on_break' | 'forgot_break_end' | null;
+  shiftCheck: 'still_working' | 'forgot_clock_out' | null;
+  /** The long-break check right after the stale check: its answers can't sit where the first ones were (4.22). */
+  chained: boolean;
+  notice: WorkerNotice | null;
+  stillHere: StillHere | null;
+}
 
 export interface KioskConfig {
   identification: KioskIdentification;
+  /** The company's allowed break types (8.2); the worker's own list wins when the session has one. */
+  breakTypes: KioskBreakType[];
   phoneClockAllowed: boolean;
   renewBy: string | null;
   timezone: string;
@@ -225,17 +290,36 @@ export type KioskEvent =
   | { type: 'SIGN_IN_OK'; session: Session; notice?: WorkerNotice | null; now: number }
   | { type: 'SIGN_IN_FAILED'; failure: SignInFailure; now: number }
   | { type: 'CLEAR'; message: IdleMessage | null; now: number }
-  | { type: 'PUNCH_SENT' }
-  | { type: 'PUNCH_RETRYABLE'; kind: ActionKind }
-  | { type: 'PUNCH_REFUSED'; kind: ActionKind; bodyKey: StringKey }
+  | { type: 'SHOW_VIEW'; view: WorkerView; mealKind?: 'break_end' | 'break_end_clock_out' | null; over30?: boolean }
+  | { type: 'BACK' }
+  | { type: 'PAGE'; delta: 1 | -1 }
+  | { type: 'CHECK_ANSWER'; answer: 'still_working' | 'still_on_break' | 'forgot_break_end' }
   | { type: 'START_COUNTDOWN'; pending: PendingAction; now: number }
   | { type: 'CANCEL_COUNTDOWN'; now: number }
-  | { type: 'COMMIT'; now: number }
+  | { type: 'COMMIT'; now: number; atServerMs?: number | null }
   | { type: 'DROP_COUNTDOWN'; slept: boolean; now: number }
-  | { type: 'SAVE_OK'; result: ActionResult; keepSession?: boolean; now: number }
-  | { type: 'SAVE_FAILED'; now: number }
+  | { type: 'DELIVERY_ATTEMPT'; actionKey: string }
+  | { type: 'SAVE_OK'; actionKey?: string; result: ActionResult; nextSession?: Session | null; now: number }
+  | { type: 'SAVE_FAILED'; actionKey?: string; nextAt?: number | null; now: number }
   | { type: 'RETRY_NOW'; now: number }
-  | { type: 'SAVE_REFUSED'; bodyKey: StringKey; now: number }
+  | { type: 'GIVE_UP'; actionKey: string; now: number }
+  | {
+    type: 'SAVE_REFUSED';
+    actionKey?: string;
+    bodyKey: StringKey;
+    tone?: WorkerNotice['tone'];
+    /** Fresh worker fields from the refusal's details (work list, status, break). */
+    workerPatch?: Partial<KioskWorker>;
+    view?: WorkerView;
+    over30?: boolean;
+    now: number;
+  }
+  | { type: 'DELIVERY_SAVED_LATE'; actionKey: string; now: number }
+  | { type: 'STILL_HERE_OPEN'; until: number; limit?: boolean }
+  | { type: 'STILL_HERE_CLOSE' }
+  | { type: 'SESSION_EXTENDED'; token: string; deadline: number; maxDeadline: number | null }
+  | { type: 'SESSION_AT_CAP'; token: string }
+  | { type: 'NEW_SHIFT'; now: number }
   | { type: 'SUCCESS_TAP'; now: number }
   | { type: 'SUCCESS_TIMEOUT'; now: number }
   | { type: 'UNCONFIRMED_TIMEOUT'; now: number };
@@ -280,6 +364,7 @@ export function initialModel(): KioskModel {
     state: { kind: 'booting' },
     config: {
       identification: FALLBACK_IDENTIFICATION,
+      breakTypes: [],
       phoneClockAllowed: false,
       renewBy: null,
       timezone: 'Pacific/Guam',
@@ -337,6 +422,7 @@ function configFrom(config: KioskConfig, snapshot: DeviceSnapshot, now: number):
   const serverMs = snapshot.server_now ? Date.parse(snapshot.server_now) : Number.NaN;
   return {
     identification: snapshot.identification ?? config.identification ?? FALLBACK_IDENTIFICATION,
+    breakTypes: snapshot.break_types ?? config.breakTypes,
     phoneClockAllowed: snapshot.phone_clock_allowed === true,
     renewBy: snapshot.renew_by ?? snapshot.device.expires_at ?? null,
     timezone: snapshot.timezone || snapshot.device.timezone || config.timezone,
@@ -359,6 +445,65 @@ function stateForLock(snapshot: DeviceSnapshot, identification: KioskIdentificat
 
 function interruptedBy(state: KioskState): ActionKind | null {
   return state.kind === 'countdown' ? state.pending.kind : null;
+}
+
+/** The first view after sign-in comes from the server (9): a stale shift, then a long break, else the actions. */
+export function firstView(worker: KioskWorker): WorkerView {
+  if (worker.status !== 'clocked_out' && worker.active_shift?.open_check?.state === 'stale') return 'shiftCheck';
+  if (worker.status === 'on_break' && worker.active_break?.open_check?.state === 'long') return 'breakCheck';
+  return 'actions';
+}
+
+export function workerState(session: Session, extra: Partial<Omit<WorkerState, 'kind' | 'session'>> = {}): WorkerState {
+  return {
+    kind: 'worker',
+    session,
+    view: 'actions',
+    page: 0,
+    mealKind: null,
+    over30: false,
+    breakCheck: null,
+    shiftCheck: null,
+    chained: false,
+    notice: null,
+    stillHere: null,
+    ...extra,
+  };
+}
+
+/** The live worker session, on any screen that holds one. */
+export function sessionOf(state: KioskState): Session | null {
+  switch (state.kind) {
+    case 'worker':
+    case 'countdown':
+    case 'saving':
+    case 'saveFailed':
+      return state.session;
+    case 'success':
+      return state.nextSession ?? state.session;
+    default:
+      return null;
+  }
+}
+
+function mapSession(state: KioskState, token: string, fn: (session: Session) => Session): KioskState {
+  switch (state.kind) {
+    case 'worker':
+    case 'countdown':
+    case 'saving':
+    case 'saveFailed':
+      return state.session.token === token ? { ...state, session: fn(state.session) } : state;
+    case 'success':
+      if (state.nextSession?.token === token) return { ...state, nextSession: fn(state.nextSession) };
+      return state.session?.token === token ? { ...state, session: fn(state.session) } : state;
+    default:
+      return state;
+  }
+}
+
+/** Fresh worker fields from a refusal (8.4): a new work list, or the status as the server sees it. */
+export function patchWorker(session: Session, patch: Partial<KioskWorker>): Session {
+  return { ...session, data: { ...session.data, worker: { ...session.data.worker, ...patch } } };
 }
 
 function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
@@ -539,20 +684,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       return {
         ...model,
         wrongInRow: 0,
-        state: {
-          kind: 'worker',
-          session: event.session,
-          view: 'actions',
-          page: 0,
-          mealKind: null,
-          over30: false,
-          breakCheck: null,
-          shiftCheck: null,
-          notice: event.notice ?? null,
-          stillHere: null,
-          busy: false,
-          retryPending: false,
-        },
+        state: workerState(event.session, { view: firstView(event.session.data.worker), notice: event.notice ?? null }),
       };
 
     case 'SIGN_IN_FAILED':
@@ -563,58 +695,81 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       if (state.kind === 'stop' || state.kind === 'setup' || state.kind === 'setupReady' || state.kind === 'booting') return model;
       return { ...model, state: withMessage(freshEntry(mode), event.message, event.now) };
 
-    case 'PUNCH_SENT':
-      if (state.kind !== 'worker') return model;
-      return { ...model, state: { ...state, busy: true, notice: null } };
-
-    case 'PUNCH_RETRYABLE':
-      if (state.kind !== 'worker') return model;
-      return {
-        ...model,
-        state: { ...state, busy: false, retryPending: true, notice: { tone: 'err', titleKey: `unconf.${event.kind}` } },
-      };
-
-    case 'PUNCH_REFUSED':
-      if (state.kind !== 'worker') return model;
+    // Question screens (4.8, 4.9, 4.19 to 4.21). The notice slot clears when the worker moves on.
+    case 'SHOW_VIEW':
+      if (state.kind !== 'worker' || state.stillHere) return model;
       return {
         ...model,
         state: {
           ...state,
-          busy: false,
-          retryPending: false,
-          notice: { tone: 'err', titleKey: `notSaved.${event.kind}`, bodyKey: event.bodyKey },
+          view: event.view,
+          notice: null,
+          mealKind: event.mealKind ?? state.mealKind,
+          over30: event.over30 ?? false,
+          chained: false,
         },
       };
+
+    case 'BACK':
+      if (state.kind !== 'worker' || state.stillHere || state.view === 'actions') return model;
+      return { ...model, state: { ...state, view: 'actions', notice: null, over30: false, chained: false, mealKind: null } };
+
+    // A page change is a screen change, so the forward lock covers it (4.7).
+    case 'PAGE':
+      if (state.kind !== 'worker' || state.view !== 'actions' || state.stillHere) return model;
+      return { ...model, state: { ...state, page: Math.max(0, state.page + event.delta), notice: null } };
+
+    case 'CHECK_ANSWER': {
+      if (state.kind !== 'worker' || state.stillHere) return model;
+      const worker = state.session.data.worker;
+      if (event.answer === 'still_working' && state.view === 'shiftCheck') {
+        // On a long break, the long-break check comes next, in the chained layout (4.20, 4.22).
+        if (worker.status === 'on_break' && worker.active_break?.open_check?.state === 'long') {
+          return { ...model, state: { ...state, view: 'breakCheck', shiftCheck: 'still_working', chained: true, notice: null } };
+        }
+        return { ...model, state: { ...state, view: 'actions', shiftCheck: 'still_working', chained: false, notice: null } };
+      }
+      if (state.view === 'breakCheck' && (event.answer === 'still_on_break' || event.answer === 'forgot_break_end')) {
+        const notice: WorkerNotice = event.answer === 'still_on_break'
+          ? { tone: 'info', titleKey: 'notice.longBreak.t', bodyKey: 'notice.longBreak.b' }
+          : { tone: 'info', titleKey: 'notice.forgotBreak.t', bodyKey: 'notice.forgotBreak.b' };
+        return { ...model, state: { ...state, view: 'actions', breakCheck: event.answer, chained: false, notice } };
+      }
+      return model;
+    }
 
     case 'START_COUNTDOWN':
-      if (state.kind !== 'worker') return model;
+      if (state.kind !== 'worker' || state.stillHere) return model;
       return { ...model, state: { kind: 'countdown', session: state.session, pending: event.pending, commitAt: event.now + GRACE_MS } };
 
-    case 'CANCEL_COUNTDOWN':
+    // Cancel goes back to the actions with the check answers kept, so the worker picks again without a PIN (4.10).
+    case 'CANCEL_COUNTDOWN': {
       if (state.kind !== 'countdown') return model;
+      const { body } = state.pending;
       return {
         ...model,
-        state: {
-          kind: 'worker',
-          session: state.session,
-          view: 'actions',
-          page: 0,
-          mealKind: null,
-          over30: false,
-          breakCheck: null,
-          shiftCheck: null,
+        state: workerState(state.session, {
+          breakCheck: body.breakCheck ?? null,
+          shiftCheck: body.shiftCheck === 'still_working' ? 'still_working' : null,
           notice: { tone: 'ok', titleKey: 'notice.canceled.t', bodyKey: stillKeyFor(state.session.data.worker) },
-          stillHere: null,
-          busy: false,
-          retryPending: false,
-        },
+        }),
       };
+    }
 
     // Exactly one commit per countdown: only `countdown` accepts it, and it moves
     // to `saving` in the same dispatch, before the controller sends anything (4.10).
     case 'COMMIT':
       if (state.kind !== 'countdown') return model;
-      return { ...model, state: { kind: 'saving', session: state.session, pending: state.pending, attemptAt: event.now, attempts: 1 } };
+      return {
+        ...model,
+        state: {
+          kind: 'saving',
+          session: state.session,
+          pending: { ...state.pending, atServerMs: event.atServerMs ?? null },
+          attemptAt: event.now,
+          attempts: 1,
+        },
+      };
 
     case 'DROP_COUNTDOWN':
       if (state.kind !== 'countdown') return model;
@@ -623,55 +778,124 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
         state: withMessage(freshEntry(mode), { kind: 'closedMidCount', action: state.pending.kind, slept: event.slept }, event.now),
       };
 
+    case 'DELIVERY_ATTEMPT':
+      if (state.kind !== 'saveFailed' || state.pending.actionKey !== event.actionKey || state.inFlight) return model;
+      return { ...model, state: { ...state, inFlight: true, attempts: state.attempts + 1, nextAt: null } };
+
+    // A result reaches the screen only while that action's own saving or "we don't know" screen shows (P11).
     case 'SAVE_OK': {
-      if (state.kind !== 'saving' && state.kind !== 'saveFailed' && !(state.kind === 'worker' && state.busy)) return model;
+      if (state.kind !== 'saving' && state.kind !== 'saveFailed' && state.kind !== 'unconfirmed') return model;
+      if (event.actionKey !== undefined && state.pending.actionKey !== event.actionKey) return model;
+      const session = state.kind === 'unconfirmed' ? null : state.session;
+      const nextSession = event.nextSession ?? null;
       return {
         ...model,
         state: {
           kind: 'success',
-          session: state.session,
+          session,
+          pending: state.pending,
           result: event.result,
           clearsAt: event.now + SUCCESS_MS,
           shownAt: event.now,
-          keepSession: event.keepSession === true,
+          keepSession: nextSession !== null,
+          nextSession,
+          bumpUntil: null,
         },
       };
     }
 
     case 'SAVE_FAILED':
-      if (state.kind !== 'saving') return model;
-      if (state.attempts >= PUNCH_ATTEMPTS) {
-        return { ...model, state: { kind: 'unconfirmed', pending: state.pending, attemptAt: state.attemptAt, clearsAt: event.now + UNCONFIRMED_MS } };
-      }
-      return { ...model, state: { kind: 'saveFailed', session: state.session, pending: state.pending, attemptAt: state.attemptAt, attempts: state.attempts, stillHere: null } };
-
-    case 'RETRY_NOW':
-      if (state.kind !== 'saveFailed') return model;
-      return { ...model, state: { kind: 'saving', session: state.session, pending: state.pending, attemptAt: event.now, attempts: state.attempts + 1 } };
-
-    case 'SAVE_REFUSED':
       if (state.kind !== 'saving' && state.kind !== 'saveFailed') return model;
+      if (event.actionKey !== undefined && state.pending.actionKey !== event.actionKey) return model;
       return {
         ...model,
         state: {
-          kind: 'worker',
+          kind: 'saveFailed',
           session: state.session,
-          view: 'actions',
-          page: 0,
-          mealKind: null,
-          over30: false,
-          breakCheck: null,
-          shiftCheck: null,
-          notice: { tone: 'err', titleKey: `notSaved.${state.pending.kind}`, bodyKey: event.bodyKey },
-          stillHere: null,
-          busy: false,
-          retryPending: false,
+          pending: state.pending,
+          attemptAt: state.attemptAt,
+          attempts: state.attempts,
+          inFlight: false,
+          nextAt: event.nextAt ?? null,
+          stillHere: state.kind === 'saveFailed' ? state.stillHere : null,
         },
       };
 
+    // Try now: the same key, at once; the card stays and says it's trying (4.15).
+    case 'RETRY_NOW':
+      if (state.kind !== 'saveFailed' || state.inFlight) return model;
+      return { ...model, state: { ...state, inFlight: true, attempts: state.attempts + 1, nextAt: null } };
+
+    // Retries ran out while the worker is still on the card: the final card (4.15).
+    case 'GIVE_UP':
+      if ((state.kind !== 'saving' && state.kind !== 'saveFailed') || state.pending.actionKey !== event.actionKey) return model;
+      return { ...model, state: { kind: 'unconfirmed', pending: state.pending, attemptAt: state.attemptAt, clearsAt: event.now + UNCONFIRMED_MS } };
+
+    case 'SAVE_REFUSED': {
+      if (state.kind !== 'saving' && state.kind !== 'saveFailed') return model;
+      if (event.actionKey !== undefined && state.pending.actionKey !== event.actionKey) return model;
+      const session = event.workerPatch ? patchWorker(state.session, event.workerPatch) : state.session;
+      const { body } = state.pending;
+      const view = event.view ?? 'actions';
+      return {
+        ...model,
+        state: workerState(session, {
+          view,
+          over30: event.over30 ?? false,
+          mealKind: view === 'mealQuestion' && (state.pending.kind === 'break_end' || state.pending.kind === 'break_end_clock_out')
+            ? state.pending.kind
+            : null,
+          breakCheck: body.breakCheck ?? null,
+          shiftCheck: body.shiftCheck === 'still_working' ? 'still_working' : null,
+          notice: view === 'mealQuestion'
+            ? null
+            : { tone: event.tone ?? 'err', titleKey: `notSaved.${state.pending.kind}`, bodyKey: event.bodyKey },
+        }),
+      };
+    }
+
+    // The retry landed after the worker left: their 15 s exit message, if it still shows, says so (4.14).
+    case 'DELIVERY_SAVED_LATE':
+      if (state.kind !== 'idle' || state.message?.kind !== 'keepTrying' || state.message.actionKey !== event.actionKey) return model;
+      return {
+        ...model,
+        state: { ...state, message: { kind: 'savedLate', action: state.message.action }, messageUntil: event.now + EXIT_MESSAGE_MS },
+      };
+
+    case 'STILL_HERE_OPEN':
+      if (state.kind !== 'worker' && state.kind !== 'saveFailed') return model;
+      return { ...model, state: { ...state, stillHere: { until: event.until, limit: event.limit === true } } };
+
+    case 'STILL_HERE_CLOSE':
+      if ((state.kind !== 'worker' && state.kind !== 'saveFailed') || !state.stillHere) return model;
+      return { ...model, state: { ...state, stillHere: null } };
+
+    case 'SESSION_EXTENDED':
+      return {
+        ...model,
+        state: mapSession(state, event.token, (session) => ({
+          ...session,
+          deadline: event.deadline,
+          maxDeadline: event.maxDeadline ?? session.maxDeadline,
+        })),
+      };
+
+    case 'SESSION_AT_CAP':
+      return { ...model, state: mapSession(state, event.token, (session) => ({ ...session, atCap: true })) };
+
+    // Clock in for a new shift: the forgotten clock-out's fresh session opens the job tiles, no PIN (4.12, 8.10).
+    case 'NEW_SHIFT':
+      if (state.kind !== 'success' || !state.nextSession) return model;
+      return { ...model, state: workerState(state.nextSession) };
+
     case 'SUCCESS_TAP':
       if (state.kind !== 'success') return model;
-      return { ...model, state: { ...state, clearsAt: Math.min(event.now + SUCCESS_MS, state.shownAt + SUCCESS_MAX_MS) } };
+      {
+        // Up to 60 s in all; a tap that can't add time changes nothing (4.12).
+        const clearsAt = Math.min(event.now + SUCCESS_MS, state.shownAt + SUCCESS_MAX_MS);
+        if (clearsAt <= state.clearsAt) return model;
+        return { ...model, state: { ...state, clearsAt, bumpUntil: event.now + SUCCESS_BUMP_MS } };
+      }
 
     case 'SUCCESS_TIMEOUT':
       if (state.kind !== 'success' || event.now < state.clearsAt) return model;

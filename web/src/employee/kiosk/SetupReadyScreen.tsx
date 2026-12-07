@@ -59,7 +59,7 @@ export function SetupReadyScreen({
             </div>
           </details>
         ))}
-        <button type="button" className="k-btn k-btn-ink k-ready-start" onClick={onStart}>
+        <button type="button" className="k-btn k-btn-ink k-ready-start" data-lock="fwd" onClick={onStart}>
           {t('ready.start')} <Icon name="right" />
         </button>
       </section>

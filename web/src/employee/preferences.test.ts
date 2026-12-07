@@ -104,6 +104,8 @@ describe('Hide amounts preference', () => {
     // The scan must actually see the folder's modules, nested ones included.
     expect(sources.map((file) => path.relative(kioskRoot, file))).toEqual(expect.arrayContaining([
       'state.ts', 'useKioskController.ts', 'timers.ts', 'IdleScreen.tsx', 'StopScreen.tsx', 'Keypad.tsx', 'PinDots.tsx',
+      // W2: the delivery list and the tap guard live in memory only (4.15, 9).
+      'delivery.ts', 'tapGuard.ts', 'WorkerScreen.tsx', 'CountdownScreen.tsx', 'SaveFailedScreen.tsx', 'StillHereDialog.tsx',
     ]));
     const storageUsers = sources.filter((file) => /\b(localStorage|sessionStorage|indexedDB)\b/.test(readFileSync(file, 'utf8')));
     expect(storageUsers).toEqual([]);
