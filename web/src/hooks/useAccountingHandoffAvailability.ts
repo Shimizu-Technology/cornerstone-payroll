@@ -15,8 +15,12 @@ export function useAccountingHandoffAvailability(organizationId: number | null |
     const controller = new AbortController();
     Promise.resolve()
       .then(() => accountingHandoffApi.availability(controller.signal))
-      .then((response) => setAvailable({ key, value: response.available === true }))
-      .catch(() => setAvailable({ key, value: false }));
+      .then((response) => {
+        if (!controller.signal.aborted) setAvailable({ key, value: response.available === true });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAvailable({ key, value: false });
+      });
     return () => controller.abort();
   }, [enabled, key]);
 

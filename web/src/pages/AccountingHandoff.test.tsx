@@ -66,6 +66,7 @@ function buildResponse(overrides: Partial<AccountingHandoffSummaryResponse> = {}
       companies: [
         { id: 11, name: 'Harbor Lane Bakery', demo: false, can_log: canLog, has_measurements: true },
         { id: 12, name: 'Tidepool Hardware', demo: false, can_log: canLog, has_measurements: true },
+        { id: 30, name: 'Coral Demo Co', demo: true, can_log: canLog, has_measurements: true },
       ],
       active_company: {
         id: 11, name: 'Harbor Lane Bakery', demo: false, can_log: canLog,
@@ -194,7 +195,8 @@ describe('AccountingHandoff', () => {
     expect(screen.getByLabelText('Minutes spent').getAttribute('aria-invalid')).toBe('true');
     expect(apiMocks.log).not.toHaveBeenCalled();
     // Error text renders into space reserved up front (UI-07).
-    expect(document.getElementById('log-minutes-error')?.className).toContain('min-h-5');
+    expect(document.getElementById('log-minutes-error')?.className).toContain('min-h-8');
+    expect(document.getElementById('log-errors-error')?.className).toContain('min-h-8');
   });
 
   it('shows the server reason when logging is refused', async () => {
@@ -228,6 +230,91 @@ describe('AccountingHandoff', () => {
 
     await waitFor(() => expect(apiMocks.remove).toHaveBeenCalledWith(501));
     await waitFor(() => expect(apiMocks.summary).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('remove-feedback').textContent).toBe('Session removed.');
+    expect(screen.getByTestId('log-feedback').textContent).toBe('');
+  });
+
+  it('shows a remove failure beside the sessions list', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    apiMocks.remove.mockRejectedValue(new ApiError('Register import across tax years is turned off for this client.', 422));
+    renderPage();
+    await screen.findByTestId('live-runs');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove 40-minute session for Harbor Lane Bakery' }));
+
+    await waitFor(() => expect(screen.getByTestId('remove-feedback').textContent).toContain('turned off for this client'));
+    expect(screen.getByTestId('remove-feedback').className).toContain('min-h-5');
+  });
+
+  it('J3.2: logging a demo session turns on demo clients so the session and demo totals appear', async () => {
+    renderPage();
+    await screen.findByTestId('live-runs');
+    expect((screen.getByLabelText('Show demo clients') as HTMLInputElement).checked).toBe(false);
+
+    fireEvent.change(screen.getByLabelText('Client', { selector: '#log-client' }), { target: { value: '30' } });
+    fireEvent.change(screen.getByLabelText('Minutes spent'), { target: { value: '35' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Log session' }));
+
+    await waitFor(() => expect(apiMocks.log).toHaveBeenCalledWith(expect.objectContaining({ company_id: 30, minutes_spent: 35 })));
+    await waitFor(() => expect(screen.getByTestId('location-search').textContent).toBe('?demo=1'));
+    expect(screen.getByTestId('log-feedback').textContent).toContain('Demo clients are now shown');
+    await waitFor(() => expect(apiMocks.summary).toHaveBeenLastCalledWith(
+      expect.objectContaining({ include_demo: true, active_company_id: 30 }),
+      expect.anything(),
+    ));
+    expect((screen.getByLabelText('Show demo clients') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('says so when the current filters hide the session just logged', async () => {
+    renderPage('/reports/accounting-handoff?client=12');
+    await screen.findByTestId('live-runs');
+
+    fireEvent.change(screen.getByLabelText('Minutes spent'), { target: { value: '20' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Log session' }));
+
+    await waitFor(() => expect(screen.getByTestId('log-feedback').textContent).toContain('The current filters hide it'));
+    expect(screen.getByTestId('location-search').textContent).toBe('?client=12');
+  });
+
+  it('shows the demo checkbox as on, and locked, while a demo client is selected', async () => {
+    renderPage('/reports/accounting-handoff?client=30');
+    await screen.findByTestId('live-runs');
+
+    const checkbox = screen.getByLabelText(/Show demo clients/) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    expect(checkbox.disabled).toBe(true);
+    expect(screen.getByText('On while a demo client is selected')).toBeTruthy();
+  });
+
+  it('offers to clear a client filter the person can no longer see', async () => {
+    apiMocks.summary.mockImplementation((filters: { company_id?: number | null }) => (
+      filters.company_id ? Promise.reject(new ApiError('Company not found', 404)) : Promise.resolve(buildResponse())
+    ));
+    renderPage('/reports/accounting-handoff?client=999&system=other');
+
+    expect(await screen.findByText(/This filter no longer matches a client you can see/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Log session' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+
+    await waitFor(() => expect(screen.getByTestId('location-search').textContent).toBe(''));
+    expect(await screen.findByTestId('live-runs')).toBeTruthy();
+    expect(screen.queryByText(/This filter no longer matches/)).toBeNull();
+  });
+
+  it('shows only a loading state until the server authorizes the log (AUTH-06)', async () => {
+    let resolveSummary: (value: AccountingHandoffSummaryResponse) => void = () => {};
+    apiMocks.summary.mockReturnValue(new Promise(resolve => { resolveSummary = resolve; }));
+    renderPage();
+
+    expect(screen.getByText('Loading the re-keying log…')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Log session' })).toBeNull();
+    expect(screen.queryByLabelText('Show demo clients')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'By client' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Recent sessions' })).toBeNull();
+
+    resolveSummary(buildResponse());
+    expect(await screen.findByRole('button', { name: 'Log session' })).toBeTruthy();
+    expect(screen.queryByText('Loading the re-keying log…')).toBeNull();
   });
 
   it('explains a missing permission instead of showing an empty log', async () => {
@@ -237,5 +324,7 @@ describe('AccountingHandoff', () => {
     expect(await screen.findByText(/You do not have access to the re-keying log/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Log session' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.queryByLabelText('Show demo clients')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Recent sessions' })).toBeNull();
   });
 });

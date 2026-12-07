@@ -72,6 +72,7 @@ class PayPeriod < ApplicationRecord
   has_one :late_hours_run, class_name: "TimeTrackingLateHoursRun", foreign_key: :adjustment_pay_period_id, dependent: :restrict_with_error
   has_many :origin_late_hours_runs, class_name: "TimeTrackingLateHoursRun", foreign_key: :origin_pay_period_id, dependent: :restrict_with_error
   has_many :time_tracking_manual_allocations, dependent: :restrict_with_error
+  has_many :accounting_handoff_measurements, dependent: :restrict_with_error
   has_many :time_tracking_classification_reconciliations, dependent: :restrict_with_error
   # Source rows reference payroll items; remove them first, newest revision first.
   has_many :payroll_intake_sessions, -> { order(package_revision: :desc) }, dependent: :destroy

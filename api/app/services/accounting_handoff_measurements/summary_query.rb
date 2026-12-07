@@ -96,11 +96,8 @@ module AccountingHandoffMeasurements
     private
 
     def validate_filters!
-      if @params[:company_id].present? && !@params[:company_id].to_s.match?(Recorder::ID_PATTERN)
-        raise ArgumentError, "Select a valid client"
-      end
-      if @params[:active_company_id].present? && !@params[:active_company_id].to_s.match?(Recorder::ID_PATTERN)
-        raise ArgumentError, "Select a valid client"
+      %i[company_id active_company_id].each do |key|
+        raise ArgumentError, "Select a valid client" if @params[key].present? && !Recorder.parse_id(@params[key])
       end
       if @params[:target_system].present? && !AccountingHandoffMeasurement::TARGET_SYSTEMS.key?(@params[:target_system].to_s)
         raise ArgumentError, "Choose a valid accounting system"
@@ -126,14 +123,13 @@ module AccountingHandoffMeasurements
     def selected_company(companies_by_id)
       return nil if @params[:company_id].blank?
 
-      companies_by_id[@params[:company_id].to_i] || raise(NotFound, "Company not found")
+      companies_by_id[Recorder.parse_id(@params[:company_id])] || raise(NotFound, "Company not found")
     end
 
     # The log form's client: the one asked for, else the workspace's current
     # client when it is accessible.
     def active_company(actor, companies_by_id, enabled_ids)
-      requested = @params[:active_company_id].presence || @default_company_id
-      company = companies_by_id[requested.to_i] if requested.to_s.match?(Recorder::ID_PATTERN)
+      company = companies_by_id[Recorder.parse_id(@params[:active_company_id].presence || @default_company_id)]
       return nil unless company
 
       can_log = can_log?(actor, company, enabled_ids)

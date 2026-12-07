@@ -48,6 +48,12 @@ class CreateAccountingHandoffMeasurements < ActiveRecord::Migration[8.1]
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    execute "SET LOCAL row_security = off"
+    execute "LOCK TABLE #{TABLE} IN ACCESS EXCLUSIVE MODE"
+    if connection.select_value("SELECT EXISTS (SELECT 1 FROM #{TABLE})")
+      raise ActiveRecord::IrreversibleMigration,
+        "Logged re-keying sessions must be retained. Turn off the module switch and roll back application code instead."
+    end
 
     # Dropping the table drops its check constraints, foreign keys and RLS
     # policies with it.

@@ -117,6 +117,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/reports' },
   { path: '/reports/overrides' },
   { path: '/reports/client-profitability' },
+  { path: '/reports/accounting-handoff' },
   { path: '/year-end' },
   { path: '/documents' },
   { path: '/change-requests' },

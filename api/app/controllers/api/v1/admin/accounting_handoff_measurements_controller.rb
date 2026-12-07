@@ -11,6 +11,9 @@ module Api
         include CompanyRlsScoped
         include Auditable
 
+        CREATE_KEYS = %i[company_id pay_period_id target_system minutes_spent error_count error_notes].freeze
+        FILTER_KEYS = %i[company_id target_system include_demo active_company_id].freeze
+
         rescue_from AccountingHandoffMeasurements::SummaryQuery::UnauthorizedError do
           render json: { error: "Staff access required" }, status: :forbidden
         end
@@ -138,12 +141,25 @@ module Api
         end
 
         def filter_params
-          params.permit(:company_id, :target_system, :include_demo, :active_company_id)
+          scalar_params(params, FILTER_KEYS)
         end
 
         def create_params
-          source = params[:measurement].is_a?(ActionController::Parameters) ? params.require(:measurement) : params
-          source.permit(:company_id, :pay_period_id, :target_system, :minutes_spent, :error_count, :error_notes)
+          @create_params ||= begin
+            source = params[:measurement].is_a?(ActionController::Parameters) ? params.require(:measurement) : params
+            scalar_params(source, CREATE_KEYS)
+          end
+        end
+
+        # ActionController::Parameters#permit silently drops arrays and objects
+        # for scalar keys. Refuse them so a malformed payload never logs a
+        # session without its pay period or widens a filter to every client.
+        def scalar_params(source, keys)
+          permitted = source.permit(*keys)
+          rejected = keys.find { |key| source.key?(key) && !permitted.key?(key) }
+          raise ArgumentError, "#{rejected.to_s.humanize} must be a single value" if rejected
+
+          permitted
         end
       end
     end

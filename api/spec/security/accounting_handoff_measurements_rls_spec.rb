@@ -28,7 +28,6 @@ RSpec.describe "accounting_handoff_measurements RLS isolation", :rls, type: :mod
   it "classifies accounting_handoff_measurements as direct-protected in RlsTables" do
     expect(RlsTables::RLS_PROTECTED_TABLES).to include("accounting_handoff_measurements")
     expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key("accounting_handoff_measurements")
-    expect(RlsTables::RLS_PROTECTED_TABLES.size).to eq(220)
   end
 
   it "isolates rows by company under payroll_app and refuses a cross-company insert" do

@@ -19,6 +19,7 @@ module AccountingHandoffMeasurements
     end
 
     ID_PATTERN = /\A[1-9]\d{0,18}\z/
+    MAX_BIGINT = (2**63) - 1
 
     def self.write_access_allowed?(actor:, company:)
       return false unless actor && company
@@ -33,8 +34,13 @@ module AccountingHandoffMeasurements
       end
     end
 
+    # A positive bigint id from a scalar param, or nil. Arrays, hashes and
+    # ids above the bigint range never reach a query.
     def self.parse_id(raw)
-      raw.to_s.match?(ID_PATTERN) ? raw.to_s.to_i : nil
+      return nil unless raw.is_a?(String) || raw.is_a?(Integer)
+
+      id = raw.to_s.match?(ID_PATTERN) ? raw.to_s.to_i : nil
+      id if id && id <= MAX_BIGINT
     end
 
     def initialize(actor:, expected_organization_id:, ip_address: nil, user_agent: nil)

@@ -132,6 +132,36 @@ RSpec.describe "Api::V1::Admin::AccountingHandoffMeasurements", type: :request d
       expect(AccountingHandoffMeasurement.count).to eq(0)
     end
 
+    it "refuses ids beyond the bigint range without a server error" do
+      post path, params: { company_id: company_a.id, pay_period_id: "9223372036854775808", minutes_spent: 30 }
+      expect(response).to have_http_status(:not_found)
+
+      post path, params: { company_id: "9223372036854775808", minutes_spent: 30 }
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      delete "#{path}/9223372036854775808"
+      expect(response).to have_http_status(:not_found)
+
+      get path, params: { company_id: "9223372036854775808" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      get path, params: { active_company_id: "9999999999999999999" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(AccountingHandoffMeasurement.count).to eq(0)
+    end
+
+    it "refuses array or object values instead of silently dropping them" do
+      post path, params: { measurement: { company_id: company_a.id, pay_period_id: [ run_a.id ], minutes_spent: 30 } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to eq("Pay period must be a single value")
+
+      post path, params: { company_id: company_a.id, minutes_spent: { value: 30 } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      get path, params: { company_id: [ company_a.id ] }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(AccountingHandoffMeasurement.count).to eq(0)
+    end
+
     it "refuses logging while payroll.register_import is off" do
       register_import_off!(company_a, org_admin)
 
@@ -157,9 +187,14 @@ RSpec.describe "Api::V1::Admin::AccountingHandoffMeasurements", type: :request d
       keep = log!(company_a, 30)
       remove = log!(company_a, 40)
 
-      delete "#{path}/#{remove.id}"
+      expect do
+        delete "#{path}/#{remove.id}"
+      end.to change(AuditLog.where(action: "accounting_handoff_measurements#destroy", record_id: remove.id), :count).by(1)
       expect(response).to have_http_status(:no_content)
       expect(AccountingHandoffMeasurement.pluck(:id)).to eq([ keep.id ])
+      audit = AuditLog.find_by!(action: "accounting_handoff_measurements#destroy")
+      expect(audit).to have_attributes(company_id: company_a.id, user_id: org_admin.id)
+      expect(audit.metadata).to include("minutes_spent" => 40)
 
       register_import_off!(company_a, org_admin)
       delete "#{path}/#{keep.id}"

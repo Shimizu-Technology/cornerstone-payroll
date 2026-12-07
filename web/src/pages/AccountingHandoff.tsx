@@ -138,13 +138,14 @@ export function AccountingHandoff() {
 
   const [data, setData] = useState<AccountingHandoffSummaryResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<{ forbidden: boolean; message: string } | null>(null);
+  const [loadError, setLoadError] = useState<{ forbidden: boolean; staleFilter: boolean; message: string } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [logCompanyId, setLogCompanyId] = useState<number | null>(activeCompanyId);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [fieldErrors, setFieldErrors] = useState<{ minutes?: string; errors?: string }>({});
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  const [removeFeedback, setRemoveFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const [removingId, setRemovingId] = useState<number | null>(null);
 
   const updateFilter = useCallback((key: 'client' | 'system' | 'demo', value: string) => {
@@ -166,17 +167,24 @@ export function AccountingHandoff() {
       active_company_id: logCompanyId,
     }, controller.signal)
       .then(response => {
+        if (controller.signal.aborted) return;
         setData(response);
         setLoadError(null);
       })
       .catch(failure => {
         if (controller.signal.aborted) return;
-        const forbidden = failure instanceof ApiError && failure.status === 403;
+        const status = failure instanceof ApiError ? failure.status : null;
+        const forbidden = status === 403;
+        // A saved or shared link can name a client this person no longer reaches.
+        const staleFilter = !forbidden && Boolean(clientFilter || systemFilter) && (status === 404 || status === 422);
         setLoadError({
           forbidden,
+          staleFilter,
           message: forbidden
             ? 'You do not have access to the re-keying log. Ask an admin for payroll operations access.'
-            : errorText(failure, 'Could not load the re-keying log.'),
+            : staleFilter
+              ? 'This filter no longer matches a client you can see. Clear the filters to see the whole log.'
+              : errorText(failure, 'Could not load the re-keying log.'),
         });
       })
       .finally(() => {
@@ -198,6 +206,18 @@ export function AccountingHandoff() {
   const payPeriods = activeCompany?.can_log ? activeCompany.pay_periods : [];
   const targetSystems = data?.meta.target_systems?.length ? data.meta.target_systems : TARGET_SYSTEM_FALLBACK;
   const canLogAnywhere = loggableCompanies.length > 0;
+  const selectedFilterCompany = (data?.meta.companies ?? []).find(company => String(company.id) === clientFilter);
+  // Picking a demo client always shows its demo totals; the checkbox says so.
+  const demoForcedBySelection = selectedFilterCompany?.demo === true;
+  const demoShown = showDemo || demoForcedBySelection;
+  const clearFilters = useCallback(() => {
+    setSearchParams(previous => {
+      const next = new URLSearchParams(previous);
+      next.delete('client');
+      next.delete('system');
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
   const canRemoveFor = useCallback(
     (companyId: number) => loggableCompanies.some(company => company.id === companyId),
     [loggableCompanies],
@@ -220,8 +240,20 @@ export function AccountingHandoff() {
         error_count: Number(form.errors.trim()),
         error_notes: form.notes.trim() || undefined,
       });
+      const loggedCompany = loggableCompanies.find(company => company.id === logCompanyId);
+      const hiddenByFilters = (clientFilter !== '' && Number(clientFilter) !== logCompanyId)
+        || (systemFilter !== '' && systemFilter !== form.targetSystem);
+      const revealDemo = loggedCompany?.demo === true && !demoShown && !hiddenByFilters;
       setForm({ ...EMPTY_FORM, targetSystem: form.targetSystem });
-      setFeedback({ tone: 'success', message: 'Session logged. The summary below now includes it.' });
+      setFeedback({
+        tone: 'success',
+        message: hiddenByFilters
+          ? 'Session logged. The current filters hide it; clear them to see it below.'
+          : revealDemo
+            ? 'Session logged. Demo clients are now shown so you can see it below.'
+            : 'Session logged. The summary below now includes it.',
+      });
+      if (revealDemo) updateFilter('demo', '1');
       setReloadKey(key => key + 1);
     } catch (failure) {
       setFeedback({ tone: 'error', message: errorText(failure, 'Could not log this session.') });
@@ -233,13 +265,13 @@ export function AccountingHandoff() {
   const handleRemove = async (session: AccountingHandoffSession) => {
     if (!window.confirm(`Remove the ${session.minutes_spent}-minute session for ${session.company_name}? It will no longer count in the summary.`)) return;
     setRemovingId(session.id);
-    setFeedback(null);
+    setRemoveFeedback(null);
     try {
       await accountingHandoffApi.remove(session.id);
-      setFeedback({ tone: 'success', message: 'Session removed.' });
+      setRemoveFeedback({ tone: 'success', message: 'Session removed.' });
       setReloadKey(key => key + 1);
     } catch (failure) {
-      setFeedback({ tone: 'error', message: errorText(failure, 'Could not remove this session.') });
+      setRemoveFeedback({ tone: 'error', message: errorText(failure, 'Could not remove this session.') });
     } finally {
       setRemovingId(null);
     }
@@ -268,15 +300,25 @@ export function AccountingHandoff() {
         {loadError && (
           <Alert tone="error">
             <p>{loadError.message}</p>
-            {!loadError.forbidden && (
-              <Button className="mt-2 min-h-11 sm:min-h-9" size="sm" variant="outline" onClick={() => setReloadKey(key => key + 1)}>
+            {loadError.staleFilter ? (
+              <Button className="mt-2 min-h-11 sm:min-h-9 sm:pointer-coarse:min-h-11" size="sm" variant="outline" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            ) : !loadError.forbidden && (
+              <Button className="mt-2 min-h-11 sm:min-h-9 sm:pointer-coarse:min-h-11" size="sm" variant="outline" onClick={() => setReloadKey(key => key + 1)}>
                 Try again
               </Button>
             )}
           </Alert>
         )}
 
-        {!loadError?.forbidden && (
+        {!data && loading && !loadError && (
+          <p role="status" className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-600">
+            Loading the re-keying log…
+          </p>
+        )}
+
+        {data && !loadError?.forbidden && (
           <>
             {/* Log a session */}
             <section aria-labelledby="log-session-heading" className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs sm:p-5">
@@ -285,7 +327,7 @@ export function AccountingHandoff() {
                 <h2 id="log-session-heading" className="text-base font-semibold text-neutral-950">Log a re-keying session</h2>
               </div>
 
-              {data && !canLogAnywhere ? (
+              {!canLogAnywhere ? (
                 <Alert tone="info" className="mt-3">
                   Logging is off for every client you can reach. Turn on Register import across tax years for a client to log
                   sessions. Sessions already logged stay visible below.
@@ -301,7 +343,6 @@ export function AccountingHandoff() {
                         setLogCompanyId(event.target.value ? Number(event.target.value) : null);
                         setForm(current => ({ ...current, payPeriodId: '' }));
                       }}
-                      disabled={!data}
                     >
                       {loggableCompanies.map(company => (
                         <option key={company.id} value={String(company.id)}>
@@ -348,7 +389,7 @@ export function AccountingHandoff() {
                       aria-describedby="log-minutes-error"
                       onChange={event => setForm(current => ({ ...current, minutes: event.target.value }))}
                     />
-                    <p id="log-minutes-error" className="mt-1 min-h-5 text-xs text-danger-700">{fieldErrors.minutes ?? ''}</p>
+                    <p id="log-minutes-error" className="mt-1 min-h-8 text-xs text-danger-700">{fieldErrors.minutes ?? ''}</p>
                   </div>
                   <div>
                     <Label htmlFor="log-errors">Errors caught</Label>
@@ -361,7 +402,7 @@ export function AccountingHandoff() {
                       aria-describedby="log-errors-error"
                       onChange={event => setForm(current => ({ ...current, errors: event.target.value }))}
                     />
-                    <p id="log-errors-error" className="mt-1 min-h-5 text-xs text-danger-700">{fieldErrors.errors ?? ''}</p>
+                    <p id="log-errors-error" className="mt-1 min-h-8 text-xs text-danger-700">{fieldErrors.errors ?? ''}</p>
                   </div>
                   <div className="sm:col-span-2 lg:col-span-1">
                     <Label htmlFor="log-notes">Error notes (optional)</Label>
@@ -375,8 +416,14 @@ export function AccountingHandoff() {
                     />
                   </div>
                   <div className="flex flex-col gap-2 sm:col-span-2 sm:flex-row sm:items-center lg:col-span-3">
-                    <Button type="submit" className="min-h-11 w-full sm:w-auto" disabled={submitting || !logCompanyId}>
-                      {submitting ? 'Logging…' : 'Log session'}
+                    <Button
+                      type="submit"
+                      className="min-h-11 w-full sm:w-auto"
+                      loading={submitting}
+                      loadingLabel="Logging…"
+                      disabled={!logCompanyId}
+                    >
+                      Log session
                     </Button>
                     <p
                       role="status"
@@ -396,7 +443,7 @@ export function AccountingHandoff() {
                 <Label htmlFor="filter-client" className="text-xs text-neutral-600">Client</Label>
                 <Select id="filter-client" value={clientFilter} onChange={event => updateFilter('client', event.target.value)}>
                   <option value="">All clients</option>
-                  {(data?.meta.companies ?? []).map(company => (
+                  {data.meta.companies.map(company => (
                     <option key={company.id} value={String(company.id)}>
                       {company.name}{company.demo ? ' (Demo)' : ''}
                     </option>
@@ -416,10 +463,14 @@ export function AccountingHandoff() {
                 <input
                   type="checkbox"
                   className="h-5 w-5 rounded border-neutral-300"
-                  checked={showDemo}
+                  checked={demoShown}
+                  disabled={demoForcedBySelection}
                   onChange={event => updateFilter('demo', event.target.checked ? '1' : '')}
                 />
-                Show demo clients
+                <span>
+                  Show demo clients
+                  {demoForcedBySelection && <span className="block text-xs text-neutral-600">On while a demo client is selected</span>}
+                </span>
               </label>
             </section>
 
@@ -450,7 +501,7 @@ export function AccountingHandoff() {
             {/* By client */}
             <section aria-labelledby="by-client-heading" className="space-y-2">
               <h2 id="by-client-heading" className="text-base font-semibold text-neutral-950">By client</h2>
-              {data && data.by_client.length === 0 ? (
+              {data.by_client.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-neutral-300 bg-white p-4 text-sm text-neutral-600">
                   No sessions logged for these filters yet.
                 </p>
@@ -469,7 +520,7 @@ export function AccountingHandoff() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-neutral-100">
-                      {(data?.by_client ?? []).map(row => (
+                      {data.by_client.map(row => (
                         <tr key={row.company_id}>
                           <th scope="row" className="sticky left-0 z-[5] bg-white px-3 py-2.5 font-medium text-neutral-950">
                             <span className="flex items-center gap-2">
@@ -495,15 +546,22 @@ export function AccountingHandoff() {
             <section aria-labelledby="recent-heading" className="space-y-2">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                 <h2 id="recent-heading" className="text-base font-semibold text-neutral-950">Recent sessions</h2>
-                {data && <p className="text-xs text-neutral-600">Latest {data.meta.recent_limit}, newest first (ChST)</p>}
+                <p className="text-xs text-neutral-600">Latest {data.meta.recent_limit}, newest first (ChST)</p>
               </div>
-              {data && data.sessions.length === 0 ? (
+              <p
+                role="status"
+                data-testid="remove-feedback"
+                className={`min-h-5 text-sm ${removeFeedback?.tone === 'error' ? 'text-danger-700' : 'text-success-700'}`}
+              >
+                {removeFeedback?.message ?? ''}
+              </p>
+              {data.sessions.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-neutral-300 bg-white p-4 text-sm text-neutral-600">
                   No sessions to show.
                 </p>
               ) : (
                 <ul className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white" aria-label="Recent sessions">
-                  {(data?.sessions ?? []).map(session => (
+                  {data.sessions.map(session => (
                     <li key={session.id} className="flex flex-col gap-2 p-4 sm:flex-row sm:items-start sm:justify-between" data-testid="session-row">
                       <div className="min-w-0 space-y-1">
                         <p className="flex flex-wrap items-center gap-2 font-medium text-neutral-950">
@@ -526,7 +584,7 @@ export function AccountingHandoff() {
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="min-h-11 shrink-0 self-start sm:min-h-9"
+                          className="min-h-11 shrink-0 self-start sm:min-h-9 sm:pointer-coarse:min-h-11"
                           onClick={() => handleRemove(session)}
                           disabled={removingId !== null}
                           aria-label={`Remove ${session.minutes_spent}-minute session for ${session.company_name}`}
