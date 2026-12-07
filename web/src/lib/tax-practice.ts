@@ -4,12 +4,24 @@ import type { TaxClientType, TaxFilingStatus, TaxImportMode } from '@/services/t
 export const TAX_HOME_PATH = '/tax/clients';
 export const taxClientPath = (id: number, tab?: string) => `/tax/clients/${id}${tab ? `/${tab}` : ''}`;
 export const TAX_SETUP_PATH = '/settings/tax-practice';
-/** Where "All clients" returns, so a client page goes back to the same search and filters (UX-05). */
-export const CLIENT_LIST_RETURN_KEY = 'tax-practice:client-list-search';
+/**
+ * Every Tax Practice sessionStorage key starts with "tax-practice:" (sign-out
+ * clears them all) and names the user and organization, so another sign-in
+ * or organization on the same computer never sees them.
+ */
+export interface TaxStorageScope { user_id: number; organization_id: number }
 
-export function clientListReturnPath(): string {
+const storageKey = (scope: TaxStorageScope, name: string) => `tax-practice:${scope.user_id}:${scope.organization_id}:${name}`;
+
+/** Where "All clients" returns, so a client page goes back to the same search and filters (UX-05). */
+export const clientListReturnKey = (scope: TaxStorageScope) => storageKey(scope, 'client-list-search');
+
+/** The unsaved new-client draft. It never holds a date of birth or bank number. */
+export const newClientDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-client-draft');
+
+export function clientListReturnPath(scope: TaxStorageScope): string {
   try {
-    const search = globalThis.sessionStorage?.getItem(CLIENT_LIST_RETURN_KEY);
+    const search = globalThis.sessionStorage?.getItem(clientListReturnKey(scope));
     return `${TAX_HOME_PATH}${search ?? ''}`;
   } catch {
     return TAX_HOME_PATH;
@@ -168,6 +180,11 @@ export function taxAccessProblem(error: unknown): TaxAccessProblem {
     state: 'error', title: 'Tax Practice couldn’t load',
     detail: 'Check your connection and try again.', retry: true,
   };
+}
+
+/** The same explanation for a refusal the web already knows from /auth/me, without asking the Tax API. */
+export function localTaxAccessProblem(code: 'tax_grant_required' | 'tax_workspace_off'): TaxAccessProblem {
+  return taxAccessProblem(new ApiError('', 403, undefined, { code }));
 }
 
 export const supportViewProblem: TaxAccessProblem = {

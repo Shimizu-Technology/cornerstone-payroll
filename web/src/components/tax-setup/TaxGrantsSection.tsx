@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { ConfirmDialog, TaxDialog } from '@/components/tax/TaxFormParts';
+import { useAuth } from '@/contexts/AuthContext';
 import { roleLabel } from '@/lib/role-labels';
 import { formatGuamDate } from '@/lib/utils';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
@@ -34,6 +35,7 @@ type Dialog =
  * included, and every change asks the admin making it to confirm it's them.
  */
 export function TaxGrantsSection({ organizationId }: { organizationId: number }): ReactElement {
+  const { user, refreshUser } = useAuth();
   const [grants, setGrants] = useState<TaxStaffAccessGrantRecord[]>();
   const [people, setPeople] = useState<User[]>([]);
   const [loadError, setLoadError] = useState<string>();
@@ -79,7 +81,7 @@ export function TaxGrantsSection({ organizationId }: { organizationId: number })
     setDialog(next);
   }
 
-  async function guarded(task: () => Promise<Response>, fallback: string, done: string): Promise<void> {
+  async function guarded(task: () => Promise<Response>, fallback: string, done: string, targetUserId?: number): Promise<void> {
     if (running.current) return;
     running.current = true;
     setBusy(true);
@@ -96,6 +98,8 @@ export function TaxGrantsSection({ organizationId }: { organizationId: number })
       setDialog(null);
       setSaved(done);
       setAttempt((value) => value + 1);
+      // A change to your own Tax access updates your navigation right away.
+      if (targetUserId === user?.id) void refreshUser().catch(() => undefined);
     } catch (error) {
       setFailure(stepUpThrownMessage(error, fallback));
     } finally {
@@ -174,10 +178,10 @@ export function TaxGrantsSection({ organizationId }: { organizationId: number })
               if (dialog?.kind === 'add') {
                 const person = people.find((item) => item.id === Number(userId));
                 void guarded(() => sendCreate({ user_id: Number(userId), tax_role: taxRole }), 'Tax access couldn’t be given.',
-                  `${person?.name ?? 'They'} can now open Tax Practice.`);
+                  `${person?.name ?? 'They'} now has Tax access.`, Number(userId));
               } else if (dialog?.kind === 'role') {
                 void guarded(() => sendUpdate(dialog.grant.id, { tax_role: taxRole, expected_updated_at: dialog.grant.updated_at }),
-                  'The Tax role couldn’t be changed.', `${name(dialog.grant)} is now ${TAX_ROLE_LABELS[taxRole].toLowerCase()}.`);
+                  'The Tax role couldn’t be changed.', `${name(dialog.grant)} is now ${TAX_ROLE_LABELS[taxRole].toLowerCase()}.`, dialog.grant.user_id);
               }
             }}
           >
@@ -224,7 +228,8 @@ export function TaxGrantsSection({ organizationId }: { organizationId: number })
         onCancel={() => setDialog(null)}
         onConfirm={() => {
           if (dialog?.kind !== 'revoke') return;
-          void guarded(() => sendRevoke(dialog.grant.id, reason.trim()), 'Tax access couldn’t be removed.', `${name(dialog.grant)} no longer has Tax access.`);
+          void guarded(() => sendRevoke(dialog.grant.id, reason.trim()), 'Tax access couldn’t be removed.', `${name(dialog.grant)} no longer has Tax access.`,
+            dialog.grant.user_id);
         }}
       >
         <Input label="Reason (optional)" value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} />

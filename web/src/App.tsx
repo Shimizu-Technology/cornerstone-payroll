@@ -19,7 +19,7 @@ import { clearStoredAuthReturnPath, loginRedirectPath, readStoredAuthReturnPath 
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
 import { AccountAccessNotice } from '@/components/auth/AccountAccessNotice';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
-import { TaxOnlyAccessNotice } from '@/components/auth/TaxOnlyAccessNotice';
+import { TaxOnlyEntry } from '@/components/tax/TaxOnlyEntry';
 import { isMfaRequiredCode } from '@/services/api';
 
 const ClientOperatingProfile = lazy(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
@@ -615,7 +615,7 @@ function StaffWorkspace(): ReactElement {
   }
   if (isAuthenticated && user?.role === 'tax_only') {
     if (isPublicPath(pathname)) return content;
-    return user.tax_staff ? <TaxOnlyRoutes /> : <TaxOnlyAccessNotice />;
+    return <TaxOnlyEntry workspace={<TaxOnlyRoutes />} />;
   }
 
   return <CompanyProvider>{content}</CompanyProvider>;

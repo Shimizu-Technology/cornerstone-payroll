@@ -7,10 +7,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { useIsTaxAdmin } from '@/components/tax/TaxPracticeContext';
+import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
 import { Segmented } from '@/components/tax/TaxFormParts';
-import { CLIENT_LIST_RETURN_KEY, CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, taxClientPath } from '@/lib/tax-practice';
+import { CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, taxClientPath } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type Paged, type TaxArchiveFilter, type TaxClientSummary, type TaxClientType } from '@/services/tax-practice';
@@ -44,7 +44,8 @@ function StatusBadge({ client }: { client: TaxClientSummary }): ReactElement {
 }
 
 export function TaxClients(): ReactElement {
-  const isAdmin = useIsTaxAdmin();
+  const context = useTaxPractice();
+  const isAdmin = context.tax_role === 'admin';
   const navigate = useNavigate();
   const location = useLocation();
   const [params, setParams] = useSearchParams();
@@ -86,11 +87,11 @@ export function TaxClients(): ReactElement {
       const search = new URLSearchParams(location.search);
       search.delete('new');
       const value = search.toString();
-      globalThis.sessionStorage?.setItem(CLIENT_LIST_RETURN_KEY, value ? `?${value}` : '');
+      globalThis.sessionStorage?.setItem(clientListReturnKey(context), value ? `?${value}` : '');
     } catch {
       // Without storage, "Back to clients" opens the default list.
     }
-  }, [location.search]);
+  }, [location.search, context]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -185,7 +186,13 @@ export function TaxClients(): ReactElement {
         </div>
       ) : result && result.items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
-          {filtered ? (
+          {result.total > 0 ? (
+            <>
+              <h2 className="text-base font-bold text-neutral-950">This page is past the end of the list</h2>
+              <p className="mt-1 text-sm text-neutral-600">{result.total === 1 ? 'There’s 1 client' : `There are ${result.total} clients`} on earlier pages.</p>
+              <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ page: null })}>Back to page 1</Button>
+            </>
+          ) : filtered ? (
             <>
               <h2 className="text-base font-bold text-neutral-950">No clients match</h2>
               <p className="mt-1 text-sm text-neutral-600">Try another name or email, or clear the filters.</p>

@@ -348,12 +348,12 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/app/w2c-corrections') return w2cCorrectionsAvailable;
     return item.href !== '/employee-app/rollout' && item.href !== '/employee-app/status';
   });
-  // Tax Practice shows only for someone with Tax access, or for an organization
-  // or platform admin whose plan includes it, so live firms without it see nothing new.
-  const canSetUpTax = (user?.role === 'org_admin' || isSuperAdmin)
-    && (user?.tax_staff === true || user?.organization_modules?.includes(TAX_PRACTICE_MODULE) === true);
+  // Tax Practice opens only for someone with Tax access while the workspace is
+  // on; setup shows only to an organization or platform admin whose plan
+  // includes it. A live firm with the workspace off sees nothing new.
+  const canSetUpTax = (user?.role === 'org_admin' || isSuperAdmin) && user?.organization_modules?.includes(TAX_PRACTICE_MODULE) === true;
   const taxNavigation: NavItem[] = [
-    ...(user?.tax_staff ? [{ name: 'Tax Practice', href: '/tax/clients', icon: <Landmark className="h-[18px] w-[18px] shrink-0" /> }] : []),
+    ...(user?.tax_staff && user.tax_workspace_active ? [{ name: 'Tax Practice', href: '/tax/clients', icon: <Landmark className="h-[18px] w-[18px] shrink-0" /> }] : []),
     ...(canSetUpTax ? [{ name: 'Tax Practice setup', href: '/settings/tax-practice', icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" /> }] : []),
   ];
   const visibleToolsNavigation = toolsNavigation.filter((item) => {

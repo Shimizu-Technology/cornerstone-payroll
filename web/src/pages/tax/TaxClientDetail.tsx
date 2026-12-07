@@ -88,7 +88,9 @@ export function TaxClientDetail(): ReactElement {
   const clientId = Number(rawId);
   const [params, setParams] = useSearchParams();
   const editing = params.get('edit') === '1';
-  const [client, setClient] = useState<TaxClientRecord>();
+  const [loadedClient, setClient] = useState<TaxClientRecord>();
+  // Only the record the URL names, so nothing from the last client shows while the next one loads.
+  const client = loadedClient?.id === clientId ? loadedClient : undefined;
   const [loadError, setLoadError] = useState<{ message: string; missing: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const [archiving, setArchiving] = useState(false);
@@ -101,6 +103,8 @@ export function TaxClientDetail(): ReactElement {
     if (!Number.isSafeInteger(clientId) || clientId <= 0) return;
     const controller = new AbortController();
     setLoadError(undefined);
+    setClient((current) => (current?.id === clientId ? current : undefined));
+    setNotice(undefined);
     taxPracticeApi.getClient(clientId, controller.signal)
       .then(setClient)
       .catch((error: unknown) => {
@@ -121,7 +125,7 @@ export function TaxClientDetail(): ReactElement {
   if (!Number.isSafeInteger(clientId) || clientId <= 0) return <Navigate to="/tax/clients" replace />;
   const tab: Tab = (TABS as readonly string[]).includes(rawTab ?? '') ? rawTab as Tab : 'overview';
   const backLink = (
-    <Link to={clientListReturnPath()} className="inline-flex min-h-11 items-center gap-1.5 rounded-full pr-3 text-sm font-semibold text-neutral-700 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+    <Link to={clientListReturnPath(context)} className="inline-flex min-h-11 items-center gap-1.5 rounded-full pr-3 text-sm font-semibold text-neutral-700 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
       <ArrowLeft aria-hidden="true" className="h-4 w-4" />All clients
     </Link>
   );
@@ -231,7 +235,7 @@ export function TaxClientDetail(): ReactElement {
               </div>
             )}
           </section>
-          <TaxSensitivePanel client={client} onUpdated={setClient} />
+          <TaxSensitivePanel key={client.id} client={client} onUpdated={setClient} />
         </div>
       )}
 

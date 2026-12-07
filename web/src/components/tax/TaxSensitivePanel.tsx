@@ -24,7 +24,7 @@ type Editing = 'bank' | 'dates' | null;
  * prefills a stored number.
  */
 export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps): ReactElement {
-  const [revealed, setRevealed] = useState<TaxClientRevealed>();
+  const [revealedRecord, setRevealed] = useState<TaxClientRevealed>();
   const [revealing, setRevealing] = useState(false);
   const [revealError, setRevealError] = useState<string>();
   const [editing, setEditing] = useState<Editing>(null);
@@ -38,22 +38,29 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
   const [dob, setDob] = useState('');
   const [spouseDob, setSpouseDob] = useState('');
   const busyRef = useRef(false);
+  const clientIdRef = useRef(client.id);
+  useEffect(() => { clientIdRef.current = client.id; }, [client.id]);
   const individual = client.client_type === 'individual';
+  // Revealed values show only for the client they were read for.
+  const revealed = revealedRecord?.id === client.id ? revealedRecord : undefined;
 
   // Revealed values never outlive the minute, or a change to the client.
   useEffect(() => {
-    if (!revealed) return;
+    if (!revealedRecord) return;
     const timer = globalThis.setTimeout(() => setRevealed(undefined), REVEAL_SECONDS * 1000);
     return () => globalThis.clearTimeout(timer);
-  }, [revealed]);
-  useEffect(() => { setRevealed(undefined); }, [client.updated_at]);
+  }, [revealedRecord]);
+  useEffect(() => { setRevealed(undefined); }, [client.id, client.updated_at]);
 
   async function reveal(): Promise<void> {
     if (revealing) return;
     setRevealing(true);
     setRevealError(undefined);
     try {
-      setRevealed(await taxPracticeApi.revealSensitive(client.id));
+      const requestedId = client.id;
+      const result = await taxPracticeApi.revealSensitive(requestedId);
+      // A reply for a client that's no longer on screen is dropped.
+      if (clientIdRef.current === requestedId && result.id === requestedId) setRevealed(result);
     } catch {
       setRevealError('The private details couldn’t be shown. Try again.');
     } finally {

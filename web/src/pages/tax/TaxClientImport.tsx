@@ -19,6 +19,10 @@ function refusalMessage(error: unknown): string {
   const code = errorCode(error);
   const server = error instanceof ApiError ? error.message : '';
   switch (code) {
+    case 'csv_missing': return 'No file reached us. Choose the CSV file again, then check it.';
+    case 'csv_empty': return 'The file is empty. Add your clients to the spreadsheet, save it as CSV, and choose it again.';
+    case 'csv_no_rows': return 'The file has column names but no clients. Add one client per row below the column names, then choose it again.';
+    case 'csv_malformed': return `${server.replace(/\.$/, '')}. A quote mark or comma is probably out of place. Open it in your spreadsheet, save it as “CSV UTF-8”, and choose it again.`;
     case 'csv_too_large': return 'The file is larger than 1 MB. Split it into smaller files and import each one.';
     case 'csv_too_many_rows': return 'The file has more than 2,000 clients. Split it into smaller files and import each one.';
     case 'csv_encoding_invalid': return 'The file isn’t a plain CSV. In your spreadsheet, choose Save As, then “CSV UTF-8”, and try again.';
@@ -30,7 +34,7 @@ function refusalMessage(error: unknown): string {
     case 'import_mode_invalid': return 'Choose what kind of list this is, then try again.';
     default: break;
   }
-  if (error instanceof ApiError && error.status === 0) return error.message;
+  if (error instanceof ApiError && (error.status === 0 || (error.status === 422 && server))) return server;
   return 'The file couldn’t be checked. Try again in a moment.';
 }
 

@@ -5,12 +5,11 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
-import { CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, validationMessage } from '@/lib/tax-practice';
+import { CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, newClientDraftKey, validationMessage } from '@/lib/tax-practice';
+import { useTaxPractice } from './TaxPracticeContext';
 import { taxPracticeApi, type TaxClientDetail, type TaxClientInput, type TaxClientType, type TaxFilingStatus } from '@/services/tax-practice';
 import { CheckboxRow, FieldGroup, Segmented, TaxDialog } from './TaxFormParts';
 
-/** The new-client draft survives a reload or a trip back. It never holds a date of birth or bank number. */
-export const NEW_CLIENT_DRAFT_KEY = 'tax-practice:new-client-draft';
 
 interface ClientDraft {
   client_type: TaxClientType;
@@ -58,9 +57,10 @@ function draftFromClient(client: TaxClientDetail): ClientDraft {
   };
 }
 
-function readStoredDraft(): ClientDraft | null {
+/** The new-client draft survives a reload or a trip back. It never holds a date of birth or bank number. */
+function readStoredDraft(key: string): ClientDraft | null {
   try {
-    const raw = globalThis.sessionStorage?.getItem(NEW_CLIENT_DRAFT_KEY);
+    const raw = globalThis.sessionStorage?.getItem(key);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? { ...EMPTY_DRAFT, ...(parsed as Partial<ClientDraft>) } : null;
@@ -69,10 +69,10 @@ function readStoredDraft(): ClientDraft | null {
   }
 }
 
-function writeStoredDraft(draft: ClientDraft | null): void {
+function writeStoredDraft(key: string, draft: ClientDraft | null): void {
   try {
-    if (draft) globalThis.sessionStorage?.setItem(NEW_CLIENT_DRAFT_KEY, JSON.stringify(draft));
-    else globalThis.sessionStorage?.removeItem(NEW_CLIENT_DRAFT_KEY);
+    if (draft) globalThis.sessionStorage?.setItem(key, JSON.stringify(draft));
+    else globalThis.sessionStorage?.removeItem(key);
   } catch {
     // Storage can be unavailable (private mode); the form still works.
   }
@@ -131,6 +131,7 @@ interface TaxClientFormDialogProps {
 
 export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClientFormDialogProps): ReactElement {
   const creating = !client;
+  const draftKey = newClientDraftKey(useTaxPractice());
   const [draft, setDraft] = useState<ClientDraft>(EMPTY_DRAFT);
   const [restored, setRestored] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -147,22 +148,22 @@ export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClien
       setRestored(false);
       return;
     }
-    const stored = readStoredDraft();
+    const stored = readStoredDraft(draftKey);
     setDraft(stored ?? EMPTY_DRAFT);
     setRestored(Boolean(stored));
-  }, [open, client]);
+  }, [open, client, draftKey]);
 
   const update = <K extends keyof ClientDraft>(key: K, value: ClientDraft[K]) => {
     setDraft((current) => {
       const next = { ...current, [key]: value };
-      if (creating) writeStoredDraft(next);
+      if (creating) writeStoredDraft(draftKey, next);
       return next;
     });
     if (key in errors) setErrors((current) => ({ ...current, [key]: undefined }));
   };
 
   const discard = () => {
-    writeStoredDraft(null);
+    writeStoredDraft(draftKey, null);
     setDraft(EMPTY_DRAFT);
     setRestored(false);
     setErrors({});
@@ -185,7 +186,7 @@ export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClien
       const saved = client
         ? await taxPracticeApi.updateClient(client.id, payloadFrom(draft, false))
         : await taxPracticeApi.createClient(payloadFrom(draft, true));
-      if (creating) writeStoredDraft(null);
+      if (creating) writeStoredDraft(draftKey, null);
       onSaved(saved);
     } catch (error) {
       setFailure(`${validationMessage(error, 'The client couldn’t be saved.')} Nothing was saved.`);

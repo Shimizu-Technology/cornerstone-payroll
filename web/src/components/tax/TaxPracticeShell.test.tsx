@@ -9,14 +9,15 @@ import { TaxAdminRoute, TaxPracticeShell } from './TaxPracticeShell';
 
 const mocks = vi.hoisted(() => ({
   context: vi.fn(),
-  user: { id: 3, role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_staff_entrance_url: null as string | null },
+  user: { id: 3, role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true, tax_staff_entrance_url: null as string | null },
+  refreshUser: vi.fn(),
   support: null as string | null,
   leaveSupportView: vi.fn(),
   signOut: vi.fn(),
 }));
 
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: { context: mocks.context } }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user, signOut: mocks.signOut }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user, signOut: mocks.signOut, refreshUser: mocks.refreshUser }) }));
 vi.mock('@/support/grant', () => ({
   get supportToken() { return mocks.support; },
   leaveSupportView: mocks.leaveSupportView,
@@ -48,7 +49,8 @@ const refusal = (code: string, status = 403) => new ApiError('Refused', status, 
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.support = null;
-  mocks.user = { id: 3, role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_staff_entrance_url: null };
+  mocks.user = { id: 3, role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true, tax_staff_entrance_url: null };
+  mocks.refreshUser.mockResolvedValue(undefined);
   mocks.context.mockResolvedValue(granted);
 });
 afterEach(cleanup);
@@ -73,17 +75,30 @@ describe('Tax Practice shell access', () => {
     expect(screen.getByRole('link', { name: /Back to Tax clients/ }).getAttribute('href')).toBe('/tax/clients');
   });
 
-  it('explains a missing grant to an ungranted organization admin and points to setup, with no partial screen', async () => {
-    mocks.context.mockRejectedValue(refusal('tax_grant_required'));
+  it('explains a missing grant to an ungranted organization admin without asking Tax, and checks again on request', async () => {
+    mocks.user = { ...mocks.user, tax_staff: false, tax_workspace_active: false };
     renderShell();
     expect(await screen.findByRole('heading', { name: 'You don’t have Tax Practice access yet' })).toBeTruthy();
     expect(screen.getByText(/admins included. Give yourself access in Tax Practice setup/)).toBeTruthy();
     expect(screen.getByRole('link', { name: /Open Tax Practice setup/ }).getAttribute('href')).toBe('/settings/tax-practice');
     expect(screen.queryByText('Client list')).toBeNull();
     expect(screen.queryByRole('navigation', { name: 'Tax Practice' })).toBeNull();
+    expect(mocks.context).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: /Check again/ }));
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ skipTokenCache: true });
+    expect(mocks.context).not.toHaveBeenCalled();
   });
 
-  it('gives a Tax-only login a sign-out and the current tax staff site while the workspace is off', async () => {
+  it('explains a switched-off workspace from the account alone, with no refused Tax request', async () => {
+    mocks.user = { ...mocks.user, tax_workspace_active: false };
+    renderShell();
+    expect(await screen.findByRole('heading', { name: 'Tax Practice isn’t turned on for your organization' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Open Tax Practice setup/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Check again/ })).toBeTruthy();
+    expect(mocks.context).not.toHaveBeenCalled();
+  });
+
+  it('gives a Tax-only login a sign-out and the current tax staff site when the server says the workspace is off', async () => {
     mocks.user = { ...mocks.user, role: 'tax_only', tax_staff_entrance_url: 'https://tax.example.test/staff' };
     mocks.context.mockRejectedValue(refusal('tax_workspace_off'));
     renderShell();

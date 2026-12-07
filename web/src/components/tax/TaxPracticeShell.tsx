@@ -8,7 +8,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ApiError } from '@/services/api';
 import { supportToken } from '@/support/grant';
 import { taxPracticeApi, type TaxPracticeContext } from '@/services/tax-practice';
-import { supportViewProblem, taxAccessProblem, TAX_HOME_PATH, taxSetupPath, type TaxAccessProblem } from '@/lib/tax-practice';
+import { localTaxAccessProblem, supportViewProblem, taxAccessProblem, TAX_HOME_PATH, taxSetupPath, type TaxAccessProblem } from '@/lib/tax-practice';
 import { TaxAccessNotice } from './TaxAccessNotice';
 import { TaxPracticeContextProvider, useIsTaxAdmin } from './TaxPracticeContext';
 
@@ -19,21 +19,30 @@ const topLinkClass = 'inline-flex min-h-11 items-center gap-2 rounded-full px-3 
 
 /**
  * The Tax Practice workspace: its own header and navigation, kept apart from
- * Payroll's sidebar. The workspace opens only after the server confirms the
- * session (Tax grant, second factor, workspace switch on); otherwise the
- * page explains why and what to do next instead of showing a partial screen.
+ * Payroll's sidebar. Without a Tax grant, or while the workspace switch is
+ * off (both from /auth/me), it explains why without asking the Tax API, so
+ * no refused request is logged. Otherwise the workspace opens only after the
+ * server confirms the session (grant, second factor, switch on), and a
+ * refusal is explained with the next step instead of a partial screen.
  */
 export function TaxPracticeShell(): ReactElement {
-  const { user, signOut } = useAuth();
+  const { user, signOut, refreshUser } = useAuth();
   const navigate = useNavigate();
   const [context, setContext] = useState<TaxPracticeContext>();
-  const [problem, setProblem] = useState<TaxAccessProblem | undefined>(supportToken ? supportViewProblem : undefined);
+  const [problem, setProblem] = useState<TaxAccessProblem>();
   const [attempt, setAttempt] = useState(0);
+  const [checking, setChecking] = useState(false);
   const blockedRole = user ? NON_STAFF_ROLES.has(user.role) : false;
+  // A support view never asks: the server refuses it and logs the refusal.
+  const localState = supportToken ? 'support'
+    : user?.tax_staff !== true ? 'tax_grant_required'
+      : user.tax_workspace_active !== true ? 'tax_workspace_off' : null;
 
   useEffect(() => {
-    // A support view never asks: the server refuses it and logs the refusal.
-    if (supportToken || blockedRole) return;
+    if (localState || blockedRole) {
+      setContext(undefined);
+      return;
+    }
     const controller = new AbortController();
     setProblem(undefined);
     taxPracticeApi.context(controller.signal)
@@ -44,9 +53,21 @@ export function TaxPracticeShell(): ReactElement {
         setProblem(taxAccessProblem(error));
       });
     return () => controller.abort();
-  }, [attempt, blockedRole, user?.id]);
+  }, [attempt, blockedRole, localState, user?.id]);
 
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  const checkAgain = useCallback(async () => {
+    setChecking(true);
+    try {
+      await refreshUser({ skipTokenCache: true });
+    } catch {
+      // The account context explains a failed refresh on its own.
+    } finally {
+      setChecking(false);
+    }
+  }, [refreshUser]);
+  const shownProblem = localState === 'support' ? supportViewProblem
+    : localState ? localTaxAccessProblem(localState) : problem;
 
   if (blockedRole) return <Navigate to="/app" replace />;
 
@@ -102,8 +123,13 @@ export function TaxPracticeShell(): ReactElement {
         {context && <WorkspaceTabs label="Tax Practice" tabs={tabs} />}
       </header>
       <main id="main-content" className="px-4 py-6 sm:px-6 lg:px-8">
-        {problem ? (
-          <TaxAccessNotice problem={problem} onRetry={retry} />
+        {shownProblem ? (
+          <TaxAccessNotice
+            problem={shownProblem}
+            onRetry={retry}
+            onCheckAgain={localState && localState !== 'support' ? () => { void checkAgain(); } : undefined}
+            checking={checking}
+          />
         ) : !context ? (
           <WorkspaceLoader label="Checking your Tax Practice access" />
         ) : (

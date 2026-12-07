@@ -11,6 +11,9 @@ interface TaxAccessNoticeProps {
   onRetry?: () => void;
   /** Overrides the default "go back" action. */
   backAction?: ReactNode;
+  /** Reloads the account, for a refusal the web knew from it (no grant yet, workspace off). */
+  onCheckAgain?: () => void;
+  checking?: boolean;
 }
 
 const SETUP_STATES = new Set(['grant_required', 'workspace_off']);
@@ -19,7 +22,7 @@ const SETUP_STATES = new Set(['grant_required', 'workspace_off']);
  * Why Tax Practice can't open for this session, with the next step. Shown in
  * place of the workspace, never as a partial screen (AUTH-06, UX-01, UX-02).
  */
-export function TaxAccessNotice({ problem, onRetry, backAction }: TaxAccessNoticeProps): ReactElement {
+export function TaxAccessNotice({ problem, onRetry, backAction, onCheckAgain, checking = false }: TaxAccessNoticeProps): ReactElement {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
   const [leaving, setLeaving] = useState(false);
@@ -60,6 +63,11 @@ export function TaxAccessNotice({ problem, onRetry, backAction }: TaxAccessNotic
       <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
         {problem.retry && onRetry && (
           <Button type="button" onClick={onRetry}><RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Try again</Button>
+        )}
+        {onCheckAgain && (
+          <Button type="button" variant="outline" loading={checking} onClick={onCheckAgain}>
+            <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Check again
+          </Button>
         )}
         {problem.state === 'support_view' && (
           <Button type="button" onClick={() => leaveSupportView('/app')}>Leave support view</Button>

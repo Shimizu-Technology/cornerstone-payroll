@@ -2,7 +2,7 @@
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
 import type { TaxClientDetail as TaxClientRecord } from '@/services/tax-practice';
@@ -40,10 +40,16 @@ function record(overrides: Partial<TaxClientRecord> = {}): TaxClientRecord {
   };
 }
 
+function GoToClient({ id }: { id: number }) {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => navigate(`/tax/clients/${id}`)}>Open client {id}</button>;
+}
+
 function renderDetail(path = '/tax/clients/5', role: 'admin' | 'employee' = 'admin') {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <TaxPracticeContextProvider value={{ ...context, tax_role: role }}>
+        <GoToClient id={6} />
         <Routes><Route path="/tax/clients/:clientId/:tab?" element={<TaxClientDetail />} /></Routes>
       </TaxPracticeContextProvider>
     </MemoryRouter>,
@@ -81,6 +87,43 @@ describe('Private details', () => {
     await act(async () => { vi.advanceTimersByTime(60_000); });
     await waitFor(() => expect(within(panel).queryByText('021000021')).toBeNull());
     expect(within(panel).getByText('****0021')).toBeTruthy();
+  });
+
+  it('hides one client’s revealed details the moment another client opens, even with the same timestamp', async () => {
+    let finishB: (value: TaxClientRecord) => void = () => undefined;
+    mocks.api.getClient.mockImplementation((id: number) => (id === 5
+      ? Promise.resolve(record())
+      : new Promise((resolve) => { finishB = resolve; })));
+    mocks.api.revealSensitive.mockResolvedValue({ id: 5, date_of_birth: '1980-01-02', spouse_dob: null, bank_routing_number: '021000021', bank_account_number: '123456789', dependents: [] });
+    renderDetail();
+    const panel = (await screen.findByRole('heading', { name: 'Private details' })).closest('section') as HTMLElement;
+    await userEvent.click(within(panel).getByRole('button', { name: /Show for 60 seconds/ }));
+    expect(await screen.findByText('021000021')).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Open client 6' }));
+    expect(screen.queryByText('021000021')).toBeNull();
+    expect(screen.queryByText('1980-01-02')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Sample Taxpayer' })).toBeNull();
+
+    await act(async () => { finishB(record({ id: 6, display_name: 'Second Taxpayer', bank_routing_number: '****9999' })); });
+    expect(await screen.findByRole('heading', { name: 'Second Taxpayer' })).toBeTruthy();
+    expect(screen.getByText('****9999')).toBeTruthy();
+    expect(screen.queryByText('021000021')).toBeNull();
+    expect(mocks.api.revealSensitive).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a reveal that comes back after another client opened', async () => {
+    let finishReveal: (value: unknown) => void = () => undefined;
+    mocks.api.getClient.mockImplementation((id: number) => Promise.resolve(id === 5 ? record() : record({ id: 6, display_name: 'Second Taxpayer' })));
+    mocks.api.revealSensitive.mockReturnValue(new Promise((resolve) => { finishReveal = resolve; }));
+    renderDetail();
+    const panel = (await screen.findByRole('heading', { name: 'Private details' })).closest('section') as HTMLElement;
+    await userEvent.click(within(panel).getByRole('button', { name: /Show for 60 seconds/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Open client 6' }));
+    expect(await screen.findByRole('heading', { name: 'Second Taxpayer' })).toBeTruthy();
+    await act(async () => { finishReveal({ id: 5, date_of_birth: '1980-01-02', spouse_dob: null, bank_routing_number: '021000021', bank_account_number: '123456789', dependents: [] }); });
+    expect(screen.queryByText('021000021')).toBeNull();
+    expect(screen.getByText('****0021')).toBeTruthy();
   });
 
   it('never prefills stored bank numbers and sends only what changed', async () => {

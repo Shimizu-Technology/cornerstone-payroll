@@ -18,10 +18,13 @@ import { supportToken } from '@/support/grant';
  * from Organizations (?organization=<id>).
  */
 export function TaxPracticeSetup(): ReactElement {
-  const { user, isSuperAdmin } = useAuth();
+  const { user, isSuperAdmin, refreshUser } = useAuth();
   const { activeOrganizationId } = useCompany();
   const [params] = useSearchParams();
   const [switchesKey, setSwitchesKey] = useState(0);
+  // Grants and counsel clearance show only once the organization has Tax switches,
+  // so a live organization without Tax Practice shows nothing to change.
+  const [taxAvailable, setTaxAvailable] = useState<{ organizationId: number; available: boolean }>();
   const requested = Number(params.get('organization'));
   const organizationId = isSuperAdmin && Number.isSafeInteger(requested) && requested > 0
     ? requested
@@ -41,14 +44,23 @@ export function TaxPracticeSetup(): ReactElement {
           <Alert tone="warning">Choose an organization first.</Alert>
         ) : (
           <>
-            {user?.tax_staff && (
+            {user?.tax_staff && user.tax_workspace_active && (
               <Link to={TAX_HOME_PATH} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-primary-700 underline-offset-4 hover:underline">
                 Open Tax Practice<ArrowRight aria-hidden="true" className="h-4 w-4" />
               </Link>
             )}
-            <TaxSwitchesSection key={`${organizationId}-${switchesKey}`} organizationId={organizationId} />
-            <TaxGrantsSection organizationId={organizationId} />
-            {isSuperAdmin && <TaxCounselSection organizationId={organizationId} onChanged={() => setSwitchesKey((value) => value + 1)} />}
+            <TaxSwitchesSection
+              key={`${organizationId}-${switchesKey}`}
+              organizationId={organizationId}
+              onLoaded={(available) => setTaxAvailable({ organizationId, available })}
+              onSwitched={() => { void refreshUser().catch(() => undefined); }}
+            />
+            {taxAvailable?.organizationId === organizationId && taxAvailable.available && (
+              <>
+                <TaxGrantsSection organizationId={organizationId} />
+                {isSuperAdmin && <TaxCounselSection organizationId={organizationId} onChanged={() => setSwitchesKey((value) => value + 1)} />}
+              </>
+            )}
           </>
         )}
       </div>

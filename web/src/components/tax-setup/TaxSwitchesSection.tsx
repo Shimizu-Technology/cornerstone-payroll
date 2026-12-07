@@ -183,7 +183,15 @@ function SwitchCard({ item, organizationId, onChanged }: { item: TaxPracticeSwit
 }
 
 /** The three Tax Practice switches, shown only when the organization's package includes Tax Practice (or it's a demo). */
-export function TaxSwitchesSection({ organizationId }: { organizationId: number }): ReactElement {
+interface TaxSwitchesSectionProps {
+  organizationId: number;
+  /** Whether the organization has Tax switches at all (a demo, or Tax Practice in its package). */
+  onLoaded?: (available: boolean) => void;
+  /** After a switch changes, so the admin's own navigation can catch up. */
+  onSwitched?: () => void;
+}
+
+export function TaxSwitchesSection({ organizationId, onLoaded, onSwitched }: TaxSwitchesSectionProps): ReactElement {
   const [status, setStatus] = useState<TaxSwitchStatus>();
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -193,7 +201,10 @@ export function TaxSwitchesSection({ organizationId }: { organizationId: number 
     const controller = new AbortController();
     setLoadError(undefined);
     taxPracticeAdminApi.switches(organizationId, controller.signal)
-      .then(setStatus)
+      .then((next) => {
+        setStatus(next);
+        onLoaded?.(next.module_switches.length > 0);
+      })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setLoadError(error instanceof ApiError && (error.status === 403 || error.status === 404)
@@ -201,11 +212,17 @@ export function TaxSwitchesSection({ organizationId }: { organizationId: number 
           : 'The Tax Practice switches couldn’t be loaded. Check your connection and try again.');
       });
     return () => controller.abort();
+    // The callbacks are notifications only; a new one never reloads the switches.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [organizationId, attempt]);
 
   const onChanged = (next: TaxSwitchStatus | null, message: string) => {
-    if (next) setStatus({ ...next, module_switches: next.module_switches.filter((item) => item.key.startsWith('org.tax_practice.')) });
-    else setAttempt((value) => value + 1);
+    if (next) {
+      setStatus({ ...next, module_switches: next.module_switches.filter((item) => item.key.startsWith('org.tax_practice.')) });
+      onSwitched?.();
+    } else {
+      setAttempt((value) => value + 1);
+    }
     setSaved(message || undefined);
   };
 

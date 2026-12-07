@@ -227,4 +227,74 @@ RSpec.describe "Api::V1::Auth", type: :request do
       expect(response.parsed_body.fetch("features")).to be_nil
     end
   end
+
+  # #979: the web opens Tax Practice (a Tax-only login's landing page and the
+  # sidebar link) only while the workspace switch is on, so a live firm with
+  # the switch off never sends a refused Tax request.
+  describe "GET /api/v1/auth/me tax_workspace_active" do
+    let(:organization) { create(:organization) }
+    let(:company) { create(:company, organization: organization) }
+    let(:org_admin) { create(:user, organization: organization, company: company, role: :org_admin) }
+    let(:tax_only) { create(:user, organization: organization, company: nil, role: :tax_only) }
+
+    before do
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
+    end
+
+    def grant!(user)
+      TenantScope.as_system(reason: "Spec Tax grant") do
+        TaxStaffAccessGrant.create!(organization: organization, user: user, tax_role: "employee", status: "active",
+          granted_at: Time.current)
+      end
+    end
+
+    def workspace_on!
+      TenantScope.as_system(reason: "Spec workspace switch") do
+        OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY,
+          turned_on_at: 1.minute.ago)
+      end
+    end
+
+    def roles_for(user)
+      allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(user)
+      get "/api/v1/auth/me"
+      expect(response).to have_http_status(:ok)
+      response.parsed_body.fetch("roles")
+    end
+
+    it "is false for granted staff while the workspace switch is off" do
+      grant!(org_admin)
+
+      expect(roles_for(org_admin)).to include("tax_staff" => true, "tax_workspace_active" => false)
+    end
+
+    it "is true for granted staff once the switch is on, and false again after it's turned off" do
+      grant!(org_admin)
+      switch = workspace_on!
+
+      expect(roles_for(org_admin)).to include("tax_staff" => true, "tax_workspace_active" => true)
+
+      TenantScope.as_system(reason: "Spec workspace switch off") do
+        switch.update!(turned_off_at: Time.current, turned_off_by: org_admin, off_reason: "Spec pause")
+      end
+
+      expect(roles_for(org_admin)).to include("tax_staff" => true, "tax_workspace_active" => false)
+    end
+
+    it "is false without a Tax grant even while the switch is on" do
+      workspace_on!
+
+      expect(roles_for(org_admin)).to include("tax_staff" => false, "tax_workspace_active" => false)
+    end
+
+    it "follows the switch for a granted Tax-only login" do
+      grant!(tax_only)
+
+      expect(roles_for(tax_only)).to include("tax_staff" => true, "tax_workspace_active" => false)
+
+      workspace_on!
+
+      expect(roles_for(tax_only)).to include("tax_staff" => true, "tax_workspace_active" => true)
+    end
+  end
 end

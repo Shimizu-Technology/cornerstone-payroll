@@ -5,8 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
-import { NEW_CLIENT_DRAFT_KEY } from '@/components/tax/TaxClientFormDialog';
-import { CLIENT_LIST_RETURN_KEY, clientListReturnPath } from '@/lib/tax-practice';
+import { clientListReturnKey, clientListReturnPath, newClientDraftKey } from '@/lib/tax-practice';
 import type { TaxClientSummary } from '@/services/tax-practice';
 import { TaxClients } from './TaxClients';
 
@@ -26,10 +25,10 @@ function Where() {
   return <p data-testid="where">{`${location.pathname}${location.search}`}</p>;
 }
 
-function renderList(path = '/tax/clients', role: 'admin' | 'employee' = 'admin') {
+function renderList(path = '/tax/clients', role: 'admin' | 'employee' = 'admin', userId = 3) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <TaxPracticeContextProvider value={{ ...context, tax_role: role }}>
+      <TaxPracticeContextProvider value={{ ...context, tax_role: role, user_id: userId }}>
         <Routes>
           <Route path="/tax/clients" element={<><TaxClients /><Where /></>} />
           <Route path="/tax/clients/:clientId" element={<Where />} />
@@ -55,8 +54,8 @@ describe('Tax client list', () => {
     expect((screen.getByRole('searchbox', { name: 'Search clients' }) as HTMLInputElement).value).toBe('sample');
     expect(screen.getByRole('radio', { name: 'Businesses' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByRole('radio', { name: 'Archived' }).getAttribute('aria-checked')).toBe('true');
-    expect(sessionStorage.getItem(CLIENT_LIST_RETURN_KEY)).toBe('?q=sample&type=business&status=archived&page=2');
-    expect(clientListReturnPath()).toBe('/tax/clients?q=sample&type=business&status=archived&page=2');
+    expect(sessionStorage.getItem(clientListReturnKey(context))).toBe('?q=sample&type=business&status=archived&page=2');
+    expect(clientListReturnPath(context)).toBe('/tax/clients?q=sample&type=business&status=archived&page=2');
   });
 
   it('writes filter changes to the URL and resets the page', async () => {
@@ -96,6 +95,15 @@ describe('Tax client list', () => {
     expect(screen.queryByRole('link', { name: /Import from a spreadsheet/ })).toBeNull();
   });
 
+  it('offers page 1 when the page in the URL is past the end of the list', async () => {
+    mocks.listClients.mockResolvedValue({ items: [], page: 9, perPage: 50, total: 2 });
+    renderList('/tax/clients?page=9');
+    expect(await screen.findByRole('heading', { name: 'This page is past the end of the list' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'No tax clients yet' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Back to page 1' }));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/clients'));
+  });
+
   it('offers a retry when the list fails to load', async () => {
     mocks.listClients.mockRejectedValueOnce(new Error('offline'));
     renderList();
@@ -125,7 +133,7 @@ describe('Adding a tax client', () => {
     expect(mocks.createClient.mock.calls[0][0]).not.toHaveProperty('bank_account_number');
     resolve({ ...client({ id: 21 }), contacts: [], dependents: [], service_types: [] });
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/clients/21'));
-    expect(sessionStorage.getItem(NEW_CLIENT_DRAFT_KEY)).toBeNull();
+    expect(sessionStorage.getItem(newClientDraftKey(context))).toBeNull();
   });
 
   it('keeps an unsaved draft across a reload and lets the user discard it', async () => {
@@ -140,8 +148,20 @@ describe('Adding a tax client', () => {
     expect(within(restored).getByText(/We kept the client you were adding/)).toBeTruthy();
     expect((within(restored).getByLabelText('Business name') as HTMLInputElement).value).toBe('Example Trading LLC');
     await userEvent.click(within(restored).getByRole('button', { name: 'Discard draft' }));
-    expect(sessionStorage.getItem(NEW_CLIENT_DRAFT_KEY)).toBeNull();
+    expect(sessionStorage.getItem(newClientDraftKey(context))).toBeNull();
     expect(within(restored).getByRole('radio', { name: 'Individual' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('never shows one user’s draft to another user on the same computer', async () => {
+    const first = renderList('/tax/clients?new=1');
+    const dialog = await screen.findByRole('dialog', { name: 'Add a tax client' });
+    await userEvent.type(within(dialog).getByLabelText('First name'), 'Sample');
+    first.unmount();
+
+    renderList('/tax/clients?new=1', 'admin', 9);
+    const other = await screen.findByRole('dialog', { name: 'Add a tax client' });
+    expect(within(other).queryByText(/We kept the client you were adding/)).toBeNull();
+    expect((within(other).getByLabelText('First name') as HTMLInputElement).value).toBe('');
   });
 
   it('shows the server’s field errors in plain words and saves nothing', async () => {

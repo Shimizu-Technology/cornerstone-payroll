@@ -80,6 +80,20 @@ describe('Client CSV import', () => {
     expect(await screen.findByText('Unknown CSV columns: ssn. Rename or remove those columns to match the template.')).toBeTruthy();
   });
 
+  it.each([
+    ['csv_empty', 'The CSV file is empty', 'The file is empty. Add your clients to the spreadsheet, save it as CSV, and choose it again.'],
+    ['csv_no_rows', 'The CSV file has no client rows', 'The file has column names but no clients. Add one client per row below the column names, then choose it again.'],
+    ['csv_missing', 'Attach a CSV file as file', 'No file reached us. Choose the CSV file again, then check it.'],
+    ['csv_malformed', 'The CSV file couldn\'t be read near line 4', 'The CSV file couldn\'t be read near line 4. A quote mark or comma is probably out of place. Open it in your spreadsheet, save it as “CSV UTF-8”, and choose it again.'],
+    ['some_new_code', 'The CSV file has a problem we can name', 'The CSV file has a problem we can name'],
+  ])('explains the %s refusal in plain words', async (code, server, expected) => {
+    mocks.previewImport.mockRejectedValue(new ApiError(server, 422, undefined, { code, error: server }));
+    renderImport();
+    await userEvent.upload(screen.getByLabelText('Choose a CSV file'), csv());
+    await userEvent.click(screen.getByRole('button', { name: 'Check the file' }));
+    expect(await screen.findByText(expected)).toBeTruthy();
+  });
+
   it('refuses a non-CSV file before sending it', async () => {
     renderImport();
     await userEvent.upload(screen.getByLabelText('Choose a CSV file'), new File(['x'], 'clients.xlsx'), { applyAccept: false });

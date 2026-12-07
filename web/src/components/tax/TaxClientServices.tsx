@@ -75,7 +75,7 @@ export function TaxClientServices({ clientId, isAdmin, assigned, onChange }: Tax
                     await taxPracticeApi.removeServiceType(clientId, type.id);
                     onChange(assigned.filter((item) => item.id !== type.id));
                   }); }}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:opacity-50"
+                  className="inline-flex h-11 w-11 items-center justify-center rounded-full text-neutral-500 sm:h-9 sm:w-9 sm:pointer-coarse:h-11 sm:pointer-coarse:w-11 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:opacity-50"
                 >
                   <X aria-hidden="true" className="h-4 w-4" />
                 </button>

@@ -23,6 +23,8 @@ interface User {
   company_capabilities?: Record<string, string[]>;
   /** An active Tax staff grant (never in a support view): the Tax Practice workspace may open. */
   tax_staff?: boolean;
+  /** Tax access and the organization's Tax Practice workspace is on, so it can open now. */
+  tax_workspace_active?: boolean;
   /** Organization modules in the plan, for example org.tax_practice. */
   organization_modules?: string[];
 }
@@ -87,6 +89,7 @@ function mapAuthUser({ user, roles, entitlements }: AuthResponse): User {
     capabilities: user.capabilities || [],
     company_capabilities: user.company_capabilities || {},
     tax_staff: roles?.tax_staff === true,
+    tax_workspace_active: roles?.tax_staff === true && roles.tax_workspace_active === true,
     organization_modules: entitlements?.organization_modules ?? [],
   };
 }

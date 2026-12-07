@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   },
   users: { list: vi.fn() },
   role: 'org_admin',
+  refreshUser: vi.fn(),
 }));
 
 const ApiError = vi.hoisted(() => class ApiError extends Error {
@@ -33,7 +34,7 @@ vi.mock('@/services/tax-practice-admin', async (importOriginal) => ({
 }));
 vi.mock('@/services/api', () => ({ usersApi: mocks.users, ApiError }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 3, role: mocks.role, organization_id: 1, tax_staff: true }, isSuperAdmin: mocks.role === 'super_admin' }),
+  useAuth: () => ({ user: { id: 3, role: mocks.role, organization_id: 1, tax_staff: true, tax_workspace_active: false }, isSuperAdmin: mocks.role === 'super_admin', refreshUser: mocks.refreshUser }),
 }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationId: 1 }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
@@ -72,6 +73,7 @@ function renderSetup(path = '/settings/tax-practice') {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.role = 'org_admin';
+  mocks.refreshUser.mockResolvedValue(undefined);
   mocks.admin.switches.mockResolvedValue(status([
     taxSwitch('org.tax_practice.workspace', 'Tax Practice workspace'),
     taxSwitch('org.tax_practice.client_portal', 'Tax Client Portal', {
@@ -82,6 +84,7 @@ beforeEach(() => {
   ]));
   mocks.admin.grants.mockResolvedValue([grant]);
   mocks.users.list.mockResolvedValue({ data: [
+    { id: 3, name: 'Example Admin', role: 'org_admin', organization_id: 1, active: true },
     { id: 7, name: 'Sample Staff', role: 'manager', organization_id: 1, active: true },
     { id: 8, name: 'Second Staff', role: 'accountant', organization_id: 1, active: true },
     { id: 9, name: 'Portal Client', role: 'client', organization_id: 1, active: true },
@@ -110,6 +113,7 @@ describe('Tax Practice switches', () => {
     await userEvent.click(within(workspace).getByRole('button', { name: /Turn on/ }));
     expect(mocks.admin.sendSwitchWithToken).toHaveBeenCalledWith('', 1, 'org.tax_practice.workspace', { on: true, expected_id: null, checks: {} });
     expect(await screen.findByText('Tax Practice workspace is on.')).toBeTruthy();
+    expect(mocks.refreshUser).toHaveBeenCalled();
   });
 
   it('explains a missing second factor and changes nothing', async () => {
@@ -134,11 +138,16 @@ describe('Tax Practice switches', () => {
     expect(await screen.findByText('Tax public intake is off.')).toBeTruthy();
   });
 
-  it('leaves an organization without Tax Practice untouched', async () => {
+  it('leaves an organization without Tax Practice untouched, with no grants or counsel controls', async () => {
+    mocks.role = 'super_admin';
     mocks.admin.switches.mockResolvedValue(status([]));
     renderSetup();
     expect(await screen.findByText(/isn’t part of this organization’s package/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Turn on/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Who has Tax access' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: /Counsel clearance/ })).toBeNull();
+    expect(mocks.admin.grants).not.toHaveBeenCalled();
+    expect(mocks.admin.clearances).not.toHaveBeenCalled();
   });
 });
 
@@ -156,7 +165,19 @@ describe('Tax staff access', () => {
     await userEvent.click(within(dialog).getByRole('radio', { name: /Tax admin/ }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
     expect(mocks.admin.sendGrantCreateWithToken).toHaveBeenCalledWith('', 1, { user_id: 8, tax_role: 'admin' });
-    expect(await screen.findByText('Second Staff can now open Tax Practice.')).toBeTruthy();
+    expect(await screen.findByText('Second Staff now has Tax access.')).toBeTruthy();
+    expect(mocks.refreshUser).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the admin’s own navigation after giving themselves Tax access', async () => {
+    mocks.admin.sendGrantCreateWithToken.mockResolvedValue(json(201, { data: { ...grant, id: 83, user_id: 3 } }));
+    renderSetup();
+    await userEvent.click(await screen.findByRole('button', { name: /Give Tax access/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Give Tax access' });
+    await userEvent.selectOptions(within(dialog).getByLabelText('Person'), '3');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
+    expect(await screen.findByText('Example Admin now has Tax access.')).toBeTruthy();
+    expect(mocks.refreshUser).toHaveBeenCalled();
   });
 
   it('changes a role with the grant’s version and explains a stale grant', async () => {

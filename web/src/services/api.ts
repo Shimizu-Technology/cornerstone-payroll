@@ -7640,6 +7640,8 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'prior-provider-history:',
   'pay-item-draft:',
   'shared-pay-field-draft:',
+  // Tax Practice drafts and saved searches, so a shared office computer keeps none after sign-out.
+  'tax-practice:',
 ] as const;
 
 // Auth
@@ -7657,8 +7659,11 @@ export function clearPriorProviderDrafts(): void {
 type AuthMeResponse =
   | {
     user: AuthApiUser; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never;
-    /** tax_staff: an active Tax staff grant, never true in a support (View-As) session. */
-    roles?: { tax_staff?: boolean };
+    /**
+     * tax_staff: an active Tax staff grant, never true in a support (View-As) session.
+     * tax_workspace_active: tax_staff and the organization's Tax Practice workspace switch is on.
+     */
+    roles?: { tax_staff?: boolean; tax_workspace_active?: boolean };
     entitlements?: { organization_modules?: string[] | null } | null;
   }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */

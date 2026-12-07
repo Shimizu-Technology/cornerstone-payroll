@@ -12,6 +12,8 @@ const VIEWPORTS = [
 interface Scenario {
   role: string;
   taxStaff: boolean;
+  /** org.tax_practice.workspace on (default true). */
+  workspaceOn?: boolean;
   taxRefusal?: string;
 }
 
@@ -48,12 +50,15 @@ const taxSwitch = (key: string, label: string, ready: boolean) => ({
   checks: {}, readiness_checks: readiness(ready), ready, activation_blocker: null, history: [],
 });
 
-async function mockApi(page: Page, scenario: Scenario): Promise<void> {
+/** Counts Tax Practice API calls, so a merge-dark screen can prove it sent none. */
+async function mockApi(page: Page, scenario: Scenario): Promise<{ taxRequests: string[] }> {
+  const seen = { taxRequests: [] as string[] };
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname.replace(/^\/api\/v1/, '');
     const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
+    if (path.startsWith('/tax_practice/')) seen.taxRequests.push(path);
     if (path === '/auth/me') {
       return json({
         user: {
@@ -61,7 +66,10 @@ async function mockApi(page: Page, scenario: Scenario): Promise<void> {
           company_id: scenario.role === 'tax_only' ? null : 7, company_name: 'Example Client', home_company_id: null, assigned_company_ids: [7],
           capabilities: ['payroll_operations', 'manage_organization'], company_capabilities: {},
         },
-        roles: { staff: scenario.role !== 'tax_only', client: false, employee_links_count: 0, tax_staff: scenario.taxStaff },
+        roles: {
+          staff: scenario.role !== 'tax_only', client: false, employee_links_count: 0, tax_staff: scenario.taxStaff,
+          tax_workspace_active: scenario.taxStaff && scenario.workspaceOn !== false,
+        },
         entitlements: { organization_modules: ['org.tax_practice'] },
       });
     }
@@ -110,6 +118,7 @@ async function mockApi(page: Page, scenario: Scenario): Promise<void> {
     if (path === '/admin/organizations/1/compliance_clearances') return json({ organization_id: 1, organization_name: 'Example Firm', demo: false, data: [] });
     return json({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
   });
+  return seen;
 }
 
 async function horizontalOverflow(page: Page): Promise<number> {
@@ -195,6 +204,16 @@ for (const viewport of VIEWPORTS) {
       await expect(panel.getByText('****-**-**')).toBeVisible();
       await expect(page.getByRole('navigation', { name: 'Client sections' }).getByRole('link', { name: /Payroll/ })).toHaveCount(0);
       expect(await horizontalOverflow(page)).toBe(0);
+
+      await page.getByRole('navigation', { name: 'Client sections' }).getByRole('link', { name: /Services/ }).click();
+      const remove = page.getByRole('button', { name: 'Remove Tax preparation' });
+      await expect(remove).toBeVisible();
+      const size = await remove.evaluate((element) => ({ height: (element as HTMLElement).offsetHeight, width: (element as HTMLElement).offsetWidth }));
+      if (viewport.width < 640) {
+        expect(size.height).toBeGreaterThanOrEqual(44);
+        expect(size.width).toBeGreaterThanOrEqual(44);
+      }
+      expect(await horizontalOverflow(page)).toBe(0);
     });
 
     test('the CSV import shows per-row problems before anything is added', async ({ page }) => {
@@ -209,12 +228,32 @@ for (const viewport of VIEWPORTS) {
     });
 
     test('an ungranted platform admin sees why, and what to do next, instead of a partial screen', async ({ page }) => {
-      await mockApi(page, { role: 'super_admin', taxStaff: false, taxRefusal: 'tax_grant_required' });
+      const seen = await mockApi(page, { role: 'super_admin', taxStaff: false, taxRefusal: 'tax_grant_required' });
       await page.goto('/tax/clients');
       await expect(page.getByRole('heading', { name: 'You don’t have Tax Practice access yet' })).toBeVisible();
       await expect(page.getByRole('link', { name: /Open Tax Practice setup/ })).toBeVisible();
+      await expect(page.getByRole('button', { name: /Check again/ })).toBeVisible();
+      expect(seen.taxRequests).toEqual([]);
       await expect(page.getByRole('heading', { name: 'Tax clients' })).toHaveCount(0);
       expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('a live Tax-only login keeps today’s notice and sends no Tax request while the workspace is off', async ({ page }) => {
+      const seen = await mockApi(page, { role: 'tax_only', taxStaff: true, workspaceOn: false });
+      await page.goto('/tax/clients');
+      await expect(page.getByRole('heading', { name: 'This sign-in is for Cornerstone Tax staff access.' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Tax clients' })).toHaveCount(0);
+      expect(seen.taxRequests).toEqual([]);
+      expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('granted Payroll staff see no Tax Practice link while the workspace is off', async ({ page }) => {
+      const seen = await mockApi(page, { role: 'org_admin', taxStaff: true, workspaceOn: false });
+      await page.goto('/settings/tax-practice');
+      await expect(page.getByRole('heading', { name: 'Tax Practice setup' })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Tax Practice', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: /Open Tax Practice/ })).toHaveCount(0);
+      expect(seen.taxRequests).toEqual([]);
     });
 
     test('a Tax-only login lands in Tax Practice with no Payroll navigation', async ({ page }) => {
