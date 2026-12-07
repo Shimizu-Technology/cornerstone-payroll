@@ -19,6 +19,9 @@ vi.mock('@clerk/react', async (importOriginal) => ({
   ...await importOriginal<typeof import('@clerk/react')>(),
   useAuth: () => ({ getToken }),
 }));
+vi.mock('@/components/timekeeping/TimekeepingPolicySettingsCard', () => ({
+  TimekeepingPolicySettingsCard: ({ companyId }: { companyId?: number }) => <div data-testid="timekeeping-policy-card">{companyId}</div>,
+}));
 vi.mock('@/lib/useOptionalStepUpRequest', async () => ({
   useOptionalStepUpRequest: (await import('@/lib/useStepUpRequest')).useStepUpRequest,
 }));
@@ -159,6 +162,27 @@ describe('CompanyModules', () => {
         pay_schedule: 27, counting_rule: 'Synthetic approval', earlier_terms: { 'Example Retirement': 'earlier_term_applies' },
       },
     });
+  });
+
+  it('shows the timekeeping policy beside Phone clock to staff who manage modules', async () => {
+    const phoneClock: CompanyModule = {
+      ...off, key: 'timekeeping.phone_clock', label: 'Phone clock',
+      activation_blocker: 'Phone clock is available for demo companies only during Phase 1.',
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [phoneClock] });
+    render(<CompanyModules companyId={7} canManage />);
+    expect((await screen.findByTestId('timekeeping-policy-card')).textContent).toBe('7');
+    cleanup();
+
+    render(<CompanyModules companyId={7} canManage={false} />);
+    expect(await screen.findByText('Phone clock')).toBeTruthy();
+    expect(screen.queryByTestId('timekeeping-policy-card')).toBeNull();
+    cleanup();
+
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue(defaultStatus);
+    render(<CompanyModules companyId={7} canManage />);
+    expect(await screen.findByText('Staff checklists')).toBeTruthy();
+    expect(screen.queryByTestId('timekeeping-policy-card')).toBeNull();
   });
 
   it('renders practice modules off without toggle controls', async () => {

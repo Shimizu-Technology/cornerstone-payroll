@@ -16,11 +16,6 @@ module Timekeeping
     MAX_BACKDATE = 20.minutes
     MAX_QUEUED_MS = 1_200_000
     MAX_ELAPSED_MS = 86_400_000
-    # Any punch recorded more than this before it arrived goes to a manager
-    # [J]. A normal save lands in a second or two and the tablet's fifth
-    # retry is about a minute in, so only a real outage, or a commit held
-    # back on purpose, gets here.
-    LATE_REVIEW_SECONDS = 120
     # A notice may still close its intent this long after the grant ends.
     NOTICE_GRANT_GRACE = 24.hours
     # The sweep waits this long past the grant before marking unresolved.
@@ -52,8 +47,14 @@ module Timekeeping
       candidate.clamp(floor, arrival).floor(6)
     end
 
-    def late?(arrival:, recorded_at:)
-      (arrival.to_r - recorded_at.to_r) > LATE_REVIEW_SECONDS
+    # Any punch recorded more than the company's late_delivery_review_seconds
+    # (p1.08 B5; 120 by default) before it arrived goes to a manager [J]. A
+    # normal save lands in a second or two and the tablet's fifth retry is
+    # about a minute in, so only a real outage, or a commit held back on
+    # purpose, gets here. MAX_BACKDATE caps how late a punch can be recorded,
+    # which is why the setting stops at 600.
+    def late?(arrival:, recorded_at:, threshold_seconds:)
+      (arrival.to_r - recorded_at.to_r) > threshold_seconds
     end
 
     # The worker's newest intent from the last 7 days, on any tablet, that

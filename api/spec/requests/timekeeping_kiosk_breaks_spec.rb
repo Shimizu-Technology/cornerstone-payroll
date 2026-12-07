@@ -134,7 +134,8 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
   def expect_long_break_invariant!
     in_company do
       TimekeepingBreak.where(company_id: company.id).completed.find_each do |brk|
-        next unless Timekeeping::LongBreakRule.long?(break_type: brk.break_type, started_at: brk.started_at, ended_at: brk.ended_at)
+        next unless Timekeeping::LongBreakRule.long?(break_type: brk.break_type, started_at: brk.started_at, ended_at: brk.ended_at,
+          policy: Timekeeping::PolicySettings.for(company))
 
         expect(brk.paid).to be(true), "break #{brk.id} over its limit saved unpaid"
         expect(brk.qualifying_unpaid_meal).to be(false)
@@ -418,9 +419,9 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
 
     it "compares unrounded: a meal of exactly 90:00.0 isn't long and one of 90:00.4 is" do
       expect(Timekeeping::LongBreakRule.long?(break_type: "unpaid_meal", started_at: guam.parse("2026-12-08 10:00"),
-        ended_at: guam.parse("2026-12-08 11:30"))).to be(false)
+        ended_at: guam.parse("2026-12-08 11:30"), policy: Timekeeping::PolicySettings.default)).to be(false)
       expect(Timekeeping::LongBreakRule.long?(break_type: "unpaid_meal", started_at: guam.parse("2026-12-08 10:00"),
-        ended_at: guam.parse("2026-12-08 11:30") + 0.4)).to be(true)
+        ended_at: guam.parse("2026-12-08 11:30") + 0.4, policy: Timekeeping::PolicySettings.default)).to be(true)
 
       clock_in_at("2026-12-08 07:00")
       exact_id = start_break_at("2026-12-08 08:00")
@@ -478,6 +479,17 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
         expect_long_break_invariant!
       end
 
+      it "uses the company's meal limit on the phone too" do
+        in_company { TimekeepingPolicySetting.create!(company: company, long_meal_threshold_minutes: 180) }
+        at("2026-12-08 07:00") { phone_post("in", { action_key: "c-in" }) }
+        at("2026-12-08 11:00") { phone_post("breaks/start", { action_key: "c-meal", break_type: "unpaid_meal" }) }
+        break_id = response.parsed_body.dig("break", "id")
+        at("2026-12-08 13:30") { phone_post("breaks/end", { action_key: "c-meal-end", fully_relieved: true }) }
+        expect(response).to have_http_status(:ok), response.body
+        expect(break_row(break_id)).to have_attributes(paid: false, qualifying_unpaid_meal: true)
+        expect(reviews("long_break_review")).to be_empty
+      end
+
       it "applies the rule when recovering a missed clock-out ends a break 3 hours after it started" do
         at("2026-12-08 07:00") { phone_post("in", { action_key: "m-in" }) }
         shift_id = response.parsed_body.dig("shift", "id")
@@ -522,6 +534,49 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
         expect(review.metadata["break_id"]).to eq(brk.id.to_s)
         expect_long_break_invariant!
       end
+    end
+  end
+
+  # p1.08 B5: the limits are the company's policy, and each review keeps the
+  # threshold it used, so a later change never rewrites history.
+  describe "the company's long-break limits" do
+    def set_policy!(**attributes)
+      in_company { TimekeepingPolicySetting.create!(company: company, **attributes) }
+    end
+
+    it "uses a 60-minute meal and 20-minute rest limit, records them, and keeps the break paid until reviewed" do
+      set_policy!(long_meal_threshold_minutes: 60, long_rest_threshold_minutes: 20)
+      clock_in_at("2026-12-08 07:00")
+      rest_id = start_break_at("2026-12-08 08:00", "paid_rest")
+      end_break_at("2026-12-08 08:21")
+      meal_id = start_break_at("2026-12-08 10:00")
+      end_break_at("2026-12-08 11:01", fully_relieved: true)
+      expect(response).to have_http_status(:ok), response.body
+
+      expect(break_row(rest_id).paid).to be(true)
+      expect(break_row(meal_id)).to have_attributes(paid: true, fully_relieved: nil, qualifying_unpaid_meal: false)
+      rows = reviews("long_break_review").sort_by(&:id)
+      expect(rows.map { |row| row.metadata.values_at("break_id", "threshold_seconds", "pay_policy") }).to eq([
+        [ rest_id, 20 * 60, "paid_until_reviewed" ],
+        [ meal_id, 60 * 60, "paid_until_reviewed" ]
+      ])
+      expect(rows.last.evidence_summary).to include("limit 1 h 0 min")
+    end
+
+    it "leaves a 100-minute relieved meal unpaid under a 120-minute limit, and shows the limit in the open check" do
+      set_policy!(long_meal_threshold_minutes: 120)
+      clock_in_at("2026-12-08 07:00")
+      meal_id = start_break_at("2026-12-08 10:00")
+      end_break_at("2026-12-08 11:40", fully_relieved: true)
+      expect(response).to have_http_status(:ok), response.body
+      expect(break_row(meal_id)).to have_attributes(paid: false, qualifying_unpaid_meal: true)
+      expect(reviews("long_break_review")).to be_empty
+
+      brk = in_company { TimekeepingBreak.find(meal_id) }
+      policy = in_company { Timekeeping::PolicySettings.for(company) }
+      expect(Timekeeping::LongBreakRule.open_check(brk, at: brk.started_at + 121.minutes, policy: policy))
+        .to eq("state" => "long", "open_seconds" => 121 * 60, "threshold_seconds" => 120 * 60)
+      expect(Timekeeping::LongBreakRule.open_check(brk, at: brk.started_at + 120.minutes, policy: policy)).to eq("state" => "ok")
     end
   end
 

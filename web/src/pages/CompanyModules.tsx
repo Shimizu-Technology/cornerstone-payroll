@@ -1,5 +1,6 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
+import { TimekeepingPolicySettingsCard } from '@/components/timekeeping/TimekeepingPolicySettingsCard';
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatISO, parseISO, subDays } from 'date-fns';
 import { Alert } from '@/components/ui/alert';
@@ -297,6 +298,8 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
           </ul>
           {status.modules.some(item => item.key === 'hr.checklists' && item.on) &&
             <HrOffboardingOptions key={companyId} companyId={companyId} />}
+          {canManage && !status.practice_copy && status.modules.some(item => item.key === 'timekeeping.phone_clock') &&
+            <TimekeepingPolicySettingsCard key={`timekeeping-policy-${companyId}`} companyId={companyId} />}
         </>}
       </CardContent>
     </Card>

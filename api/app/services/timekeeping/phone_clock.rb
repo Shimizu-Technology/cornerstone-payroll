@@ -761,6 +761,7 @@ module Timekeeping
           ended_at: occurred_at,
           requested_relief: requested_relief,
           worker_answer: nil,
+          policy: PolicySettings.for(locked_company),
           break_id: brk.id
         )
         comp = TimekeepingBreak.evaluate_compensation(
@@ -1541,13 +1542,15 @@ module Timekeeping
       # The long-break rule runs once per listed break, before the totals, so
       # a listed break over its limit is paid in everything validated below
       # (kiosk spec 8.11) [R4-SF1].
+      policy = PolicySettings.for(locked_company)
       break_rules = parsed_breaks.map do |item|
         LongBreakRule.apply(
           break_type: item[:break_type],
           started_at: item[:started_at],
           ended_at: item[:ended_at],
           requested_relief: item[:fully_relieved],
-          worker_answer: nil
+          worker_answer: nil,
+          policy: policy
         )
       end
 
@@ -2018,6 +2021,7 @@ module Timekeeping
           ended_at: active_break_ended_at,
           requested_relief: active_break_fully_relieved,
           worker_answer: nil,
+          policy: PolicySettings.for(locked_company),
           break_id: active_break.id
         )
         active_break_comp = TimekeepingBreak.evaluate_compensation(

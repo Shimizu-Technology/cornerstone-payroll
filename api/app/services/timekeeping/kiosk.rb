@@ -115,7 +115,12 @@ module Timekeeping
       end
 
       def late?
-        !arrival.nil? && KioskDelivery.late?(arrival: arrival, recorded_at: recorded_at)
+        !arrival.nil? && KioskDelivery.late?(arrival: arrival, recorded_at: recorded_at, threshold_seconds: late_review_seconds)
+      end
+
+      # The company's setting, read once, in the action's transaction.
+      def late_review_seconds
+        @late_review_seconds ||= PolicySettings.for(session.company_id).late_delivery_review_seconds
       end
     end
 
@@ -1096,6 +1101,7 @@ module Timekeeping
 
         active_break = active_break_for(locked_company, active_shift)
         calendar = resolve_calendar(locked_company.id, now)
+        policy = PolicySettings.for(locked_company)
         problem = KioskDelivery.last_action_problem(company_id: locked_company.id, clock_subject_id: subject.id, now: now,
           clocked_out: active_shift.nil?, current_session_id: session.id)
 
@@ -1134,9 +1140,9 @@ module Timekeeping
             "display_name" => worker_display_name(employee),
             "status" => active_shift ? active_shift.status : "clocked_out",
             "active_shift" => active_shift ? serialize_shift(active_shift).merge(
-              "open_check" => StaleShiftCheck.open_check(active_shift, at: now)
+              "open_check" => StaleShiftCheck.open_check(active_shift, at: now, policy: policy)
             ) : nil,
-            "active_break" => active_break ? serialize_active_break(active_break, at: now) : nil,
+            "active_break" => active_break ? serialize_active_break(active_break, at: now, policy: policy) : nil,
             "last_action_problem" => KioskDelivery.serialize_problem(problem, calendar[:timezone]),
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
@@ -1466,7 +1472,8 @@ module Timekeeping
 
         # Decided before the shift completes, from the clock-in and its
         # captured schedule only.
-        stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at)
+        policy = PolicySettings.for(locked_company)
+        stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at, policy: policy)
 
         # Same policy totals as phone clock-out, including breaks taken by phone.
         completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
@@ -1612,7 +1619,8 @@ module Timekeeping
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
-        stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at)
+        policy = PolicySettings.for(locked_company)
+        stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at, policy: policy)
         shift.update!(status: "on_break")
         brk = TimekeepingBreak.create!(
           company: locked_company,
@@ -1805,12 +1813,15 @@ module Timekeeping
           raise ValidationError.new("invalid_break_relief", "An on-duty meal cannot be marked as fully relieved of duty.")
         end
 
+        # The company's policy, read once for this break end (p1.08 B5).
+        policy = PolicySettings.for(locked_company)
         rule = LongBreakRule.apply(
           break_type: brk.break_type,
           started_at: brk.started_at,
           ended_at: occurred_at,
           requested_relief: requested_relief,
           worker_answer: normalized_break_check,
+          policy: policy,
           break_id: brk.id
         )
         # A forgotten clock-out ends the break at the report time, not the
@@ -1821,7 +1832,7 @@ module Timekeeping
           raise ValidationError.new(
             "meal_relief_required",
             "Your break just passed 30 minutes. Answer whether you did any work on your break.",
-            details: { "active_break" => serialize_active_break(brk, at: occurred_at) }
+            details: { "active_break" => serialize_active_break(brk, at: occurred_at, policy: policy) }
           )
         end
 
@@ -1847,7 +1858,7 @@ module Timekeeping
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
-        stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at)
+        stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at, policy: policy)
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: brk.break_type,
           started_at: brk.started_at,
@@ -2918,15 +2929,19 @@ module Timekeeping
       "break_end_clock_out" => "break end and clock-out"
     }.freeze
 
-    # Any punch recorded more than 2 minutes before it arrived (spec 8.10),
-    # in the action's transaction, under the derived child key.
+    # Any punch recorded more than the company's late_delivery_review_seconds
+    # (2 minutes by default) before it arrived (spec 8.10), in the action's
+    # transaction, under the derived child key. The review keeps the
+    # threshold it used.
     def record_late_delivery_review!(delivery, shift:, employee:, brk:, device:, session:)
       return nil unless delivery.late?
 
       timezone = shift.timezone
       late_seconds = (delivery.arrival.to_r - delivery.recorded_at.to_r).floor
+      threshold_seconds = delivery.late_review_seconds
       metadata = {
         "action_kind" => delivery.kind,
+        "threshold_seconds" => threshold_seconds,
         "received_at" => delivery.arrival.in_time_zone(timezone).iso8601(6),
         "recorded_at" => delivery.recorded_at.in_time_zone(timezone).iso8601(6),
         "queued_ms" => delivery.queued_ms,
@@ -2947,8 +2962,8 @@ module Timekeeping
         work_date: shift.clock_in_work_date,
         workweek_started_on: shift.workweek_started_on,
         timezone: timezone,
-        reason: "A kiosk #{LATE_ACTION_LABELS.fetch(delivery.kind)} reached the server more than 2 minutes after the time " \
-          "it was saved at, so a manager should check the time.",
+        reason: "A kiosk #{LATE_ACTION_LABELS.fetch(delivery.kind)} reached the server more than #{threshold_label(threshold_seconds)} " \
+          "after the time it was saved at, so a manager should check the time.",
         evidence_summary: "Saved at #{delivery.recorded_at.in_time_zone(timezone).strftime('%-l:%M:%S %p')}, received at " \
           "#{delivery.arrival.in_time_zone(timezone).strftime('%-l:%M:%S %p')} (#{late_seconds / 60} min #{late_seconds % 60} s later). " \
           "Time placed by #{timing}.",
@@ -2956,6 +2971,15 @@ module Timekeeping
         metadata: metadata,
         **kiosk_review_channel(device, session)
       )
+    end
+
+    # "2 minutes", "90 seconds", "1 minute 30 seconds".
+    def threshold_label(seconds)
+      minutes, rest = seconds.divmod(60)
+      parts = []
+      parts << "#{minutes} #{minutes == 1 ? 'minute' : 'minutes'}" if minutes.positive?
+      parts << "#{rest} #{rest == 1 ? 'second' : 'seconds'}" if rest.positive? || minutes.zero?
+      parts.join(" ")
     end
 
     def delivery_audit_metadata(delivery, reviews = nil)
@@ -3454,12 +3478,12 @@ module Timekeeping
       shift.breaks.where(company_id: locked_company.id).active.first
     end
 
-    def serialize_active_break(brk, at:)
+    def serialize_active_break(brk, at:, policy: PolicySettings.for(brk.company_id))
       {
         "id" => brk.id.to_s,
         "break_type" => brk.break_type,
         "started_at" => format_instant(brk.started_at, brk.timezone),
-        "open_check" => LongBreakRule.open_check(brk, at: at)
+        "open_check" => LongBreakRule.open_check(brk, at: at, policy: policy)
       }
     end
 
@@ -3528,16 +3552,21 @@ module Timekeeping
     STALE_REVIEW_REASONS = {
       "forgot_clock_out" => "The worker said they forgot to clock out, so the clock-out time is when they reported it.",
       "none" => "The shift was still open past its expected end, and the worker didn't say whether they were still working.",
-      "long_unscheduled" => "The shift was open 12 hours or more with no matching schedule, so a manager should check the clock-out time."
+      "long_unscheduled" => "The shift was open %<hours>d hours or more with no matching schedule, so a manager should check the clock-out time."
     }.freeze
+
+    def stale_review_reason(key, check)
+      format(STALE_REVIEW_REASONS.fetch(key), hours: check[:thresholds].fetch("unscheduled_long_shift_hours"))
+    end
 
     # The stale-shift writes (spec 4.20, 8.4, 8.6, 8.12), at the recorded
     # time, in the action's transaction:
     # - "No, I forgot to clock out": always, worker_answer forgot_clock_out;
     # - no answer on a stale shift: worker_answer none;
     # - otherwise a clock-out of a shift with no matching schedule occurrence,
-    #   open 12 hours or more: check_reason long_unscheduled, with whatever
-    #   the worker answered.
+    #   open unscheduled_long_shift_hours (12 by default) or more:
+    #   check_reason long_unscheduled, with whatever the worker answered.
+    # Each review keeps the threshold that fired and the three settings.
     # At most one per action, so an answered 15-hour shift gets one, not two.
     def record_automatic_stale_review!(shift:, employee:, action_kind:, brk:, clock_out:, check:, shift_check:,
                                        recorded_at:, action_key:, channel:)
@@ -3555,8 +3584,9 @@ module Timekeeping
         "worker_answer" => answer,
         "check_reason" => check_reason,
         "open_seconds" => check[:open_seconds],
-        "occurrence" => StaleShiftCheck.serialize_occurrence(check[:occurrence], shift.timezone)
-      }
+        "occurrence" => StaleShiftCheck.serialize_occurrence(check[:occurrence], shift.timezone),
+        "threshold_seconds" => StaleShiftCheck.threshold_seconds(check, check_reason)
+      }.merge(check[:thresholds])
       metadata["break_id"] = brk.id.to_s if brk
       open_label = "#{check[:open_seconds] / 3600} h #{(check[:open_seconds] % 3600) / 60} min"
       ReviewExceptions.record!(
@@ -3571,7 +3601,7 @@ module Timekeeping
         work_date: shift.clock_in_work_date,
         workweek_started_on: shift.workweek_started_on,
         timezone: shift.timezone,
-        reason: STALE_REVIEW_REASONS.fetch(check_reason == "long_unscheduled" ? "long_unscheduled" : answer),
+        reason: stale_review_reason(check_reason == "long_unscheduled" ? "long_unscheduled" : answer, check),
         evidence_summary: "#{STALE_REVIEW_ACTION_LABELS.fetch(action_kind)} #{open_label} after clock-in. " \
           "Worker answer: #{answer.tr('_', ' ')}.",
         client_action_key: derived_child_action_key(action_key, "stale_shift_review"),

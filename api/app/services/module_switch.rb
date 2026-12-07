@@ -460,12 +460,22 @@ module ModuleSwitch
 
     def validate_turn_on_prerequisites!(company, key)
       raise Invalid, DEMO_ONLY_KEY_BLOCKER if demo_only_key?(key) && !company.demo?
+      raise Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER unless kiosk_wording_ready?(company, key)
 
       parent = PARENTS[key]
       if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
         raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
       end
       raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
+    end
+
+    # The kiosk and the phone clock share the phone clock switch. A real
+    # company needs the client's recorded approval of the defaults and worker
+    # wording first (p1.08 B5, defaults-policy-research-memo 5.2); demo
+    # companies don't. It stays in force once the Phase 1 demo-only gate lifts.
+    def kiosk_wording_ready?(company, key)
+      key != Timekeeping::PhoneClock::SWITCH_KEY || company.demo? ||
+        Timekeeping::PolicySettings.kiosk_wording_approved_for_switch_on?(company)
     end
 
     # A Clerk impersonation token ("act") carries the impersonator's session,
