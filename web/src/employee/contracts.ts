@@ -894,6 +894,18 @@ export type ClockStatusKind = 'clocked_out' | 'working' | 'on_break';
 export type ClockPunchType = 'clock_in' | 'clock_out';
 export type ClockBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
 export type ClockExceptionType = 'meal_waiver' | 'split_shift_emergency';
+// Records the server writes for a manager to check (kiosk spec 8.14); a worker never submits one.
+export type ClockReviewExceptionType = 'long_break_review' | 'stale_shift_review' | 'late_delivery_review';
+export type ClockRecordedExceptionType = ClockExceptionType | ClockReviewExceptionType;
+export const CLOCK_REVIEW_EXCEPTION_TYPES: readonly ClockReviewExceptionType[] = [
+  'long_break_review',
+  'stale_shift_review',
+  'late_delivery_review',
+];
+
+export function isClockReviewException(type: ClockRecordedExceptionType): type is ClockReviewExceptionType {
+  return (CLOCK_REVIEW_EXCEPTION_TYPES as readonly string[]).includes(type);
+}
 export type ClockRecoveryKind = 'outage_shift' | 'missed_clock_out';
 export type ClockRecoverySource = 'outage' | 'missed_punch' | 'device_offline';
 export type ClockActionType =
@@ -952,7 +964,7 @@ export type ClockExceptionAuthorizationStatus =
 
 export interface ClockShiftException {
   id: string;
-  exceptionType: ClockExceptionType;
+  exceptionType: ClockRecordedExceptionType;
   authorityKind: ClockExceptionAuthorityKind;
   captureChannel: string;
   relatedShiftId: string | null;
@@ -966,8 +978,14 @@ export interface ClockShiftException {
   reason: string;
   evidenceSummary: string;
   actorName: string;
+  actorLabel: string | null;
   authorizationStatus: ClockExceptionAuthorizationStatus;
   effectiveEligible: boolean;
+}
+
+export interface ClockReviewExceptionRef {
+  id: string;
+  exceptionType: ClockReviewExceptionType;
 }
 
 export interface ClockRecoveryEvent {
@@ -1107,6 +1125,7 @@ export interface PhoneClockActionResult {
   exception: ClockShiftException | null;
   recovery: ClockRecoveryEvent | null;
   shift: ClockShift;
+  reviewExceptions: ClockReviewExceptionRef[];
   replayed: boolean;
 }
 
@@ -1185,7 +1204,11 @@ export function parseClockBreakTotals(value: unknown, fallbackPaid = 0, fallback
 export function parseClockException(value: unknown): ClockShiftException | null {
   const row = record(value);
   const exceptionId = id(row?.id);
-  const exceptionType = oneOf(row?.exception_type, ['meal_waiver', 'split_shift_emergency'] as const);
+  const exceptionType = oneOf(row?.exception_type, [
+    'meal_waiver',
+    'split_shift_emergency',
+    ...CLOCK_REVIEW_EXCEPTION_TYPES,
+  ] as const);
   const recordedAt = isoInstant(row?.recorded_at);
   const workDate = isoDate(row?.work_date);
   const workweekStartedOn = isoDate(row?.workweek_started_on);
@@ -1198,7 +1221,9 @@ export function parseClockException(value: unknown): ClockShiftException | null 
   const authorizationStatus = oneOf(
     row.authorization_status,
     ['effective', 'pending_employer_attestation', 'pending_employer_approval', 'ineligible', 'not_applicable'] as const,
-  ) ?? (bool(row.effective_eligible) ? 'effective' : exceptionType === 'meal_waiver' ? 'pending_employer_attestation' : 'pending_employer_approval');
+  ) ?? (isClockReviewException(exceptionType)
+    ? 'not_applicable'
+    : bool(row.effective_eligible) ? 'effective' : exceptionType === 'meal_waiver' ? 'pending_employer_attestation' : 'pending_employer_approval');
   return {
     id: exceptionId,
     exceptionType,
@@ -1214,7 +1239,8 @@ export function parseClockException(value: unknown): ClockShiftException | null 
     extraordinaryEmergency: bool(row.extraordinary_emergency),
     reason,
     evidenceSummary,
-    actorName: text(row.actor_name) ?? 'Recorded user',
+    actorName: text(row.actor_name) ?? text(row.actor_label) ?? 'Recorded user',
+    actorLabel: text(row.actor_label),
     authorizationStatus,
     effectiveEligible: bool(row.effective_eligible),
   };
@@ -1460,6 +1486,17 @@ export function parseClockActionResult(data: unknown, replayed: boolean): PhoneC
     exception,
     recovery,
     shift,
+    reviewExceptions: parseReviewExceptionRefs(body.review_exceptions),
     replayed,
   };
+}
+
+function parseReviewExceptionRefs(value: unknown): ClockReviewExceptionRef[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const row = record(item);
+    const refId = id(row?.id);
+    const exceptionType = oneOf(row?.exception_type, CLOCK_REVIEW_EXCEPTION_TYPES);
+    return refId && exceptionType ? [{ id: refId, exceptionType }] : [];
+  });
 }
