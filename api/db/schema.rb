@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_000100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6828,6 +6828,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "worker_code::text ~ '^[A-Z0-9][A-Z0-9-]{1,23}$'::text", name: "tk_kiosk_creds_worker_code_check"
   end
 
+  create_table "timekeeping_location_policies", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "enforcement", default: "off", null: false
+    t.string "unavailable_action", default: "block", null: false
+    t.bigint "updated_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id" ], name: "idx_timekeeping_location_policies_company", unique: true
+    t.index [ "updated_by_user_id" ], name: "idx_timekeeping_location_policies_updated_by"
+    t.check_constraint "enforcement::text = ANY (ARRAY['off'::character varying::text, 'flag'::character varying::text, 'require'::character varying::text])", name: "timekeeping_location_policies_enforcement_check"
+    t.check_constraint "unavailable_action::text = ANY (ARRAY['block'::character varying::text, 'flag'::character varying::text])", name: "timekeeping_location_policies_unavailable_check"
+  end
+
   create_table "timekeeping_punches", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -6901,7 +6914,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_recovery_events_link_employee_check"
     t.check_constraint "jsonb_typeof(changes_summary) = 'object'::text", name: "timekeeping_recovery_events_changes_check"
     t.check_constraint "recovery_kind::text = ANY (ARRAY['outage_shift'::character varying::text, 'missed_clock_out'::character varying::text])", name: "timekeeping_recovery_events_kind_check"
-    t.check_constraint "recovery_source::text = ANY (ARRAY['outage'::character varying::text, 'missed_punch'::character varying::text, 'device_offline'::character varying::text])", name: "timekeeping_recovery_events_source_check"
+    t.check_constraint "recovery_source::text = ANY (ARRAY['outage'::character varying::text, 'missed_punch'::character varying::text, 'device_offline'::character varying::text, 'location_blocked'::character varying::text])", name: "timekeeping_recovery_events_source_check"
     t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_recovery_events_workweek_check"
   end
 
@@ -7161,15 +7174,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.bigint "created_by_user_id", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.decimal "latitude", precision: 9, scale: 6
+    t.decimal "longitude", precision: 9, scale: 6
+    t.integer "geofence_radius_meters"
+    t.string "location_label"
+    t.datetime "location_set_at"
+    t.bigint "location_set_by_user_id"
     t.index "company_id, lower(btrim((code)::text))", name: "idx_timekeeping_sites_active_code", unique: true, where: "((code IS NOT NULL) AND ((status)::text = 'active'::text))"
     t.index "company_id, lower(btrim((name)::text))", name: "idx_timekeeping_sites_active_name", unique: true, where: "((status)::text = 'active'::text)"
     t.index ["archived_by_user_id"], name: "index_timekeeping_sites_on_archived_by_user_id"
     t.index ["company_id", "status"], name: "idx_timekeeping_sites_company_status"
     t.index ["created_by_user_id"], name: "index_timekeeping_sites_on_created_by_user_id"
     t.index ["id", "company_id"], name: "idx_timekeeping_sites_tenant_key", unique: true
+    t.index [ "location_set_by_user_id" ], name: "idx_timekeeping_sites_location_set_by", where: "(location_set_by_user_id IS NOT NULL)"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "timekeeping_sites_name_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_sites_timezone_check"
     t.check_constraint "code IS NULL OR char_length(btrim(code::text)) >= 1 AND char_length(btrim(code::text)) <= 40", name: "timekeeping_sites_code_check"
+    t.check_constraint "latitude IS NULL AND longitude IS NULL AND geofence_radius_meters IS NULL AND location_label IS NULL AND location_set_at IS NULL AND location_set_by_user_id IS NULL OR latitude IS NOT NULL AND longitude IS NOT NULL AND geofence_radius_meters IS NOT NULL AND location_set_at IS NOT NULL AND location_set_by_user_id IS NOT NULL AND latitude >= '-90'::integer::numeric AND latitude <= 90::numeric AND longitude >= '-180'::integer::numeric AND longitude <= 180::numeric AND geofence_radius_meters >= 25 AND geofence_radius_meters <= 3000 AND (location_label IS NULL OR char_length(btrim(location_label::text)) >= 1 AND char_length(btrim(location_label::text)) <= 255)", name: "timekeeping_sites_location_check"
     t.check_constraint "status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL OR status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL", name: "timekeeping_sites_archival_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "timekeeping_sites_status_check"
   end
@@ -8701,6 +8722,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   add_foreign_key "timekeeping_kiosk_worker_credentials", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_creds_subject", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "configured_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "disabled_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_location_policies", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_location_policies", "users", column: "updated_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_punches_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_timekeeping_punches_employee_account_link", on_delete: :restrict
@@ -8759,6 +8782,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   add_foreign_key "timekeeping_sites", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_sites", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_sites", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_sites", "users", column: "location_set_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "users", column: "created_by_user_id", on_delete: :restrict

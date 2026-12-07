@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SupervisorWorkspace from '@/pages/supervisor/SupervisorWorkspace';
 import api from '@/services/api';
+import { timekeepingLocationRulesApi } from '@/services/timekeeping-location-rules';
 import { timekeepingRolesAccessApi } from '@/services/timekeeping-roles-access';
 
 const signOut = vi.fn();
@@ -23,6 +24,11 @@ vi.mock('@/services/timekeeping-roles-access', async () => {
       inviteTimeSupervisor: vi.fn(),
     },
   };
+});
+
+vi.mock('@/services/timekeeping-location-rules', async () => {
+  const actual = await vi.importActual<typeof import('@/services/timekeeping-location-rules')>('@/services/timekeeping-location-rules');
+  return { ...actual, timekeepingLocationRulesApi: { ...actual.timekeepingLocationRulesApi, getForSupervisor: vi.fn() } };
 });
 
 function renderAt(path: string) {
@@ -139,5 +145,27 @@ describe('SupervisorWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(signOut).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the company site location rules read only', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }],
+      employee_app_url: null,
+    });
+    vi.mocked(timekeepingLocationRulesApi.getForSupervisor).mockResolvedValue({
+      company_id: 14,
+      can_manage: false,
+      place_search_available: false,
+      radius_bounds: { min_meters: 25, max_meters: 3000 },
+      policy: { enforcement: 'require', unavailable_action: 'block', description: 'Phone clock-ins at a pinned site must be inside its radius.', updated_at: null, updated_by_name: null },
+      worker_notice: 'Your employer checks your location once.',
+      sites: [{ id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: { latitude: 13.4757, longitude: 144.7489, radius_meters: 150, label: null, set_at: '2026-12-06T07:00:00Z', set_by_name: 'Rosa Admin' } }],
+    });
+    renderAt('/supervisor/location-rules');
+    expect(await screen.findByText('Harbor Yard')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Location rules' })).toBeTruthy();
+    expect(screen.getByText(/the clock-in is not saved; the worker records the time for review/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /pin|Save/ })).toBeNull();
   });
 });

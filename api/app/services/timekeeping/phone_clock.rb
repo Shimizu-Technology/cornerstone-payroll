@@ -13,6 +13,11 @@ module Timekeeping
     MAX_RECOVERY_SHIFT_SECONDS = 24 * 3600
     ACTION_KEY_PATTERN = /\A[A-Za-z0-9._:-]{1,128}\z/
     POSITIVE_ID_PATTERN = /\A[1-9]\d{0,18}\z/
+    LOCATION_BLOCK_CODES = {
+      "outside" => "location_outside_site",
+      "refused" => "location_refused",
+      "unavailable" => "location_unavailable"
+    }.freeze
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -201,18 +206,23 @@ module Timekeeping
           "local_date" => calendar[:work_date].iso8601,
           "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
           "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
-          "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject)
+          "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject),
+          "location_rules" => Timekeeping::SiteLocationRules.clock_payload(company)
         }
       end
     end
 
-    def clock_in!(action_key:, site_id: nil, work_category_id: nil, assignment_version: nil)
+    # location: the phone's one reading at this punch, sent only while the
+    # company's site location rules are on (p3.03). It is not part of the
+    # request fingerprint, so a retry of the same punch replays its outcome.
+    def clock_in!(action_key:, site_id: nil, work_category_id: nil, assignment_version: nil, location: nil)
       key = normalize_action_key!(action_key)
       requested_choice = normalize_optional_work_choice!(
         site_id: site_id,
         work_category_id: work_category_id,
         assignment_version: assignment_version
       )
+      reading = normalize_location_reading!(location)
 
       with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
         fingerprint = build_fingerprint(
@@ -275,6 +285,26 @@ module Timekeeping
           )
         end
 
+        location_evaluation = evaluate_clock_in_location(locked_company, validated_choice, reading)
+        if location_evaluation&.blocked?
+          next record_rejected_outcome!(
+            action_type: "clock_in",
+            code: LOCATION_BLOCK_CODES.fetch(location_evaluation.result),
+            message: location_block_message(location_evaluation),
+            details: {
+              "location_check" => location_evaluation.evidence(evaluated_at: occurred_at),
+              "recovery" => { "recovery_kind" => "outage_shift", "recovery_source" => "location_blocked" }
+            },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
         shift = TimekeepingShift.create!(
           company: locked_company,
           clock_subject: subject,
@@ -301,7 +331,8 @@ module Timekeeping
           action_key: key,
           fingerprint: fingerprint,
           existing_punches: [],
-          validated_choice: validated_choice
+          validated_choice: validated_choice,
+          location_check: location_evaluation&.evidence(evaluated_at: occurred_at)
         )
       end
     end
@@ -1021,6 +1052,9 @@ module Timekeeping
         fully_relieved: active_break_fully_relieved,
         interrupted: active_break_interrupted
       )
+      if source == "location_blocked" && kind != "outage_shift"
+        raise ValidationError.new("invalid_recovery_source", "A location-blocked recovery records a whole shift. Choose outage shift recovery.")
+      end
       if kind == "missed_clock_out" && !breaks.nil? && breaks != []
         raise ValidationError.new("invalid_recovery_parameters", "Completed break details only apply when recovering an entire shift.")
       end
@@ -1076,6 +1110,12 @@ module Timekeeping
 
         if (replayed = replay_or_conflict!(locked_company, subject, key, "manual_recovery", fingerprint))
           next replayed
+        end
+
+        # The location-blocked source exists only while the company's site
+        # location rules are on, so turning them off restores the old choices.
+        if source == "location_blocked" && !Timekeeping::SiteLocationRules.enabled?(locked_company)
+          raise ValidationError.new("location_rules_off", "Site location rules are off for this company. Choose another recovery source.")
         end
 
         now = capture_punch_at!(fresh_employee)
@@ -1323,7 +1363,7 @@ module Timekeeping
     def record_clock_evidence!(
       action_type:, response_status:, company:, activation:, subject:, employee:, shift:,
       user:, link:, occurred_at:, calendar:, action_key:, fingerprint:, existing_punches:,
-      validated_choice: nil
+      validated_choice: nil, location_check: nil
     )
       punch = TimekeepingPunch.create!(
         company: company,
@@ -1340,7 +1380,7 @@ module Timekeeping
         workweek_started_on: calendar[:workweek_started_on],
         timezone: calendar[:timezone],
         client_action_key: action_key,
-        metadata: {}
+        metadata: location_check ? { "location_check" => location_check } : {}
       )
 
       work_choice_record = if validated_choice
@@ -3263,7 +3303,7 @@ module Timekeeping
     def normalize_recovery_source!(raw)
       value = raw.is_a?(String) ? raw.strip : ""
       unless TimekeepingRecoveryEvent::RECOVERY_SOURCES.include?(value)
-        raise ValidationError.new("invalid_recovery_source", "Choose a valid recovery source: outage, missed_punch, or device_offline.")
+        raise ValidationError.new("invalid_recovery_source", "Choose a valid recovery source: outage, missed_punch, device_offline, or location_blocked.")
       end
 
       value
@@ -3443,6 +3483,42 @@ module Timekeeping
           worker_reported_employer_consent: worker_reported_employer_consent,
           extraordinary_emergency: emergency
         }
+      end
+    end
+
+    def normalize_location_reading!(raw)
+      Timekeeping::Geofence.parse_reading!(raw)
+    rescue Timekeeping::Geofence::InvalidReading => error
+      raise ValidationError.new("invalid_location", error.message)
+    end
+
+    # Runs under the clock-in locks: the company row is held FOR SHARE, and
+    # policy or pin changes take it FOR UPDATE, so this reads one consistent
+    # set of rules. nil while the rules are off: nothing is evaluated or kept.
+    def evaluate_clock_in_location(locked_company, validated_choice, reading)
+      policy = TimekeepingLocationPolicy.find_by(company_id: locked_company.id)
+      return nil if policy.nil? || policy.off?
+
+      sites = if validated_choice
+        [ validated_choice.site ]
+      else
+        TimekeepingSite.active.where(company_id: locked_company.id).order(:id).to_a
+      end
+      Timekeeping::Geofence.evaluate(policy: policy, sites: sites, reading: reading)
+    end
+
+    def location_block_message(evaluation)
+      site = evaluation.site&.name || "your work site"
+      case evaluation.result
+      when "outside"
+        "You're about #{evaluation.distance_meters.round} m from #{site}. Clock in when you're on site, " \
+          "or record the time you worked for review."
+      when "refused"
+        "Your employer needs your location to clock in. Allow location for this site in your browser settings and " \
+          "try again, or record the time you worked for review."
+      else
+        "We couldn't get your location. Step outside or turn on location services and try again, " \
+          "or record the time you worked for review."
       end
     end
 
@@ -3748,7 +3824,8 @@ module Timekeeping
         "occurred_at" => format_instant(punch.occurred_at, punch.timezone),
         "work_date" => punch.work_date.iso8601,
         "workweek_started_on" => punch.workweek_started_on.iso8601,
-        "timezone" => punch.timezone
+        "timezone" => punch.timezone,
+        "location_check" => punch.metadata&.dig("location_check")
       }
     end
 

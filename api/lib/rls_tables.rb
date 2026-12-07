@@ -50,6 +50,7 @@ module RlsTables
     time_tracking_legacy_identity_bindings time_tracking_manual_allocations time_tracking_sources
     timecards timekeeping_breaks timekeeping_clock_actions timekeeping_clock_subjects
     timekeeping_kiosk_devices timekeeping_kiosk_lock_events timekeeping_kiosk_sessions timekeeping_kiosk_worker_credentials
+    timekeeping_location_policies
     timekeeping_punches timekeeping_recovery_events timekeeping_review_group_reviewers
     timekeeping_review_groups timekeeping_schedules timekeeping_shift_corrections
     timekeeping_shift_exceptions timekeeping_shift_review_decisions timekeeping_shifts

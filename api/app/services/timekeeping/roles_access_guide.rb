@@ -36,6 +36,7 @@ module Timekeeping
         can: [
           "Review team shifts in their review groups: approve, deny, ask for a correction or correct the times",
           "See hours and break details for those shifts",
+          "See the company's site location rules for phone clock-ins, and the location result on each shift they review",
           "Open their own employee view with the same sign-in, if they also work here"
         ],
         cannot: [
@@ -43,7 +44,7 @@ module Timekeeping
           "Open payroll registers or pay reports, or export pay data",
           "See the company's record activity history",
           "Approve, calculate, commit or void payroll",
-          "Change company settings, users, plans, module switches or tax filings",
+          "Change company settings, users, plans, module switches, site location rules or tax filings",
           "Open any other company",
           "Approve, deny or correct their own shifts (another authorized reviewer handles those)"
         ]

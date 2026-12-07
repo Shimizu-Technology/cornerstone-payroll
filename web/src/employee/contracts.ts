@@ -895,7 +895,33 @@ export type ClockPunchType = 'clock_in' | 'clock_out';
 export type ClockBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
 export type ClockExceptionType = 'meal_waiver' | 'split_shift_emergency';
 export type ClockRecoveryKind = 'outage_shift' | 'missed_clock_out';
-export type ClockRecoverySource = 'outage' | 'missed_punch' | 'device_offline';
+export type ClockRecoverySource = 'outage' | 'missed_punch' | 'device_offline' | 'location_blocked';
+
+/**
+ * Site location rules (p3.03): what the phone sends with a clock-in while the
+ * employer's rules are on. One reading at the punch, never tracked otherwise.
+ */
+export type ClockLocationReading =
+  | { status: 'captured'; latitude: number; longitude: number; accuracyMeters: number }
+  | { status: 'refused' }
+  | { status: 'unavailable'; reason: 'timeout' | 'position_unavailable' | 'unsupported' };
+
+/** Employee::ClockController#show location_rules; null while the rules are off. */
+export interface ClockLocationRules {
+  enforcement: 'flag' | 'require';
+  unavailableAction: 'block' | 'flag';
+  pinnedSiteIds: string[];
+  notice: string;
+}
+
+/** The stored result of one clock-in location check: never coordinates. */
+export interface ClockLocationCheck {
+  result: 'inside' | 'outside' | 'refused' | 'unavailable' | 'no_site_pin';
+  decision: 'allowed' | 'allowed_flagged' | 'blocked';
+  siteName: string | null;
+  distanceMeters: number | null;
+  radiusMeters: number | null;
+}
 export type ClockActionType =
   | 'clock_in'
   | 'clock_out'
@@ -912,6 +938,7 @@ export interface ClockPunch {
   workDate: string;
   workweekStartedOn: string;
   timezone: string;
+  locationCheck?: ClockLocationCheck | null;
 }
 
 export interface ClockBreak {
@@ -1094,6 +1121,7 @@ export interface PhoneClockState {
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
   workChoices?: ClockAvailableWorkChoices;
+  locationRules?: ClockLocationRules | null;
 }
 
 export interface PhoneClockActionResult {
@@ -1120,6 +1148,46 @@ function nonNegativeInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
+export function parseClockLocationCheck(value: unknown): ClockLocationCheck | null {
+  const row = record(value);
+  const result = oneOf(row?.result, ['inside', 'outside', 'refused', 'unavailable', 'no_site_pin'] as const);
+  const decision = oneOf(row?.decision, ['allowed', 'allowed_flagged', 'blocked'] as const);
+  if (!row || !result || !decision) return null;
+  return {
+    result,
+    decision,
+    siteName: text(row.site_name),
+    distanceMeters: nonNegativeInt(row.distance_meters),
+    radiusMeters: nonNegativeInt(row.radius_meters),
+  };
+}
+
+export function parseClockLocationRules(value: unknown): ClockLocationRules | null {
+  const row = record(value);
+  const enforcement = oneOf(row?.enforcement, ['flag', 'require'] as const);
+  const unavailableAction = oneOf(row?.unavailable_action, ['block', 'flag'] as const);
+  if (!row || !enforcement || !unavailableAction) return null;
+  return {
+    enforcement,
+    unavailableAction,
+    pinnedSiteIds: list(row.pinned_site_ids, 'pinned_site_ids').flatMap((item) => id(item) ?? []),
+    notice: text(row.notice) ?? 'Your employer checks your location once, when you clock in.',
+  };
+}
+
+/** The request shape Employee::ClockController#clock_in reads as location. */
+export function locationBody(reading: ClockLocationReading): Record<string, unknown> {
+  if (reading.status === 'captured') {
+    return {
+      status: 'captured',
+      latitude: reading.latitude,
+      longitude: reading.longitude,
+      accuracy_meters: reading.accuracyMeters,
+    };
+  }
+  return reading.status === 'unavailable' ? { status: 'unavailable', reason: reading.reason } : { status: 'refused' };
+}
+
 export function parseClockPunch(value: unknown): ClockPunch | null {
   const row = record(value);
   const punchId = id(row?.id);
@@ -1137,6 +1205,7 @@ export function parseClockPunch(value: unknown): ClockPunch | null {
     workDate,
     workweekStartedOn,
     timezone,
+    locationCheck: parseClockLocationCheck(row.location_check),
   };
 }
 
@@ -1224,7 +1293,7 @@ export function parseClockRecovery(value: unknown): ClockRecoveryEvent | null {
   const row = record(value);
   const recoveryId = id(row?.id);
   const recoveryKind = oneOf(row?.recovery_kind, ['outage_shift', 'missed_clock_out'] as const);
-  const recoverySource = oneOf(row?.recovery_source, ['outage', 'missed_punch', 'device_offline'] as const);
+  const recoverySource = oneOf(row?.recovery_source, ['outage', 'missed_punch', 'device_offline', 'location_blocked'] as const);
   const reason = text(row?.reason);
   const occurredAt = isoInstant(row?.occurred_at);
   const workDate = isoDate(row?.work_date);
@@ -1433,6 +1502,7 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),
     workChoices: parseClockAvailableWorkChoices(body.work_choices),
+    locationRules: parseClockLocationRules(body.location_rules),
   };
 }
 

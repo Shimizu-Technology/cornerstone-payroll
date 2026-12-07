@@ -14,6 +14,8 @@ module Timekeeping
     SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS = %w[work_profile_pay_basis work_profile_overtime_status].freeze
     CURSOR_VERSION = 1
     MAX_CURSOR_LENGTH = 256
+    LOCATION_ATTEMPT_LOOKBACK = 2.hours
+    LOCATION_ATTEMPTS_LIMIT = 10
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -1852,9 +1854,12 @@ module Timekeeping
             "occurred_at" => self.class.format_precise_iso8601(punch.occurred_at, punch.timezone),
             "work_date" => punch.work_date.iso8601,
             "timezone" => punch.timezone,
-            "notes" => punch.metadata&.dig("notes")
+            "notes" => punch.metadata&.dig("notes"),
+            "location_check" => punch.metadata&.dig("location_check")
           }
         end,
+        "location_flagged" => location_flagged?(punches, recovery_events),
+        "location_block_attempts" => location_block_attempts(shift, recovery_events),
         "breaks" => breaks.map do |brk|
           {
             "id" => brk.id.to_s,
@@ -1919,6 +1924,35 @@ module Timekeeping
           "revision_token" => snapshot[:revision_token]
         }
       }
+    end
+
+    # p3.03: a phone clock-in let through but flagged by the site location
+    # rules, or a shift the worker recovered because the rules refused it.
+    def location_flagged?(punches, recovery_events)
+      punches.any? { |punch| punch.metadata&.dig("location_check", "decision") == "allowed_flagged" } ||
+        recovery_events.any? { |event| event.recovery_source == "location_blocked" }
+    end
+
+    # The refused clock-ins behind a location-blocked recovery: the worker's
+    # own rejected attempts from two hours before the recovered start to the
+    # recovered end. Result, distance and accuracy only, never coordinates.
+    def location_block_attempts(shift, recovery_events)
+      return [] unless recovery_events.any? { |event| event.recovery_source == "location_blocked" } && shift.clocked_out_at
+
+      TimekeepingClockAction
+        .where(company_id: shift.company_id, clock_subject_id: shift.clock_subject_id, action_type: "clock_in",
+          capture_channel: "phone", outcome_kind: "rejected")
+        .where(created_at: (shift.clocked_in_at - LOCATION_ATTEMPT_LOOKBACK)..shift.clocked_out_at)
+        .where("outcome_payload->>'code' IN (?)", Timekeeping::PhoneClock::LOCATION_BLOCK_CODES.values)
+        .order(:created_at, :id)
+        .limit(LOCATION_ATTEMPTS_LIMIT)
+        .map do |action|
+          {
+            "attempted_at" => self.class.format_precise_iso8601(action.created_at, shift.timezone),
+            "code" => action.outcome_payload["code"],
+            "location_check" => action.outcome_payload["location_check"]
+          }
+        end
     end
 
     def build_material_snapshot(
