@@ -141,7 +141,7 @@ function MfaVerifyStep({ requireEnrollment = false }: { requireEnrollment?: bool
     <div className="mb-6 space-y-4 rounded-2xl border border-neutral-200 bg-neutral-50/60 p-4 sm:p-5">
       <h2 className="text-xl font-semibold text-neutral-900">One more step to keep payroll secure.</h2>
       <p role="status" className="text-base leading-7 text-neutral-800">
-        {notice ? verifyNoticeText[notice] : requireEnrollment ? 'Last step. Enter the new code we text you.' : 'Tap Verify now to finish signing in.'}
+        {notice ? verifyNoticeText[notice] : requireEnrollment ? 'Last step: enter the second code we text you.' : 'Tap Verify now to finish signing in.'}
       </p>
 
       {authProblem?.signOutFailed && (
@@ -216,13 +216,13 @@ function MfaEnrollmentPrompt() {
     <div className="mb-6 space-y-4 rounded-2xl border border-neutral-200 bg-neutral-50/60 p-4 sm:p-5">
       <div className="space-y-1.5">
         <h2 className="text-xl font-semibold text-neutral-900">Add your phone to keep payroll secure.</h2>
-        <p className="text-base leading-7 text-neutral-800">You&rsquo;ll get a text code when you sign in.</p>
+        <p className="text-base leading-7 text-neutral-800">This first time, we&rsquo;ll text you two codes. After that, it&rsquo;s one code each time you sign in.</p>
       </div>
 
       <ol className="list-decimal space-y-2 pl-5 text-base leading-7 text-neutral-800">
-        <li>Tap Set up now, then add your mobile number.</li>
+        <li>Tap Set up now and add your mobile number. Enter the first code we text you to confirm it’s yours.</li>
         <li>Copy or print your backup codes, and keep them somewhere safe.</li>
-        <li>Tap Finish and close the window, and we&rsquo;ll text you one last code.</li>
+        <li>Tap Finish and close the window. Enter the second code we text you to finish signing in.</li>
       </ol>
 
       {authProblem?.signOutFailed && (
