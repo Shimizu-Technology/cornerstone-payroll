@@ -61,15 +61,18 @@ export function Keypad({
       const h = handlers.current;
       if (/^\d$/.test(event.key)) {
         event.preventDefault();
+        if (event.repeat) return;
         pressRef.current(event.key, () => h.onDigit(event.key));
       } else if (event.key === 'Backspace') {
         event.preventDefault();
+        if (event.repeat) return;
         pressRef.current('delete', h.onDelete);
       } else if (event.key === 'Escape') {
+        event.preventDefault();
         pressRef.current('erase', h.onErase);
       } else if (event.key === 'Enter') {
         // A focused button activates itself; Enter elsewhere means Continue.
-        if (tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A') return;
+        if (h.disabled || tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A') return;
         event.preventDefault();
         h.onEnter?.();
       }

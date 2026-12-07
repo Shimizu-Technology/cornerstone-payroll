@@ -63,7 +63,7 @@ export function PinDots({
       </div>
     );
   } else {
-    const of = mode.kind === 'pin' ? String(mode.length) : `${mode.min}–${mode.max}`;
+    const of = mode.kind === 'pin' ? String(mode.length) : `${mode.min} to ${mode.max}`;
     live = ready ? t('live.ready', { n: value.length, of }) : t('live.digits', { n: value.length, of });
     const slots = mode.kind === 'pin' ? mode.length : value.length;
     if (mode.kind === 'pinRange' && value.length === 0) {

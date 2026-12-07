@@ -81,9 +81,13 @@ export function StopScreen({
             {paused ? t('stop.pausedTitle') : t('stop.workerTitle')}
           </h1>
           {paused ? <p className="k-worker-do">{t('stop.pausedLine')}</p> : null}
-          <p className="k-worker-do">{t('stop.workerDo', { time: clock })}</p>
+          <p className="k-worker-do">{clock ? t('stop.workerDo', { time: clock }) : t('stop.workerDoNoTime')}</p>
           <p className="k-reason">{t('stop.photo')}</p>
-          <p className="k-reason">{t(keys.reason, { time: untilLabel })}</p>
+          <p className="k-reason">
+            {paused && !requiresManager && !untilLabel
+              ? t('stop.pausedNoTime.reason')
+              : t(keys.reason, { time: untilLabel })}
+          </p>
           {showPhone ? <p className="k-reason"><b>{t('stop.phoneOk')}</b></p> : null}
           {reason === 'offline' && offline ? (
             <>

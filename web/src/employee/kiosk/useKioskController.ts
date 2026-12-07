@@ -19,6 +19,8 @@ import {
   entryReady,
   initialModel,
   kioskReducer,
+  PARTIAL_CLEAR_MS,
+  SLOW_NOTE_MS,
   stillKeyFor,
   type ActionKind,
   type DeviceSnapshot,
@@ -33,6 +35,36 @@ import { deadlineFromServer, monotonicNow, serverNowMs } from './timers';
 export const HEARTBEAT_MS = 5 * 60_000;
 export const HEARTBEAT_RETRY_MS = 10_000;
 export const PAUSED_RECHECK_MS = 10_000;
+
+/**
+ * Schedules `onDue` for monotonic timestamp `target`. Rounds up fractional ms
+ * and re-arms if the browser fires `setTimeout` slightly early, so reducer
+ * guards (`now >= target`) never drop a one-shot timeout permanently.
+ */
+function scheduleAt(target: number, onDue: () => void): () => void {
+  let cancelled = false;
+  let id: number | null = null;
+  const arm = () => {
+    const remaining = target - monotonicNow();
+    if (remaining <= 0) {
+      if (!cancelled) onDue();
+      return;
+    }
+    id = window.setTimeout(() => {
+      if (cancelled) return;
+      if (monotonicNow() < target) {
+        arm();
+      } else {
+        onDue();
+      }
+    }, Math.ceil(remaining));
+  };
+  arm();
+  return () => {
+    cancelled = true;
+    if (id !== null) window.clearTimeout(id);
+  };
+}
 
 /** The exact request a worker submitted, kept only for a retry in the same session. */
 interface PendingPunch {
@@ -270,6 +302,7 @@ export function useKioskController({
       heartbeatFailuresRef.current += 1;
       if (heartbeatFailuresRef.current >= 2) {
         heartbeatFailuresRef.current = 0;
+        epochRef.current += 1;
         send({ type: 'OFFLINE', now: monotonicNow() });
       } else {
         setHeartbeatTick((n) => n + 1);
@@ -289,6 +322,7 @@ export function useKioskController({
   const retryOffline = useCallback(() => {
     const s = modelRef.current.state;
     if (s.kind !== 'stop' || s.reason !== 'offline' || s.busy) return;
+    if (!tokenRef.current || statusInFlightRef.current) return;
     send({ type: 'OFFLINE_RETRY_START' });
     checkStatus(() => send({ type: 'OFFLINE', now: monotonicNow() }));
   }, [checkStatus, send]);
@@ -299,49 +333,44 @@ export function useKioskController({
     : null;
   useEffect(() => {
     if (offlineRetryAt === null) return undefined;
-    const id = window.setTimeout(retryOffline, Math.max(0, offlineRetryAt - monotonicNow()));
-    return () => window.clearTimeout(id);
+    return scheduleAt(offlineRetryAt, retryOffline);
   }, [offlineRetryAt, retryOffline]);
 
   // Paused re-checks status every 10 s, so a manager's unlock reopens it (7.1).
+  // Site closed keeps its token and recovers on its own at the heartbeat cadence (4.16).
   const paused = model.state.kind === 'stop' && model.state.reason === 'paused';
+  const siteClosed = model.state.kind === 'stop' && model.state.reason === 'siteClosed';
   useEffect(() => {
-    if (!paused) return undefined;
-    const id = window.setInterval(() => checkStatus(() => undefined), PAUSED_RECHECK_MS);
+    if (!paused && !siteClosed) return undefined;
+    const cadence = paused ? PAUSED_RECHECK_MS : HEARTBEAT_MS;
+    const id = window.setInterval(() => checkStatus(() => undefined), cadence);
     return () => window.clearInterval(id);
-  }, [paused, checkStatus]);
+  }, [paused, siteClosed, checkStatus]);
 
   // ----- Idle timers: partial clear, messages, waits, the slow note -----
   const idle = model.state.kind === 'idle' ? model.state : null;
   const keyedAt = idle?.keyedAt ?? null;
   useEffect(() => {
     if (keyedAt === null) return undefined;
-    const id = window.setTimeout(
-      () => send({ type: 'PARTIAL_TIMEOUT', now: monotonicNow() }),
-      Math.max(0, keyedAt + 10_000 - monotonicNow()),
-    );
-    return () => window.clearTimeout(id);
+    return scheduleAt(keyedAt + PARTIAL_CLEAR_MS, () => send({ type: 'PARTIAL_TIMEOUT', now: monotonicNow() }));
   }, [keyedAt, send]);
 
   const messageUntil = idle?.messageUntil ?? null;
   useEffect(() => {
     if (messageUntil === null) return undefined;
-    const id = window.setTimeout(() => send({ type: 'MESSAGE_TIMEOUT', now: monotonicNow() }), Math.max(0, messageUntil - monotonicNow()));
-    return () => window.clearTimeout(id);
+    return scheduleAt(messageUntil, () => send({ type: 'MESSAGE_TIMEOUT', now: monotonicNow() }));
   }, [messageUntil, send]);
 
   const waitUntil = idle?.wait ?? null;
   useEffect(() => {
     if (waitUntil === null) return undefined;
-    const id = window.setTimeout(() => send({ type: 'WAIT_TICK', now: monotonicNow() }), Math.max(0, waitUntil - monotonicNow()));
-    return () => window.clearTimeout(id);
+    return scheduleAt(waitUntil, () => send({ type: 'WAIT_TICK', now: monotonicNow() }));
   }, [waitUntil, send]);
 
   const checkingSince = model.state.kind === 'checking' ? model.state.startedAt : null;
   useEffect(() => {
     if (checkingSince === null) return undefined;
-    const id = window.setTimeout(() => send({ type: 'SLOW', now: monotonicNow() }), Math.max(0, checkingSince + 4_000 - monotonicNow()));
-    return () => window.clearTimeout(id);
+    return scheduleAt(checkingSince + SLOW_NOTE_MS, () => send({ type: 'SLOW', now: monotonicNow() }));
   }, [checkingSince, send]);
 
   // ----- Keypad -----
@@ -366,8 +395,8 @@ export function useKioskController({
           void kioskApi.endSession(token, res.session_token).catch(() => undefined);
         }
       };
-      if (epochRef.current !== startEpoch) {
-        // The screen was cleared while this sign-in was in flight; close it unseen.
+      if (epochRef.current !== startEpoch || modelRef.current.state.kind !== 'checking') {
+        // The screen was cleared or stopped while this sign-in was in flight; close it unseen.
         closeUnseen();
         return;
       }

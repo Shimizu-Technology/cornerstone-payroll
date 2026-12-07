@@ -159,7 +159,7 @@
 .k-idle > .k-info { flex: 0 1 auto; overflow: hidden; justify-content: flex-end; }
 .k-act-idle { flex: none; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--k-key-gap); min-width: 0; }
 @media (min-width: 900px) and (orientation: landscape) {
-  .k-idle { display: grid; grid-template-columns: 44fr 56fr; gap: 40px; align-items: stretch; }
+  .k-idle { display: grid; grid-template-columns: 44fr 56fr; grid-template-rows: minmax(0, 1fr); gap: 40px; align-items: stretch; }
   .k-idle > .k-info { justify-content: center; overflow: hidden; }
   .k-act-idle { max-width: 560px; width: 100%; justify-self: end; height: 100%; }
 }

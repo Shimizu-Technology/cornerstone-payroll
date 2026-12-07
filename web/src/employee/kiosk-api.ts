@@ -69,7 +69,7 @@ export type KioskShiftOpenCheck =
   | { state: 'ok' }
   | {
     state: 'stale';
-    reason: 'schedule' | 'hours';
+    reason: 'schedule' | 'elapsed';
     open_seconds: number;
     occurrence: { start_at: string; end_at: string } | null;
   };
@@ -349,7 +349,18 @@ async function kioskRequest<T>(
       throw new KioskNetworkError(err instanceof Error ? err.message : 'Network request failed', timedOut);
     }
 
-    const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+    let rawPayload: unknown;
+    try {
+      rawPayload = await response.json();
+    } catch (err) {
+      if (response.ok) {
+        throw new KioskNetworkError(err instanceof Error ? err.message : 'Invalid response from server', timedOut);
+      }
+      rawPayload = {};
+    }
+    const payload = rawPayload !== null && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+      ? rawPayload as Record<string, unknown>
+      : {};
     if (!response.ok) {
       const code = typeof payload.code === 'string' ? payload.code : 'kiosk_error';
       const message = typeof payload.error === 'string' ? payload.error : 'Kiosk request failed.';
@@ -357,7 +368,7 @@ async function kioskRequest<T>(
       throw new KioskApiError(message, response.status, code, retryAfterFrom(payload, response), details);
     }
 
-    return payload as T;
+    return rawPayload as T;
   } finally {
     if (timer !== null) globalThis.clearTimeout(timer);
   }
@@ -482,6 +493,7 @@ export const kioskApi = {
       actionKey: string;
       breakType: KioskBreakType;
       shiftId?: string | null;
+      shiftCheck?: 'still_working';
       queuedMs?: number;
     } & Omit<KioskDeliveryAuth, 'sessionToken'>,
     baseUrl?: string,
@@ -497,6 +509,7 @@ export const kioskApi = {
         action_key: params.actionKey,
         break_type: params.breakType,
         ...(params.shiftId ? { shift_id: params.shiftId } : {}),
+        ...(params.shiftCheck ? { shift_check: params.shiftCheck } : {}),
         ...(params.queuedMs !== undefined ? { queued_ms: params.queuedMs } : {}),
       },
       baseUrl,
