@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
@@ -42,11 +42,18 @@ function provenance(resolution: NonNullable<PayPeriod['supplemental_withholding'
 // a draft-only override with a reason, and each employee's method line.
 export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }: Props) {
   const info = payPeriod.supplemental_withholding;
-  // The run status when a reload after saving failed. The notice shows only
-  // while the run is still in that status: Calculate, Approve or a later reload
-  // moves it on and the notice goes.
-  const [reloadFailedIn, setReloadFailedIn] = useState<string | null>(null);
-  const reloadFailed = reloadFailedIn !== null && reloadFailedIn === payPeriod.status;
+  // The run on screen when a reload after saving failed. A failed load leaves
+  // that run in place; any later reload or workspace step (Calculate, Approve)
+  // hands over a new one and the notice goes. The failure is pinned after the
+  // render that applied the saved run, so it names the run actually shown.
+  const [failurePending, setFailurePending] = useState(false);
+  const [failedFor, setFailedFor] = useState<PayPeriod | null>(null);
+  useEffect(() => {
+    if (!failurePending) return;
+    setFailedFor(payPeriod);
+    setFailurePending(false);
+  }, [failurePending, payPeriod]);
+  const reloadFailed = failedFor !== null && failedFor === payPeriod;
   const methodId = useId();
   const reasonId = useId();
   const [editing, setEditing] = useState(false);
@@ -71,7 +78,12 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
 
   async function reload(saved?: PayPeriod) {
     const result = await onChanged(saved);
-    setReloadFailedIn(result === 'failed' ? (saved?.status ?? payPeriod.status) : null);
+    if (result === 'failed') {
+      setFailurePending(true);
+    } else {
+      setFailurePending(false);
+      setFailedFor(null);
+    }
   }
 
   function startEditing() {

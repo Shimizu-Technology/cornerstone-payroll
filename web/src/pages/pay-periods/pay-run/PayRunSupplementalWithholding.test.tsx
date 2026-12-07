@@ -111,6 +111,21 @@ it('drops the failed-reload notice and the change control once the run is approv
   expect(screen.getByRole('list', { name: 'Withholding method by employee' })).toBeTruthy();
 });
 
+it('drops the failed-reload notice when the run reloads some other way, still in draft', async () => {
+  const saved = bonusRun().supplemental_withholding!;
+  const runOverride = { ...saved, resolution: { method: 'aggregate' as const, source: 'run' as const, source_label: 'Set on this run', reason: 'Closer', set_by: 'Dafne' } };
+  mocks.setMethod.mockResolvedValue({ pay_period: { id: 9, status: 'draft', supplemental_withholding: runOverride } });
+  render(<Harness initial={bonusRun()} reloadResult={() => Promise.resolve('failed')} />);
+
+  saveMethod('aggregate', 'Closer');
+  await screen.findByRole('alert');
+
+  // A refresh elsewhere in the workspace loads the same draft run again.
+  act(() => moveRun(bonusRun({ status: 'draft', supplemental_withholding: runOverride })));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Change method for this run' })).toBeTruthy();
+});
+
 it('says only that the reload failed when a save leaves the run calculated', async () => {
   const runOverride = { ...bonusRun().supplemental_withholding!, resolution: { method: 'flat_rate' as const, source: 'run' as const, source_label: 'Set on this run', reason: 'Same', set_by: 'Dafne' } };
   mocks.setMethod.mockResolvedValue({ pay_period: { id: 9, status: 'calculated', supplemental_withholding: runOverride } });
