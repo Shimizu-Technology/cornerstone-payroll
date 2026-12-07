@@ -899,7 +899,7 @@ export interface PayPeriodSupplementalWithholding {
 }
 
 export interface PayrollItemSupplementalWithholding {
-  method_used: 'flat_rate' | 'aggregate' | 'tips_combined' | 'standalone' | 'exempt' | 'regular_combined';
+  method_used: 'flat_rate' | 'aggregate' | 'tips_combined' | 'standalone' | 'exempt' | 'regular_combined' | 'mandatory_only' | 'zero_wages';
   requested_method: string;
   warning?: string | null;
   withholding: string;

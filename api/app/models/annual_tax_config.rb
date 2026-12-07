@@ -143,7 +143,8 @@ class AnnualTaxConfig < ApplicationRecord
   class StaleReviewError < ArgumentError; end
 
   def review_digest
-    Digest::SHA256.hexdigest([ id, rules_digest, *FilingStatusConfig::FILING_STATUSES.map { |status| rules_digest(status) } ].to_json)
+    Digest::SHA256.hexdigest([ id, rules_digest, *FilingStatusConfig::FILING_STATUSES.map { |status| rules_digest(status) },
+      *SUPPLEMENTAL_ATTRIBUTES.map { |attribute| public_send(attribute).to_d.to_s("F") } ].to_json)
   end
 
   def verify!(actor:, source_note:, reviewed_digest: nil)

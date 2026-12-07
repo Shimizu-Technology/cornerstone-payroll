@@ -496,7 +496,7 @@ RSpec.describe SupplementalWithholding do
     end
 
     # A committed corrective-paycheck delta on a paycheck.
-    def correction!(original, fit:, withheld:, extra: 0)
+    def correction!(original, fit:, withheld:, extra: 0, snapshot: nil)
       period = create(:pay_period, company: company, cycle: "supplemental", run_purpose: "correction",
         corrects_pay_period: original.pay_period, start_date: original.pay_period.start_date,
         end_date: original.pay_period.end_date, pay_date: original.pay_period.pay_date + 4,
@@ -504,6 +504,7 @@ RSpec.describe SupplementalWithholding do
       item = create(:payroll_item, employee: employee, pay_period: period, company: company)
       item.update_columns(correction_for_payroll_item_id: original.id, fit_taxable_wages: fit, withholding_tax: withheld,
         additional_withholding: extra, gross_pay: fit)
+      item.update_columns(tax_rule_snapshot: { described_class::SNAPSHOT_KEY => snapshot }) if snapshot
       item
     end
 
@@ -628,6 +629,79 @@ RSpec.describe SupplementalWithholding do
 
       expect(correction_run).to have_attributes(supplemental_withholding_method: "aggregate", supplemental_withholding_method_reason: "Dafne: aggregate")
       expect(described_class.method_resolution(correction_run)).to include("method" => "aggregate", "source" => "run")
+    end
+
+    def replay(item, **changes)
+      copy = item.dup
+      copy.assign_attributes(changes)
+      copy.tax_rule_snapshot = item.tax_rule_snapshot.deep_dup
+      PayrollCalculator.for(employee, copy, employment_type: "hourly", calculation_context: item.calculation_context_snapshot).calculate
+      copy
+    end
+
+    it "replays a zero-wage bonus corrected to a positive amount by the flat rate" do
+      paycheck!(Date.new(2026, 11, 6))
+      item = calculate!(supplemental_run!, bonus: 0)
+      expect(snapshot(item)).to include("method_used" => "zero_wages")
+      corrected = replay(item, bonus: 250)
+
+      expect(corrected.withholding_tax).to eq(55.00)
+      expect(corrected.tax_rule_snapshot.dig(described_class::SNAPSHOT_KEY, "method_used")).to eq("flat_rate")
+    end
+
+    it "replays a mandatory-only regular paycheck corrected to add regular wages on the regular schedule" do
+      paycheck!(Date.new(2026, 6, 5), hours: 0, bonus: 1_010_000, purpose: "bonus")
+      item = calculate!(run!(Date.new(2026, 11, 20)), hours_worked: 0, bonus: 1_000)
+      expect(snapshot(item)).to include("method_used" => "mandatory_only")
+      corrected = replay(item, hours_worked: 80)
+
+      expect(corrected.withholding_tax).to eq(60.15 + 370.00)
+      expect(corrected.tax_rule_snapshot.dig(described_class::SNAPSHOT_KEY, "method_used")).to eq("regular_combined")
+    end
+
+    it "refuses to replay a zero-wage aggregate payment corrected to a positive amount" do
+      company_method!("aggregate")
+      paycheck!(Date.new(2026, 11, 6))
+      item = calculate!(supplemental_run!, bonus: 0)
+
+      expect { replay(item, bonus: 250) }.to raise_error(ArgumentError, /new supplemental run/)
+    end
+
+    it "uses the latest correction's mandatory amounts for an earlier aggregated payment" do
+      company_method!("aggregate")
+      paycheck!(Date.new(2026, 11, 6))
+      first = calculate!(supplemental_run!(Date.new(2026, 11, 13)), bonus: 15_000)
+      first.pay_period.update_columns(status: "committed", committed_at: Time.current)
+      first.update_columns(withholding_tax: 4_291.94, tax_rule_snapshot: first.tax_rule_snapshot.merge(
+        described_class::SNAPSHOT_KEY => snapshot(first).merge("mandatory_wages" => "5000.0", "mandatory_withholding" => "1850.0")))
+      correction!(first, fit: -7_000, withheld: -2_511.78,
+        snapshot: snapshot(first).merge("mandatory_wages" => "0.0", "mandatory_withholding" => "0.0"))
+      inputs = service_for(supplemental_run!).send(:aggregate_inputs)
+
+      expect(inputs).to include("prior_supplemental_wages" => "8000.0", "prior_supplemental_withheld" => "1780.16")
+    end
+
+    it "ignores an intake bonus amount the operator removed" do
+      item = saved_paycheck!(Date.new(2026, 11, 6), fit: 900, withheld: 28.08)
+      item.update_columns(imported_bonus: 600)
+
+      expect(service_for(supplemental_run!).send(:flat_rate_eligibility)).to include("eligible" => true, "basis" => "regular_withholding")
+    end
+
+    it "counts a regular-run bonus toward $1M only up to the paycheck's withholdable wages" do
+      saved_paycheck!(Date.new(2026, 6, 5), fit: 15_000, withheld: 0, bonus: 20_000)
+
+      expect(service_for(supplemental_run!).send(:ytd_supplemental_before)).to eq(15_000)
+    end
+
+    it "doesn't flag a regular-run bonus with no withholdable wages over the limit" do
+      saved_paycheck!(Date.new(2026, 6, 5), fit: 1_010_000, withheld: 0, purpose: "bonus",
+        start_date: Date.new(2026, 6, 1), end_date: Date.new(2026, 6, 4))
+      regular = run!(Date.new(2026, 11, 20))
+      create(:payroll_item, employee: employee, pay_period: regular, company: company)
+        .update_columns(bonus: 500, fit_taxable_wages: 0, tax_rule_snapshot: { "engine" => "annual_tax_config_v2" })
+
+      expect(described_class.stale_items(regular)).to be_empty
     end
 
     it "requires recalculating a regular run whose bonus now crosses the limit" do

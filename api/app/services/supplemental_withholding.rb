@@ -142,9 +142,12 @@ class SupplementalWithholding
       return [] unless config
 
       pay_period.payroll_items.financially_reportable.where("payroll_items.bonus > 0")
+        .where("payroll_items.tax_rule_snapshot ->> 'engine' = 'annual_tax_config_v2'")
         .where.not("payroll_items.tax_rule_snapshot ? :key", key: SNAPSHOT_KEY)
         .where(correction_for_payroll_item_id: nil).includes(:employee).order(:id).select do |item|
         bonus = [ money(item.bonus), money(item.fit_taxable_wages) ].min
+        next false unless bonus.positive?
+
         ytd = new(payroll_item: item, employee: item.employee, pay_period: pay_period).send(:ytd_supplemental_before)
         ytd + bonus > BigDecimal(config.supplemental_mandatory_threshold.to_s)
       end
@@ -391,10 +394,11 @@ class SupplementalWithholding
     excess = excess_over(ytd, supplemental_wages, rates[2])
     method_wages = withholding_wages - excess
     aggregate = saved["aggregate"]
+    method_used = replay_method(saved, method_wages, excess)
     method_withholding = if !method_wages.positive?
       0.to_d
     else
-      case saved["method_used"]
+      case method_used
       when "flat_rate" then self.class.money(method_wages * rates[0])
       when "aggregate", "tips_combined"
         aggregate, amount = aggregate_withholding(aggregate, method_wages)
@@ -408,10 +412,25 @@ class SupplementalWithholding
       "supplemental_wages" => decimal_text(supplemental_wages), "ytd_supplemental_after" => decimal_text(ytd + supplemental_wages),
       "mandatory_wages" => decimal_text(excess), "mandatory_withholding" => decimal_text(mandatory),
       "method_wages" => decimal_text(method_wages), "method_withholding" => decimal_text(method_withholding),
-      "aggregate" => aggregate, "withholding" => decimal_text(method_withholding + mandatory)
+      "aggregate" => aggregate, "method_used" => method_used, "withholding" => decimal_text(method_withholding + mandatory)
     ).compact
     Result.new(withholding: method_withholding + mandatory, mandatory_withholding: mandatory,
-      method_used: saved["method_used"], snapshot: snapshot)
+      method_used: method_used, snapshot: snapshot)
+  end
+
+  # The saved method, unless corrected wages moved the payment across the
+  # point where nothing is left after the mandatory part.
+  def replay_method(saved, method_wages, excess)
+    return excess.positive? ? "mandatory_only" : "zero_wages" unless method_wages.positive?
+    return saved["method_used"] unless NO_METHOD_WAGES.include?(saved["method_used"])
+    return "regular_combined" if saved["classification"] == "regular"
+    return "exempt" if @exempt
+    return "flat_rate" if saved["requested_method"] == "flat_rate" && saved.dig("eligibility", "eligible")
+
+    # The original calculation had no wages for the method, so it saved no
+    # regular paycheck to aggregate with.
+    raise ArgumentError, "This correction leaves wages below the supplemental limit that the original payment had none of. " \
+      "Recalculate the payment in a new supplemental run instead of a corrective paycheck."
   end
 
   def build_result(purpose:, classification:, requested_method:, resolution:, supplemental_wages:, ytd:, excess:,
@@ -480,7 +499,10 @@ class SupplementalWithholding
       .pluck("payroll_items.bonus", "payroll_items.fit_taxable_wages", "pay_periods.id")
     purposes = purposes_for(rows.map(&:last))
     rows.sum(0.to_d) do |bonus, taxable, period_id|
-      SUPPLEMENTAL_PURPOSES.include?(purposes[period_id]) ? taxable.to_d : bonus.to_d
+      next taxable.to_d if SUPPLEMENTAL_PURPOSES.include?(purposes[period_id])
+
+      # A regular-run bonus, capped at the paycheck's withholdable wages.
+      bonus.to_d.positive? && taxable.to_d >= 0 ? [ bonus.to_d, taxable.to_d ].min : bonus.to_d
     end.round(2)
   end
 
@@ -488,10 +510,15 @@ class SupplementalWithholding
   # date. A same-day run committed before this one is calculated counts,
   # whichever was created first.
   def reportable_items_before
-    PayrollItem.joins(:pay_period).financially_reportable
+    scope = PayrollItem.joins(:pay_period).financially_reportable
       .where(employee_id: employee.id, pay_period_id: PayPeriod.reportable_for_company(company).select(:id))
       .where.not(pay_period_id: pay_period.id)
-      .where("pay_periods.pay_date <= ?", pay_period.pay_date)
+    # A practice copy reads calculated runs too, so two same-day rehearsal
+    # runs mustn't each count the other.
+    return scope.where("pay_periods.pay_date <= ?", pay_period.pay_date) unless company.practice_copy?
+
+    scope.where("pay_periods.pay_date < :date OR (pay_periods.pay_date = :date AND pay_periods.id < :id)",
+      date: pay_period.pay_date, id: pay_period.id)
   end
 
   # Committed corrective-paycheck deltas on these paychecks, so a corrected
@@ -511,8 +538,7 @@ class SupplementalWithholding
   # after corrections.
   def corrected_amounts(item, corrections)
     delta = corrections.fetch(item.id, [ 0.to_d ] * 4)
-    base = [ item.fit_taxable_wages.to_d, item.withholding_tax.to_d, item.additional_withholding.to_d,
-      [ item.bonus.to_d, item.imported_bonus.to_d ].max ]
+    base = [ item.fit_taxable_wages.to_d, item.withholding_tax.to_d, item.additional_withholding.to_d, item.bonus.to_d ]
     base.zip(delta).map { |value, change| value + change }
   end
 
@@ -609,20 +635,19 @@ class SupplementalWithholding
       .order(:id).to_a
     # Corrective paychecks on those payments add their wage and withholding
     # differences.
+    # Corrective paychecks on those payments add their wage and withholding
+    # differences, and the latest one says how much is mandatory now.
     prior_corrections = correction_totals(prior.map(&:id))
-    prior_wages = prior.sum(0.to_d) do |item|
-      BigDecimal(self.class.snapshot_for(item)&.fetch("method_wages", nil) || "0") + prior_corrections.fetch(item.id, [ 0.to_d ]).first
+    prior_wages = 0.to_d
+    prior_withheld = 0.to_d
+    prior.each do |item|
+      wages, withheld = method_part(item, corrected_amounts(item, prior_corrections))
+      prior_wages += wages
+      prior_withheld += withheld
     end
-    prior_withheld = prior.sum(0.to_d) do |item|
-      mandatory = BigDecimal(self.class.snapshot_for(item)&.fetch("mandatory_withholding", nil) || "0")
-      [ corrected_amounts(item, prior_corrections)[1] - mandatory, 0.to_d ].max
-    end
-    regular_wages, regular_withheld = corrected_amounts(source, correction_totals([ source.id ])).first(2)
-    if (combined = self.class.snapshot_for(source)) && combined["classification"] == "regular"
-      # A regular paycheck whose bonus crossed the limit: its regular part only.
-      regular_wages -= BigDecimal(combined.fetch("mandatory_wages"))
-      regular_withheld = [ regular_withheld - BigDecimal(combined.fetch("mandatory_withholding")), 0.to_d ].max
-    end
+    # A regular paycheck whose bonus crossed the limit counts its regular
+    # part only.
+    regular_wages, regular_withheld = method_part(source, corrected_amounts(source, correction_totals([ source.id ])))
     {
       "source_payroll_item_id" => source.id,
       "source_pay_period_id" => source.pay_period_id,
@@ -640,6 +665,18 @@ class SupplementalWithholding
   # practice copy every run is a rehearsal, as reportable_for_company reads.
   def live_run_conditions
     company.practice_copy? ? {} : { parallel_run: false, test_workspace_role: nil }
+  end
+
+  # Wages and withholding on a paycheck after corrections, less the
+  # mandatory part its latest calculation set aside.
+  def method_part(item, amounts)
+    current = PayrollItem.financially_reportable
+      .where(correction_for_payroll_item_id: item.id, pay_period_id: PayPeriod.reportable_for_company(company).select(:id))
+      .order(id: :desc).find { |correction| self.class.snapshot_for(correction) }
+    snapshot = self.class.snapshot_for(current || item)
+    mandatory_wages = BigDecimal(snapshot&.fetch("mandatory_wages", nil) || "0")
+    mandatory_withholding = BigDecimal(snapshot&.fetch("mandatory_withholding", nil) || "0")
+    [ [ amounts[0] - mandatory_wages, 0.to_d ].max, [ amounts[1] - mandatory_withholding, 0.to_d ].max ]
   end
 
   def regular_source(scope, period)
