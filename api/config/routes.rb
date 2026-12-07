@@ -165,7 +165,8 @@ Rails.application.routes.draw do
       end if employee_routes
 
       # Company-scoped time supervisor workspace (#874): team review, the
-      # Roles & access guide and kiosk PIN help for their review groups (#877).
+      # Roles & access guide, team hours exports and activity (#883), and
+      # kiosk PIN help for their review groups (#877).
       namespace :supervisor, format: false do
         get :context, to: "context#show"
         get :roles_access, to: "roles_access#show"
@@ -173,6 +174,10 @@ Rails.application.routes.draw do
         get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        get "timekeeping_activity_history", to: "timekeeping_activity_history#index"
+        get "timekeeping_activity_history/export", to: "timekeeping_activity_history#export"
+        get "timekeeping_workforce_exports", to: "timekeeping_workforce_exports#show"
+        get "timekeeping_workforce_exports/download", to: "timekeeping_workforce_exports#download"
         get :kiosk_pins, to: "kiosk_pins#index"
         post "kiosk_pins/workers/:employee_id/unlock", to: "kiosk_pins#unlock"
         post "kiosk_pins/workers/:employee_id/reset", to: "kiosk_pins#reset"
@@ -810,6 +815,10 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
+        get  "timekeeping_activity_history", to: "timekeeping_activity_history#index", format: false
+        get  "timekeeping_activity_history/export", to: "timekeeping_activity_history#export", format: false
+        get  "timekeeping_workforce_exports", to: "timekeeping_workforce_exports#show", format: false
+        get  "timekeeping_workforce_exports/download", to: "timekeeping_workforce_exports#download", format: false
         get  "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#show"
         post "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#create"
 

@@ -237,6 +237,10 @@ RSpec.describe "Company-scoped time supervisor access", type: :request do
       )
       supervisor_role = guide["roles"].find { |role| role["key"] == "time_supervisor" }
       expect(supervisor_role["cannot"].join(" ")).to include("pay rates", "payroll", "any other company", "their own shifts")
+      expect(supervisor_role["can"].join(" ")).to include("Download team hours", "team shift activity")
+      expect(supervisor_role["cannot"].join(" ")).to include("payroll record activity history")
+      staff_role = guide["roles"].find { |role| role["key"] == "firm_payroll_staff" }
+      expect(staff_role["can"].join(" ")).to include("hours exports", "activity history")
     end
 
     it "opens its own employee view with the same identity and can switch back" do
