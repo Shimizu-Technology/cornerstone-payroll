@@ -115,6 +115,12 @@ export function DailyTaskDialog({ task, day, onClose, onSaved }: DailyTaskDialog
     }
   }, [editing]);
 
+  // Unsaved edits belong to the task they were made on, never the next one opened.
+  function close(): void {
+    settle();
+    onClose();
+  }
+
   function update(changes: Partial<TaskDraft>): void {
     if (editing) {
       edit(changes);
@@ -170,13 +176,13 @@ export function DailyTaskDialog({ task, day, onClose, onSaved }: DailyTaskDialog
   return (
     <TaxDialog
       open={task !== null}
-      onOpenChange={(next) => { if (!next) onClose(); }}
+      onOpenChange={(next) => { if (!next) close(); }}
       busy={busy}
       wide
       title={editing ? `Edit ${editing.title}` : 'Add a task'}
       description={editing ? undefined : `For ${boardDateLabel(day)} (Guam, ChST).`}
       footer={<>
-        <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button type="button" variant="ghost" onClick={close} disabled={busy}>Cancel</Button>
         <Button type="submit" form="daily-task-form" loading={busy}>{editing ? 'Save task' : 'Add task'}</Button>
       </>}
     >

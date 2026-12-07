@@ -104,6 +104,20 @@ describe('Daily Task Board', () => {
     expect(sessionStorage.getItem('tax-practice:3:1:daily-task-draft:2026-12-09')).toBeNull();
   });
 
+  it('never carries an unsaved edit from one task into the next one opened', async () => {
+    renderBoard();
+    const list = await screen.findByRole('list', { name: 'Daily tasks' });
+    await userEvent.click(within(list).getByRole('button', { name: 'Edit Call example client about W-2' }));
+    const first = screen.getByRole('dialog', { name: 'Edit Call example client about W-2' });
+    await userEvent.clear(within(first).getByLabelText('Task'));
+    await userEvent.type(within(first).getByLabelText('Task'), 'Unsaved change');
+    await userEvent.click(within(first).getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(within(list).getByRole('button', { name: 'Edit Review sample return' }));
+    const second = await screen.findByRole('dialog', { name: 'Edit Review sample return' });
+    expect((within(second).getByLabelText('Task') as HTMLInputElement).value).toBe('Review sample return');
+    expect(mocks.api.updateDailyTask).not.toHaveBeenCalled();
+  });
+
   it('previews a spreadsheet, explains formula and row problems, and imports the good rows only when asked', async () => {
     mocks.api.previewDailyTaskImport.mockResolvedValue({
       format: 'csv', task_date: '2026-12-08', total_rows: 2, valid_rows: 1, invalid_rows: 1, ignored_columns: ['color'], dry_run: true,
