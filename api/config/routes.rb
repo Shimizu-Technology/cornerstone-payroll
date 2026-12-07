@@ -331,6 +331,7 @@ Rails.application.routes.draw do
         get "client_inbox", to: "client_inbox#index"
         get "client_inbox/counts", to: "client_inbox#counts"
         get "client_inbox/hr_tasks", to: "client_inbox#hr_tasks"
+        get "client_inbox/run_board", to: "client_inbox#run_board"
         resources :agency_notices, only: %i[index show create update] do
           collection do
             get :assignees

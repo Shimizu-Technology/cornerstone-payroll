@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router';
 import { ClientInbox } from './ClientInbox';
 import type { CompanyListItem } from '@/services/api';
-import { mergeInboxRows, type InboxRow } from '@/services/clientInbox';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
-vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts, hrTasks: mocks.hrTasks } }));
+import { mergeInboxRows, type InboxRow, type RunBoardRow } from '@/services/clientInbox';
+const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), runBoard: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
+vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts, hrTasks: mocks.hrTasks, runBoard: mocks.runBoard } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, organization_id: 1 } }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: mocks.companies, switchCompany: mocks.switchCompany }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
@@ -459,4 +459,61 @@ it('opens the full count card result set and keeps the selected client', async (
   await waitFor(() => expect(mocks.hrTasks).toHaveBeenLastCalledWith(
     expect.objectContaining({ company_id: 2, due: 'overdue', owner_party: undefined }),
   ));
+});
+
+describe('Payroll runs tab (C-03)', () => {
+  const boardRow: RunBoardRow = {
+    key: 'pay_period:11', company_id: 2, company_name: 'Second client', is_demo: false, source: 'pay_period',
+    pay_period_id: 11, pay_period_status: 'calculated', submission_period_id: 21, submission_status: 'submitted',
+    start_date: '2026-11-15', end_date: '2026-11-28', period_label: 'Nov 15 – Nov 28, 2026', files_open: true,
+    files_due_on: '2026-11-30', approval_due_on: '2026-12-02', pay_date: '2026-12-04', files_due_overridden: false,
+    approval_due_overridden: false, warnings: [], stage: 'draft', next_owner: 'cornerstone', portal_files_enabled: true,
+    staff_contact: null, blockers: [], overdue: false, tax_deposits: { active: false },
+    links: { primary: '/companies/2/pay-runs/11/work', pay_period: '/companies/2/pay-runs/11/work', submission_period: '/companies/2/payroll-submissions/21' },
+  };
+
+  beforeEach(() => {
+    mocks.runBoard.mockResolvedValue({
+      enabled: true, data: [boardRow],
+      summary: { total_active_runs: 1, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 1,
+        awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 0, unassigned_count: 1 },
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 1, demo_run_count: 0 },
+    });
+  });
+
+  it('stays hidden and strips ?view=runs when no accessible client has payroll.firm_ops on', async () => {
+    render(<MemoryRouter initialEntries={['/app/client-inbox?view=runs&stage=draft']}><ClientInbox /><Destination /></MemoryRouter>);
+    await screen.findByText('message item 1');
+    expect(screen.queryByRole('tab', { name: 'Payroll runs' })).toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(mocks.runBoard).not.toHaveBeenCalled();
+    expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox');
+  });
+
+  it('shows the tab when a client has payroll.firm_ops on and opens a run with a return link', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    await screen.findByText('message item 1');
+    fireEvent.click(screen.getByRole('tab', { name: 'Payroll runs' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs'));
+    expect(screen.getByRole('tab', { name: 'Payroll runs', selected: true })).toBeTruthy();
+    const table = await screen.findByRole('table');
+    fireEvent.click(within(table).getByRole('button', { name: /Open Second client/ }));
+    expect(mocks.switchCompany).toHaveBeenCalledWith(2);
+    const [path, query] = screen.getByTestId('destination').textContent!.split('?');
+    expect(path).toBe('/companies/2/pay-runs/11/work');
+    expect(new URLSearchParams(query).get('return_to')).toBe('/app/client-inbox?view=runs');
+  });
+
+  it('keeps run board filters in the URL and returns to All inbox cleanly', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    render(<MemoryRouter initialEntries={['/app/client-inbox?view=runs&stage=draft']}><ClientInbox /><Destination /></MemoryRouter>);
+    await screen.findByRole('table');
+    expect((screen.getByLabelText('Stage') as HTMLSelectElement).value).toBe('draft');
+    fireEvent.change(screen.getByLabelText('Next owner'), { target: { value: 'cornerstone' } });
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs&stage=draft&owner=cornerstone'));
+    fireEvent.click(screen.getByRole('tab', { name: 'All inbox' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox'));
+    await screen.findByText('message item 1');
+  });
 });

@@ -4713,6 +4713,8 @@ export interface CompanyListItem {
   w4_signed_form_uploads_enabled?: boolean;
   w9_signed_form_uploads_enabled?: boolean;
   hr_checklists_enabled?: boolean;
+  /** C-03: payroll.firm_ops is on (display hint for the Payroll Run Board tab). */
+  firm_ops_enabled?: boolean;
   form_941x_workspace_available?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;

@@ -1,0 +1,245 @@
+// @vitest-environment jsdom
+import { useState } from 'react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { FirmPayrollRunBoardPanel } from './FirmPayrollRunBoardPanel';
+import type { RunBoardResponse, RunBoardRow } from '@/services/clientInbox';
+
+const mocks = vi.hoisted(() => ({ runBoard: vi.fn(), onOpenLink: vi.fn() }));
+vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { runBoard: mocks.runBoard } }));
+
+const baseRow: RunBoardRow = {
+  key: 'pay_period:11',
+  company_id: 2,
+  company_name: 'Alpha Reef Bakery',
+  is_demo: false,
+  source: 'pay_period',
+  pay_period_id: 11,
+  pay_period_status: 'draft',
+  submission_period_id: 21,
+  submission_status: 'waiting_for_files',
+  start_date: '2026-11-15',
+  end_date: '2026-11-28',
+  period_label: 'Nov 15 – Nov 28, 2026',
+  files_open: true,
+  files_due_on: '2026-11-30',
+  approval_due_on: '2026-12-02',
+  pay_date: '2026-12-04',
+  files_due_overridden: false,
+  approval_due_overridden: false,
+  warnings: [],
+  stage: 'awaiting_files',
+  next_owner: 'client',
+  portal_files_enabled: true,
+  staff_contact: { user_id: 5, name: 'Lead Staffer', team_role: 'lead' },
+  blockers: [
+    { kind: 'files_overdue', label: 'Payroll files are overdue', severity: 'danger', overdue: true, due_on: '2026-11-30' },
+    { kind: 'unverified_lifecycle_changes', label: '1 employee update to verify', severity: 'warning', overdue: false, count: 1, link: '/companies/2/verifications' },
+  ],
+  overdue: true,
+  tax_deposits: { active: true, status: 'overdue', overdue_count: 2, open_count: 2, undated_count: 0, next_due_on: null },
+  links: { primary: '/companies/2/pay-runs/11/work', pay_period: '/companies/2/pay-runs/11/work', submission_period: '/companies/2/payroll-submissions/21' },
+};
+
+const readyRow: RunBoardRow = {
+  ...baseRow,
+  key: 'pay_period:12',
+  company_id: 3,
+  company_name: 'Bravo Tide Rentals',
+  pay_period_id: 12,
+  submission_period_id: null,
+  stage: 'ready_to_commit',
+  next_owner: 'cornerstone',
+  staff_contact: null,
+  blockers: [],
+  overdue: false,
+  files_due_on: '2026-12-14',
+  approval_due_on: '2026-12-16',
+  pay_date: '2026-12-18',
+  files_due_overridden: true,
+  tax_deposits: { active: false },
+  links: { primary: '/companies/3/pay-runs/12/work', pay_period: '/companies/3/pay-runs/12/work', submission_period: '/companies/3/payroll-submissions/2026-11-29_2026-12-12' },
+};
+
+const demoRow: RunBoardRow = {
+  ...baseRow,
+  key: 'cycle:4:2026-11-29_2026-12-12',
+  company_id: 4,
+  company_name: 'Sample Demo Diner',
+  is_demo: true,
+  source: 'schedule',
+  pay_period_id: null,
+  submission_period_id: null,
+  stage: 'draft',
+  next_owner: 'cornerstone',
+  blockers: [],
+  overdue: false,
+  files_open: false,
+  tax_deposits: { active: false },
+  links: { primary: '/companies/4/payroll-submissions/2026-11-29_2026-12-12', pay_period: null, submission_period: '/companies/4/payroll-submissions/2026-11-29_2026-12-12' },
+};
+
+function response(overrides: Partial<RunBoardResponse> = {}): RunBoardResponse {
+  return {
+    enabled: true,
+    data: [baseRow, readyRow, demoRow],
+    summary: {
+      total_active_runs: 2, overdue_count: 1, awaiting_files_count: 1, changes_requested_count: 0, draft_count: 0,
+      awaiting_approval_count: 0, ready_to_commit_count: 1, waiting_on_client_count: 1, blocked_count: 1, unassigned_count: 1,
+    },
+    meta: { as_of: '2026-12-07', enabled_company_count: 3, live_company_count: 2, demo_run_count: 1 },
+    ...overrides,
+  };
+}
+
+function Harness({ initial = {} }: { initial?: Record<string, string> }) {
+  const [filters, setFilters] = useState<Record<string, string>>({ client: '', stage: '', owner: '', blocker: '', ...initial });
+  return <FirmPayrollRunBoardPanel
+    selectedClientId={filters.client}
+    selectedStage={filters.stage}
+    selectedOwner={filters.owner}
+    selectedBlocker={filters.blocker}
+    onFilterChange={changes => setFilters(current => ({ ...current, ...changes }))}
+    onOpenLink={mocks.onOpenLink}
+  />;
+}
+
+function tableRows(): HTMLElement[] {
+  return screen.queryAllByTestId('run-board-row');
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.runBoard.mockResolvedValue(response());
+});
+afterEach(cleanup);
+
+it('renders the desktop table with firm schedule dates kept apart from statutory tax deposit status', async () => {
+  render(<Harness />);
+  await waitFor(() => expect(tableRows()).toHaveLength(3));
+  const table = screen.getByRole('table');
+  const headers = within(table).getAllByRole('columnheader').map(header => header.textContent);
+  expect(headers).toEqual(expect.arrayContaining(['Client', 'Pay period', 'Stage · next owner', 'Staff contact', 'Blockers', 'Statutory tax deposits']));
+  expect(within(table).getByRole('columnheader', { name: 'Firm schedule' }).getAttribute('colspan')).toBe('3');
+  expect(headers).toEqual(expect.arrayContaining(['Files due', 'Approve by', 'Pay date']));
+  expect(within(table).getByRole('columnheader', { name: 'Statutory tax deposits' })).toBeTruthy();
+
+  const [overdue, ready, demo] = tableRows();
+  expect(within(overdue).getByText('Alpha Reef Bakery')).toBeTruthy();
+  expect(within(overdue).getByText('Awaiting files')).toBeTruthy();
+  expect(within(overdue).getByText('Next: Client')).toBeTruthy();
+  expect(within(overdue).getByText('Lead Staffer · Lead')).toBeTruthy();
+  expect(within(overdue).getByText(/Payroll files are overdue/)).toBeTruthy();
+  expect(within(overdue).getByText('2 overdue')).toBeTruthy();
+  expect(within(ready).getByText('Unassigned')).toBeTruthy();
+  expect(within(ready).getByText('Not tracked')).toBeTruthy();
+  expect(within(ready).getByText('Set for this period')).toBeTruthy();
+  expect(within(ready).getByText('Ready to commit')).toBeTruthy();
+  expect(within(demo).getByText('Demo')).toBeTruthy();
+  expect(within(demo).getByText('Period still open')).toBeTruthy();
+});
+
+it('renders stacked phone cards with 44px actions and labeled firm and statutory sections', async () => {
+  render(<Harness />);
+  const cards = await screen.findAllByTestId('run-board-card');
+  expect(cards).toHaveLength(3);
+  const card = cards[0];
+  expect(within(card).getByRole('region', { name: 'Firm schedule' }).textContent).toContain('Files due');
+  expect(within(card).getByRole('region', { name: 'Statutory tax deposits' }).textContent).toContain('2 overdue');
+  const open = within(card).getByRole('button', { name: 'Open pay run' });
+  const files = within(card).getByRole('button', { name: 'Pay period files' });
+  expect(open.className).toContain('min-h-11');
+  expect(files.className).toContain('min-h-11');
+  expect(within(cards[2]).getByRole('button', { name: 'Open pay period files' }).className).toContain('min-h-11');
+  expect(within(card).getByRole('button', { name: /employee update to verify/ }).className).toContain('min-h-11');
+});
+
+it('shows live-only counters with a note that demo runs are listed but not counted', async () => {
+  render(<Harness />);
+  const counts = await screen.findByLabelText('Payroll run counts');
+  await waitFor(() => expect(within(counts).getByRole('button', { name: /2\s*Active runs/ })).toBeTruthy());
+  expect(within(counts).getByRole('button', { name: /1\s*Overdue/ })).toBeTruthy();
+  expect(within(counts).getByRole('button', { name: /1\s*Ready to commit/ })).toBeTruthy();
+  expect(screen.getByTestId('run-board-counter-note').textContent).toBe('Counts include live clients only. 1 demo run is listed below but not counted.');
+});
+
+it('filters by stage, owner, blocker and client without reloading', async () => {
+  render(<Harness />);
+  await waitFor(() => expect(tableRows()).toHaveLength(3));
+
+  fireEvent.change(screen.getByLabelText('Stage'), { target: { value: 'ready_to_commit' } });
+  expect(tableRows()).toHaveLength(1);
+  expect(within(tableRows()[0]).getByText('Bravo Tide Rentals')).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText('Stage'), { target: { value: '' } });
+  fireEvent.change(screen.getByLabelText('Next owner'), { target: { value: 'client' } });
+  expect(tableRows()).toHaveLength(1);
+  expect(within(tableRows()[0]).getByText('Alpha Reef Bakery')).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText('Next owner'), { target: { value: '' } });
+  fireEvent.change(screen.getByLabelText('Blocker'), { target: { value: 'none' } });
+  expect(tableRows()).toHaveLength(2);
+  fireEvent.change(screen.getByLabelText('Blocker'), { target: { value: 'unverified_lifecycle_changes' } });
+  expect(tableRows()).toHaveLength(1);
+
+  fireEvent.change(screen.getByLabelText('Blocker'), { target: { value: '' } });
+  fireEvent.change(screen.getByLabelText('Client'), { target: { value: '4' } });
+  expect(tableRows()).toHaveLength(1);
+  expect(screen.getByRole('option', { name: 'Sample Demo Diner · Demo' })).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText('Client'), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: /Overdue$/ }));
+  expect(tableRows()).toHaveLength(1);
+  expect(screen.getByRole('button', { name: /Overdue$/ }).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.change(screen.getByLabelText('Stage'), { target: { value: 'changes_requested' } });
+  expect(screen.getByText('No payroll runs match these filters.')).toBeTruthy();
+  expect(mocks.runBoard).toHaveBeenCalledTimes(1);
+});
+
+it('opens direct run links and blocker links', async () => {
+  render(<Harness />);
+  await waitFor(() => expect(tableRows()).toHaveLength(3));
+  fireEvent.click(within(tableRows()[0]).getByRole('button', { name: 'Open Alpha Reef Bakery Nov 15 – Nov 28, 2026' }));
+  expect(mocks.onOpenLink).toHaveBeenLastCalledWith(baseRow, '/companies/2/pay-runs/11/work');
+  fireEvent.click(within(tableRows()[2]).getByRole('button', { name: /Open Sample Demo Diner/ }));
+  expect(mocks.onOpenLink).toHaveBeenLastCalledWith(demoRow, '/companies/4/payroll-submissions/2026-11-29_2026-12-12');
+  fireEvent.click(within(tableRows()[0]).getByRole('button', { name: /employee update to verify/ }));
+  expect(mocks.onOpenLink).toHaveBeenLastCalledWith(baseRow, '/companies/2/verifications');
+  fireEvent.click(within(screen.getAllByTestId('run-board-card')[0]).getByRole('button', { name: 'Pay period files' }));
+  expect(mocks.onOpenLink).toHaveBeenLastCalledWith(baseRow, '/companies/2/payroll-submissions/21');
+});
+
+it('shows a clear empty state when the board is off for every accessible client', async () => {
+  mocks.runBoard.mockResolvedValue(response({ enabled: false, data: [] }));
+  render(<Harness />);
+  expect(await screen.findByText('The payroll run board isn’t turned on for any client you can access.')).toBeTruthy();
+  expect(screen.queryByRole('table')).toBeNull();
+});
+
+it('keeps refresh feedback in reserved space so the Refresh control never moves (UI-07)', async () => {
+  render(<Harness />);
+  await waitFor(() => expect(tableRows()).toHaveLength(3));
+  const status = screen.getByTestId('run-board-status');
+  const refresh = screen.getByRole('button', { name: 'Refresh' });
+  expect(status.className).toContain('min-h-5');
+  expect(status.textContent).toMatch(/^Updated /);
+
+  let resolve: (value: RunBoardResponse) => void = () => {};
+  mocks.runBoard.mockReturnValue(new Promise<RunBoardResponse>(done => { resolve = done; }));
+  fireEvent.click(refresh);
+  expect(screen.getByTestId('run-board-status')).toBe(status);
+  expect(status.textContent).toBe('Refreshing…');
+  expect(screen.getByRole('button', { name: 'Refresh' })).toBe(refresh);
+  expect(refresh.textContent).toBe('Refresh');
+  expect((refresh as HTMLButtonElement).disabled).toBe(true);
+  expect(refresh.className).toContain('min-h-11');
+
+  resolve(response());
+  await waitFor(() => expect(status.textContent).toMatch(/^Updated /));
+  expect((refresh as HTMLButtonElement).disabled).toBe(false);
+  // Filter changes keep the same control nodes in place.
+  const stage = screen.getByLabelText('Stage');
+  fireEvent.change(stage, { target: { value: 'draft' } });
+  expect(screen.getByLabelText('Stage')).toBe(stage);
+  expect(screen.getByRole('button', { name: 'Refresh' })).toBe(refresh);
+});

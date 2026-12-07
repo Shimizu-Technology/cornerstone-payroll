@@ -36,6 +36,27 @@ module Api
           render json: { error: error.message }, status: :unprocessable_entity
         end
 
+        # C-03 Payroll Run Board. Answers enabled: false (no rows, zero counts)
+        # when none of the user's accessible companies has payroll.firm_ops on.
+        def run_board
+          unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+            return render(json: { error: StaffRolePolicy.error_message(:payroll_operations) }, status: :forbidden)
+          end
+
+          response.headers["Cache-Control"] = "private, no-store"
+          payload = nil
+          ApplicationRecord.with_connection do |connection|
+            connection.transaction(requires_new: true) do
+              connection.execute("SET LOCAL statement_timeout = '5s'")
+              payload = FirmPayrollRunBoardQuery.new(user: current_user).call
+              raise ActiveRecord::Rollback
+            end
+          end
+          render json: payload
+        rescue ActiveRecord::QueryCanceled, FirmPayrollRunBoardQuery::TimeBudgetExceeded
+          render json: { error: "The payroll run board took too long to load. Try again." }, status: :service_unavailable
+        end
+
         private
 
         def rls_system_reason

@@ -34,6 +34,7 @@ module Api
         @w4_signed_form_uploads_company_ids = w4_signed_form_uploads_enabled_company_ids(companies)
         @w9_signed_form_uploads_company_ids = w9_signed_form_uploads_enabled_company_ids(companies)
         @hr_checklists_company_ids = hr_checklists_enabled_company_ids(companies)
+        @firm_ops_company_ids = firm_ops_enabled_company_ids(companies)
         @form_941x_company_ids = form_941x_workspace_company_ids(companies)
 
         render json: {
@@ -121,6 +122,7 @@ module Api
         summary[:w4_signed_form_uploads_enabled] = true if @w4_signed_form_uploads_company_ids&.include?(company.id)
         summary[:w9_signed_form_uploads_enabled] = true if @w9_signed_form_uploads_company_ids&.include?(company.id)
         summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
+        summary[:firm_ops_enabled] = true if @firm_ops_company_ids&.include?(company.id)
         summary[:form_941x_workspace_available] = true if @form_941x_company_ids&.include?(company.id)
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
@@ -252,6 +254,15 @@ module Api
         enabled = ModuleSwitch.enabled_company_ids(eligible, Form941xCorrection::SWITCH_KEY)
         recorded = Form941xCorrection.where(company_id: eligible.map(&:id)).distinct.pluck(:company_id)
         (enabled + recorded).to_set
+      end
+
+      # Display hint for the Client Inbox Payroll Run Board tab; the board
+      # endpoint re-checks access and the switch itself.
+      def firm_ops_enabled_company_ids(companies)
+        return Set.new if current_user.client? || Current.view_as_grant
+        return Set.new unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+
+        ModuleSwitch.enabled_company_ids(companies, ModuleSwitch::FIRM_OPS_KEY).to_set
       end
 
       def hr_checklists_enabled_company_ids(companies)
