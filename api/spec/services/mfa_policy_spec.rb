@@ -231,4 +231,40 @@ RSpec.describe MfaPolicy do
       expect(described_class.recently_step_up_verified?(claims([ 0, 4 ], iat: nil, two_factor_enabled: true), env: on, now: now)).to be(false)
     end
   end
+
+  describe ".record_denial!" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:user) { create(:user, role: :accountant) }
+    let(:cache) { ActiveSupport::Cache::MemoryStore.new }
+    let(:denials) { AuditLog.where(action: "authentication#mfa_required_denied", record_id: user.id) }
+    let(:unverified) { { "sid" => "sess_one", "two_factor_enabled" => true, "fva" => [ 3, -1 ] } }
+
+    def deny(payload, source: "clerk_session", cache: self.cache)
+      described_class.record_denial!(user: user, source: source, subject_name: user.name, payload: payload, cache: cache)
+    end
+
+    it "audits a session's repeat denials once per window, per reason and surface" do
+      expect { 3.times { deny(unverified) } }.to change(denials, :count).by(1)
+      expect(denials.sole.metadata).to eq("source" => "clerk_session")
+
+      expect { deny(unverified, source: "cable_ticket") }.to change(denials, :count).by(1)
+      expect { deny(unverified.merge("sid" => "sess_two")) }.to change(denials, :count).by(1)
+      expect { deny(unverified.merge("two_factor_enabled" => false)) }.to change(denials, :count).by(1)
+
+      travel(described_class::DENIAL_AUDIT_WINDOW + 1.second) do
+        expect { deny(unverified) }.to change(denials, :count).by(1)
+      end
+    end
+
+    it "audits every denial it can't tie to a session or check against a cache" do
+      expect { 2.times { deny(unverified.except("sid")) } }.to change(denials, :count).by(2)
+      expect { 2.times { deny(nil) } }.to change(denials, :count).by(2)
+      expect { 2.times { deny(unverified, cache: ActiveSupport::Cache::NullStore.new) } }.to change(denials, :count).by(2)
+
+      broken = instance_double(ActiveSupport::Cache::MemoryStore)
+      allow(broken).to receive(:write).and_raise(StandardError, "cache down")
+      expect { 2.times { deny(unverified, cache: broken) } }.to change(denials, :count).by(2)
+    end
+  end
 end

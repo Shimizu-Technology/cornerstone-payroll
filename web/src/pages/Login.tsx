@@ -1,9 +1,10 @@
 import { Show, SignIn, SignUp, useClerk, useUser } from '@clerk/react';
-import { useEffect, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { Link, Navigate, useLocation } from 'react-router';
 import { ShieldCheck, Clock3, Landmark } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { isMfaRequiredCode } from '@/services/api';
+import { useVerifySecondFactor } from '@/lib/useVerifySecondFactor';
 import {
   clearStoredAuthReturnPath,
   readStoredAuthReturnPath,
@@ -85,194 +86,164 @@ const highlights = [
 
 /**
  * The recovery screen for an MFA denial, by its code: mfa_enrollment_required
- * means this login has no second factor yet, so it shows how to add one;
- * mfa_required means one is set up but this session skipped it, so it asks
- * for a fresh sign-in with the code instead.
+ * means this login has no second step yet, so it shows how to add one, then
+ * goes straight on to verify; mfa_required means one is set up but this
+ * sign-in hasn't used it, so Clerk's "verify it's you" prompt opens on its own.
  */
 function MfaPrompt() {
   const { authProblem } = useAuth();
-  return authProblem?.code === 'mfa_enrollment_required' ? <MfaEnrollmentPrompt /> : <MfaSignInPrompt />;
+  return authProblem?.code === 'mfa_enrollment_required' ? <MfaEnrollmentPrompt /> : <MfaVerifyStep />;
 }
 
-function MfaSignInPrompt() {
-  const clerk = useClerk();
-  const { authProblem, refreshUser, signOut } = useAuth();
-  const [checking, setChecking] = useState(false);
-  const [stillUnverified, setStillUnverified] = useState(false);
+type VerifyNotice = 'unverified' | 'not_enrolled' | 'failed' | null;
 
-  async function checkVerification() {
-    setChecking(true);
-    setStillUnverified(false);
+const verifyNoticeText: Record<Exclude<VerifyNotice, null>, string> = {
+  unverified: 'That didn’t finish signing in. Tap Verify now to try again.',
+  not_enrolled: 'Your phone is still being set up. Wait a moment, then tap Verify now.',
+  failed: 'Something went wrong. Check your internet connection, then tap Verify now.',
+};
+
+/**
+ * "One more step": opens Clerk's verify prompt by itself once per screen view
+ * (when `autoStart` turns true), then /auth/me again with a fresh token.
+ * If the prompt is closed, it shows a single Verify now button to reopen it.
+ */
+function MfaVerifyStep({ autoStart = true, requireEnrollment = false }: { autoStart?: boolean; requireEnrollment?: boolean }) {
+  const { authProblem, refreshUser, signOut } = useAuth();
+  const onVerified = useCallback(() => refreshUser({ skipTokenCache: true }), [refreshUser]);
+  const verify = useVerifySecondFactor(onVerified, { requireEnrollment });
+  const [verifying, setVerifying] = useState(false);
+  const [notice, setNotice] = useState<VerifyNotice>(null);
+  const started = useRef(false);
+
+  const verifyNow = useCallback(async () => {
+    started.current = true;
+    setVerifying(true);
+    setNotice(null);
     try {
-      try {
-        await clerk.session?.reload?.();
-      } catch {
-        // Proceed to force-refresh the session token even if reload fails.
-      }
-      await refreshUser({ skipTokenCache: true });
-      setStillUnverified(true);
+      const outcome = await verify();
+      // verified: Login opens payroll and unmounts this. cancelled: just the button.
+      if (outcome === 'unverified' || outcome === 'not_enrolled') setNotice(outcome);
+    } catch {
+      setNotice('failed');
     } finally {
-      setChecking(false);
+      setVerifying(false);
     }
-  }
+  }, [verify]);
+
+  useEffect(() => {
+    if (autoStart && !started.current) void verifyNow();
+  }, [autoStart, verifyNow]);
 
   return (
     <div className="mb-6 space-y-4 rounded-2xl border border-neutral-200 bg-neutral-50/60 p-4 sm:p-5">
-      <div className="space-y-1.5">
-        <h2 className="text-xl font-semibold text-neutral-900">Finish two-step sign-in</h2>
-        <p className="text-sm leading-6 text-neutral-700">
-          Two-step sign-in is already set up on this account, but this session hasn&rsquo;t finished it. Sign in again
-          to open payroll.
-        </p>
-      </div>
-
-      <ol className="list-decimal space-y-2 pl-5 text-sm leading-6 text-neutral-700">
-        <li>
-          Select <span className="font-semibold text-neutral-900">Sign out and sign back in</span>.
-        </li>
-        <li>
-          When asked, enter the text-message code sent to your phone, use your passkey, or enter one of your backup codes. If you set up an authenticator app instead, enter its code.
-        </li>
-      </ol>
-
-      {stillUnverified && (
-        <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-950">
-          This session still hasn&rsquo;t finished two-step sign-in. Sign out and sign back in with your text code, passkey or authenticator app.
-        </p>
-      )}
+      <h2 className="text-xl font-semibold text-neutral-900">One more step to keep payroll secure.</h2>
+      <p role="status" className="text-base leading-7 text-neutral-800">
+        {notice ? verifyNoticeText[notice] : 'Tap Verify now to finish signing in.'}
+      </p>
 
       {authProblem?.signOutFailed && (
-        <p role="alert" className="rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-2.5 text-sm text-danger-900">
+        <p role="alert" className="rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-2.5 text-base text-danger-900">
           Could not sign out. Try again.
         </p>
       )}
 
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="primary" onClick={() => { void signOut().catch(() => undefined); }}>
-          Sign out and sign back in
-        </Button>
-        <Button type="button" variant="outline" loading={checking} onClick={() => { void checkVerification(); }}>
-          {checking ? 'Checking verification…' : 'Check verification'}
-        </Button>
-      </div>
+      <Button
+        type="button"
+        variant="primary"
+        size="lg"
+        className="min-h-12 w-full sm:w-auto"
+        loading={verifying}
+        onClick={() => { void verifyNow(); }}
+      >
+        Verify now
+      </Button>
 
-      <p className="text-xs leading-5 text-neutral-600">
-        Lost your phone? Use a backup code, or ask your Cornerstone administrator.
-      </p>
+      <TroubleLinks onSignOut={() => { void signOut().catch(() => undefined); }} disabled={verifying} />
     </div>
   );
 }
 
+function TroubleLinks({ onSignOut, disabled = false }: { onSignOut: () => void; disabled?: boolean }) {
+  return (
+    <div className="space-y-1 text-sm leading-6 text-neutral-700">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={onSignOut}
+        className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-800 disabled:opacity-50"
+      >
+        Having trouble? Sign out and start over
+      </button>
+      <p>Lost your phone? Use a backup code, or ask your Cornerstone administrator.</p>
+    </div>
+  );
+}
+
+/** Whether one of Clerk's modals (account settings, or its verify prompt) is on screen. */
+function useClerkModalOpen(): boolean {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const check = () => setOpen(Boolean(document.querySelector('.cl-modalBackdrop')));
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
+  return open;
+}
+
 function MfaEnrollmentPrompt() {
   const clerk = useClerk();
-  const { authProblem, refreshUser, signOut } = useAuth();
-  const [checking, setChecking] = useState(false);
-  const [openedSettings, setOpenedSettings] = useState(false);
-  const [needsFreshSignIn, setNeedsFreshSignIn] = useState(false);
+  const { user } = useUser();
+  const { authProblem, signOut } = useAuth();
+  const modalOpen = useClerkModalOpen();
 
-  async function checkVerification() {
-    setChecking(true);
-    setNeedsFreshSignIn(false);
-    try {
-      try {
-        await clerk.session?.reload?.();
-      } catch {
-        // Proceed to force-refresh the session token even if reload fails.
-      }
-      await refreshUser({ skipTokenCache: true });
-      // If MFA is now verified, Login redirects to /app and unmounts this prompt.
-      // Staying mounted means the existing session still lacks a verified second factor
-      // (for example, fva[1] remains -1 after first-time enrollment).
-      setNeedsFreshSignIn(true);
-    } finally {
-      setChecking(false);
-    }
-  }
+  // Once the phone is added, the last step opens by itself when account
+  // settings close (closing them early would hide the backup codes).
+  if (user?.twoFactorEnabled) return <MfaVerifyStep autoStart={!modalOpen} requireEnrollment />;
 
   return (
     <div className="mb-6 space-y-4 rounded-2xl border border-neutral-200 bg-neutral-50/60 p-4 sm:p-5">
       <div className="space-y-1.5">
-        <h2 className="text-xl font-semibold text-neutral-900">Set up two-step sign-in</h2>
-        <p className="text-sm leading-6 text-neutral-700">
-          Cornerstone Payroll requires two-step sign-in on this account before you can open payroll, and this account
-          doesn&rsquo;t have it set up yet.
-        </p>
+        <h2 className="text-xl font-semibold text-neutral-900">Add your phone to keep payroll secure.</h2>
+        <p className="text-base leading-7 text-neutral-800">You&rsquo;ll get a text code when you sign in.</p>
       </div>
 
-      <ol className="list-decimal space-y-2 pl-5 text-sm leading-6 text-neutral-700">
+      <ol className="list-decimal space-y-2 pl-5 text-base leading-7 text-neutral-800">
+        <li>Tap <span className="font-semibold text-neutral-900">Set up now</span>.</li>
         <li>
-          Select <span className="font-semibold text-neutral-900">Open account settings</span>, go to{' '}
-          <span className="font-semibold text-neutral-900">Security &rarr; Two-step verification</span>, add your mobile
-          number for <span className="font-semibold text-neutral-900">text-message codes</span>, and enter the code
-          texted to your phone.
+          Tap <span className="font-semibold text-neutral-900">Security</span>, then add your mobile number under{' '}
+          <span className="font-semibold text-neutral-900">Two-step verification</span>.
         </li>
+        <li>Type the code we text you.</li>
         <li>
-          <span className="font-semibold text-neutral-900">Save your backup codes</span> somewhere other than your phone
-          (such as a password manager or printed copy) before closing the setup screen.
+          <span className="font-semibold text-neutral-900">Save your backup codes</span> somewhere other than your phone.
         </li>
-        <li>
-          Optional: after setting up text codes, add a <span className="font-semibold text-neutral-900">passkey</span>{' '}
-          (Face ID, Touch ID, Windows Hello, or fingerprint) to skip the text next time.
-        </li>
-        <li>
-          Select <span className="font-semibold text-neutral-900">Check verification</span> to refresh your session. If
-          that does not clear this screen, select{' '}
-          <span className="font-semibold text-neutral-900">Sign out and sign back in</span> and verify with your text
-          code or passkey.
-        </li>
+        <li>Close the window, and we&rsquo;ll take you to the last step.</li>
       </ol>
-
-      {openedSettings && !needsFreshSignIn && (
-        <p role="status" className="rounded-xl border border-primary-200 bg-primary-50/70 px-3.5 py-2.5 text-sm text-primary-950">
-          Finished setting up text codes and saving your backup codes? Select{' '}
-          <span className="font-semibold">Check verification</span> below, or sign out and sign back in with your text
-          code or passkey.
-        </p>
-      )}
-
-      {needsFreshSignIn && (
-        <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 text-sm text-amber-950">
-          <p className="font-semibold">This sign-in still needs a fresh two-step check.</p>
-          <p className="mt-1 leading-6">
-            Setting up two-step sign-in updates your account, but a session started earlier stays unverified. Select{' '}
-            <span className="font-semibold">Sign out and sign back in</span> below, then verify with your text code or
-            passkey.
-          </p>
-        </div>
-      )}
+      <p className="text-sm leading-6 text-neutral-700">
+        Optional: add a <span className="font-semibold text-neutral-900">passkey</span> (Face ID or fingerprint) so next
+        time is one tap.
+      </p>
 
       {authProblem?.signOutFailed && (
-        <p role="alert" className="rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-2.5 text-sm text-danger-900">
+        <p role="alert" className="rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-2.5 text-base text-danger-900">
           Could not sign out. Try again.
         </p>
       )}
 
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          variant={needsFreshSignIn ? 'outline' : 'primary'}
-          onClick={() => {
-            setOpenedSettings(true);
-            clerk.openUserProfile();
-          }}
-        >
-          Open account settings
-        </Button>
-        <Button type="button" variant="outline" loading={checking} onClick={() => { void checkVerification(); }}>
-          {checking ? 'Checking verification…' : 'Check verification'}
-        </Button>
-        <Button
-          type="button"
-          variant={needsFreshSignIn ? 'primary' : 'outline'}
-          onClick={() => { void signOut().catch(() => undefined); }}
-        >
-          Sign out and sign back in
-        </Button>
-      </div>
+      <Button
+        type="button"
+        variant="primary"
+        size="lg"
+        className="min-h-12 w-full sm:w-auto"
+        onClick={() => clerk.openUserProfile()}
+      >
+        Set up now
+      </Button>
 
-      <p className="text-xs leading-5 text-neutral-600">
-        Lost your phone? Use a backup code, or ask your Cornerstone administrator for help.
-      </p>
+      <TroubleLinks onSignOut={() => { void signOut().catch(() => undefined); }} />
     </div>
   );
 }

@@ -12,6 +12,8 @@ class MfaPolicy
   # as just issued: Clerk's own nbf allowance (nbf = iat - 10 s).
   MAX_CLOCK_SKEW_SECONDS = 10
   ENROLLMENT_CLAIM = "two_factor_enabled"
+  # Repeat denials of one session inside this window are audited once.
+  DENIAL_AUDIT_WINDOW = 1.minute
   TRUTHY_VALUES = %w[1 true t yes y on].freeze
 
   # REQUIRE_MFA is the one switch. Off (unset or false), nobody needs a second
@@ -122,7 +124,15 @@ class MfaPolicy
   end
   private_class_method :factor_ages
 
-  def self.record_denial!(user:, source:, subject_name:, request_id: nil, ip_address: nil, user_agent: nil)
+  # Records authentication#mfa_required_denied. Pass the Clerk token payload
+  # so repeats collapse: the same session refused for the same reason (code)
+  # on the same surface within DENIAL_AUDIT_WINDOW is one event, not one per
+  # request or automatic retry. Without a session id, or when the cache can't
+  # answer, every denial is still recorded. The request is refused either way.
+  def self.record_denial!(user:, source:, subject_name:, payload: nil, request_id: nil, ip_address: nil, user_agent: nil,
+    cache: Rails.cache)
+    return unless first_denial_in_window?(user, source, payload, cache)
+
     # Denial is an organization security event with no tenant context.
     TenantScope.as_system(reason: "Record organization MFA denial") do
       AuditLog.record!(
@@ -143,4 +153,16 @@ class MfaPolicy
   rescue ActiveRecord::ActiveRecordError
     Rails.logger.warn("[MFA] Could not audit authentication#mfa_required_denied for user=#{user.id} source=#{source}")
   end
+
+  def self.first_denial_in_window?(user, source, payload, cache)
+    sid = payload["sid"] if payload.is_a?(Hash)
+    return true unless sid.is_a?(String) && sid.present?
+    return true if cache.nil? || cache.is_a?(ActiveSupport::Cache::NullStore)
+
+    key = [ "mfa_denial", user.id, source, denial_body(payload)[:code], Digest::SHA256.hexdigest(sid) ].join(":")
+    cache.write(key, true, unless_exist: true, expires_in: DENIAL_AUDIT_WINDOW) != false
+  rescue StandardError
+    true
+  end
+  private_class_method :first_denial_in_window?
 end

@@ -88,6 +88,7 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
   const { isSignedIn, getToken, signOut } = useAuth();
   const { user } = useUser();
   const email = user?.primaryEmailAddress?.emailAddress ?? null;
+  const secondStepSetUp = user?.twoFactorEnabled === true;
   const clerk = useClerk();
   const { openUserProfile } = clerk;
   // Clerk shows its "confirm it's you" prompt when the fetcher returns the
@@ -147,13 +148,14 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
     isSignedIn: Boolean(isSignedIn),
     email,
     getToken: (options) => getToken(options?.fresh ? { skipCache: true } : undefined),
+    secondStepSetUp,
     signOut: (redirectUrl = '/') => signOut({ redirectUrl }),
     SignInForm: ClerkSignInForm,
     SignUpForm: ClerkSignUpForm,
     stepUp,
     openAccountSettings: () => openUserProfile(),
     AccountSecurityPanel: AccountSecurityProfile,
-  }), [isSignedIn, email, getToken, signOut, stepUp, openUserProfile]);
+  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile]);
   return <EmployeeAuthContext.Provider value={value}>{children}</EmployeeAuthContext.Provider>;
 }
 
