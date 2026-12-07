@@ -161,6 +161,12 @@ class OrganizationCompanyTransfer
     issues << "Recurring invoices must be paused and resolved first" if InvoiceRecurrence.where(source_invoice_id: selected_invoices.select(:id)).exists?
     issues << "Scheduled invoice email must be cancelled or resolved first" if InvoiceSendSchedule.where(invoice_id: selected_invoices.select(:id)).exists?
     issues << "Agent-created invoice drafts need manual review before transfer" if FinanceApiRequest.where(invoice_id: selected_invoices.select(:id)).exists?
+    # A profile inheriting firm defaults would fall back to plan and platform
+    # defaults in the new organization. Fail closed until the transfer copies
+    # the firm-default timeline (p1.12).
+    if ClientOperatingProfile.where(company_id: company.id, legacy_pinned: false).exists?
+      issues << "Company has operating profiles inheriting firm defaults; transfer is blocked until firm-default timeline copy is enabled"
+    end
     issues
   end
 

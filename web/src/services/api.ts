@@ -120,6 +120,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 }
 
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
+import type { AuthEntitlements } from './platform-entitlements';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
@@ -7598,6 +7599,7 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'prior-provider-history:',
   'pay-item-draft:',
   'shared-pay-field-draft:',
+  'company-package-draft:',
 ] as const;
 
 // Auth
@@ -7613,12 +7615,13 @@ export function clearPriorProviderDrafts(): void {
 }
 
 type AuthMeResponse =
-  | { user: AuthApiUser; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never }
+  | { user: AuthApiUser; entitlements?: AuthEntitlements | null; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };
 
 export const authApi = {
-  me: (authToken?: string | null) => api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken }),
+  me: (authToken?: string | null, companyId?: number) =>
+    api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken, ...(companyId === undefined ? {} : { companyId }) }),
   createCableTicket: (companyId: number) => api.post<{ ticket: string; expires_in: number }>('/cable_ticket', undefined, { companyId, notifyMaintenance: false }),
   login: (token: string) => {
     api.setAuthToken(token);

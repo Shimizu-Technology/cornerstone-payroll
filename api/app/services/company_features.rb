@@ -216,8 +216,17 @@ class CompanyFeatures
     option("time_module_enabled") == true
   end
 
+  # Firm-defaultable settings on a version an admin unpinned resolve through
+  # the configuration layers (PlatformConfigResolver); every other setting,
+  # and every legacy-pinned version, reads the profile as stored.
   def option(key)
+    return config_resolver.resolve(key).value if config_resolver.applies?(key)
+
     profile.option_value(key, on: @as_of)
+  end
+
+  def config_resolver
+    @config_resolver ||= PlatformConfigResolver.new(company: company, profile: profile, as_of: @as_of)
   end
 
   def summary

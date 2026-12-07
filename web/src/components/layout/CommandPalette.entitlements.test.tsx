@@ -1,0 +1,77 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CommandPalette } from './CommandPalette';
+
+const actor = vi.hoisted(() => ({ role: 'admin', entitlements: undefined as unknown, organizationId: 1 }));
+vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => true }));
+vi.mock('@/support/grant', () => ({ supportToken: null }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
+  isAdmin: actor.role === 'admin', isSuperAdmin: false, isAccountant: false, isClient: actor.role === 'client',
+  entitlements: actor.entitlements,
+  hasCapability: (capability: string) => actor.role !== 'client' && capability === 'manage_employee_app_switch',
+}) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
+  companies: [], activeCompany: { id: 7 }, activeOrganizationId: actor.organizationId, canSwitchCompany: false, switchCompany: vi.fn(),
+}) }));
+
+const staff = (overrides: Record<string, unknown> = {}) => ({
+  organization_id: 1, organization_modules: [], organization_enforcement_mode: 'advisory', organization_legacy: false,
+  company_id: 7, company_plan: 'base', company_addons: [], company_modules: ['core.payroll'], company_legacy: false,
+  payer_type: 'firm', enforcement_mode: 'advisory', limits_summary: {}, ...overrides,
+});
+/** Searches the open menu for a label and reports whether that command is offered. */
+async function offers(label: string): Promise<boolean> {
+  const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+  const user = userEvent.setup();
+  await user.clear(input);
+  await user.type(input, label);
+  return screen.queryByRole('button', { name: new RegExp(`^${label}`) }) !== null;
+}
+function renderPalette(entitlements: unknown) {
+  actor.entitlements = entitlements;
+  render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+}
+
+beforeEach(() => {
+  actor.role = 'admin';
+  actor.organizationId = 1;
+  Element.prototype.scrollIntoView = vi.fn();
+});
+afterEach(cleanup);
+
+describe('Command menu entitlement adaptation', () => {
+  it('offers Company package to staff and keeps every module shortcut while plans are advisory', async () => {
+    renderPalette(staff());
+    expect(await offers('Company package')).toBe(true);
+    expect(await offers('Employee app switch')).toBe(true);
+    expect(await offers('Invoice Center')).toBe(true);
+    expect(await offers('Transmittal Builder')).toBe(true);
+  });
+
+  it('drops Employee App shortcuts on an enforced plan without Portals & HR', async () => {
+    renderPalette(staff({ enforcement_mode: 'enforced' }));
+    expect(await offers('Employee app switch')).toBe(false);
+    expect(await offers('Employee app branding')).toBe(false);
+    expect(await offers('Employee app rollout')).toBe(false);
+    expect(await offers('Company package')).toBe(true);
+  });
+
+  it('drops Firm Operations shortcuts only for the organization the summary describes', async () => {
+    renderPalette(staff({ organization_enforcement_mode: 'enforced' }));
+    expect(await offers('Invoice Center')).toBe(false);
+    expect(await offers('Transmittal Builder')).toBe(false);
+    cleanup();
+    actor.organizationId = 2;
+    renderPalette(staff({ organization_enforcement_mode: 'enforced' }));
+    expect(await offers('Invoice Center')).toBe(true);
+  });
+
+  it('never offers Company package to a client login', async () => {
+    actor.role = 'client';
+    renderPalette({ company_modules: ['core.payroll'], enforcement_mode: 'enforced' });
+    expect(await offers('Company package')).toBe(false);
+  });
+});
