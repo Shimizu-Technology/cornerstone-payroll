@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_030500) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6686,6 +6686,155 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030500) do
     t.check_constraint "subject_kind::text = 'employee'::text AND employee_id IS NOT NULL", name: "timekeeping_clock_subjects_kind_check"
   end
 
+  create_table "timekeeping_history_entry_revisions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "import_id", null: false
+    t.integer "chunk_index", null: false
+    t.string "source_instance", default: "cornerstone_tax", null: false
+    t.bigint "source_entry_id", null: false
+    t.integer "source_revision", null: false
+    t.string "payload_checksum", null: false
+    t.string "acceptance", default: "accepted", null: false
+    t.bigint "tax_user_id"
+    t.string "staff_role"
+    t.date "work_date", null: false
+    t.datetime "clock_in_at"
+    t.datetime "clock_out_at"
+    t.integer "recorded_minutes", null: false
+    t.integer "break_minutes"
+    t.string "entry_method"
+    t.string "entry_status"
+    t.string "approval_status"
+    t.string "overtime_status"
+    t.bigint "client_source_id"
+    t.bigint "category_source_id"
+    t.bigint "task_source_id"
+    t.bigint "tax_return_id"
+    t.string "period_type"
+    t.date "period_start"
+    t.datetime "locked_at"
+    t.datetime "source_updated_at"
+    t.jsonb "allocations", default: [], null: false
+    t.jsonb "correction"
+    t.jsonb "source_record", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "source_instance", "source_entry_id", "source_revision"], name: "idx_tk_history_revisions_source", unique: true
+    t.index ["company_id", "tax_user_id"], name: "idx_tk_history_revisions_user"
+    t.index ["company_id", "work_date"], name: "idx_tk_history_revisions_company_date"
+    t.index ["import_id", "company_id"], name: "idx_tk_history_revisions_import"
+    t.check_constraint "(period_type IS NULL) = (period_start IS NULL)", name: "tk_history_revisions_period_check"
+    t.check_constraint "acceptance::text = ANY (ARRAY['accepted'::character varying, 'held'::character varying]::text[])", name: "tk_history_revisions_acceptance_check"
+    t.check_constraint "jsonb_typeof(allocations) = 'array'::text", name: "tk_history_revisions_allocations_check"
+    t.check_constraint "payload_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_history_revisions_checksum_check"
+    t.check_constraint "recorded_minutes >= 0 AND recorded_minutes <= 6000", name: "tk_history_revisions_minutes_check"
+    t.check_constraint "source_revision >= 0", name: "tk_history_revisions_revision_check"
+  end
+
+  create_table "timekeeping_history_exports", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "import_id", null: false
+    t.string "source_instance", default: "cornerstone_tax", null: false
+    t.string "public_id", null: false
+    t.string "export_type", null: false
+    t.string "tax_checksum", null: false
+    t.string "snapshot_checksum", null: false
+    t.string "state", null: false
+    t.string "readiness_status"
+    t.boolean "protects_entries", default: false, null: false
+    t.date "start_date", null: false
+    t.date "end_date", null: false
+    t.datetime "generated_at", null: false
+    t.datetime "stale_at"
+    t.text "stale_reason"
+    t.bigint "entry_ids", default: [], null: false, array: true
+    t.jsonb "summary", default: {}, null: false
+    t.jsonb "source_record", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "public_id"], name: "idx_tk_history_exports_public_id"
+    t.index ["company_id", "source_instance", "public_id", "snapshot_checksum"], name: "idx_tk_history_exports_snapshot", unique: true
+    t.index ["import_id", "company_id"], name: "idx_tk_history_exports_import"
+    t.check_constraint "end_date >= start_date", name: "tk_history_exports_range_check"
+    t.check_constraint "snapshot_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_history_exports_checksum_check"
+  end
+
+  create_table "timekeeping_history_imports", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_instance", default: "cornerstone_tax", null: false
+    t.string "export_id", null: false
+    t.string "manifest_checksum", null: false
+    t.jsonb "manifest", null: false
+    t.date "range_start", null: false
+    t.date "range_end", null: false
+    t.integer "chunk_count", null: false
+    t.integer "next_chunk", default: 0, null: false
+    t.jsonb "applied_chunks", default: {}, null: false
+    t.string "status", default: "in_progress", null: false
+    t.jsonb "counts", default: {}, null: false
+    t.jsonb "reconciliation", default: {}, null: false
+    t.integer "failed_attempts", default: 0, null: false
+    t.string "last_error_code"
+    t.string "last_error_message", limit: 500
+    t.datetime "last_failed_at"
+    t.bigint "started_by_user_id", null: false
+    t.datetime "completed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "source_instance", "export_id"], name: "idx_tk_history_imports_export", unique: true
+    t.index ["company_id"], name: "idx_tk_history_imports_one_in_progress", unique: true, where: "((status)::text = 'in_progress'::text)"
+    t.index ["id", "company_id"], name: "idx_tk_history_imports_tenant_key", unique: true
+    t.index ["started_by_user_id"], name: "index_timekeeping_history_imports_on_started_by_user_id"
+    t.check_constraint "(status::text = 'completed'::text) = (completed_at IS NOT NULL) AND (status::text <> 'completed'::text OR next_chunk = chunk_count)", name: "tk_history_imports_completion_check"
+    t.check_constraint "chunk_count >= 1 AND chunk_count <= 10000", name: "tk_history_imports_chunk_count_check"
+    t.check_constraint "export_id::text ~ '^[A-Za-z0-9._:-]{1,128}$'::text", name: "tk_history_imports_export_id_check"
+    t.check_constraint "manifest_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_history_imports_checksum_check"
+    t.check_constraint "next_chunk >= 0 AND next_chunk <= chunk_count", name: "tk_history_imports_cursor_check"
+    t.check_constraint "range_end >= range_start", name: "tk_history_imports_range_check"
+    t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying, 'completed'::character varying]::text[])", name: "tk_history_imports_status_check"
+  end
+
+  create_table "timekeeping_history_practice_references", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "import_id", null: false
+    t.string "source_instance", default: "cornerstone_tax", null: false
+    t.string "kind", null: false
+    t.bigint "source_ref_id", null: false
+    t.bigint "source_entry_id", null: false
+    t.bigint "client_source_id"
+    t.string "label"
+    t.string "ref_status"
+    t.datetime "created_at", null: false
+    t.index ["company_id", "source_instance", "kind", "source_ref_id", "source_entry_id"], name: "idx_tk_history_references_source", unique: true
+    t.index ["company_id", "source_instance", "source_entry_id"], name: "idx_tk_history_references_entry"
+    t.index ["import_id", "company_id"], name: "idx_tk_history_references_import"
+    t.check_constraint "kind::text <> 'operation_task'::text OR client_source_id IS NOT NULL", name: "tk_history_references_task_client_check"
+    t.check_constraint "kind::text = ANY (ARRAY['tax_return'::character varying, 'operation_task'::character varying]::text[])", name: "tk_history_references_kind_check"
+  end
+
+  create_table "timekeeping_history_reconciliation_items", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_instance", default: "cornerstone_tax", null: false
+    t.string "kind", null: false
+    t.string "subject_key", null: false
+    t.bigint "source_entry_id"
+    t.bigint "first_import_id", null: false
+    t.bigint "last_import_id", null: false
+    t.jsonb "detail", default: {}, null: false
+    t.string "status", default: "open", null: false
+    t.string "disposition"
+    t.text "disposition_reason"
+    t.bigint "disposed_by_user_id"
+    t.datetime "disposed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "source_entry_id"], name: "idx_tk_history_items_entry"
+    t.index ["company_id", "source_instance", "kind", "subject_key"], name: "idx_tk_history_items_subject", unique: true
+    t.index ["company_id", "status"], name: "idx_tk_history_items_status"
+    t.index ["disposed_by_user_id"], name: "idx_on_disposed_by_user_id_8dfc1b309e"
+    t.check_constraint "(status::text = 'resolved'::text) = (disposition IS NOT NULL) AND (disposition IS NULL) = (disposed_by_user_id IS NULL) AND (disposition IS NULL) = (disposed_at IS NULL) AND (disposition IS NULL OR char_length(btrim(disposition_reason)) >= 1 AND char_length(btrim(disposition_reason)) <= 500)", name: "tk_history_items_disposition_check"
+    t.check_constraint "char_length(subject_key::text) >= 1 AND char_length(subject_key::text) <= 200", name: "tk_history_items_subject_check"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'cleared'::character varying, 'resolved'::character varying]::text[])", name: "tk_history_items_status_check"
+  end
+
   create_table "timekeeping_kiosk_devices", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "site_id", null: false
@@ -8758,6 +8907,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030500) do
   add_foreign_key "timekeeping_clock_actions", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_clock_subjects_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_history_entry_revisions", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_history_entry_revisions", "timekeeping_history_imports", column: ["import_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_history_entry_revisions_import", on_delete: :restrict
+  add_foreign_key "timekeeping_history_exports", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_history_exports", "timekeeping_history_imports", column: ["import_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_history_exports_import", on_delete: :restrict
+  add_foreign_key "timekeeping_history_imports", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_history_imports", "users", column: "started_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_history_practice_references", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_history_practice_references", "timekeeping_history_imports", column: ["import_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_history_practice_references_import", on_delete: :restrict
+  add_foreign_key "timekeeping_history_reconciliation_items", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_history_reconciliation_items", "timekeeping_history_imports", column: ["first_import_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_history_items_first_import", on_delete: :restrict
+  add_foreign_key "timekeeping_history_reconciliation_items", "timekeeping_history_imports", column: ["last_import_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_history_items_last_import", on_delete: :restrict
+  add_foreign_key "timekeeping_history_reconciliation_items", "users", column: "disposed_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_devices_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "timekeeping_sites", column: ["site_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_devices_site", on_delete: :restrict
