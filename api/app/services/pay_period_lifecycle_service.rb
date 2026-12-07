@@ -395,6 +395,7 @@ class PayPeriodLifecycleService
       raise InvalidTransitionError, "#{PayrollReadinessPolicy::STALE_ERROR_PREFIX}: #{names}. " \
         "A regular paycheck or earlier supplemental pay this bonus withholding used has changed."
     end
+    return unless SupplementalWithholding.applies_to_run?(pay_period)
 
     logs = AuditLog.where(company_id: pay_period.company_id, record_type: "pay_periods", record_id: pay_period.id,
       action: PayrollWageWarnings::REVIEW_ACTION).to_a

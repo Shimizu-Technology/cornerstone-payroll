@@ -269,7 +269,8 @@ module Api
 
         def config_params
           params.permit(:tax_year, :ss_wage_base, :ss_rate, :medicare_rate,
-                        :additional_medicare_rate, :additional_medicare_threshold)
+                        :additional_medicare_rate, :additional_medicare_threshold,
+                        :supplemental_flat_rate, :supplemental_mandatory_rate, :supplemental_mandatory_threshold)
         end
 
         def filing_status_params
@@ -303,6 +304,9 @@ module Api
             medicare_rate: config.medicare_rate.to_f,
             additional_medicare_rate: config.additional_medicare_rate.to_f,
             additional_medicare_threshold: config.additional_medicare_threshold.to_f,
+            supplemental_flat_rate: config.supplemental_flat_rate.to_f,
+            supplemental_mandatory_rate: config.supplemental_mandatory_rate.to_f,
+            supplemental_mandatory_threshold: config.supplemental_mandatory_threshold.to_f,
             is_active: config.is_active,
             verification_status: config.verification_status,
             verification_hold_message: hold_message,

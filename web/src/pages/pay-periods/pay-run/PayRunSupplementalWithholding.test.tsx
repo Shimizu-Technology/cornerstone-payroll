@@ -63,7 +63,16 @@ it('names a run override and hides the control when the run is locked or the use
   expect(screen.queryByRole('button', { name: 'Change method for this run' })).toBeNull();
 });
 
-it('renders nothing for a regular run', () => {
-  const { container } = render(<PayRunSupplementalWithholding payPeriod={bonusRun({ supplemental_withholding: null })} canEdit onChanged={() => {}} />);
+it('renders nothing for a regular run without a bonus over the limit', () => {
+  const run = bonusRun({ supplemental_withholding: null });
+  run.payroll_items = run.payroll_items!.map((item) => ({ ...item, supplemental_withholding: null }));
+  const { container } = render(<PayRunSupplementalWithholding payPeriod={run} canEdit onChanged={() => {}} />);
   expect(container.innerHTML).toBe('');
+});
+
+it('shows only the method lines on a regular run whose bonus crossed the limit', () => {
+  render(<PayRunSupplementalWithholding payPeriod={bonusRun({ supplemental_withholding: null })} canEdit onChanged={() => {}} />);
+  expect(screen.getByRole('heading').textContent).toBe('Bonus withholding over the $1 million limit');
+  expect(screen.getByRole('list', { name: 'Withholding method by employee' }).textContent).toContain('Juniper Moss');
+  expect(screen.queryByRole('button')).toBeNull();
 });

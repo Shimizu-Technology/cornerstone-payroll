@@ -214,7 +214,12 @@ class PayPeriodCorrectionService
         includes_recurring_items: locked_source.includes_recurring_items,
         run_purpose_source: "system_correction",
         source_pay_period_id: locked_source.id,
-        notes:              build_correction_notes(locked_source, reason, notes)
+        notes:              build_correction_notes(locked_source, reason, notes),
+        # The redo withholds a bonus run the way the voided run did (#1057).
+        supplemental_withholding_method: locked_source.supplemental_withholding_method,
+        supplemental_withholding_method_reason: locked_source.supplemental_withholding_method_reason,
+        supplemental_withholding_method_set_by_id: locked_source.supplemental_withholding_method_set_by_id,
+        supplemental_withholding_method_set_at: locked_source.supplemental_withholding_method_set_at
       )
 
       # Copy payroll items from the source so operators can adjust hours/amounts.

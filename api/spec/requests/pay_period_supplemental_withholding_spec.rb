@@ -73,4 +73,14 @@ RSpec.describe "Pay period supplemental withholding", type: :request do
 
     expect(calculate_bonus(250).withholding_tax).to eq(30.00)
   end
+
+  it "refuses the override to a user without payroll operations access" do
+    client = create(:user, company: company, role: "client")
+    allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:current_user).and_return(client)
+
+    patch "/api/v1/admin/pay_periods/#{bonus_run.id}/supplemental_withholding_method",
+      params: { supplemental_withholding_method: "aggregate", reason: "Try" }, headers: headers
+    expect(response).to have_http_status(:forbidden)
+    expect(bonus_run.reload.supplemental_withholding_method).to be_nil
+  end
 end

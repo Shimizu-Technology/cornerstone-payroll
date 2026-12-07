@@ -8,6 +8,8 @@ require "rails_helper"
 # calculated and committed in date order (the annual FICA ledger checks each
 # one); 2025 history and eligibility-only cases are saved directly.
 RSpec.describe SupplementalWithholding do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:organization) { create(:organization) }
   let(:company) { create(:company, organization: organization) }
   let(:department) { create(:department, company: company) }
@@ -579,6 +581,55 @@ RSpec.describe SupplementalWithholding do
       expect(item.withholding_tax).to eq(24.00) # $144.15 on $1,900 less $120.15
     end
 
+    it "requires recalculating a bonus paycheck calculated before these rules" do
+      paycheck!(Date.new(2026, 11, 6))
+      period = supplemental_run!
+      item = calculate!(period, bonus: 250)
+      item.update_columns(tax_rule_snapshot: item.tax_rule_snapshot.except(described_class::SNAPSHOT_KEY))
+
+      expect(described_class.stale_items(period).map(&:id)).to eq([ item.id ])
+    end
+
+    it "adds a corrective paycheck's differences to an earlier aggregated payment" do
+      company_method!("aggregate")
+      paycheck!(Date.new(2026, 11, 6))
+      first = calculate!(supplemental_run!(Date.new(2026, 11, 13)), bonus: 500)
+      first.pay_period.update_columns(status: "committed", committed_at: Time.current)
+      correction!(first, fit: 100, withheld: 12)
+      inputs = service_for(supplemental_run!).send(:aggregate_inputs)
+
+      expect(inputs).to include("prior_payroll_item_ids" => [ first.id ],
+        "prior_supplemental_wages" => "600.0", "prior_supplemental_withheld" => (first.withholding_tax + 12).to_d.to_s("F"))
+    end
+
+    it "uses rehearsal runs as regular pay in a practice copy" do
+      company_method!("aggregate")
+      allow_any_instance_of(Company).to receive(:practice_copy?).and_return(true)
+      source = saved_paycheck!(Date.new(2026, 11, 6), fit: 1_200, withheld: 60.15, status: "calculated", parallel_run: true)
+
+      expect(service_for(supplemental_run!).send(:aggregate_inputs)).to include("source_payroll_item_id" => source.id)
+    end
+
+    it "aggregates with the W-4 Step 2 schedule when Step 2 is checked" do
+      company_method!("aggregate")
+      paycheck!(Date.new(2026, 11, 6))
+      elect!(w4_step2_multiple_jobs: true, effective_on: Date.new(2026, 11, 7))
+      step2 = GuamTaxCalculatorV2.new(tax_year: 2026, filing_status: "single", pay_frequency: "biweekly", w4_step2_multiple_jobs: true)
+
+      expect(calculate!(supplemental_run!, bonus: 250).withholding_tax).to eq(step2.calculate_withholding(1_450.to_d) - 60.15)
+    end
+
+    it "carries a voided bonus run's own method onto its correction run" do
+      period = supplemental_run!
+      SupplementalWithholdingOverrideService.new(pay_period: period, actor: actor).call(method: "aggregate", reason: "Dafne: aggregate")
+      period.update_columns(status: "committed", committed_at: Time.current, correction_status: "voided", voided_at: Time.current,
+        void_reason: "Synthetic void")
+      correction_run = PayPeriodCorrectionService.create_correction_run!(source_pay_period: period, actor: actor, reason: "Redo bonus")
+
+      expect(correction_run).to have_attributes(supplemental_withholding_method: "aggregate", supplemental_withholding_method_reason: "Dafne: aggregate")
+      expect(described_class.method_resolution(correction_run)).to include("method" => "aggregate", "source" => "run")
+    end
+
     it "requires recalculating a regular run whose bonus now crosses the limit" do
       regular = run!(Date.new(2026, 11, 20))
       calculate!(regular, hours_worked: 80, bonus: 1_500)
@@ -618,6 +669,26 @@ RSpec.describe SupplementalWithholding do
       SupplementalWithholdingOverrideService.new(pay_period: period, actor: actor).call(method: "aggregate", reason: "Year-end bonus on aggregate")
       expect(described_class.method_resolution(period.reload)).to include("method" => "aggregate", "source" => "run",
         "reason" => "Year-end bonus on aggregate", "set_by" => actor.name)
+    end
+
+    it "refuses a firm-default change that would alter a calculated bonus run, and allows it for drafts" do
+      unpinned_profile!
+      paycheck!(Date.new(2026, 11, 6))
+      period = supplemental_run!
+      calculate!(period, bonus: 250)
+      create(:company_assignment, user: actor, company: company)
+      change = lambda do
+        OrganizationConfigDefaults::UpdateService.new(organization: organization, actor: actor,
+          effective_on: Date.new(2026, 11, 10).iso8601, options: { described_class::SETTING_KEY => "aggregate" },
+          reason: "Synthetic change", expected_version: nil).call
+      end
+      travel_to(Time.find_zone("Pacific/Guam").local(2026, 11, 10, 9)) do
+        period.update_columns(status: "calculated")
+        expect { change.call }.to raise_error(OrganizationConfigDefaults::UpdateService::Blocked)
+
+        period.update_columns(status: "draft")
+        expect { change.call }.not_to raise_error
+      end
     end
 
     it "makes the setting a validated, pay-calculation firm default" do

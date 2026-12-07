@@ -25,7 +25,7 @@ class SupplementalWithholdingOverrideService
     unless SupplementalWithholding.method_run?(pay_period)
       raise Error, "Only bonus and commission runs have a withholding method to choose."
     end
-    unless pay_period.draft? || pay_period.calculated?
+    unless pay_period.can_edit? && (pay_period.draft? || pay_period.calculated?)
       raise Error, "The withholding method can only change before approval. Unapprove the run first."
     end
 

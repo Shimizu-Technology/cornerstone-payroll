@@ -122,7 +122,17 @@ class SupplementalWithholding
         current = new(payroll_item: item, employee: item.employee, pay_period: pay_period).freshness_inputs(snapshot)
         current != saved_freshness(snapshot)
       end
-      changed + regular_bonuses_now_crossing(pay_period)
+      changed + regular_bonuses_now_crossing(pay_period) + calculated_without_rules(pay_period)
+    end
+
+    # Paychecks on a supplemental run calculated before these rules (or an
+    # older snapshot version) still carry the annualized amount.
+    def calculated_without_rules(pay_period)
+      return [] unless applies_to_run?(pay_period)
+
+      pay_period.payroll_items.financially_reportable.where(correction_for_payroll_item_id: nil)
+        .where("payroll_items.tax_rule_snapshot ->> 'engine' = 'annual_tax_config_v2'")
+        .includes(:employee).order(:id).reject { |item| snapshot_for(item) }
     end
 
     def regular_bonuses_now_crossing(pay_period)
@@ -580,8 +590,8 @@ class SupplementalWithholding
   def aggregate_inputs
     candidates = PayrollItem.joins(:pay_period).financially_reportable
       .where(employee_id: employee.id, correction_for_payroll_item_id: nil)
-      .where(pay_periods: { company_id: company.id, cycle: "regular", status: ACTIVE_STATUSES, parallel_run: false,
-        test_workspace_role: nil, pay_date: Date.new(tax_year, 1, 1)..Date.new(tax_year, 12, 31) })
+      .where(pay_periods: { company_id: company.id, cycle: "regular", status: ACTIVE_STATUSES,
+        pay_date: Date.new(tax_year, 1, 1)..Date.new(tax_year, 12, 31), **live_run_conditions })
       .where.not(pay_period_id: pay_period.id)
       .order("pay_periods.pay_date DESC", "pay_periods.id DESC", "payroll_items.id DESC")
     current = candidates.where("pay_periods.start_date <= :date AND pay_periods.end_date >= :date", date: pay_period.pay_date)
@@ -590,17 +600,22 @@ class SupplementalWithholding
     return nil unless source
 
     prior = PayrollItem.joins(:pay_period).financially_reportable
-      .where(employee_id: employee.id, pay_periods: { company_id: company.id, status: ACTIVE_STATUSES, parallel_run: false,
-        test_workspace_role: nil })
+      .where(employee_id: employee.id, correction_for_payroll_item_id: nil)
+      .where(pay_periods: { company_id: company.id, cycle: "regular", status: ACTIVE_STATUSES, **live_run_conditions })
       .where.not(pay_period_id: pay_period.id)
       .where("payroll_items.tax_rule_snapshot -> ? ->> 'aggregate_source_payroll_item_id' = ?", SNAPSHOT_KEY, source.id.to_s)
       .where("pay_periods.pay_date < :date OR (pay_periods.pay_date = :date AND pay_periods.id < :id)",
         date: pay_period.pay_date, id: pay_period.id)
       .order(:id).to_a
-    prior_wages = prior.sum(0.to_d) { |item| BigDecimal(self.class.snapshot_for(item)&.fetch("method_wages", nil) || "0") }
+    # Corrective paychecks on those payments add their wage and withholding
+    # differences.
+    prior_corrections = correction_totals(prior.map(&:id))
+    prior_wages = prior.sum(0.to_d) do |item|
+      BigDecimal(self.class.snapshot_for(item)&.fetch("method_wages", nil) || "0") + prior_corrections.fetch(item.id, [ 0.to_d ]).first
+    end
     prior_withheld = prior.sum(0.to_d) do |item|
       mandatory = BigDecimal(self.class.snapshot_for(item)&.fetch("mandatory_withholding", nil) || "0")
-      [ item.withholding_tax.to_d - mandatory, 0.to_d ].max
+      [ corrected_amounts(item, prior_corrections)[1] - mandatory, 0.to_d ].max
     end
     regular_wages, regular_withheld = corrected_amounts(source, correction_totals([ source.id ])).first(2)
     if (combined = self.class.snapshot_for(source)) && combined["classification"] == "regular"
@@ -619,6 +634,12 @@ class SupplementalWithholding
       "prior_supplemental_wages" => decimal_text(prior_wages),
       "prior_supplemental_withheld" => decimal_text(prior_withheld)
     }
+  end
+
+  # Parallel comparison and copied training runs aren't live payroll. In a
+  # practice copy every run is a rehearsal, as reportable_for_company reads.
+  def live_run_conditions
+    company.practice_copy? ? {} : { parallel_run: false, test_workspace_role: nil }
   end
 
   def regular_source(scope, period)

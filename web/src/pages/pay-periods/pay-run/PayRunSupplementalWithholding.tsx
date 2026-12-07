@@ -46,9 +46,17 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  if (!info) return null;
-
   const lines = (payPeriod.payroll_items ?? []).filter((item) => item.supplemental_withholding?.lines.length);
+  if (!info && !lines.length) return null;
+  if (!info) {
+    // A regular run: only a bonus crossing the $1M limit has a method line.
+    return (
+      <section aria-labelledby="supplemental-withholding-heading" className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-800">
+        <h2 id="supplemental-withholding-heading" className="font-semibold text-neutral-900">Bonus withholding over the $1 million limit</h2>
+        <EmployeeLines items={lines} />
+      </section>
+    );
+  }
   const title = purposeTitles[info.run_purpose] ?? 'Supplemental withholding';
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -109,16 +117,20 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
         )
       )}
 
-      {lines.length > 0 && (
-        <ul aria-label="Withholding method by employee" className="mt-3 divide-y divide-neutral-100 border-t border-neutral-100">
-          {lines.map((item) => (
-            <li key={item.id} className="break-words py-2">
-              <p className="font-medium text-neutral-900">{item.employee_name ?? `${item.employee_first_name ?? ''} ${item.employee_last_name ?? ''}`.trim()}</p>
-              {item.supplemental_withholding?.lines.map((line) => <p key={line}>{line}</p>)}
-            </li>
-          ))}
-        </ul>
-      )}
+      {lines.length > 0 && <EmployeeLines items={lines} />}
     </section>
+  );
+}
+
+function EmployeeLines({ items }: { items: NonNullable<PayPeriod['payroll_items']> }) {
+  return (
+    <ul aria-label="Withholding method by employee" className="mt-3 divide-y divide-neutral-100 border-t border-neutral-100">
+      {items.map((item) => (
+        <li key={item.id} className="break-words py-2">
+          <p className="font-medium text-neutral-900">{item.employee_name ?? `${item.employee_first_name ?? ''} ${item.employee_last_name ?? ''}`.trim()}</p>
+          {item.supplemental_withholding?.lines.map((line) => <p key={line}>{line}</p>)}
+        </li>
+      ))}
+    </ul>
   );
 }
