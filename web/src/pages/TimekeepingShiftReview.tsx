@@ -421,6 +421,7 @@ export default function TimekeepingShiftReview() {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShiftId) {
         return;
       }
+      detailSeqRef.current += 1;
       setRefreshBlockedShiftId(null);
       setSelectedShift(fresh.shift);
       setCanCorrectLocked(fresh.can_correct_locked_time === true);
@@ -450,6 +451,7 @@ export default function TimekeepingShiftReview() {
     try {
       const fresh = await timekeepingReviewsApi.getShiftDetail(shiftId);
       if (seq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId) return;
+      detailSeqRef.current += 1;
       setSelectedShift(fresh.shift);
       setCanCorrectLocked(fresh.can_correct_locked_time === true);
     } catch {

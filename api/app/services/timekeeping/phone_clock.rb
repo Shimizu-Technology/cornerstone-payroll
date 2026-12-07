@@ -964,6 +964,10 @@ module Timekeeping
           )
         end
 
+        if normalized_type == "split_shift_emergency" && evaluated[:related_shift] && requested_related_shift_id.nil?
+          refuse_locked_exception_dates!(locked_company.id, evaluated[:related_shift])
+        end
+
         if duplicate_exception_exists?(
           company_id: locked_company.id,
           shift: shift,
@@ -2969,6 +2973,10 @@ module Timekeeping
                     "review_group_unauthorized",
                     "You are not assigned to the review group for the paired shift."
                   )
+                end
+
+                if requested_related_shift_id.nil?
+                  refuse_locked_exception_dates!(locked_company.id, real_related_shift)
                 end
               end
 
