@@ -5,8 +5,12 @@ require "rails_helper"
 # p3.02 (#867): recorded, imported or undone history never holds payroll in an
 # earlier tax year (the pay date's year). A 2027 batch never blocks 2026 draft
 # saves, 2026 calculations or 2026 corrective paychecks. History still waiting
-# for activation or a bridge also holds later years, because activation and
-# the bridge preview refuse once any run exists.
+# for activation also holds later years, because activation and reversal refuse
+# once any run exists. A converted 2027 history intentionally allows 2026 runs
+# per #867; until p3.03 (#869) scopes Activation and Reversal by tax year, those
+# runs must be resolved before the 2027 history can be activated or reversed.
+# Unbridged imported history of any year holds a client's first run, since the
+# bridge preview also refuses once any run exists.
 RSpec.describe "PayPeriod history guards scoped by pay-date tax year" do
   include ActiveSupport::Testing::TimeHelpers
 
@@ -159,12 +163,18 @@ RSpec.describe "PayPeriod history guards scoped by pay-date tax year" do
         gross_pay: 100, adjusted_gross: 100, net_pay: 100, total_payroll_cost: 100)
     end
 
-    it "holds the first 2027 run while 2027 history is unbridged, but never a 2026 run" do
+    it "holds a first run of either year while 2027 history is unbridged, then never holds a 2026 run" do
       locked_batch!(year: 2027)
 
-      target = build_period(company, Date.new(2027, 3, 12))
-      expect(target).not_to be_valid
-      expect(target.errors[:base]).to include(/Activate the verified historical YTD opening balances before starting live payroll/)
+      # A first run in any year would leave the 2027 bridge unpreparable.
+      [ Date.new(2027, 3, 12), Date.new(2026, 12, 18) ].each do |pay_date|
+        first_run = build_period(company, pay_date)
+        expect(first_run).not_to be_valid
+        expect(first_run.errors[:base]).to include(/Activate the verified historical YTD opening balances before starting live payroll/)
+      end
+
+      # A client that already runs payroll keeps saving 2026 runs.
+      build_period(company, Date.new(2026, 11, 20)).save!(validate: false)
       expect(build_period(company, Date.new(2026, 12, 18))).to be_valid
     end
 
