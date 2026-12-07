@@ -35,6 +35,12 @@ RSpec.describe DemoAccess, :portal_notifications do
       expect(EmailInput.clean("name@example.com")).to eq("name@example.com")
       expect(EmailInput.clean(nil)).to be_nil
     end
+
+    it "takes the to field of a mailto link with no address part, and leaves nothing otherwise" do
+      expect(EmailInput.clean("mailto:?to=alice%2Btag@example.org&subject=Hi")).to eq("alice+tag@example.org")
+      expect(EmailInput.clean("mailto:?subject=Hi")).to eq("")
+      expect(EmailInput.clean("mailto:")).to eq("")
+    end
   end
 
   describe "listing" do
@@ -179,6 +185,28 @@ RSpec.describe DemoAccess, :portal_notifications do
       expect(EmployeeLinks.openable?(login, link, azp: "https://example.test")).to be(false)
       # Firm staff with an employee link are not held to the demo list.
       expect(EmployeeLinks.openable?(admin, link, azp: "https://example.test")).to be(true)
+    end
+
+    it "counts an employee app login whose former link still has access as having a login" do
+      described_class.add!(company: demo, email: "worker@example.org", actor: admin)
+      login = create(:user, company: live, organization: organization, role: "portal_employee", email: "worker@example.org")
+      employee = create(:employee, company: demo, department: create(:department, company: demo))
+      link = EmployeeAccountLink.create!(company: demo, employee: employee, user: login, status: "active")
+      link.update_columns(status: "former", former_access_until: 1.day.from_now)
+      expect(described_class.login_emails(demo)).to include("worker@example.org")
+
+      link.update_columns(former_access_until: 1.minute.ago)
+      expect(described_class.login_emails(demo)).not_to include("worker@example.org")
+    end
+
+    it "answers a failed approval check as false without aborting the caller's transaction" do
+      allow(DemoEmailApproval.connection).to receive(:select_value).and_wrap_original do |original, sql, *rest|
+        original.call(sql.include?("payroll_demo_email_approved") ? "SELECT 1 / 0" : sql, *rest)
+      end
+      ApplicationRecord.transaction do
+        expect(DemoEmailApproval.approved?(company_id: demo.id, email: "tester@example.org")).to be(false)
+        expect(User.where(id: admin.id).exists?).to be(true)
+      end
     end
 
     it "says only that an address is invalid, once" do

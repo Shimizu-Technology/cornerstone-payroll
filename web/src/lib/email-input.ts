@@ -7,21 +7,37 @@ function unwrap(text: string): string {
   return value.trim();
 }
 
+// A mailto link escapes characters such as "+" and "@"; only printable ASCII is decoded.
+function decode(text: string): string {
+  return text.replace(/%([0-9a-f]{2})/gi, (escaped, hex: string) => {
+    const code = parseInt(hex, 16);
+    return code >= 0x21 && code <= 0x7e ? String.fromCharCode(code) : escaped;
+  });
+}
+
+// The address part of a mailto link, or its "to" field when the address part
+// is empty ("mailto:?to=name@example.com").
+function mailtoAddress(body: string): string {
+  const queryStart = body.indexOf('?');
+  let address = queryStart === -1 ? body : body.slice(0, queryStart);
+  if (!address.trim() && queryStart !== -1) {
+    const field = body.slice(queryStart + 1).split('&').map((pair) => pair.split('='))
+      .find(([key]) => key.toLowerCase() === 'to');
+    address = field ? field.slice(1).join('=') : '';
+  }
+  return unwrap(decode(address));
+}
+
 /**
  * The address alone from a pasted email: drops surrounding spaces, angle
- * brackets, a leading "mailto:" (any case) and a trailing "?subject=..." query.
- * Case is kept; the server compares addresses in lowercase. Matches the API's
- * EmailInput.clean.
+ * brackets, a leading "mailto:" (any case) and a trailing "?subject=..." query;
+ * a "mailto:?to=..." link gives its "to" address. Anything that isn't one plain
+ * address is left for validation to reject. Case is kept; the server compares
+ * addresses in lowercase. Matches the API's EmailInput.clean.
  */
 export function cleanEmailInput(value: string): string {
-  let text = unwrap(value);
-  if (/^mailto:/i.test(text)) {
-    // A mailto link escapes characters such as "+" and "@"; only printable ASCII is decoded.
-    text = unwrap(text.replace(/^mailto:/i, '').replace(/%([0-9a-f]{2})/gi, (escaped, hex: string) => {
-      const code = parseInt(hex, 16);
-      return code >= 0x21 && code <= 0x7e ? String.fromCharCode(code) : escaped;
-    }));
-  }
+  const text = unwrap(value);
+  if (/^mailto:/i.test(text)) return mailtoAddress(text.replace(/^mailto:/i, ''));
   // The query starts after the domain, so a "?" before the "@" is kept.
   return unwrap(text.replace(/(@[^?]*)\?[\s\S]*$/, '$1'));
 }

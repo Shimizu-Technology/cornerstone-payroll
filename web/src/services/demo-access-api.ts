@@ -11,6 +11,8 @@ export type DemoAccessEntry = {
   added_at: string;
   added_by_name: string | null;
   has_login: boolean;
+  /** Also in DEMO_EMAIL_ALLOWLIST, so removing it here changes nothing for this address. */
+  also_on_server: boolean;
 };
 
 export type DemoAccessSummary = {

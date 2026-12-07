@@ -23,25 +23,19 @@ class DemoEmailApproval < ApplicationRecord
     address = DemoOutbound.normalize(email)
     return false if company_id.blank? || address.nil?
 
-    # Checked first, so a missing grant answers false instead of aborting
-    # the caller's transaction.
-    return false unless function_executable?
-
     binds = [
       ActiveRecord::Relation::QueryAttribute.new("company_id", Integer(company_id), ActiveRecord::Type::Integer.new(limit: 8)),
       ActiveRecord::Relation::QueryAttribute.new("email", address, ActiveRecord::Type::String.new)
     ]
-    connection.select_value("SELECT payroll_demo_email_approved($1, $2)", "Demo email approval check", binds) == true
+    # In its own savepoint, so a failure (say, a missing grant) answers false
+    # without aborting the caller's transaction.
+    transaction(requires_new: true) do
+      connection.select_value("SELECT payroll_demo_email_approved($1, $2)", "Demo email approval check", binds) == true
+    end
   rescue ActiveRecord::StatementInvalid => error
     Rails.logger.warn("[DemoEmailApproval] approval check failed closed: #{error.class}")
     false
   end
-
-  def self.function_executable?
-    bind = ActiveRecord::Relation::QueryAttribute.new("function", FUNCTION, ActiveRecord::Type::String.new)
-    connection.select_value("SELECT has_function_privilege(to_regprocedure($1), 'EXECUTE')", "Demo email approval function check", [ bind ]) == true
-  end
-  private_class_method :function_executable?
 
   private
 

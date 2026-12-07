@@ -17,6 +17,8 @@
 module DemoAccess
   NOT_APPROVED_MESSAGE = "isn't approved for this demo. Ask an admin to add this email under Settings → Demo access, or use an approved demo address."
   NOT_APPROVED_SENTENCE = "This email #{NOT_APPROVED_MESSAGE}".freeze
+  # A demo's own logins: their addresses must be on its list.
+  DEMO_LOGIN_ROLES = %w[client portal_employee].freeze
 
   class Error < StandardError; end
 
@@ -100,9 +102,18 @@ module DemoAccess
         approval.destroy!
         audit!(company, actor, "demo_access#email_removed", approval, email: approval.email, source: approval.source,
           had_login: login_emails(company).include?(approval.email))
+        # Open sockets close once the change commits, if the login has lost
+        # all access; channels also recheck each delivery, so a login that
+        # keeps another demo stops getting this one's messages.
+        ActiveRecord.after_all_transactions_commit { revoke_sessions!(approval.email) }
         approval
       end
     end
+  end
+
+  def revoke_sessions!(email)
+    User.where(role: DEMO_LOGIN_ROLES, practice_company_id: nil).where("LOWER(email) = ?", email)
+      .find_each { |user| PayrollAccess::RevocationDispatcher.call(user) }
   end
 
   def set_only_listed!(company:, value:, actor:)
@@ -139,7 +150,8 @@ module DemoAccess
         server_entries: viewer&.super_admin? ? DemoOutbound.allowlist.sort.map { |email| { email: email, has_login: logins.include?(email) } } : [],
         app_entries: approvals.map do |approval|
           { id: approval.id, email: approval.email, source: approval.source, added_at: approval.created_at.iso8601,
-            added_by_name: approval.created_by&.name, has_login: logins.include?(approval.email) }
+            added_by_name: approval.created_by&.name, has_login: logins.include?(approval.email),
+            also_on_server: DemoOutbound.allowed?(approval.email) }
         end
       }
     end
@@ -149,8 +161,10 @@ module DemoAccess
   # its own logins, client logins from another demo assigned to it, and
   # employee-app logins with an open link to it.
   def login_emails(company)
-    logins = User.where(role: %w[client portal_employee], practice_company_id: nil, active: true)
-    links = EmployeeAccountLink.where(company_id: company.id).where.not(status: %w[revoked former]).where.not(user_id: nil)
+    logins = User.where(role: DEMO_LOGIN_ROLES, practice_company_id: nil, active: true)
+    links = EmployeeAccountLink.where(company_id: company.id).where.not(user_id: nil)
+      .where("employee_account_links.status IN ('invited', 'active') OR " \
+        "(employee_account_links.status = 'former' AND employee_account_links.former_access_until > ?)", Time.current)
     logins.where(company_id: company.id)
       .or(logins.where(id: CompanyAssignment.active_access.where(company_id: company.id).select(:user_id)))
       .or(logins.where(id: links.select(:user_id)))

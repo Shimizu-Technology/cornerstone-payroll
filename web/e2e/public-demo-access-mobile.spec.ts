@@ -5,13 +5,13 @@ import { expect, test, type Page } from '@playwright/test';
 // tall, and the switch, add and remove work.
 const longEmail = 'reviewer+harbor-finch-kitchen-manager@demo-mail-for-long-addresses.example';
 
-type Entry = { id: number; email: string; source: 'admin_added' | 'client_invite'; added_at: string; added_by_name: string | null; has_login: boolean };
+type Entry = { id: number; email: string; source: 'admin_added' | 'client_invite'; added_at: string; added_by_name: string | null; has_login: boolean; also_on_server: boolean };
 
 async function mockDemoAccess(page: Page) {
   const state = {
     only_listed_addresses: false,
     app_entries: [
-      { id: 5, email: longEmail, source: 'client_invite', added_at: '2026-12-08T09:30:00Z', added_by_name: 'Avery Admin', has_login: true },
+      { id: 5, email: longEmail, source: 'client_invite', added_at: '2026-12-08T09:30:00Z', added_by_name: 'Avery Admin', has_login: true, also_on_server: false },
     ] as Entry[],
   };
   const summary = () => ({
@@ -48,7 +48,7 @@ async function mockDemoAccess(page: Page) {
       body = summary();
     } else if (path.endsWith('/admin/demo_access/14/emails')) {
       const email = String(request.postDataJSON().email);
-      state.app_entries = [...state.app_entries, { id: 6, email, source: 'admin_added', added_at: '2026-12-08T10:00:00Z', added_by_name: 'Review Owner', has_login: false }];
+      state.app_entries = [...state.app_entries, { id: 6, email, source: 'admin_added', added_at: '2026-12-08T10:00:00Z', added_by_name: 'Review Owner', has_login: false, also_on_server: false }];
       body = summary();
       status = 201;
     } else if (/\/admin\/demo_access\/14\/emails\/\d+$/.test(path)) {

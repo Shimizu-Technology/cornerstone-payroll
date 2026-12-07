@@ -24,7 +24,7 @@ const summary = (overrides: Partial<DemoAccessSummary> = {}): DemoAccessSummary 
   server_entries: [{ email: 'reviewer+manager@demo-mail.example', has_login: true }],
   app_entries: [{
     id: 5, email: 'tester+one@example.org', source: 'client_invite', added_at: '2026-12-08T09:30:00Z',
-    added_by_name: 'Avery Admin', has_login: true,
+    added_by_name: 'Avery Admin', has_login: true, also_on_server: false,
   }],
   ...overrides,
 });
@@ -143,6 +143,33 @@ describe('Demo access page', () => {
     await user.click(remove);
     expect(api.removeEmail).toHaveBeenCalledExactlyOnceWith(14, 5);
     expect(await screen.findByText(/No emails added here yet/)).toBeTruthy();
+  });
+
+  it('says removing an address also set on the server changes nothing for it', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    api.show.mockResolvedValue({ data: summary({ app_entries: [{ ...summary().app_entries[0], also_on_server: true }] }) });
+    const user = userEvent.setup();
+    render(<DemoAccess />);
+
+    await user.click(await screen.findByRole('button', { name: 'Remove tester+one@example.org' }));
+    expect(confirm).toHaveBeenCalledWith(
+      "Remove tester+one@example.org from this list? It's also set on the server, so nothing changes for them until it's removed there too.",
+    );
+    expect(api.removeEmail).not.toHaveBeenCalled();
+  });
+
+  it('ignores a save response for a demo that is no longer selected', async () => {
+    api.setOnlyListed.mockResolvedValue({ data: summary({ company: { id: 16, name: 'Harbor Finch Catering' }, only_listed_addresses: true }) });
+    const user = userEvent.setup();
+    render(<DemoAccess />);
+
+    const toggle = await screen.findByRole('switch', { name: 'Only allow listed addresses' });
+    await user.click(toggle);
+    await waitFor(() => expect(api.setOnlyListed).toHaveBeenCalledOnce());
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByText('Harbor Finch Catering')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('');
   });
 
   it('says so when the organization has no demo company', async () => {

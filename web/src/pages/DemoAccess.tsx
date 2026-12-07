@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -26,6 +26,9 @@ export function DemoAccess() {
   const emailId = useId();
   const [companies, setCompanies] = useState<DemoAccessCompany[] | null>(null);
   const [companyId, setCompanyId] = useState<number | null>(null);
+  // The demo on screen right now, for telling a late save response apart.
+  const selectedCompanyId = useRef<number | null>(null);
+  selectedCompanyId.current = companyId;
   const [summary, setSummary] = useState<DemoAccessSummary | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -59,15 +62,18 @@ export function DemoAccess() {
   }, [companyId, loadAttempt]);
 
   const run = useCallback(async (key: 'switch' | 'add' | number, action: () => Promise<{ data: DemoAccessSummary }>, done: string) => {
+    const company = selectedCompanyId.current;
     setBusy(key);
     setStatus(null);
     try {
       const { data } = await action();
-      // A result for a demo that is no longer selected never replaces the one on screen.
-      setSummary((current) => (current && current.company.id !== data.company.id ? current : data));
+      // A response for a demo that is no longer selected changes nothing on screen.
+      if (data.company.id !== selectedCompanyId.current) return false;
+      setSummary(data);
       setStatus({ tone: 'success', text: done });
       return true;
     } catch (error) {
+      if (company !== selectedCompanyId.current) return false;
       if (key === 'add') setEmailError(errorText(error, 'Could not add this email.'));
       else setStatus({ tone: 'error', text: errorText(error, 'Could not save. Try again.') });
       return false;
@@ -99,9 +105,11 @@ export function DemoAccess() {
 
   const removeEmail = (entry: DemoAccessEntry) => {
     if (!summary || busy !== null) return;
-    const warning = entry.has_login
-      ? `Remove ${entry.email}? Their login to this demo stops working and they stop getting its emails.`
-      : `Remove ${entry.email}? They can't be invited to this demo until it's added again.`;
+    const warning = entry.also_on_server
+      ? `Remove ${entry.email} from this list? It's also set on the server, so nothing changes for them until it's removed there too.`
+      : entry.has_login
+        ? `Remove ${entry.email}? Their login to this demo stops working and they stop getting its emails.`
+        : `Remove ${entry.email}? They can't be invited to this demo until it's added again.`;
     if (!window.confirm(warning)) return;
     void run(entry.id, () => demoAccessApi.removeEmail(summary.company.id, entry.id), `${entry.email} was removed.`);
   };

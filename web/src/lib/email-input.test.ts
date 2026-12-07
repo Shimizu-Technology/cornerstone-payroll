@@ -9,6 +9,12 @@ describe('cleanEmailInput', () => {
     expect(cleanEmailInput('<mailto:name%2Btag@example.com>')).toBe('name+tag@example.com');
   });
 
+  it('takes the "to" field of a mailto link with no address part', () => {
+    expect(cleanEmailInput('mailto:?to=alice%2Btag@example.org&subject=Hi')).toBe('alice+tag@example.org');
+    expect(cleanEmailInput('mailto:?subject=Hi')).toBe('');
+    expect(cleanEmailInput('mailto:')).toBe('');
+  });
+
   it('leaves an ordinary address and its case alone', () => {
     expect(cleanEmailInput('Name+Tag@Example.com')).toBe('Name+Tag@Example.com');
     expect(cleanEmailInput('')).toBe('');

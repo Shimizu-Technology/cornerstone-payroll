@@ -69,6 +69,14 @@ RSpec.describe "Demo access", type: :request do
       expect(DemoEmailApproval.count).to eq(0)
     end
 
+    it "rejects an empty mailto link as a missing address instead of failing" do
+      invite_client("mailto:")
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include("Email can't be blank")
+      expect(DemoEmailApproval.count).to eq(0)
+    end
+
     it "refuses an unlisted address with what to do while the switch is on" do
       DemoAccess.set_only_listed!(company: demo, value: true, actor: admin)
       invite_client("fresh@example.org")

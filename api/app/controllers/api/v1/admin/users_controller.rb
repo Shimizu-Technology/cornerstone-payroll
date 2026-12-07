@@ -79,7 +79,8 @@ module Api
           user.invitation_status = "pending"
           user.invited_by = current_user
           user.invited_at = Time.current
-          user.name = user.email.split("@").first.titleize if user.name.blank?
+          # A blank address leaves the name blank too; validation names both.
+          user.name = user.email.to_s.split("@").first.to_s.titleize.presence if user.name.blank?
 
           demo_targets = []
           if user.client? && company_ids_provided
