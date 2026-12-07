@@ -143,7 +143,7 @@ module Parity
           create_correction_run generate_fit_check override_client_approval
           payroll_field_inputs prepare_promoted_payment promoted_payment_preview
           record_client_approval refresh_setup reopen_unpaid retry_stuck_job
-          review_wage_warning supplemental_pay_periods
+          review_wage_warning supplemental_pay_periods supplemental_withholding_method
         ]
       }),
       exempt_actions("app/controllers/api/v1/admin/reports_controller.rb", {
