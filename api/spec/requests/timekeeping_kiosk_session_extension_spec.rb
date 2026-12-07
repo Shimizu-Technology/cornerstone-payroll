@@ -148,6 +148,27 @@ RSpec.describe "Kiosk session extension", type: :request do
     end
   end
 
+  it "answers a repeat at the same instant, and a small step back, with the stored expiry before the cap" do
+    token = sign_in!.fetch("session_token")
+    at("2026-12-04 09:00:30") do
+      expect(extend!(token)).to have_http_status(:ok), response.body
+      stored = session_row.expires_at
+      expect(stored).to eq(guam.local(2026, 12, 4, 9, 2, 30))
+
+      expect(extend!(token)).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("expires_at" => guam_iso("2026-12-04 09:02:30"), "ttl_seconds" => 120,
+        "session_max_expires_at" => guam_iso("2026-12-04 09:15:00"))
+      expect(session_row.expires_at).to eq(stored)
+    end
+
+    # The clock stepped back a little: the expiry only moves forward, so it stays.
+    at("2026-12-04 09:00:20") do
+      expect(extend!(token)).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("expires_at" => guam_iso("2026-12-04 09:02:30"))
+      expect(session_row.expires_at).to eq(guam.local(2026, 12, 4, 9, 2, 30))
+    end
+  end
+
   it "caps the extension at the tablet's own expiry" do
     in_company { TimekeepingKioskDevice.find(@device[:id]).update!(expires_at: guam.local(2026, 12, 4, 9, 3)) }
     token = sign_in!.fetch("session_token")

@@ -1779,7 +1779,7 @@ module Timekeeping
             "evidence_summary" => exc.evidence_summary,
             "recorded_at" => self.class.format_precise_iso8601(exc.recorded_at, exc.timezone),
             "actor_user_id" => exc.actor_user_id,
-            "actor_name" => exc.actor_user&.name,
+            "actor_name" => exc.actor_user&.name.presence,
             "actor_label" => exc.actor_label
           }
         end,

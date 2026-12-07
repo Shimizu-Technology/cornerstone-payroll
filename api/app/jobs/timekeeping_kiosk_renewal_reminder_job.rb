@@ -33,6 +33,13 @@ class TimekeepingKioskRenewalReminderJob < ApplicationJob
   end
 
   def remind_company!(company_id, now)
+    # Same gates as the admin and tablet paths: an inactive, non-operating,
+    # non-demo or practice-copy company, a deactivated organization, or a
+    # switch that is off gets no reminders and no reminded-at writes.
+    company = Company.find_by(id: company_id)
+    return unless company&.active? && company.operating? && company.demo? && !company.practice_copy? &&
+      company.organization&.active? && ModuleSwitch.on?(company, Timekeeping::Kiosk::SWITCH_KEY)
+
     # A tablet paired under an earlier activation, or at an archived site,
     # can't be renewed, so it isn't reminded.
     open_activation_id = CompanyModuleSwitch.open.where(company_id: company_id, key: Timekeeping::Kiosk::SWITCH_KEY).pick(:id)

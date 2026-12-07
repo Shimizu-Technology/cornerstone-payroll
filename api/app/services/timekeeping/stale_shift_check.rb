@@ -89,6 +89,8 @@ module Timekeeping
 
         start_at = local_time(zone, date, schedule.start_time_minutes)
         end_at = local_time(zone, schedule.crosses_midnight ? date + 1 : date, schedule.end_time_minutes)
+        next if end_at <= start_at
+
         window_start = start_at - (schedule.early_clock_in_minutes + MATCH_LEAD_MINUTES).minutes
         midpoint = start_at + ((end_at - start_at) / 2)
         next unless clocked_in_at >= window_start && clocked_in_at < midpoint

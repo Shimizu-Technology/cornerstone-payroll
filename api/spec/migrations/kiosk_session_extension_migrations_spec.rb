@@ -65,6 +65,22 @@ RSpec.describe "Kiosk session extension and renewal reminder migrations" do
     end.to raise_error(ActiveRecord::IrreversibleMigration, /kiosk history must be retained/)
   end
 
+  def expect_owner_under_forced_rls_fails_closed(connection, table, migration)
+    role = "kiosk_b4a_owner_#{SecureRandom.hex(4)}"
+    connection.execute("CREATE ROLE #{role} NOLOGIN NOSUPERUSER NOBYPASSRLS")
+    connection.execute("ALTER TABLE #{table} OWNER TO #{role}")
+    guarded = TimekeepingKioskGuards::KIOSK_TABLES + TimekeepingKioskGuards::KIOSK_EVIDENCE_TABLES
+    connection.execute("GRANT SELECT, UPDATE ON #{guarded.join(', ')} TO #{role}")
+    expect do
+      ApplicationRecord.transaction(requires_new: true) do
+        connection.execute("SET LOCAL app.current_company_id = '999999999'")
+        connection.execute("SET LOCAL ROLE #{role}")
+        expect(connection.select_value("SELECT count(*) FROM #{table}")).to eq(0)
+        migrate(migration, :down)
+      end
+    end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+  end
+
   after { TimekeepingKioskDevice.reset_column_information }
 
   describe AllowKioskSessionExtension do
@@ -126,6 +142,15 @@ RSpec.describe "Kiosk session extension and renewal reminder migrations" do
         expect(check_definition(connection, :timekeeping_kiosk_sessions, "tk_kiosk_sessions_expiry_window_check")).to be_present
       end
     end
+
+    it "turns row security off for its checks, so a non-superuser owner under forced RLS fails closed" do
+      ApplicationRecord.with_connection do |connection|
+        insert_session!(connection)
+        force_rls!(connection, "timekeeping_kiosk_sessions")
+        expect_owner_under_forced_rls_fails_closed(connection, "timekeeping_kiosk_sessions", described_class.new)
+        expect(check_definition(connection, :timekeeping_kiosk_sessions, "tk_kiosk_sessions_expiry_window_check")).to be_present
+      end
+    end
   end
 
   describe AddRenewalRemindersToKioskDevices do
@@ -146,6 +171,15 @@ RSpec.describe "Kiosk session extension and renewal reminder migrations" do
         insert_device!(connection)
         force_rls!(connection, "timekeeping_kiosk_devices")
         expect_refused_without_company_scope(connection, described_class.new)
+        expect(connection.column_exists?(:timekeeping_kiosk_devices, :renewal_1d_reminded_at)).to be(true)
+      end
+    end
+
+    it "turns row security off for its checks, so a non-superuser owner under forced RLS fails closed" do
+      ApplicationRecord.with_connection do |connection|
+        insert_device!(connection)
+        force_rls!(connection, "timekeeping_kiosk_devices")
+        expect_owner_under_forced_rls_fails_closed(connection, "timekeeping_kiosk_devices", described_class.new)
         expect(connection.column_exists?(:timekeeping_kiosk_devices, :renewal_1d_reminded_at)).to be(true)
       end
     end

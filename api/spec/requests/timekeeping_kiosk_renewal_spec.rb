@@ -113,6 +113,14 @@ RSpec.describe "Kiosk renewal", type: :request do
       expect_refused("expired")
     end
 
+    it "answers a renewal in the instant of pairing with the unchanged tablet, not the 90-day limit" do
+      expect(renew!).to have_http_status(:ok), response.body
+      expect(response.parsed_body["device"]).to include("expires_at" => (paired_at + 30.days).utc.iso8601,
+        "renew_limit_at" => (paired_at + 90.days).utc.iso8601)
+      expect(device_row.expires_at).to eq(paired_at + 30.days)
+      expect(in_company { AuditLog.where(company_id: company.id, action: "timekeeping_kiosk#device_renewed").count }).to eq(0)
+    end
+
     it "refuses revoked, pending, re-pair-required, expired and archived-site tablets" do
       travel_to(paired_at + 31.days) { renew! }
       expect_refused("expired")
@@ -222,6 +230,40 @@ RSpec.describe "Kiosk renewal", type: :request do
       travel_to(paired_at + 23.days) { described_class.perform_now }
       expect(renewal_events).to be_empty
       expect(device_row.renewal_7d_reminded_at).to be_nil
+    end
+
+    it "tells a tablet at its 90-day limit to be set up again, not renewed" do
+      in_company { TimekeepingKioskDevice.find(@device[:id]).update!(expires_at: paired_at + 90.days) }
+
+      travel_to(paired_at + 83.days) { described_class.perform_now }
+      event = renewal_events.sole
+      expect(event.metadata).to include("window" => "7d", "renewable" => false, "expires_at" => (paired_at + 90.days).utc.iso8601)
+      email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "immediate", events: [ event ])
+      expect(email.lines).to include("Counter Tablet at Tamuning Clinic: setup ends in 7 days.")
+      expect(email.lines.join(" ")).to include("Set it up again in Site kiosks with a new code")
+      expect(email.lines.join(" ")).not_to include("Renew it")
+    end
+
+    it "marks a renewable tablet's reminder as renewable, with the renew copy" do
+      travel_to(paired_at + 23.days) { described_class.perform_now }
+      event = renewal_events.sole
+      expect(event.metadata).to include("renewable" => true)
+      email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "immediate", events: [ event ])
+      expect(email.lines.join(" ")).to include("Renew it in Site kiosks")
+    end
+
+    {
+      "a company that isn't a demo" => ->(_spec) { allow_any_instance_of(Company).to receive(:demo?).and_return(false) },
+      "an inactive company" => ->(spec) { spec.company.update_columns(active: false) },
+      "an inactive organization" => ->(spec) { spec.organization.update_columns(status: "suspended") },
+      "a practice copy" => ->(spec) { allow_any_instance_of(Company).to receive(:practice_copy?).and_return(true) }
+    }.each do |label, disable|
+      it "sends nothing and writes no reminded-at for #{label}" do
+        instance_exec(self, &disable)
+        travel_to(paired_at + 23.days) { described_class.perform_now }
+        expect(renewal_events).to be_empty
+        expect(device_row).to have_attributes(renewal_7d_reminded_at: nil, renewal_1d_reminded_at: nil)
+      end
     end
 
     it "is scheduled hourly in production" do
