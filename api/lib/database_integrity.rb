@@ -13,6 +13,7 @@ require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 require_relative "../db/migrate/support/company_organization_move_guard"
 require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
+require_relative "../db/migrate/support/tax_audit_log_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -23,7 +24,9 @@ module DatabaseIntegrity
   # current_user must stay SECURITY INVOKER with a pinned search_path.
   FUNCTION_ATTRIBUTES = {
     CompanyOrganizationMoveGuard::FUNCTION_NAME => CompanyOrganizationMoveGuard::FUNCTION_ATTRIBUTES,
-    IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_NAME => IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_ATTRIBUTES
+    IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_NAME => IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_ATTRIBUTES,
+    TaxAuditLogGuards::TRIGGER_FUNCTION_NAME => TaxAuditLogGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    TaxAuditLogGuards::APPEND_NAME => TaxAuditLogGuards::APPEND_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -101,7 +104,8 @@ module DatabaseIntegrity
       TimekeepingShiftReviewGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
       CompanyOrganizationMoveGuard.schema_sql(schema) +
-      IsolatedTaxRlsRuntimeFunctions.schema_sql(schema)
+      IsolatedTaxRlsRuntimeFunctions.schema_sql(schema) +
+      TaxAuditLogGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

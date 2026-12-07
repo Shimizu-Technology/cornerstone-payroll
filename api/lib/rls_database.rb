@@ -2,6 +2,7 @@
 
 require_relative "rls_tables"
 require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
+require_relative "../db/migrate/support/tax_audit_log_guards"
 
 module RlsDatabase
   class InvalidRuntimeRoleError < RuntimeError; end
@@ -129,6 +130,20 @@ module RlsDatabase
       connection.transaction do
         connection.execute("SET LOCAL lock_timeout = '3s'")
         connection.execute(install_policy_sql(connection, schema, table))
+      end
+    end
+    install_tax_policies!(connection)
+  end
+
+  # Reinstalls the registered Tax policies (always enabled and forced) on every
+  # Tax table that exists, so a schema load restores them with Payroll's.
+  def self.install_tax_policies!(connection)
+    RlsTables::RLS_TAX_PROTECTED_TABLES.each do |table|
+      next unless connection.select_value("SELECT to_regclass(#{connection.quote(table)}) IS NOT NULL")
+
+      connection.transaction do
+        connection.execute("SET LOCAL lock_timeout = '3s'")
+        install_tax_policy!(connection, table)
       end
     end
   end
@@ -339,10 +354,15 @@ module RlsDatabase
   ].freeze
   POLICY_COMMANDS = { "ALL" => "*", "SELECT" => "r", "INSERT" => "a", "UPDATE" => "w", "DELETE" => "d" }.freeze
   ISOLATED_GUC_READERS = IsolatedTaxRlsRuntimeFunctions::GUC_READERS.keys.map { |name| "#{name}()" }.freeze
-  # Isolated SECURITY DEFINER function => provolatile. p2.02 through p3.05
-  # register the other seven functions here.
+  # Isolated SECURITY DEFINER function => provolatile. p2.03 through p3.05
+  # register the other six functions here.
   ISOLATED_SECURITY_DEFINER_FUNCTIONS = {
-    IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_SIGNATURE => "s"
+    IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_SIGNATURE => "s",
+    TaxAuditLogGuards::APPEND_SIGNATURE => "v"
+  }.freeze
+  # Append-only isolated table => [trigger function, { trigger => tgtype }].
+  ISOLATED_APPEND_ONLY_TRIGGERS = {
+    TaxAuditLogGuards::TABLE => [ TaxAuditLogGuards::TRIGGER_FUNCTION_SIGNATURE, TaxAuditLogGuards::TRIGGERS ].freeze
   }.freeze
   # Registered isolated tables payroll_app may only read; writes go through a
   # SECURITY DEFINER function.
@@ -565,7 +585,28 @@ module RlsDatabase
         failures << "payroll_app must hold SELECT only on #{table}"
       end
     end
-    failures
+    failures + isolated_append_only_failures(connection)
+  end
+
+  # Both immutability triggers must stay enabled with their exact timing and
+  # events, call the SECURITY INVOKER guard with a pinned search_path, and have
+  # no column list, so a grant drift still can't change a row.
+  def self.isolated_append_only_failures(connection)
+    ISOLATED_APPEND_ONLY_TRIGGERS.select { |table, _| RlsTables::RLS_TAX_PROTECTED_TABLES.include?(table) }
+      .flat_map do |table, (function, triggers)|
+        guard = "to_regprocedure(#{connection.quote(function)})"
+        ready = connection.select_value(<<~SQL)
+          SELECT count(*) = #{triggers.size} AND bool_and(NOT p.prosecdef) AND
+                 bool_and(coalesce('search_path=pg_catalog, pg_temp' = ANY (p.proconfig), false))
+          FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+          WHERE t.tgrelid = to_regclass(#{connection.quote(table)}) AND NOT t.tgisinternal
+            AND t.tgenabled IN ('O', 'A') AND t.tgfoid = #{guard} AND cardinality(t.tgattr::int2[]) = 0 AND t.tgqual IS NULL
+            AND (t.tgname, t.tgtype) IN (#{triggers.map { |name, type| "(#{connection.quote(name)}, #{Integer(type)})" }.join(', ')})
+        SQL
+        next [] if ready == true || connection.select_value("SELECT to_regclass(#{connection.quote(table)}) IS NULL")
+
+        [ "#{table} append-only triggers are missing, disabled or changed" ]
+      end
   end
 
   def self.isolated_runtime_status(connection)

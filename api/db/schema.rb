@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_110000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6079,6 +6079,42 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.check_constraint "status::text = ANY (ARRAY['succeeded'::character varying, 'partial'::character varying, 'failed'::character varying, 'skipped'::character varying]::text[])", name: "storage_backup_runs_status_allowed"
   end
 
+  create_table "tax_audit_logs", force: :cascade do |t|
+    t.bigint "organization_id"
+    t.bigint "actor_user_id"
+    t.string "actor_type", null: false
+    t.string "actor_label"
+    t.string "event_category", null: false
+    t.string "action", null: false
+    t.string "outcome", null: false
+    t.integer "http_status"
+    t.string "resource_type"
+    t.string "resource_id"
+    t.bigint "tax_client_id"
+    t.text "reason"
+    t.string "ip_address"
+    t.string "user_agent"
+    t.string "request_id"
+    t.jsonb "metadata", default: {}, null: false
+    t.timestamptz "occurred_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
+    t.timestamptz "created_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
+    t.string "legacy_source_id"
+    t.string "legacy_actor_name"
+    t.string "legacy_actor_email"
+    t.index [ "actor_user_id", "occurred_at" ], name: "idx_tax_audit_logs_actor_occurred_at", order: { occurred_at: :desc }
+    t.index [ "organization_id", "event_category", "occurred_at" ], name: "idx_tax_audit_logs_org_category_occurred_at", order: { occurred_at: :desc }
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_audit_logs_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id", "occurred_at" ], name: "idx_tax_audit_logs_org_occurred_at", order: { occurred_at: :desc }
+    t.index [ "organization_id", "tax_client_id", "occurred_at" ], name: "idx_tax_audit_logs_org_client_occurred_at", order: { occurred_at: :desc }
+    t.check_constraint "actor_type::text = ANY (ARRAY['staff'::character varying, 'tax_client'::character varying, 'public_intake'::character varying, 'system'::character varying, 'anonymous'::character varying]::text[])", name: "tax_audit_logs_actor_type_check"
+    t.check_constraint "char_length(btrim(action::text)) >= 1 AND char_length(btrim(action::text)) <= 200", name: "tax_audit_logs_action_check"
+    t.check_constraint "event_category::text = ANY (ARRAY['read'::character varying, 'download'::character varying, 'upload'::character varying, 'export'::character varying, 'mutation'::character varying, 'security'::character varying, 'system_scope'::character varying]::text[])", name: "tax_audit_logs_event_category_check"
+    t.check_constraint "http_status IS NULL OR http_status >= 100 AND http_status <= 599", name: "tax_audit_logs_http_status_check"
+    t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "tax_audit_logs_metadata_object"
+    t.check_constraint "legacy_source_id IS NULL OR organization_id IS NOT NULL", name: "tax_audit_logs_legacy_source_organization_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['success'::character varying, 'denied'::character varying, 'error'::character varying]::text[])", name: "tax_audit_logs_outcome_check"
+  end
+
   create_table "tax_brackets", force: :cascade do |t|
     t.decimal "base_tax", precision: 12, scale: 2
     t.integer "bracket_order", null: false
@@ -8540,6 +8576,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
   add_foreign_key "solid_queue_ready_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_recurring_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_scheduled_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
+  add_foreign_key "tax_audit_logs", "organizations", on_delete: :restrict
+  add_foreign_key "tax_audit_logs", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "tax_brackets", "filing_status_configs"
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
   add_foreign_key "tax_staff_access_grants", "organizations", on_delete: :restrict

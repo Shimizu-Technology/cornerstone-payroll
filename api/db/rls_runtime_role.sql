@@ -6,6 +6,8 @@ GRANT USAGE ON SCHEMA public TO payroll_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO payroll_app;
 -- audit_logs is append-only for the runtime role (WISP addendum G-8).
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM payroll_app;
+-- tax_audit_logs is read-only for the runtime role; tax_audit_log_append is its only writer (#969).
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.tax_audit_logs FROM payroll_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO payroll_app;
 -- The only cross-company read the runtime role gets: a decision, never rows.
 GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
@@ -16,6 +18,9 @@ GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO p
 -- entitlements and custom domain limit only through this resolver (#968). The
 -- app_try_* policy helpers keep PostgreSQL's default PUBLIC EXECUTE.
 GRANT EXECUTE ON FUNCTION organization_module_runtime_state(bigint) TO payroll_app;
+-- Append-only Tax audit writer; it refuses another scope's organization and
+-- runtime-supplied timestamps or legacy ids outside the Tax system scope (#969).
+GRANT EXECUTE ON FUNCTION tax_audit_log_append(bigint, text, text, text, text, bigint, text, integer, text, text, bigint, text, text, text, text, jsonb, timestamptz, text, text, text) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.

@@ -212,12 +212,12 @@ RSpec.describe "Isolated Tax RLS foundation", :rls do
     TenantScope.with_public_tax_intake(org_b.id, submission_a) { expect(visible_notes).to be_empty }
   end
 
-  it "requires a reason and actor for as_tax_system, which never sets a company and calls the audit hook" do
+  it "requires a reason and actor for as_tax_system, which never sets a company and writes a Tax audit entry" do
     seed_payroll!
     enforce_as_runtime_role!
     seed_probes!
     calls = []
-    allow(TenantScope).to receive(:tax_system_audit_hook).and_return(->(**args) { calls << args })
+    allow(TaxAuditLog).to receive(:append!).and_wrap_original { |original, **args| calls << args; original.call(**args) }
     allow(Rails.logger).to receive(:info).and_call_original
 
     expect { TenantScope.as_tax_system(reason: "", actor: "spec") { } }.to raise_error(ArgumentError, /reason/)
@@ -233,7 +233,8 @@ RSpec.describe "Isolated Tax RLS foundation", :rls do
       payroll_hidden("departments")
       payroll_hidden("organization_module_switches")
     end
-    expect(calls).to eq([ { reason: "Backfill", actor: "job:spec" } ])
+    expect(calls).to contain_exactly(include(reason: "Backfill", actor_type: "system", actor_label: "job:spec",
+      event_category: "system_scope", action: "tax_system_scope", organization_id: nil))
     expect(TenantScope.current).to be_nil
     expect(Rails.logger).to have_received(:info).with(/"event":"tax_system_scope".*"reason":"Backfill"/)
     expect(settings.values).to all(eq(""))
@@ -460,11 +461,12 @@ RSpec.describe "Isolated Tax RLS foundation", :rls do
     it "requires SELECT-only runtime access to a registered tax_audit_logs" do
       stub_const("RlsTables::RLS_TAX_PROTECTED_TABLES", [ PROBE, "tax_audit_logs" ].freeze)
       stub_const("RlsTables::RLS_TAX_POLICY_OPTIONS", { PROBE => PROBE_OPTIONS, "tax_audit_logs" => { staff: :select } }.freeze)
-      connection.execute("CREATE TABLE tax_audit_logs (id bigserial PRIMARY KEY, organization_id bigint NOT NULL)")
-      RlsDatabase.install_tax_policy!(connection, "tax_audit_logs")
       enforce_as_runtime_role!
-      expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([ "payroll_app must hold SELECT only on tax_audit_logs" ])
+      expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([])
 
+      # A runtime role script that re-grants writes without the re-revoke.
+      as_owner { connection.execute("GRANT INSERT, UPDATE, DELETE ON tax_audit_logs TO payroll_app") }
+      expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([ "payroll_app must hold SELECT only on tax_audit_logs" ])
       as_owner { connection.execute("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON tax_audit_logs FROM payroll_app") }
       expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([])
 

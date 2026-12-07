@@ -25,10 +25,6 @@ class TenantScope
     [ name == "app.current_organization_id" ? :organization_id : name.delete_prefix("app.").to_sym, name ]
   end.freeze
 
-  # Called with reason: and actor: inside every as_tax_system scope. p2.02
-  # wires it to tax_audit_log_append; it must not swallow its own failures.
-  class_attribute :tax_system_audit_hook, instance_accessor: false, default: nil
-
   def self.with_company(company_id, &)
     refuse_inside_isolated_scope!
     return yield unless RlsContextGuard.enabled?
@@ -80,14 +76,23 @@ class TenantScope
   # combination the Tax system policies accept. Plain as_system ('system')
   # never matches them, and 'tax_system' is not Payroll's system mode, so
   # every Payroll company-scoped table fails closed inside this scope.
-  def self.as_tax_system(reason:, actor:, &)
+  #
+  # Every entry first appends a tax_audit_logs row with the actor, reason,
+  # organization_id (only recorded; the scope still sees every organization)
+  # and metadata (#969). If that write fails the block never runs.
+  def self.as_tax_system(reason:, actor:, organization_id: nil, action: "tax_system_scope", metadata: {}, &)
     raise ArgumentError, "TenantScope requires a Tax system reason" if reason.blank?
     raise ArgumentError, "TenantScope requires a Tax system actor" if actor.blank?
+    raise ArgumentError, "TenantScope requires a Tax system action" if action.blank?
 
+    organization_id = positive_id!(organization_id, "organization") unless organization_id.nil?
     enter_isolated("tax_system", isolated_settings(tax_scope: "system"), rls_mode: "tax_system") do
+      TaxAuditLog.append!(
+        organization_id: organization_id, event_category: "system_scope", action: action, outcome: "success",
+        reason: reason, request_id: Current.request_id, metadata: metadata, **tax_system_audit_actor(actor)
+      )
       PayrollTelemetry.log(:info, "tax_system_scope", reason: reason, actor_type: actor_type(actor),
         actor_id: actor.try(:id), request_id: Current.request_id)
-      tax_system_audit_hook&.call(reason: reason, actor: actor)
       yield
     end
   end
@@ -159,4 +164,14 @@ class TenantScope
     actor.is_a?(String) || actor.is_a?(Symbol) ? actor.to_s : actor.class.name
   end
   private_class_method :actor_type
+
+  # A User is recorded by id; any other actor (a job or task name, or a
+  # record) by a label.
+  def self.tax_system_audit_actor(actor)
+    return { actor_type: "staff", actor_user_id: actor.id } if actor.is_a?(User)
+
+    label = actor.is_a?(String) || actor.is_a?(Symbol) ? actor.to_s : [ actor.class.name, actor.try(:id) ].compact.join("#")
+    { actor_type: "system", actor_label: label }
+  end
+  private_class_method :tax_system_audit_actor
 end

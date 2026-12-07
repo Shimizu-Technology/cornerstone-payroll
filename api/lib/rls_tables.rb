@@ -117,14 +117,17 @@ module RlsTables
   # FORCE row level security unconditionally, and RlsDatabase.isolated_table_status
   # and verify_isolated_runtime! verify them separately. p2.02+ and p3.05
   # register their tables here.
-  RLS_TAX_PROTECTED_TABLES = [].freeze
+  RLS_TAX_PROTECTED_TABLES = %w[tax_audit_logs].freeze
   RLS_WEBSITE_PROTECTED_TABLES = [].freeze
 
   # RlsDatabase.install_tax_policy! options per Tax table (portal: and
   # intake: contexts); a table without an entry gets the staff and
   # as_tax_system policies only. verify_isolated_runtime! derives the
   # expected policies from the same options.
-  RLS_TAX_POLICY_OPTIONS = {}.freeze
+  RLS_TAX_POLICY_OPTIONS = {
+    # Staff read their own organization's entries; tax_audit_log_append writes.
+    "tax_audit_logs" => { staff: :select }.freeze
+  }.freeze
   # Website table => expected "name:cmd:permissive|restrictive" policy
   # signatures, registered with the Website policies in p3.05. A Website table
   # without an entry fails verify_isolated_runtime!.
