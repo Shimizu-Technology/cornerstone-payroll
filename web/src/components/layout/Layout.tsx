@@ -174,7 +174,7 @@ export function Layout() {
       />
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden">
-        <div data-app-top-bar className="sticky top-0 z-20 flex items-center justify-between border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] pt-[calc(0.75rem+env(safe-area-inset-top))] lg:hidden">
+        <div data-app-top-bar className={`sticky z-20 flex items-center justify-between border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] lg:hidden ${supportToken ? 'top-(--support-bar-height,0px) pt-3' : 'top-0 pt-[calc(0.75rem+env(safe-area-inset-top))]'}`}>
           <button
             type="button"
             className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-neutral-300 bg-white p-2 text-neutral-700 shadow-sm transition hover:bg-neutral-50"
@@ -255,13 +255,13 @@ export function Layout() {
           </div>
 
           <div
-            className={`pointer-events-none fixed inset-0 z-10 transition-opacity lg:absolute duration-300 ${
+            className={`pointer-events-none fixed inset-x-0 bottom-0 top-(--app-sticky-top) z-[35] transition-opacity lg:absolute lg:inset-0 lg:z-10 duration-300 ${
               isSwitchingCompany ? 'opacity-100' : 'opacity-0'
             }`}
             aria-hidden={!isSwitchingCompany}
           >
             <div className="absolute inset-0 bg-white/38 backdrop-blur-[1.5px]" />
-            <div className="absolute left-1/2 top-[calc(var(--app-sticky-top)+2rem)] -translate-x-1/2">
+            <div className="absolute left-1/2 top-8 -translate-x-1/2">
               <div className="inline-flex items-center gap-3 rounded-full border border-white/80 bg-white/92 px-4 py-2 text-sm text-neutral-700 shadow-lg shadow-primary-100/40">
                 <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-primary-600" />
                 <span>

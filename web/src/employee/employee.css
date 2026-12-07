@@ -168,9 +168,11 @@ html:has(.emp-shell) {
   scroll-padding-top: var(--emp-top-height, 0px);
 }
 
-/* While a dialog is open, the page behind it holds still. */
-html:has(.emp-shell):has(.emp-dialog-backdrop, [data-dialog-portal], [aria-modal="true"]) {
-  overflow: hidden;
+/* While a dialog is open, the page behind it holds still (not in print, which paginates). */
+@media screen {
+  html:has(.emp-shell):has(.emp-dialog-backdrop, [data-dialog-portal], [aria-modal="true"]) {
+    overflow: hidden;
+  }
 }
 
 /* Clerk's account modal sizes to 100vh, which runs under the browser toolbar on phones. */

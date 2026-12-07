@@ -122,5 +122,7 @@ test.describe('app shell on an iPhone', () => {
     await expect(page.getByText('demo.person14@example.test').filter({ visible: true })).toBeVisible();
     expect(await page.evaluate(() => document.scrollingElement!.scrollHeight <= window.innerHeight)).toBe(true);
     expect(await page.locator('main').evaluate((node) => getComputedStyle(node).overflowY)).toBe('auto');
+    expect(await page.locator('main').evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+    await expect(page.getByRole('button', { name: 'Open navigation' })).toBeHidden();
   });
 });

@@ -720,7 +720,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
             </div>
           </div>
 
-          <div className="max-h-[min(68vh,34rem)] overflow-y-auto p-2">
+          <div className="max-h-[min(68dvh,34rem)] overflow-y-auto p-2">
             {filteredCommands.length === 0 ? (
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>

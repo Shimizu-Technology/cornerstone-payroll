@@ -71,15 +71,16 @@ html:has([data-testid="app-shell"]) {
 }
 
 @media (width < 64rem) {
-  /* Page-level sticky bars and scrollIntoView targets sit below the sticky mobile top bar (Layout.tsx). */
+  /* Page-level sticky bars and scrollIntoView targets sit below the sticky mobile top bar (Layout.tsx),
+     and below the support view's bar, which then takes the top safe area (ClientSupportView.tsx). */
   html:has([data-testid="app-shell"]) {
-    --app-sticky-top: calc(4.25rem + 1px + env(safe-area-inset-top, 0px));
+    --app-sticky-top: calc(4.25rem + 1px + var(--support-bar-height, env(safe-area-inset-top, 0px)));
     scroll-padding-top: var(--app-sticky-top);
   }
 }
 
-@media (width < 64rem) {
-  /* While a dialog or the navigation drawer is open, the page behind it holds still. */
+@media screen and (width < 64rem) {
+  /* While a dialog or the navigation drawer is open, the page behind it holds still (not in print, which paginates). */
   html:has([data-testid="app-shell"]):has([data-dialog-portal], [aria-modal="true"]) {
     overflow: hidden;
   }
