@@ -21,6 +21,10 @@ interface User {
   assigned_company_ids: number[];
   capabilities: string[];
   company_capabilities?: Record<string, string[]>;
+  /** An active Tax staff grant (never in a support view): the Tax Practice workspace may open. */
+  tax_staff?: boolean;
+  /** Organization modules in the plan, for example org.tax_practice. */
+  organization_modules?: string[];
 }
 
 /** Why the backend refused to open an account, kept so the sign-in screen can explain it. */
@@ -64,9 +68,9 @@ const mfaRequiredProblem: AuthProblem = {
   message: 'Multi-factor authentication is required before accessing payroll.',
 };
 
-type AuthResponseUser = NonNullable<Awaited<ReturnType<typeof authApi.me>>['user']>;
+type AuthResponse = Extract<Awaited<ReturnType<typeof authApi.me>>, { user: unknown }>;
 
-function mapAuthUser(user: AuthResponseUser): User {
+function mapAuthUser({ user, roles, entitlements }: AuthResponse): User {
   return {
     id: user.id,
     email: user.email,
@@ -82,6 +86,8 @@ function mapAuthUser(user: AuthResponseUser): User {
     assigned_company_ids: user.assigned_company_ids || [],
     capabilities: user.capabilities || [],
     company_capabilities: user.company_capabilities || {},
+    tax_staff: roles?.tax_staff === true,
+    organization_modules: entitlements?.organization_modules ?? [],
   };
 }
 
@@ -125,7 +131,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     authApi.me()
       .then((res) => {
         if (!res.user) throw new Error('Could not load your account');
-        updateUser(mapAuthUser(res.user));
+        updateUser(mapAuthUser(res));
         setAuthProblem(null);
       })
       .catch((err) => { updateUser(null); setAuthProblem(authProblemFrom(err)); })
@@ -156,7 +162,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         refreshUser: async () => {
           const res = await authApi.me();
           if (!res.user) throw new Error('Could not load your account');
-          updateUser(mapAuthUser(res.user));
+          updateUser(mapAuthUser(res));
           setAuthProblem(null);
         },
       }}
@@ -251,7 +257,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (!res.user) throw new Error('Could not load your account');
-      updateUser(mapAuthUser(res.user));
+      updateUser(mapAuthUser(res));
       setAuthProblem(null);
     } catch (err) {
       const problem = authProblemFrom(err);

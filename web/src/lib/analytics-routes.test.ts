@@ -173,3 +173,11 @@ describe('analytics route-inventory parity', () => {
     }
   });
 });
+
+describe('Tax Practice analytics routes', () => {
+  it('reports a tax client page by its template, never the client ID', () => {
+    expect(resolveRouteTemplate('/tax/clients/42', 'staff')).toBe('/tax/clients/:clientId/:tab?');
+    expect(resolveRouteTemplate('/tax/clients/42/payroll', 'staff')).toBe('/tax/clients/:clientId/:tab?');
+    expect(resolveRouteTemplate('/settings/tax-practice', 'staff')).toBe('/settings/tax-practice');
+  });
+});

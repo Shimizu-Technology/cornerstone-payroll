@@ -117,6 +117,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/tools/invoices/billing-profiles/:profileId/style' },
   { path: '/settings/users' },
   { path: '/settings/organizations' },
+  { path: '/settings/tax-practice' },
   { path: '/settings/tax-config' },
   { path: '/settings/audit-logs' },
   { path: '/settings/activity' },
@@ -131,6 +132,13 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/standing-changes' },
   { path: '/pay-schedule-settings' },
   { path: '/settings/clients' },
+
+  // Tax Practice (its own shell, apart from Payroll's layout)
+  { path: '/tax' },
+  { path: '/tax/clients' },
+  { path: '/tax/clients/:clientId/:tab?' },
+  { path: '/tax/import' },
+  { path: '/tax/service-types' },
 ];
 
 /**

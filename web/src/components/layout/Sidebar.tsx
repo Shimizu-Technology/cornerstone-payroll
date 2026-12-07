@@ -42,6 +42,7 @@ import {
   PieChart,
   Smartphone,
   ToggleRight,
+  Landmark,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -144,6 +145,7 @@ const platformNavigation: NavItem[] = [
   { name: 'Organizations', href: '/settings/organizations', icon: <Building2 className="h-[18px] w-[18px] shrink-0" /> },
 ];
 const CLIENT_MANAGEMENT_PATH = '/settings/clients';
+const TAX_PRACTICE_MODULE = 'org.tax_practice';
 
 const portalAdminNavigation: NavItem[] = [
   { name: 'Pay Period Files', href: '/settings/payroll-submissions', icon: <FileSpreadsheet className="h-[18px] w-[18px] shrink-0" /> },
@@ -346,6 +348,14 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/app/w2c-corrections') return w2cCorrectionsAvailable;
     return item.href !== '/employee-app/rollout' && item.href !== '/employee-app/status';
   });
+  // Tax Practice shows only for someone with Tax access, or for an organization
+  // or platform admin whose plan includes it, so live firms without it see nothing new.
+  const canSetUpTax = (user?.role === 'org_admin' || isSuperAdmin)
+    && (user?.tax_staff === true || user?.organization_modules?.includes(TAX_PRACTICE_MODULE) === true);
+  const taxNavigation: NavItem[] = [
+    ...(user?.tax_staff ? [{ name: 'Tax Practice', href: '/tax/clients', icon: <Landmark className="h-[18px] w-[18px] shrink-0" /> }] : []),
+    ...(canSetUpTax ? [{ name: 'Tax Practice setup', href: '/settings/tax-practice', icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" /> }] : []),
+  ];
   const visibleToolsNavigation = toolsNavigation.filter((item) => {
     if (item.href === '/historical-payroll' || item.href === '/payroll-go-live') return historicalPayrollEnabled;
     if (item.href === '/tools/finance' || item.href === '/tools/invoices' || item.href === '/tools/expenses') return isAdmin;
@@ -463,6 +473,15 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 collapsed={collapsed}
                 onNavigate={onNavigate}
               />
+            </div>
+          </>
+        )}
+
+        {!isClient && taxNavigation.length > 0 && (
+          <>
+            <SectionDivider icon={<Landmark className="h-3.5 w-3.5 shrink-0 text-neutral-400" />} label="Tax Practice" collapsed={collapsed} />
+            <div className="space-y-1.5">
+              <NavSection items={taxNavigation} collapsed={collapsed} onNavigate={onNavigate} />
             </div>
           </>
         )}

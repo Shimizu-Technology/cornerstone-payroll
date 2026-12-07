@@ -1060,6 +1060,8 @@ export interface OrganizationSummary {
   client_limit: number | null;
   clients_limit?: number | null;
   unlimited_clients: boolean;
+  /** A demo organization: chosen only at creation and never changed. */
+  demo?: boolean;
   primary_company_id?: number | null;
   companies_count: number;
   active_companies_count: number;
@@ -1093,13 +1095,28 @@ export interface OrganizationCompanyTransferPreview {
   blockers: string[];
 }
 
+export interface OrganizationCreatePayload {
+  name: string;
+  slug?: string;
+  status?: 'active' | 'inactive';
+  client_limit?: number | null;
+  unlimited_clients?: boolean;
+  primary_company_name?: string;
+  admin?: { email: string; name?: string };
+  /** Immutable: a demo organization stays one. */
+  demo?: boolean;
+}
+
 export const organizationsApi = {
   list: (params?: { page?: number; per_page?: number }) =>
     api.get<{ data: OrganizationSummary[]; meta?: PaginationMeta }>('/admin/organizations', params),
   get: (id: number) =>
     api.get<{ data: OrganizationSummary }>(`/admin/organizations/${id}`),
-  create: (data: { name: string; slug?: string; status?: 'active' | 'inactive'; client_limit?: number | null; unlimited_clients?: boolean; primary_company_name?: string; admin?: { email: string; name?: string } }) =>
+  create: (data: OrganizationCreatePayload) =>
     api.post<OrganizationCreateResponse>('/admin/organizations', { organization: data }),
+  /** Creating a demo organization needs the platform admin's fresh second factor, so it goes out as a raw request useStepUpRequest can retry. */
+  createWithToken: (token: string, data: OrganizationCreatePayload): Promise<Response> =>
+    sendUserWriteWithToken(token, '/admin/organizations', 'POST', { organization: data }),
   companyTransferPreview: (companyId: number, billingProfileId?: number) =>
     api.get<{ transfer: OrganizationCompanyTransferPreview }>('/admin/organizations/company_transfer_preview',
       { company_id: companyId, billing_profile_id: billingProfileId }),
@@ -7638,7 +7655,12 @@ export function clearPriorProviderDrafts(): void {
 }
 
 type AuthMeResponse =
-  | { user: AuthApiUser; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never }
+  | {
+    user: AuthApiUser; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never;
+    /** tax_staff: an active Tax staff grant, never true in a support (View-As) session. */
+    roles?: { tax_staff?: boolean };
+    entitlements?: { organization_modules?: string[] | null } | null;
+  }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };
 

@@ -1,0 +1,281 @@
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { Building2, ChevronLeft, ChevronRight, FileSpreadsheet, Plus, Search, UserRound, X } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useIsTaxAdmin } from '@/components/tax/TaxPracticeContext';
+import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
+import { Segmented } from '@/components/tax/TaxFormParts';
+import { CLIENT_LIST_RETURN_KEY, CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, taxClientPath } from '@/lib/tax-practice';
+import { formatGuamDate } from '@/lib/utils';
+import { ApiError } from '@/services/api';
+import { taxPracticeApi, type Paged, type TaxArchiveFilter, type TaxClientSummary, type TaxClientType } from '@/services/tax-practice';
+
+const PER_PAGE = 50;
+
+type TypeFilter = TaxClientType | 'all';
+
+function readType(value: string | null): TypeFilter {
+  return value === 'individual' || value === 'business' ? value : 'all';
+}
+
+function readStatus(value: string | null): TaxArchiveFilter {
+  return value === 'archived' || value === 'all' ? value : 'active';
+}
+
+function readPage(value: string | null): number {
+  const page = Number(value);
+  return Number.isInteger(page) && page > 0 ? page : 1;
+}
+
+function ClientIcon({ type }: { type: TaxClientType }): ReactElement {
+  const Icon = type === 'business' ? Building2 : UserRound;
+  return <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-neutral-500" />;
+}
+
+function StatusBadge({ client }: { client: TaxClientSummary }): ReactElement {
+  if (client.archived) return <Badge variant="default">Archived</Badge>;
+  if (client.internal) return <Badge variant="info">Firm’s own work</Badge>;
+  return <Badge variant="success">Active</Badge>;
+}
+
+export function TaxClients(): ReactElement {
+  const isAdmin = useIsTaxAdmin();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
+  const query = params.get('q') ?? '';
+  const type = readType(params.get('type'));
+  const status = readStatus(params.get('status'));
+  const page = readPage(params.get('page'));
+  const creating = params.get('new') === '1';
+  const [searchText, setSearchText] = useState(query);
+  const [result, setResult] = useState<Paged<TaxClientSummary>>();
+  const [loadError, setLoadError] = useState<string>();
+  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+
+  // The list's search and filters live in the URL, so back, reload and a
+  // shared link land on the same list (UX-05).
+  const setParam = useCallback((updates: Record<string, string | null>, replace = true) => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      Object.entries(updates).forEach(([key, value]) => {
+        if (value === null || value === '') next.delete(key);
+        else next.set(key, value);
+      });
+      return next;
+    }, { replace });
+  }, [setParams]);
+
+  useEffect(() => { setSearchText(query); }, [query]);
+
+  // Typing searches after a short pause, without a history entry per letter.
+  useEffect(() => {
+    if (searchText.trim() === query) return;
+    const timer = globalThis.setTimeout(() => setParam({ q: searchText.trim() || null, page: null }), 300);
+    return () => globalThis.clearTimeout(timer);
+  }, [searchText, query, setParam]);
+
+  useEffect(() => {
+    try {
+      const search = new URLSearchParams(location.search);
+      search.delete('new');
+      const value = search.toString();
+      globalThis.sessionStorage?.setItem(CLIENT_LIST_RETURN_KEY, value ? `?${value}` : '');
+    } catch {
+      // Without storage, "Back to clients" opens the default list.
+    }
+  }, [location.search]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setLoadError(undefined);
+    taxPracticeApi.listClients({ q: query, client_type: type === 'all' ? undefined : type, archived: status, page, per_page: PER_PAGE }, controller.signal)
+      .then((next) => setResult(next))
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setResult(undefined);
+        setLoadError(error instanceof ApiError && error.status === 429
+          ? 'Too many searches in a short time. Wait a moment, then try again.'
+          : 'Tax clients couldn’t be loaded. Check your connection and try again.');
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [query, type, status, page, attempt]);
+
+  const filtered = query !== '' || type !== 'all' || status !== 'active';
+  const pageCount = result ? Math.max(1, Math.ceil(result.total / PER_PAGE)) : 1;
+  const range = useMemo(() => {
+    if (!result || result.total === 0) return '';
+    const first = (result.page - 1) * PER_PAGE + 1;
+    return `${first}–${first + result.items.length - 1} of ${result.total}`;
+  }, [result]);
+
+  const clearFilters = () => {
+    setSearchText('');
+    setParams(new URLSearchParams(), { replace: true });
+  };
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-5">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Tax clients</h1>
+          <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">Individuals and businesses your practice prepares returns for.</p>
+        </div>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row">
+          {isAdmin && (
+            <Link to="/tax/import" className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10">
+              <FileSpreadsheet aria-hidden="true" className="mr-2 h-4 w-4" />Import from a spreadsheet
+            </Link>
+          )}
+          <Button type="button" onClick={() => setParam({ new: '1' }, false)}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add client</Button>
+        </div>
+      </div>
+
+      <div className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
+        <div className="relative">
+          <Search aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+          <Input
+            aria-label="Search clients"
+            type="search"
+            placeholder="Search by name or email"
+            className="pl-10"
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+          />
+        </div>
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-6">
+          <Segmented<TypeFilter>
+            label="Client type"
+            value={type}
+            options={[{ value: 'all', label: 'All types' }, { value: 'individual', label: 'Individuals' }, { value: 'business', label: 'Businesses' }]}
+            onChange={(value) => setParam({ type: value === 'all' ? null : value, page: null })}
+          />
+          <Segmented<TaxArchiveFilter>
+            label="Status"
+            value={status}
+            options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'Everyone' }]}
+            onChange={(value) => setParam({ status: value === 'active' ? null : value, page: null })}
+          />
+          {filtered && (
+            <Button type="button" variant="ghost" onClick={clearFilters} className="self-start sm:self-end">
+              <X aria-hidden="true" className="mr-1.5 h-4 w-4" />Clear filters
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div aria-live="polite" className="sr-only">{!loading && result ? `${result.total} clients` : ''}</div>
+
+      {loadError ? (
+        <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span>{loadError}</span>
+          <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
+        </Alert>
+      ) : loading && !result ? (
+        <div className="space-y-2" role="status" aria-label="Loading tax clients">
+          {[0, 1, 2, 3].map((row) => <Skeleton key={row} className="h-14 w-full rounded-xl" />)}
+        </div>
+      ) : result && result.items.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
+          {filtered ? (
+            <>
+              <h2 className="text-base font-bold text-neutral-950">No clients match</h2>
+              <p className="mt-1 text-sm text-neutral-600">Try another name or email, or clear the filters.</p>
+              <Button type="button" variant="outline" className="mt-4" onClick={clearFilters}>Clear filters</Button>
+            </>
+          ) : (
+            <>
+              <h2 className="text-base font-bold text-neutral-950">No tax clients yet</h2>
+              <p className="mt-1 text-sm text-neutral-600">Add your first client, or bring in your client list from a spreadsheet.</p>
+              <div className="mt-4 flex flex-col justify-center gap-2 sm:flex-row">
+                <Button type="button" onClick={() => setParam({ new: '1' }, false)}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add client</Button>
+                {isAdmin && <Button type="button" variant="outline" onClick={() => navigate('/tax/import')}>Import from a spreadsheet</Button>}
+              </div>
+            </>
+          )}
+        </div>
+      ) : result ? (
+        <div className={loading ? 'opacity-60 transition-opacity motion-reduce:transition-none' : undefined} aria-busy={loading || undefined}>
+          <ul className="space-y-2 sm:hidden" aria-label="Tax clients">
+            {result.items.map((client) => (
+              <li key={client.id}>
+                <Link to={taxClientPath(client.id)} className="block rounded-2xl border border-neutral-200 bg-white p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                  <span className="flex items-start justify-between gap-3">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <ClientIcon type={client.client_type} />
+                      <span className="truncate font-semibold text-neutral-950">{client.display_name}</span>
+                    </span>
+                    <StatusBadge client={client} />
+                  </span>
+                  <span className="mt-1 block truncate text-sm text-neutral-600">
+                    {CLIENT_TYPE_LABELS[client.client_type]}{client.email ? ` · ${client.email}` : ''}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden overflow-hidden rounded-2xl border border-neutral-200 bg-white sm:block">
+            <Table stickyHeader containerClassName="max-h-[calc(100dvh-20rem)]" aria-label="Tax clients">
+              <TableHeader>
+                <TableRow>
+                  <TableHead stickyLeft className="z-30 min-w-56 bg-neutral-50">Client</TableHead>
+                  <TableHead className="bg-neutral-50">Type</TableHead>
+                  <TableHead className="bg-neutral-50">Email</TableHead>
+                  <TableHead className="bg-neutral-50">Phone</TableHead>
+                  <TableHead className="bg-neutral-50">Filing status</TableHead>
+                  <TableHead className="bg-neutral-50">Status</TableHead>
+                  <TableHead className="bg-neutral-50">Last changed</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody className="bg-white">
+                {result.items.map((client) => (
+                  <TableRow key={client.id} className="bg-white">
+                    <TableCell stickyLeft className="bg-white py-3">
+                      <Link to={taxClientPath(client.id)} className="flex min-h-10 items-center gap-2 font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                        <ClientIcon type={client.client_type} />
+                        <span className="max-w-[18rem] truncate">{client.display_name}</span>
+                      </Link>
+                    </TableCell>
+                    <TableCell className="py-3 text-neutral-700">{CLIENT_TYPE_LABELS[client.client_type]}</TableCell>
+                    <TableCell className="py-3 text-neutral-700">{client.email ?? '—'}</TableCell>
+                    <TableCell className="py-3 text-neutral-700">{client.phone ?? '—'}</TableCell>
+                    <TableCell className="py-3 text-neutral-700">{client.filing_status ? FILING_STATUS_LABELS[client.filing_status] : '—'}</TableCell>
+                    <TableCell className="py-3"><StatusBadge client={client} /></TableCell>
+                    <TableCell className="py-3 text-neutral-700">{formatGuamDate(client.updated_at)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <nav aria-label="Client pages" className="mt-3 flex items-center justify-between gap-3 text-sm text-neutral-600">
+            <span>{range}</span>
+            {pageCount > 1 && (
+              <span className="flex gap-2">
+                <Button type="button" variant="outline" disabled={page <= 1} onClick={() => setParam({ page: page - 1 > 1 ? String(page - 1) : null }, false)} aria-label="Previous page">
+                  <ChevronLeft aria-hidden="true" className="h-4 w-4" />
+                </Button>
+                <Button type="button" variant="outline" disabled={page >= pageCount} onClick={() => setParam({ page: String(page + 1) }, false)} aria-label="Next page">
+                  <ChevronRight aria-hidden="true" className="h-4 w-4" />
+                </Button>
+              </span>
+            )}
+          </nav>
+        </div>
+      ) : null}
+
+      <TaxClientFormDialog
+        open={creating}
+        onClose={() => setParam({ new: null })}
+        onSaved={(client) => navigate(taxClientPath(client.id), { replace: true })}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,133 @@
+import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { Link, Navigate, Outlet, useNavigate } from 'react-router';
+import { ArrowLeft, FileSpreadsheet, Landmark, LogOut, Settings2, Tags, Users } from 'lucide-react';
+import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { WorkspaceTabs, type WorkspaceTab } from '@/components/records/WorkspaceTabs';
+import { DemoBadge } from '@/components/ui/demo-badge';
+import { useAuth } from '@/contexts/AuthContext';
+import { ApiError } from '@/services/api';
+import { supportToken } from '@/support/grant';
+import { taxPracticeApi, type TaxPracticeContext } from '@/services/tax-practice';
+import { supportViewProblem, taxAccessProblem, TAX_HOME_PATH, taxSetupPath, type TaxAccessProblem } from '@/lib/tax-practice';
+import { TaxAccessNotice } from './TaxAccessNotice';
+import { TaxPracticeContextProvider, useIsTaxAdmin } from './TaxPracticeContext';
+
+/** Logins that never hold a Tax staff grant; they go back to their own workspace. */
+const NON_STAFF_ROLES = new Set(['client', 'employee', 'portal_employee']);
+
+const topLinkClass = 'inline-flex min-h-11 items-center gap-2 rounded-full px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10';
+
+/**
+ * The Tax Practice workspace: its own header and navigation, kept apart from
+ * Payroll's sidebar. The workspace opens only after the server confirms the
+ * session (Tax grant, second factor, workspace switch on); otherwise the
+ * page explains why and what to do next instead of showing a partial screen.
+ */
+export function TaxPracticeShell(): ReactElement {
+  const { user, signOut } = useAuth();
+  const navigate = useNavigate();
+  const [context, setContext] = useState<TaxPracticeContext>();
+  const [problem, setProblem] = useState<TaxAccessProblem | undefined>(supportToken ? supportViewProblem : undefined);
+  const [attempt, setAttempt] = useState(0);
+  const blockedRole = user ? NON_STAFF_ROLES.has(user.role) : false;
+
+  useEffect(() => {
+    // A support view never asks: the server refuses it and logs the refusal.
+    if (supportToken || blockedRole) return;
+    const controller = new AbortController();
+    setProblem(undefined);
+    taxPracticeApi.context(controller.signal)
+      .then((next) => { setContext(next); })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setContext(undefined);
+        setProblem(taxAccessProblem(error));
+      });
+    return () => controller.abort();
+  }, [attempt, blockedRole, user?.id]);
+
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+
+  if (blockedRole) return <Navigate to="/app" replace />;
+
+  const taxOnly = user?.role === 'tax_only';
+  const canOpenSetup = !taxOnly && (user?.role === 'org_admin' || user?.role === 'super_admin');
+  const isAdmin = context?.tax_role === 'admin';
+  const tabs: WorkspaceTab[] = [
+    { id: 'clients', label: 'Clients', href: TAX_HOME_PATH, icon: Users },
+    ...(isAdmin ? [
+      { id: 'import', label: 'Import clients', mobileLabel: 'Import', href: '/tax/import', icon: FileSpreadsheet },
+      { id: 'service-types', label: 'Service types', mobileLabel: 'Services', href: '/tax/service-types', icon: Tags },
+    ] : []),
+  ];
+
+  async function leave(): Promise<void> {
+    await signOut({ redirectUrl: '/login' }).catch(() => undefined);
+    navigate('/login', { replace: true });
+  }
+
+  return (
+    <div className="min-h-dvh bg-neutral-50">
+      <header className="sticky top-0 z-30 border-b border-neutral-200/80 bg-white/90 backdrop-blur-xl">
+        <div className="flex min-h-16 items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+          <Link to={TAX_HOME_PATH} className="flex min-w-0 items-center gap-3 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-700 text-white">
+              <Landmark aria-hidden="true" className="h-5 w-5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-extrabold tracking-tight text-neutral-950">Tax Practice</span>
+              <span className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-600">
+                <span className="truncate">{context?.organization_name ?? user?.organization_name ?? ''}</span>
+                {context?.demo && <DemoBadge />}
+              </span>
+            </span>
+          </Link>
+          <nav aria-label="Leave Tax Practice" className="flex shrink-0 items-center gap-1">
+            {canOpenSetup && (
+              <Link to={taxSetupPath()} className={topLinkClass} aria-label="Tax Practice setup">
+                <Settings2 aria-hidden="true" className="h-4 w-4" /><span className="hidden sm:inline">Setup</span>
+              </Link>
+            )}
+            {taxOnly ? (
+              <button type="button" className={topLinkClass} onClick={() => { void leave(); }}>
+                <LogOut aria-hidden="true" className="h-4 w-4" /><span>Sign out</span>
+              </button>
+            ) : (
+              <Link to="/app" className={topLinkClass}>
+                <ArrowLeft aria-hidden="true" className="h-4 w-4" /><span>Payroll</span>
+              </Link>
+            )}
+          </nav>
+        </div>
+        {context && <WorkspaceTabs label="Tax Practice" tabs={tabs} />}
+      </header>
+      <main id="main-content" className="px-4 py-6 sm:px-6 lg:px-8">
+        {problem ? (
+          <TaxAccessNotice problem={problem} onRetry={retry} />
+        ) : !context ? (
+          <WorkspaceLoader label="Checking your Tax Practice access" />
+        ) : (
+          <TaxPracticeContextProvider value={context}>
+            <Outlet />
+          </TaxPracticeContextProvider>
+        )}
+      </main>
+    </div>
+  );
+}
+
+/** Admin-only Tax pages: staff see why, with a way back, instead of a refused screen. */
+export function TaxAdminRoute({ children }: { children: ReactElement }): ReactElement {
+  const isAdmin = useIsTaxAdmin();
+  if (isAdmin) return children;
+  return (
+    <TaxAccessNotice
+      problem={taxAccessProblem(new ApiError('Tax admin role required', 403, undefined, { code: 'tax_admin_required' }))}
+      backAction={(
+        <Link to={TAX_HOME_PATH} className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2">
+          <ArrowLeft aria-hidden="true" className="mr-2 h-4 w-4" />Back to Tax clients
+        </Link>
+      )}
+    />
+  );
+}
