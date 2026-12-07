@@ -262,13 +262,13 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
         internal_meeting(90, description: "Staff meeting")
       ]
       travel_to(guam.local(2026, 12, 7, 12, 6)) do
-        post "/api/v1/employee/work_lines/shifts/#{shift_id}/split", params: { action_key: "split-1", lines: lines.first(1) }.to_json, headers: worker_headers
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: shift_id, action_key: "split-1", lines: lines.first(1) }.to_json, headers: worker_headers
       end
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to include("code" => "split_total_mismatch", "expected_minutes" => 240, "submitted_minutes" => 150)
 
       travel_to(guam.local(2026, 12, 7, 12, 7)) do
-        post "/api/v1/employee/work_lines/shifts/#{shift_id}/split", params: { action_key: "split-2", lines: lines }.to_json, headers: worker_headers
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: shift_id, action_key: "split-2", lines: lines }.to_json, headers: worker_headers
       end
       expect(response).to have_http_status(:created), response.body
       log = response.parsed_body.fetch("work_log")
@@ -276,7 +276,7 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
       expect(in_company { TimekeepingShift.find(shift_id).worked_seconds }).to eq(4 * 3600)
 
       travel_to(guam.local(2026, 12, 7, 12, 8)) do
-        post "/api/v1/employee/work_lines/shifts/#{shift_id}/split", params: { action_key: "split-3", lines: lines }.to_json, headers: worker_headers
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: shift_id, action_key: "split-3", lines: lines }.to_json, headers: worker_headers
       end
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("shift_already_split")
@@ -289,7 +289,7 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
         shift_id = response.parsed_body.dig("shift", "id")
       end
       travel_to(guam.local(2026, 12, 7, 9, 0)) do
-        post "/api/v1/employee/work_lines/shifts/#{shift_id}/split", params: { action_key: "open-split", lines: [ alpha_bookkeeping(60) ] }.to_json,
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: shift_id, action_key: "open-split", lines: [ alpha_bookkeeping(60) ] }.to_json,
           headers: worker_headers
       end
 
@@ -396,7 +396,7 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
     it "lists a split later caught by the rule, and keeps the reviewer to their own groups and off their own time" do
       shift_id = clock_session!("late", guam.local(2026, 12, 7, 8, 0), guam.local(2026, 12, 7, 9, 0))
       travel_to(guam.local(2026, 12, 7, 9, 5)) do
-        post "/api/v1/employee/work_lines/shifts/#{shift_id}/split", params: { action_key: "late-split", lines: [ alpha_bookkeeping(60) ] }.to_json,
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: shift_id, action_key: "late-split", lines: [ alpha_bookkeeping(60) ] }.to_json,
           headers: worker_headers
         expect(response).to have_http_status(:created)
         set_rules!(required_from: "2026-12-01", task_required: true)

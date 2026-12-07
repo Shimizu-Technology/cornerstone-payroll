@@ -127,7 +127,7 @@ Rails.application.routes.draw do
         post "time_only/entries", to: "time_only#create_entry", format: false
         get :work_lines, to: "work_lines#show", format: false
         post "work_lines/day_logs", to: "work_lines#create_day_log", format: false
-        post "work_lines/shifts/:shift_id/split", to: "work_lines#split_shift", format: false
+        post "work_lines/splits", to: "work_lines#split_shift", format: false
         get :schedule, to: "schedule#show", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member

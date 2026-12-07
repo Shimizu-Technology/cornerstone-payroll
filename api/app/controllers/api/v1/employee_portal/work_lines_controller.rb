@@ -31,10 +31,10 @@ module Api
           render_result(result)
         end
 
-        # POST /api/v1/employee/work_lines/shifts/:shift_id/split
+        # POST /api/v1/employee/work_lines/splits
         def split_shift
           input = request.request_parameters
-          result = worker.split_shift!(action_key: extract_action_key!, shift_id: params[:shift_id], lines: input["lines"])
+          result = worker.split_shift!(action_key: extract_action_key!, shift_id: input["shift_id"], lines: input["lines"])
           render_result(result)
         end
 
