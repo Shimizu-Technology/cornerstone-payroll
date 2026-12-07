@@ -563,6 +563,31 @@ RSpec.describe "Layered firm configuration defaults" do
       expect(settings_for_draft.to_evidence).to be_present
     end
 
+    it "treats a firm overtime pair equal to the platform default as a change for a semimonthly workbook schedule" do
+      company.update!(pay_frequency: "semimonthly", payroll_intake_source_types: %w[cornerstone_workbook])
+      create_workbook_baseline!(before: today - 30)
+      firm_default!({ "employee_portal.former_access_years" => 5 }, effective_on: today - 90)
+      update_profile!(adopt: true)
+      start = today.day <= 15 ? today.beginning_of_month : today.change(day: 16)
+      finish = start.day == 1 ? start + 14 : start.end_of_month
+      period = create(:pay_period, :calculated, company: company, start_date: start, end_date: finish, pay_date: finish + 5)
+      resolved = -> { PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", pay_period: period) }
+      expect(resolved.call.overtime_mode).to eq("source_reports")
+      platform_pair = { "overtime.mode" => "weekly_split", "workweek.alignment" => "aligned" }
+
+      expect { save_firm_defaults!(platform_pair.merge("employee_portal.former_access_years" => 5)) }
+        .to raise_error(OrganizationConfigDefaults::UpdateService::Blocked) { |error| expect(error.pay_period).to eq(period) }
+      expect(resolved.call.overtime_mode).to eq("source_reports")
+
+      # Dropping a firm pair that equals the platform default flips the schedule back.
+      OrganizationConfigDefault.update_all(superseded_at: Time.current)
+      firm_default!(platform_pair.merge("employee_portal.former_access_years" => 5), effective_on: today - 90)
+      expect(resolved.call.overtime_mode).to eq("weekly_split")
+      expect { save_firm_defaults!({ "employee_portal.former_access_years" => 5 }) }
+        .to raise_error(OrganizationConfigDefaults::UpdateService::Blocked) { |error| expect(error.pay_period).to eq(period) }
+      expect(resolved.call.overtime_mode).to eq("weekly_split")
+    end
+
     it "evaluates inheritance per period on the profile version in effect on its end date, including scheduled versions" do
       create_profile!
       draft = period!(today + 14)

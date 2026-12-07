@@ -189,7 +189,10 @@ module OrganizationConfigDefaults
         next false unless before.inherits?(key)
 
         after = PlatformConfigResolver.new(company: company, profile: profile, as_of: date, organization_default: proposed)
-        before.inherited(key).value != after.inherited(key).value
+        # The layer counts too: a workbook version with no overtime layer
+        # keeps its schedule (EffectiveSettings), so a firm value equal to the
+        # platform default still changes what payroll resolves.
+        before.inherited(key) != after.inherited(key)
       end
     end
 
