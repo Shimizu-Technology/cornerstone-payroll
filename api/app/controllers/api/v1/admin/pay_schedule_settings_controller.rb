@@ -52,9 +52,10 @@ module Api
           decision = PaydayRule.decide_for(schedule, end_date)
           return render json: { payday_decision: nil } unless decision
 
-          calendar = PaydayRule.year_calendar(schedule, decision.pay_on.year, rule: decision.rule, calendar: decision.calendar)
+          # Each period in the year uses its own effective settings, as payday_calendar does.
+          calendar = PaydayRule.year_calendar(schedule, decision.pay_on.year)
           render json: { payday_decision: decision.as_json, pay_count: calendar.slice(:year, :count, :expected_count, :flags) }
-        rescue ActionController::ParameterMissing, Date::Error
+        rescue ActionController::ParameterMissing, Date::Error, TypeError
           render json: { error: "Enter valid start and end dates." }, status: :unprocessable_entity
         rescue BusinessCalendar::UnsupportedYearError
           render json: { payday_decision: decision&.as_json, pay_count: nil }

@@ -1,0 +1,34 @@
+# frozen_string_literal: true
+
+# The payday rule's stored fields.
+#
+# pay_periods: the scheduled (nominal) payday and why the rule moved it,
+# written when staff create or edit a regular pay period. pay_date stays the
+# actual date. Existing rows stay null: no stored pay date is moved.
+#
+# companies.payday_rule_baseline: the rule a company uses until staff choose
+# one for it. Every company that exists now keeps today's behavior
+# ("no_shift", scheduled dates never move), even one that inherits firm
+# defaults; companies created later leave it null and take the firm default
+# or the researched default (PaydayRule.unset_rule_for).
+class AddPaydayRuleFieldsToPayPeriods < ActiveRecord::Migration[8.1]
+  def up
+    execute "SET LOCAL lock_timeout = '5s'"
+
+    add_column :pay_periods, :scheduled_pay_date, :date
+    add_column :pay_periods, :pay_date_shift_reason, :text
+    add_column :companies, :payday_rule_baseline, :string
+    add_check_constraint :companies, "payday_rule_baseline IS NULL OR payday_rule_baseline = 'no_shift'",
+      name: "companies_payday_rule_baseline_allowed"
+    execute "UPDATE companies SET payday_rule_baseline = 'no_shift'"
+  end
+
+  def down
+    execute "SET LOCAL lock_timeout = '5s'"
+
+    remove_check_constraint :companies, name: "companies_payday_rule_baseline_allowed"
+    remove_column :companies, :payday_rule_baseline
+    remove_column :pay_periods, :pay_date_shift_reason
+    remove_column :pay_periods, :scheduled_pay_date
+  end
+end

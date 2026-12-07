@@ -4,14 +4,17 @@ require "rails_helper"
 
 # p1.11: the closed list of organization-defaultable settings.
 RSpec.describe PlatformConfigCatalog do
-  it "allowlists exactly four options with owning module, pay-calculation sensitivity, validation and help text" do
+  it "allowlists exactly six options with owning module, pay-calculation sensitivity, validation and help text" do
     options = described_class::ORG_DEFAULTABLE_KEYS
     expect(options.map(&:key)).to eq(%w[
-      tips.default overtime.mode+workweek.alignment client_portal.sensitive_documents_visible employee_portal.former_access_years
+      tips.default overtime.mode+workweek.alignment payday.non_business_day_rule payday.calendar
+      client_portal.sensitive_documents_visible employee_portal.former_access_years
     ])
     expect(options.map { |option| [ option.key, option.owning_module, option.pay_calc ] }).to eq([
       [ "tips.default", "core.payroll", true ],
       [ "overtime.mode+workweek.alignment", "core.payroll", true ],
+      [ "payday.non_business_day_rule", "core.payroll", false ],
+      [ "payday.calendar", "core.payroll", false ],
       [ "client_portal.sensitive_documents_visible", "company.portals_and_hr", false ],
       [ "employee_portal.former_access_years", "company.portals_and_hr", false ]
     ])

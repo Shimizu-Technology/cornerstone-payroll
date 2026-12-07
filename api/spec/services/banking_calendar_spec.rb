@@ -48,11 +48,19 @@ RSpec.describe BankingCalendar do
     end
   end
 
-  it "matches the hand-checked Guam tables for 2026 and 2027" do
+  it "matches the hand-checked Guam tables for 2026 and 2027, plus Good Friday" do
     [ 2026, 2027 ].each do |year|
       expected = BusinessCalendar.holidays_for(year, jurisdiction: :guam).map { |h| [ h.key, h.date, h.actual_date ] }
-      actual = described_class.guam_holidays(year).map { |h| [ h.key, h.date, h.actual_date ] }
+      actual = described_class.guam_holidays(year).reject { |h| h.key == :good_friday }.map { |h| [ h.key, h.date, h.actual_date ] }
       expect(actual).to eq(expected)
+    end
+  end
+
+  it "closes Good Friday, computed from Easter, only when Guam holidays count" do
+    { 2026 => "2026-04-03", 2027 => "2027-03-26", 2028 => "2028-04-14", 2029 => "2029-03-30", 2030 => "2030-04-19" }.each do |year, date|
+      expect(described_class.guam_holidays(year).find { |h| h.key == :good_friday }&.date).to eq(d(date))
+      expect(described_class.business_day?(d(date), calendar: "fed_and_guam")).to be(false)
+      expect(described_class.business_day?(d(date), calendar: "fed_only")).to be(true)
     end
   end
 
@@ -76,7 +84,7 @@ RSpec.describe BankingCalendar do
 
     it "computes the Guam observances for 2028–2030" do
       expect(described_class.guam_holidays(2028).map { |h| h.date.iso8601 }).to eq(
-        %w[2028-01-17 2028-03-06 2028-05-29 2028-07-04 2028-07-21 2028-09-04 2028-11-02 2028-11-10 2028-11-23 2028-12-08 2028-12-25]
+        %w[2028-01-17 2028-03-06 2028-04-14 2028-05-29 2028-07-04 2028-07-21 2028-09-04 2028-11-02 2028-11-10 2028-11-23 2028-12-08 2028-12-25]
       )
       # New Year's Day 2028 (Saturday) is observed on Guam on Friday, December 31, 2027.
       expect(described_class.closure_on(d("2027-12-31"), calendar: "fed_and_guam")).to have_attributes(

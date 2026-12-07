@@ -237,7 +237,8 @@ RSpec.describe "Layered firm configuration defaults" do
       profile = update_profile!(reset: %w[tips.default])
 
       expect(profile).to have_attributes(version: 2, effective_on: today, legacy_pinned: false,
-        explicit_override_keys: %w[client_portal.sensitive_documents_visible employee_portal.former_access_years overtime.mode workweek.alignment])
+        explicit_override_keys: %w[client_portal.sensitive_documents_visible employee_portal.former_access_years overtime.mode
+          payday.calendar payday.non_business_day_rule workweek.alignment])
       expect(profile.options).to eq(original.reload.options)
       expect(original.attributes.except("ends_on", "updated_at", "lock_version")).to eq(original_attributes)
       expect(original.ends_on).to eq(today - 1)

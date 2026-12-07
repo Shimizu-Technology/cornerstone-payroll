@@ -363,7 +363,9 @@ export function PayScheduleSettings() {
         </fieldset>
 
         {activeCompanyId != null && current.pay_schedule.id != null && current.pay_schedule.pay_date_rule !== 'manual' && (
-          <PaydayCalendarCard companyId={activeCompanyId} rule={current.payday_rule} />
+          // Remounts (and refetches) when a save changes the schedule or rule.
+          <PaydayCalendarCard key={`${current.pay_schedule.id}-${current.pay_schedule.effective_on}-${current.payday_rule?.rule}-${current.payday_rule?.calendar}`}
+            companyId={activeCompanyId} rule={current.payday_rule} />
         )}
 
         <Card className="border-primary-100 bg-primary-50/30">

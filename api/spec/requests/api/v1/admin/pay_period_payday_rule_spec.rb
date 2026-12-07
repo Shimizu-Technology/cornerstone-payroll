@@ -87,12 +87,14 @@ RSpec.describe "Payday rule on pay period create and edit", type: :request do
   end
 
   it "requires confirmation for any pay date in another year than the scheduled one, even without a rule" do
+    company.update!(payday_rule_baseline: "no_shift")
     post "/api/v1/admin/pay_periods", params: { pay_period: spike_period.merge(pay_date: "2026-12-30") }
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body.fetch("error")).to include("Confirm the year change")
   end
 
-  it "keeps today's behavior for a company on no_shift: the scheduled Jan 1 needs no confirmation" do
+  it "keeps today's behavior for a company that predates the rule: the scheduled Jan 1 needs no confirmation" do
+    company.update!(payday_rule_baseline: "no_shift")
     post "/api/v1/admin/pay_periods", params: { pay_period: spike_period.merge(pay_date: "2027-01-01") }
     expect(response).to have_http_status(:created)
     json = response.parsed_body.fetch("pay_period")
@@ -155,6 +157,9 @@ RSpec.describe "Payday rule on pay period create and edit", type: :request do
 
   it "shows the company's payday rule on the pay schedule settings" do
     get "/api/v1/admin/pay_schedule_settings"
-    expect(response.parsed_body.dig("pay_schedule_settings", "payday_rule")).to include("rule" => "no_shift", "calendar" => "fed_and_guam")
+    expect(response.parsed_body.dig("pay_schedule_settings", "payday_rule")).to include("rule" => "keep_in_calendar_year", "calendar" => "fed_and_guam")
+    company.update!(payday_rule_baseline: "no_shift")
+    get "/api/v1/admin/pay_schedule_settings"
+    expect(response.parsed_body.dig("pay_schedule_settings", "payday_rule")).to include("rule" => "no_shift")
   end
 end

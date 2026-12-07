@@ -35,7 +35,7 @@ namespace :payday_rule do
             end
             current = PaydayRule.decide_for(schedule, period.end_date, rule: rule, calendar: calendar)
             default = PaydayRule.decide_for(schedule, period.end_date, rule: PaydayRule::DEFAULT_RULE, calendar: calendar)
-            next if closure.nil? && (default.nil? || default.pay_on == period.pay_date)
+            next if closure.nil? && [ current, default ].all? { |decision| decision.nil? || decision.pay_on == period.pay_date }
 
             puts CSV.generate_line([
               company.id, company.name, period.id, period.status, period.start_date, period.end_date, period.pay_date, closure,

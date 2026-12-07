@@ -501,7 +501,8 @@ class OperatingProfileCatalog
         "calendar year without staff confirming it.",
       example: "keep_in_calendar_year (recommended default, Dec 7, 2026); no_shift keeps the scheduled date, as before this setting.",
       effect: "Sets the pay date proposed for new pay periods and payday edits. Existing pay periods keep their stored pay dates. " \
-        "A company that never chose a rule keeps scheduled dates (no_shift) until staff choose one or it adopts firm defaults.",
+        "Companies that existed before this setting keep scheduled dates (no_shift) until staff choose a rule for them; " \
+        "companies added later follow the firm default, or keep_in_calendar_year.",
       requires: [].freeze
     ),
     Entry.new(
@@ -620,11 +621,12 @@ class OperatingProfileCatalog
     )
   ].freeze
 
-  # Settings whose behavior before they existed differs from the platform
-  # default. A profile version that never stored one reads as this value, so
-  # live clients keep their scheduled paydays until staff choose a rule (or
-  # the company adopts firm defaults). Saving that value leaves it unset.
-  UNSET_VALUES = { PaydayRule::RULE_SETTING => "no_shift" }.freeze
+  # Settings a profile version leaves unset until staff choose them for the
+  # client. Unset reads through ClientOperatingProfile#option_value: the
+  # company's stored baseline (no_shift for every company that predates the
+  # setting), else the firm default, else the platform default. A save that
+  # doesn't change an unset value leaves it unset, so it keeps following them.
+  FOLLOWS_DEFAULT_IDS = [ PaydayRule::RULE_SETTING ].freeze
 
   BY_ID = ENTRIES.index_by(&:id).freeze
   COLUMN_ENTRIES = ENTRIES.select(&:column?).freeze
@@ -699,7 +701,7 @@ class OperatingProfileCatalog
       OPTION_ENTRIES.each do |entry|
         # Leave the opt-in absent from existing and legacy profiles while it is off.
         next if entry.id == BOX12_PROPOSALS_OPTION
-        next if UNSET_VALUES.key?(entry.id)
+        next if FOLLOWS_DEFAULT_IDS.include?(entry.id)
 
         write_nested_value(result, entry.path, deep_dup_value(entry.default))
       end
@@ -712,11 +714,7 @@ class OperatingProfileCatalog
 
       OPTION_ENTRIES.each do |entry|
         found, value = fetch_nested_value(raw_options, entry.path)
-        if found
-          write_nested_value(resolved, entry.path, deep_dup_value(value))
-        elsif UNSET_VALUES.key?(entry.id)
-          write_nested_value(resolved, entry.path, UNSET_VALUES.fetch(entry.id))
-        end
+        write_nested_value(resolved, entry.path, deep_dup_value(value)) if found
       end
       resolved
     end
@@ -727,23 +725,34 @@ class OperatingProfileCatalog
         found, value = fetch_nested_value(raw_options, entry.path)
         return deep_dup_value(value) if found
       end
-      deep_dup_value(UNSET_VALUES.fetch(entry.id) { entry.default })
+      deep_dup_value(entry.default)
+    end
+
+    def option_stored?(raw_options, id)
+      raw_options.is_a?(Hash) && fetch_nested_value(raw_options, OPTION_BY_ID.fetch(id.to_s).path).first
     end
 
     def values_for(profile, on: profile.effective_on)
       options = profile.inherits_legacy_workbook_defaults? ? profile.resolved_options(on: on) : profile.options
       ENTRIES.to_h do |entry|
-        [ entry.id, entry.column? ? profile.public_send(entry.id) : option_value(options, entry.id) ]
+        value = if entry.column? then profile.public_send(entry.id)
+        elsif FOLLOWS_DEFAULT_IDS.include?(entry.id) then profile.option_value(entry.id, on: on)
+        else option_value(options, entry.id)
+        end
+        [ entry.id, value ]
       end
     end
 
-    def attributes_from(values, inherit_workbook_defaults: false)
+    # previous: the version the values start from. A follows-default setting
+    # it left unset stays unset when the values keep what it resolved to.
+    def attributes_from(values, inherit_workbook_defaults: false, previous: nil, before: nil)
       columns = values.slice(*column_ids)
       options = {}
       OPTION_ENTRIES.each do |entry|
         value = values.fetch(entry.id)
         next if entry.id == BOX12_PROPOSALS_OPTION && value == false
-        next if UNSET_VALUES.key?(entry.id) && value == UNSET_VALUES.fetch(entry.id)
+        next if FOLLOWS_DEFAULT_IDS.include?(entry.id) && previous && before &&
+          !option_stored?(previous.options, entry.id) && before[entry.id] == value
 
         write_nested_value(options, entry.path, value)
       end

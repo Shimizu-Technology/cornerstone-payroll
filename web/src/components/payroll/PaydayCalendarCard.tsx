@@ -75,8 +75,10 @@ export function PaydayCalendarCard({ companyId, rule }: {
                 {flag.salary_choice && <p className="mt-1">{flag.salary_choice}</p>}
               </div>
             ))}
-            {moved.length === 0 ? (
+            {moved.length === 0 && !calendar.pay_dates.some((row) => row.closure) ? (
               <p className="text-sm text-neutral-600">No paydays in {calendar.year} fall on a weekend or bank holiday.</p>
+            ) : moved.length === 0 ? (
+              <p className="text-sm text-neutral-600">Every {calendar.year} payday on a weekend or bank holiday is already saved on its scheduled date.</p>
             ) : (
               <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200" aria-label={`Paydays the rule affects in ${calendar.year}`}>
                 {moved.map((row) => (

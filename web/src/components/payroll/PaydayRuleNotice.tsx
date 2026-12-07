@@ -18,6 +18,8 @@ export function PaydayRuleNotice({ startDate, endDate, payDate, regular, confirm
 }) {
   const [decision, setDecision] = useState<PaydayDecision | null>(null);
   const [flags, setFlags] = useState<PaydayCountFlag[]>([]);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let current = true;
@@ -25,6 +27,7 @@ export function PaydayRuleNotice({ startDate, endDate, payDate, regular, confirm
     // clears it and the stale decision until the new one arrives.
     setDecision(null);
     setFlags([]);
+    setFailed(false);
     onDecision?.(null);
     onConfirmedChange(false);
     if (!regular || !startDate || !endDate || endDate < startDate) return;
@@ -37,15 +40,23 @@ export function PaydayRuleNotice({ startDate, endDate, payDate, regular, confirm
       })
       .catch(() => {
         if (!current) return;
-        setDecision(null);
-        setFlags([]);
-        onDecision?.(null);
+        setFailed(true);
       });
     return () => { current = false; };
     // onDecision and onConfirmedChange are setter callbacks; refetch only when the period changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startDate, endDate, regular]);
+  }, [startDate, endDate, regular, attempt]);
 
+  // Without the rule's decision staff can't see or confirm a year change, so
+  // offer a retry instead of silently showing nothing.
+  if (failed) {
+    return (
+      <div role="status" aria-label="Payday rule" className="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-900">
+        The weekend and holiday payday rule could not be checked.{' '}
+        <button type="button" className="font-medium underline underline-offset-2" onClick={() => setAttempt((count) => count + 1)}>Try again</button>
+      </div>
+    );
+  }
   if (!decision) return null;
 
   const needsConfirmation = paydayNeedsConfirmation(decision, payDate);

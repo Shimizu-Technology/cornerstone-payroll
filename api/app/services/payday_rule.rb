@@ -65,6 +65,17 @@ module PaydayRule
   end
 
   class << self
+    # The rule for a company whose profile hasn't stored one: its stored
+    # baseline (no_shift for every company that predates the rule), else the
+    # firm default in effect, else the researched default.
+    def unset_rule_for(company, on:)
+      return DEFAULT_RULE unless company
+      return company.payday_rule_baseline if company.payday_rule_baseline.present?
+
+      firm = company.organization_id && OrganizationConfigDefault.for_date(company.organization_id, on)
+      firm&.defines?(RULE_SETTING) ? firm.value_for(RULE_SETTING) : DEFAULT_RULE
+    end
+
     # [rule, calendar] for a company on a date, through the layered settings.
     def settings_for(company, on:)
       features = CompanyFeatures.for(company, on: on)
@@ -125,13 +136,16 @@ module PaydayRule
       decision.shifted? && decision.pay_on == pay_date
     end
 
-    # A shift recorded on the period that the rule could have made: the
-    # business day just before or after the scheduled date on either bank
-    # calendar. A staff-confirmed date elsewhere stays off-schedule.
+    # A shift recorded on the period that the rule could have made: a bank
+    # calendar that closes the scheduled date and has the stored date as the
+    # business day just before or after it. A staff-confirmed date elsewhere,
+    # or a move away from an open scheduled date, stays off-schedule.
     def recorded_rule_shift?(pay_period, scheduled_on)
       return false unless pay_period.scheduled_pay_date == scheduled_on && pay_period.pay_date_shift_reason.present?
 
       BankingCalendar::CALENDARS.any? do |calendar|
+        next false if BankingCalendar.business_day?(scheduled_on, calendar: calendar)
+
         [ BankingCalendar.previous_business_day(scheduled_on, calendar: calendar),
           BankingCalendar.next_business_day(scheduled_on, calendar: calendar) ].include?(pay_period.pay_date)
       end
@@ -177,20 +191,28 @@ module PaydayRule
     def year_calendar(schedule, year, rule: nil, calendar: nil)
       header_on = PayrollBusinessClock.today.clamp(Date.new(year, 1, 1), Date.new(year, 12, 31))
       header_rule, header_calendar = settings_for(schedule.company, on: header_on) if rule.nil? || calendar.nil?
-      ends = period_ends(schedule, from: Date.new(year - 1, 11, 1), to: Date.new(year, 12, 31))
-      recorded = recorded_periods(schedule, ends)
+      window = Date.new(year - 1, 11, 1)..Date.new(year, 12, 31)
+      ends = period_ends(schedule, from: window.begin, to: window.end)
+      recorded = recorded_periods(schedule.company_id, window)
+      by_end = recorded.group_by(&:end_date).transform_values(&:first)
       tracking = tracking_for(schedule.company)
       rows = ends.filter_map do |period_end|
+        period = by_end[period_end]
+        # A saved run off this grid (say, after a schedule change) whose dates
+        # include this period end replaces the projected period.
+        next if period.nil? && recorded.any? { |run| run.start_date <= period_end && run.end_date >= period_end }
+
         period_rule, period_calendar = settings_for(schedule.company, on: period_end) if rule.nil? || calendar.nil?
         decision = decide(schedule, period_end, rule || period_rule, calendar || period_calendar, tracking)
         next unless decision
-
-        period = recorded[period_end]
         next decision.as_json unless period
 
-        decision.as_json.merge(pay_on: period.pay_date.iso8601, status: "recorded", pay_period_id: period.id,
-          reason: period.pay_date_shift_reason, year_change: period.pay_date.year != decision.scheduled_on.year,
-          requires_confirmation: false)
+        recorded_row(decision.as_json, period)
+      end
+      matched = rows.filter_map { |row| row[:pay_period_id] }
+      rows += (recorded - recorded.select { |run| matched.include?(run.id) }).map do |run|
+        recorded_row({ period_end: run.end_date.iso8601, rule: rule || header_rule, rule_label: RULE_LABELS.fetch(rule || header_rule),
+          calendar: calendar || header_calendar, closure: nil, previous_on: nil, next_on: nil, limit_on: nil, floor_on: nil }, run)
       end
       in_year = ->(row, key) { row.fetch(key).start_with?(year.to_s) }
       listed = rows.select { |row| in_year.(row, :pay_on) || in_year.(row, :scheduled_on) }
@@ -232,14 +254,32 @@ module PaydayRule
 
     private
 
-    # Regular runs already created for these period ends, one per end date:
-    # the live run, or its void-and-redo replacement (the latest wins).
-    def recorded_periods(schedule, ends)
-      return {} if ends.empty? || schedule.company_id.nil?
+    # Regular runs already created with period ends in the window, whatever
+    # schedule they were on: one per end date, the live run or its
+    # void-and-redo replacement (the latest wins).
+    def recorded_periods(company_id, window)
+      return [] if company_id.nil?
 
-      PayPeriod.where(company_id: schedule.company_id, end_date: ends, cycle: "regular", run_purpose: "regular",
+      PayPeriod.where(company_id: company_id, end_date: window, cycle: "regular", run_purpose: "regular",
         correction_status: [ nil, "correction" ], parallel_run: false, test_workspace_role: nil)
-        .where.not(status: "retired_history").order(id: :desc).to_a.group_by(&:end_date).transform_values(&:first)
+        .where.not(status: "retired_history").order(id: :desc).to_a.uniq(&:end_date)
+    end
+
+    # A saved run's row: its stored pay date, and the scheduled date stored
+    # when it was saved (the schedule's lag may have changed since).
+    def recorded_row(projected, period)
+      scheduled_on = period.scheduled_pay_date || Date.iso8601(projected.fetch(:scheduled_on, period.pay_date.iso8601))
+      projected.merge(scheduled_on: scheduled_on.iso8601, pay_on: period.pay_date.iso8601, status: "recorded",
+        pay_period_id: period.id, reason: period.pay_date_shift_reason, year_change: period.pay_date.year != scheduled_on.year,
+        requires_confirmation: false)
+    end
+
+    def period_start(schedule, period_end)
+      case schedule.period_rule
+      when "weekly" then period_end - 6
+      when "biweekly" then period_end - 13
+      else period_end.day == 15 ? period_end.change(day: 1) : period_end.change(day: 16)
+      end
     end
 
     def tracking_for(company)
@@ -357,6 +397,9 @@ module PaydayRule
 
     def previous_problem_clause
       return "is on or before the period end (#{fmt(@period_end)})" if @previous_on <= @period_end
+      if previous_payday_lock_floor && @previous_on < previous_payday_lock_floor
+        return "is on or before the time-tracking lock (#{fmt(previous_payday_lock_floor - 1)}), set from the previous payday"
+      end
 
       "leaves only #{days_after(@previous_on)} after the period ends; this schedule needs at least #{floor_days} " \
         "#{floor_days == 1 ? 'day' : 'days'} to lock time and finalize hours"
@@ -404,7 +447,23 @@ module PaydayRule
     end
 
     def floor_on
-      @period_end + floor_days
+      [ @period_end + floor_days, previous_payday_lock_floor ].compact.max
+    end
+
+    # With a lock set from the previous regular payday, the lock day must
+    # stay before this payday (TimeTracking::PayrollCalendarContract).
+    def previous_payday_lock_floor
+      return @previous_payday_lock_floor if defined?(@previous_payday_lock_floor)
+
+      @previous_payday_lock_floor = begin
+        tracking = @tracking || PaydayRule.send(:tracking_for, @schedule.company)
+        if tracking.fetch(:any) && @schedule.time_tracking_cutoff_rule == "after_previous_regular_payday"
+          start = PaydayRule.send(:period_start, @schedule, @period_end)
+          previous = PayPeriod.where(company_id: @schedule.company_id, end_date: start - 1, cycle: "regular", run_purpose: "regular",
+            correction_status: [ nil, "correction" ], parallel_run: false).order(id: :desc).pick(:pay_date)
+          previous && previous + @schedule.time_tracking_cutoff_days.to_i + 1
+        end
+      end
     end
 
     # Never more lag than the schedule itself uses.

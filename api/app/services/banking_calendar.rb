@@ -15,7 +15,8 @@ require "date"
 # Calendars:
 #   "fed_only"     - weekends plus Federal Reserve holidays.
 #   "fed_and_guam" - also Guam legal holidays under 1 GCA § 1000(a), observed
-#                    under § 1000(b) (Saturday -> Friday, Sunday -> Monday).
+#                    under § 1000(b) (Saturday -> Friday, Sunday -> Monday),
+#                    including Good Friday (computed from Easter).
 #                    The union never pays later than either calendar alone.
 #
 # Ad hoc holidays (a Governor's proclamation under 1 GCA § 1000(c), such as
@@ -32,7 +33,7 @@ class BankingCalendar
   SUPPORTED_YEARS = (2025..2045).freeze
 
   FED_SOURCE = "Federal Reserve holiday schedule (frbservices.org): Saturday holidays open the Friday before; Sunday holidays close the Monday after"
-  GUAM_SOURCE = "1 GCA § 1000(a)–(b) (as amended by P.L. 38-030): Saturday holidays observed Friday, Sunday holidays observed Monday"
+  GUAM_SOURCE = "1 GCA § 1000(a)–(b) (as amended by P.L. 38-030): Saturday holidays observed Friday, Sunday holidays observed Monday; Good Friday from Easter"
 
   class << self
     def calendars
@@ -143,6 +144,7 @@ class BankingCalendar
         [ Date.new(year, 1, 1), :new_years_day, "New Year's Day" ],
         [ nth_weekday(year, 1, 1, 3), :mlk_day, "Martin Luther King, Jr. Day" ],
         [ nth_weekday(year, 3, 1, 1), :guam_history_and_chamoru_heritage_day, "Guam History and CHamoru Heritage Day" ],
+        [ easter_sunday(year) - 2, :good_friday, "Good Friday" ],
         [ last_weekday(year, 5, 1), :memorial_day, "Memorial Day" ],
         [ Date.new(year, 7, 4), :independence_day, "Independence Day" ],
         [ Date.new(year, 7, 21), :liberation_day, "Liberation Day" ],
@@ -153,6 +155,22 @@ class BankingCalendar
         [ Date.new(year, 12, 8), :our_lady_of_camarin_day, "Our Lady of Camarin Day" ],
         [ Date.new(year, 12, 25), :christmas_day, "Christmas Day" ]
       ]
+    end
+
+    # Western (Gregorian) Easter, by the anonymous Gregorian algorithm
+    # (Meeus/Jones/Butcher).
+    def easter_sunday(year)
+      a = year % 19
+      b, c = year.divmod(100)
+      d, e = b.divmod(4)
+      f = (b + 8) / 25
+      g = (b - f + 1) / 3
+      h = ((19 * a) + b - d - g + 15) % 30
+      i, k = c.divmod(4)
+      l = (32 + (2 * e) + (2 * i) - h - k) % 7
+      m = (a + (11 * h) + (22 * l)) / 451
+      month, day = (h + l - (7 * m) + 114).divmod(31)
+      Date.new(year, month, day + 1)
     end
 
     # wday: 0 = Sunday … 6 = Saturday.

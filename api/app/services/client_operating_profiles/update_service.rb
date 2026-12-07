@@ -236,7 +236,8 @@ module ClientOperatingProfiles
       raise Invalid, "Change at least one setting before saving." if after == base && !provenance_changed
 
       lifecycle_attrs = resolve_lifecycle_activation_attributes!(previous: previous, before: before, after: after)
-      attributes = OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: inherit_workbook_defaults)
+      attributes = OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: inherit_workbook_defaults,
+        previous: previous, before: before)
         .merge(lifecycle_attrs)
         .merge(provenance)
       candidate = ResolvedSettings.candidate(previous, attributes.merge(
