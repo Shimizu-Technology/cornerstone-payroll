@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6849,6 +6849,75 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "worker_code::text ~ '^[A-Z0-9][A-Z0-9-]{1,23}$'::text", name: "tk_kiosk_creds_worker_code_check"
   end
 
+  create_table "timekeeping_leave_request_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "leave_request_id", null: false
+    t.integer "version", null: false
+    t.string "event_type", null: false
+    t.string "from_status"
+    t.string "to_status", null: false
+    t.bigint "actor_user_id", null: false
+    t.string "actor_role", null: false
+    t.text "reason"
+    t.bigint "cleared_scheduled_shift_ids", default: [], null: false, array: true
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "index_timekeeping_leave_request_events_on_actor_user_id"
+    t.index [ "company_id", "created_at" ], name: "idx_tk_leave_request_events_company_time"
+    t.index [ "leave_request_id", "version" ], name: "idx_tk_leave_request_events_version", unique: true
+    t.check_constraint "actor_role::text = ANY (ARRAY['worker'::character varying, 'reviewer'::character varying]::text[])", name: "tk_leave_request_events_role_check"
+    t.check_constraint "cardinality(cleared_scheduled_shift_ids) = 0 OR to_status::text = 'approved'::text", name: "tk_leave_request_events_cleared_check"
+    t.check_constraint "event_type::text = 'submitted'::text AND from_status IS NULL AND to_status::text = 'pending'::text AND version = 0 AND actor_role::text = 'worker'::text OR event_type::text = 'cancelled'::text AND from_status::text = 'pending'::text AND to_status::text = 'cancelled'::text AND actor_role::text = 'worker'::text OR event_type::text = 'cancellation_undone'::text AND from_status::text = 'cancelled'::text AND to_status::text = 'pending'::text AND actor_role::text = 'worker'::text OR event_type::text = 'approved'::text AND from_status::text = 'pending'::text AND to_status::text = 'approved'::text AND actor_role::text = 'reviewer'::text OR event_type::text = 'declined'::text AND from_status::text = 'pending'::text AND to_status::text = 'declined'::text AND actor_role::text = 'reviewer'::text AND reason IS NOT NULL OR event_type::text = 'decision_undone'::text AND (from_status::text = ANY (ARRAY['approved'::character varying, 'declined'::character varying]::text[])) AND to_status::text = 'pending'::text AND actor_role::text = 'reviewer'::text OR event_type::text = 'decision_changed'::text AND (from_status::text = ANY (ARRAY['approved'::character varying, 'declined'::character varying]::text[])) AND (to_status::text = ANY (ARRAY['approved'::character varying, 'declined'::character varying, 'pending'::character varying]::text[])) AND to_status::text <> from_status::text AND actor_role::text = 'reviewer'::text AND reason IS NOT NULL", name: "tk_leave_request_events_transition_check"
+    t.check_constraint "reason IS NULL OR char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_leave_request_events_reason_check"
+    t.check_constraint "version >= 0", name: "tk_leave_request_events_version_check"
+  end
+
+  create_table "timekeeping_leave_requests", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "requested_by_user_id", null: false
+    t.string "leave_type", null: false
+    t.string "other_description"
+    t.text "note"
+    t.date "start_date", null: false
+    t.date "end_date", null: false
+    t.boolean "partial_day", default: false, null: false
+    t.integer "start_time_minutes"
+    t.integer "end_time_minutes"
+    t.string "timezone", default: "Pacific/Guam", null: false
+    t.datetime "starts_at", null: false
+    t.datetime "ends_at", null: false
+    t.string "status", default: "pending", null: false
+    t.integer "version", default: 0, null: false
+    t.datetime "decided_at"
+    t.bigint "decided_by_user_id"
+    t.text "decision_reason"
+    t.datetime "cancelled_at"
+    t.bigint "cancelled_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "cancelled_by_user_id" ], name: "index_timekeeping_leave_requests_on_cancelled_by_user_id"
+    t.index [ "company_id", "clock_subject_id", "starts_at" ], name: "idx_tk_leave_requests_subject_start"
+    t.index [ "company_id", "status", "starts_at" ], name: "idx_tk_leave_requests_company_status"
+    t.index [ "decided_by_user_id" ], name: "index_timekeeping_leave_requests_on_decided_by_user_id"
+    t.index [ "id", "company_id" ], name: "idx_tk_leave_requests_tenant_key", unique: true
+    t.index [ "requested_by_user_id" ], name: "index_timekeeping_leave_requests_on_requested_by_user_id"
+    t.check_constraint "cancelled_by_user_id IS NULL OR cancelled_by_user_id = requested_by_user_id", name: "tk_leave_requests_cancel_actor_check"
+    t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "tk_leave_requests_timezone_check"
+    t.check_constraint "decided_by_user_id IS NULL OR decided_by_user_id <> requested_by_user_id", name: "tk_leave_requests_self_decision_check"
+    t.check_constraint "decision_reason IS NULL OR char_length(btrim(decision_reason)) >= 1 AND char_length(btrim(decision_reason)) <= 500", name: "tk_leave_requests_reason_check"
+    t.check_constraint "end_date >= start_date AND (end_date - start_date) <= 30", name: "tk_leave_requests_dates_check"
+    t.check_constraint "ends_at > starts_at AND ends_at <= (starts_at + 'P32D'::interval)", name: "tk_leave_requests_window_check"
+    t.check_constraint "leave_type::text = 'other'::text AND other_description IS NOT NULL AND char_length(btrim(other_description::text)) >= 1 AND char_length(btrim(other_description::text)) <= 120 OR leave_type::text <> 'other'::text AND other_description IS NULL", name: "tk_leave_requests_other_check"
+    t.check_constraint "leave_type::text = ANY (ARRAY['vacation'::character varying, 'sick'::character varying, 'personal'::character varying, 'unpaid'::character varying, 'bereavement'::character varying, 'other'::character varying]::text[])", name: "tk_leave_requests_type_check"
+    t.check_constraint "note IS NULL OR char_length(btrim(note)) >= 1 AND char_length(btrim(note)) <= 500", name: "tk_leave_requests_note_check"
+    t.check_constraint "partial_day = false AND start_time_minutes IS NULL AND end_time_minutes IS NULL OR partial_day = true AND start_date = end_date AND start_time_minutes >= 0 AND start_time_minutes <= 1439 AND end_time_minutes >= 1 AND end_time_minutes <= 1440 AND end_time_minutes > start_time_minutes", name: "tk_leave_requests_partial_check"
+    t.check_constraint "status::text = 'pending'::text AND decided_at IS NULL AND decided_by_user_id IS NULL AND decision_reason IS NULL AND cancelled_at IS NULL AND cancelled_by_user_id IS NULL OR status::text = 'approved'::text AND decided_at IS NOT NULL AND decided_by_user_id IS NOT NULL AND cancelled_at IS NULL AND cancelled_by_user_id IS NULL OR status::text = 'declined'::text AND decided_at IS NOT NULL AND decided_by_user_id IS NOT NULL AND decision_reason IS NOT NULL AND cancelled_at IS NULL AND cancelled_by_user_id IS NULL OR status::text = 'cancelled'::text AND cancelled_at IS NOT NULL AND cancelled_by_user_id IS NOT NULL AND decided_at IS NULL AND decided_by_user_id IS NULL AND decision_reason IS NULL", name: "tk_leave_requests_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'declined'::character varying, 'cancelled'::character varying]::text[])", name: "tk_leave_requests_status_check"
+    t.check_constraint "version >= 0", name: "tk_leave_requests_version_check"
+    t.exclusion_constraint "company_id WITH =, clock_subject_id WITH =, tsrange(starts_at, ends_at, '[)'::text) WITH &&", where: "(status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying])::text[])", using: :gist, name: "tk_leave_requests_no_overlap"
+  end
+
   create_table "timekeeping_punches", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -6969,6 +7038,65 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "timekeeping_review_groups_status_check"
   end
 
+  create_table "timekeeping_schedule_presets", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "name", null: false
+    t.integer "start_time_minutes", null: false
+    t.integer "end_time_minutes", null: false
+    t.boolean "crosses_midnight", default: false, null: false
+    t.integer "early_clock_in_minutes", default: 5, null: false
+    t.string "status", default: "active", null: false
+    t.datetime "archived_at"
+    t.bigint "archived_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower(btrim((name)::text))", name: "idx_tk_schedule_presets_active_name", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["archived_by_user_id"], name: "index_timekeeping_schedule_presets_on_archived_by_user_id"
+    t.index ["company_id", "status"], name: "idx_tk_schedule_presets_company_status"
+    t.index ["created_by_user_id"], name: "index_timekeeping_schedule_presets_on_created_by_user_id"
+    t.index ["id", "company_id"], name: "idx_tk_schedule_presets_tenant_key", unique: true
+    t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "tk_schedule_presets_name_check"
+    t.check_constraint "crosses_midnight = false AND end_time_minutes > start_time_minutes OR crosses_midnight = true AND end_time_minutes < start_time_minutes", name: "tk_schedule_presets_window_check"
+    t.check_constraint "early_clock_in_minutes >= 0 AND early_clock_in_minutes <= 120", name: "tk_schedule_presets_early_window_check"
+    t.check_constraint "end_time_minutes >= 0 AND end_time_minutes <= 1439", name: "tk_schedule_presets_end_minutes_check"
+    t.check_constraint "start_time_minutes >= 0 AND start_time_minutes <= 1439", name: "tk_schedule_presets_start_minutes_check"
+    t.check_constraint "status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL OR status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL", name: "tk_schedule_presets_archival_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "tk_schedule_presets_status_check"
+  end
+
+  create_table "timekeeping_scheduled_shifts", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "preset_id"
+    t.date "work_date", null: false
+    t.string "timezone", default: "Pacific/Guam", null: false
+    t.datetime "starts_at", null: false
+    t.datetime "ends_at", null: false
+    t.integer "early_clock_in_minutes", default: 5, null: false
+    t.string "status", default: "scheduled", null: false
+    t.datetime "cleared_at"
+    t.bigint "cleared_by_user_id"
+    t.text "clear_reason"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cleared_by_user_id"], name: "index_timekeeping_scheduled_shifts_on_cleared_by_user_id"
+    t.index ["company_id", "clock_subject_id", "starts_at"], name: "idx_tk_scheduled_shifts_subject_start"
+    t.index ["company_id", "work_date", "status"], name: "idx_tk_scheduled_shifts_company_date"
+    t.index ["created_by_user_id"], name: "index_timekeeping_scheduled_shifts_on_created_by_user_id"
+    t.index ["id", "company_id", "clock_subject_id"], name: "idx_tk_scheduled_shifts_subject_key", unique: true
+    t.index ["id", "company_id"], name: "idx_tk_scheduled_shifts_tenant_key", unique: true
+    t.index ["preset_id"], name: "idx_tk_scheduled_shifts_preset", where: "(preset_id IS NOT NULL)"
+    t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "tk_scheduled_shifts_timezone_check"
+    t.check_constraint "early_clock_in_minutes >= 0 AND early_clock_in_minutes <= 120", name: "tk_scheduled_shifts_early_window_check"
+    t.check_constraint "ends_at > starts_at AND ends_at <= (starts_at + 'PT24H'::interval)", name: "tk_scheduled_shifts_window_check"
+    t.check_constraint "status::text = 'scheduled'::text AND cleared_at IS NULL AND cleared_by_user_id IS NULL AND clear_reason IS NULL OR status::text = 'cleared'::text AND cleared_at IS NOT NULL AND cleared_by_user_id IS NOT NULL AND clear_reason IS NOT NULL AND char_length(btrim(clear_reason)) >= 1 AND char_length(btrim(clear_reason)) <= 500", name: "tk_scheduled_shifts_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['scheduled'::character varying, 'cleared'::character varying]::text[])", name: "tk_scheduled_shifts_status_check"
+    t.exclusion_constraint "company_id WITH =, clock_subject_id WITH =, tsrange(starts_at, ends_at, '[)'::text) WITH &&", where: "(status)::text = 'scheduled'::text", using: :gist, name: "tk_scheduled_shifts_no_overlap"
+  end
+
   create_table "timekeeping_schedules", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "name", null: false
@@ -6998,6 +7126,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "start_time_minutes >= 0 AND start_time_minutes <= 1439", name: "timekeeping_schedules_start_minutes_check"
     t.check_constraint "status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL OR status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL", name: "timekeeping_schedules_archival_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "timekeeping_schedules_status_check"
+  end
+
+  create_table "timekeeping_shift_attendances", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "shift_id", null: false
+    t.bigint "scheduled_shift_id"
+    t.string "attendance_status", null: false
+    t.string "capture_channel", null: false
+    t.boolean "flexible_hours", default: false, null: false
+    t.boolean "unscheduled_review_required", default: false, null: false
+    t.datetime "clocked_in_at", null: false
+    t.datetime "scheduled_starts_at"
+    t.datetime "scheduled_ends_at"
+    t.integer "early_clock_in_minutes"
+    t.integer "minutes_from_scheduled_start"
+    t.datetime "created_at", null: false
+    t.index ["company_id", "clock_subject_id", "clocked_in_at"], name: "idx_tk_shift_attendances_subject_history"
+    t.index ["company_id", "scheduled_shift_id"], name: "idx_tk_shift_attendances_scheduled_shift", where: "(scheduled_shift_id IS NOT NULL)"
+    t.index ["company_id", "shift_id"], name: "idx_tk_shift_attendances_shift", unique: true
+    t.check_constraint "attendance_status::text = 'unscheduled'::text AND scheduled_shift_id IS NULL AND scheduled_starts_at IS NULL AND scheduled_ends_at IS NULL AND early_clock_in_minutes IS NULL AND minutes_from_scheduled_start IS NULL OR attendance_status::text <> 'unscheduled'::text AND scheduled_shift_id IS NOT NULL AND scheduled_starts_at IS NOT NULL AND scheduled_ends_at IS NOT NULL AND early_clock_in_minutes IS NOT NULL AND minutes_from_scheduled_start IS NOT NULL", name: "tk_shift_attendances_schedule_check"
+    t.check_constraint "attendance_status::text = ANY (ARRAY['early'::character varying, 'on_time'::character varying, 'late'::character varying, 'unscheduled'::character varying]::text[])", name: "tk_shift_attendances_status_check"
+    t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying, 'staff_assisted'::character varying, 'worker_recovery'::character varying]::text[])", name: "tk_shift_attendances_channel_check"
+    t.check_constraint "unscheduled_review_required = (attendance_status::text = 'unscheduled'::text AND NOT flexible_hours)", name: "tk_shift_attendances_review_check"
   end
 
   create_table "timekeeping_shift_corrections", force: :cascade do |t|
@@ -7301,6 +7453,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.bigint "superseded_by_user_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "flexible_hours", default: false, null: false
     t.index ["assigned_by_user_id"], name: "index_timekeeping_worker_assignments_on_assigned_by_user_id"
     t.index ["company_id", "clock_subject_id", "version"], name: "idx_timekeeping_worker_assignments_version", unique: true
     t.index ["company_id", "clock_subject_id"], name: "idx_timekeeping_worker_assignments_one_active", unique: true, where: "((status)::text = 'active'::text)"
@@ -8724,6 +8877,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   add_foreign_key "timekeeping_kiosk_worker_credentials", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_creds_subject", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "configured_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "disabled_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_request_events", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_request_events", "timekeeping_leave_requests", column: ["leave_request_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_leave_request_events_request", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_request_events", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_leave_requests_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "users", column: "cancelled_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "users", column: "decided_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "users", column: "requested_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_punches_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_timekeeping_punches_employee_account_link", on_delete: :restrict
@@ -8748,9 +8909,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   add_foreign_key "timekeeping_review_groups", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_review_groups", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_review_groups", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_schedule_presets", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_schedule_presets", "users", column: "archived_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_schedule_presets", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_scheduled_shifts", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_scheduled_shifts", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_scheduled_shifts_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_scheduled_shifts", "timekeeping_schedule_presets", column: ["preset_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_scheduled_shifts_preset", on_delete: :restrict
+  add_foreign_key "timekeeping_scheduled_shifts", "users", column: "cleared_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_scheduled_shifts", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_schedules", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_schedules", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_schedules", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_attendances", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_attendances", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_attendances_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_attendances", "timekeeping_scheduled_shifts", column: ["scheduled_shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_attendances_scheduled_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_attendances", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_attendances_shift", on_delete: :restrict
   add_foreign_key "timekeeping_shift_corrections", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_shift_corrections", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_corrections_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_shift_corrections", "employees", on_delete: :restrict

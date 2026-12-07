@@ -10,9 +10,12 @@ import {
   Building2,
   LayoutDashboard,
   Users,
+  UsersRound,
+  CalendarOff,
   Mail,
   Building,
   CalendarDays,
+  CalendarRange,
   CalendarCheck,
   FileBarChart2,
   FileSpreadsheet,
@@ -130,6 +133,9 @@ const clientSettingsNavigation: NavItem[] = [
   { name: 'Site kiosks', href: '/timekeeping-kiosks', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Shift review & corrections', href: '/timekeeping-review', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Roles & access', href: '/timekeeping-roles-access', icon: <ShieldCheck className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Weekly schedule', href: '/timekeeping-schedule', icon: <CalendarRange className="h-[18px] w-[18px] shrink-0" /> },
+  { name: "Who's working & team activity", href: '/timekeeping-team', icon: <UsersRound className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Leave requests', href: '/timekeeping-leave', icon: <CalendarOff className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'My Printer & Checks', href: '/check-settings', icon: <Printer className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Payroll Fields', href: '/payroll-fields', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Payroll Reminders', href: '/payroll-reminders', icon: <Bell className="h-[18px] w-[18px] shrink-0" /> },
@@ -334,6 +340,9 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/timekeeping-kiosks') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
     if (item.href === '/timekeeping-review') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (item.href === '/timekeeping-roles-access') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
+    if (item.href === '/timekeeping-schedule') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
+    if (item.href === '/timekeeping-team') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
+    if (item.href === '/timekeeping-leave') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (!canManageClientConfiguration) return false;
     return true;
   }).map((item) => {
@@ -345,6 +354,9 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/timekeeping-kiosks' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-kiosks` };
     if (item.href === '/timekeeping-review' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-review` };
     if (item.href === '/timekeeping-roles-access' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-roles-access` };
+    if (item.href === '/timekeeping-schedule' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-schedule` };
+    if (item.href === '/timekeeping-team' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-team` };
+    if (item.href === '/timekeeping-leave' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-leave` };
     return item;
   });
   const primaryNavigation = (isClient ? portalNavigation : clientNavigation).map((item): NavItem => {

@@ -12,6 +12,11 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: authUser.valu
 vi.mock('@/pages/TimekeepingShiftReview', () => ({
   default: ({ audience }: { audience: string }) => <p>Review page for {audience}</p>,
 }));
+vi.mock('@/pages/TimekeepingLeave', () => ({
+  default: ({ audience, leaveApi }: { audience: string; leaveApi: unknown }) => (
+    <p>Leave page for {audience}{leaveApi ? ' with its own API' : ''}</p>
+  ),
+}));
 vi.mock('@/services/timekeeping-roles-access', async () => {
   const actual = await vi.importActual<typeof import('@/services/timekeeping-roles-access')>('@/services/timekeeping-roles-access');
   return {
@@ -57,6 +62,9 @@ describe('SupervisorWorkspace', () => {
     expect(nav.className).not.toContain('flex-wrap');
     expect(nav.contains(screen.getByLabelText('Company'))).toBe(false);
 
+    fireEvent.click(screen.getByRole('link', { name: 'Leave requests' }));
+    expect(await screen.findByText('Leave page for supervisor with its own API')).toBeTruthy();
+
     cleanup();
     expect(api.getActiveCompanyId()).toBeNull();
   });
@@ -69,6 +77,7 @@ describe('SupervisorWorkspace', () => {
     expect(await screen.findByText(/No company has team time review switched on/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'My employee view' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Review shifts' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Leave requests' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Roles & access' })).toBeNull();
     expect(api.getActiveCompanyId()).toBeNull();
   });

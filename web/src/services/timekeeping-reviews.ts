@@ -1,4 +1,5 @@
 import api from '@/services/api';
+import type { AttendanceSummary } from '@/services/timekeeping-schedule';
 
 export type ShiftReviewStatus = 'pending' | 'approved' | 'denied' | 'needs_correction';
 export type ShiftDecisionStatus = 'approved' | 'denied' | 'needs_correction';
@@ -163,6 +164,8 @@ export interface TimekeepingShiftReviewItem {
   self_review_blocked: boolean;
   current_review_status: ShiftReviewStatus;
   has_exceptions: boolean;
+  /** Attendance evidence from clock-in (p2.08); absent for older shifts. */
+  attendance?: AttendanceSummary | null;
   original: {
     clocked_in_at: string;
     clocked_out_at: string | null;

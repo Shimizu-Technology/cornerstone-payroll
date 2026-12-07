@@ -109,6 +109,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/schedule" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/leave_requests" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/leave_requests" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/leave_requests/cancel" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/leave_requests/undo_cancel" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
     [ "POST",   "/api/v1/employee/links/claim" ] =>
@@ -481,6 +489,15 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         clocked_in_at: 5.hours.ago.iso8601,
         clocked_out_at: 3.hours.ago.iso8601
       }
+    when "/api/v1/employee/leave_requests"
+      { leave_type: "vacation", start_date: (PayrollBusinessClock.today + 3).iso8601 }
+    when "/api/v1/employee/leave_requests/cancel", "/api/v1/employee/leave_requests/undo_cancel"
+      # Clock Employee A's latest request in the state the action expects.
+      status = path.end_with?("undo_cancel") ? "cancelled" : "pending"
+      leave = TenantScope.as_system(reason: "Find the isolation fixture's leave request") do
+        TimekeepingLeaveRequest.where(employee_id: clock_emp_a.id, status: status).order(:id).last
+      end
+      { id: leave&.id || 1, expected_version: leave&.version || 0 }
     else
       {}
     end
@@ -580,7 +597,9 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         .order(:id).map(&:attributes),
       timekeeping_clock_actions: TimekeepingClockAction.joins(:clock_subject)
         .where(company_id: employee.company_id, timekeeping_clock_subjects: { employee_id: employee.id })
-        .order(:id).map(&:attributes)
+        .order(:id).map(&:attributes),
+      timekeeping_leave_requests: TimekeepingLeaveRequest.where(company_id: employee.company_id, employee_id: employee.id)
+        .order(:id).map { |row| row.attributes.except("updated_at") }
     }
   end
 
@@ -1012,6 +1031,19 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
         expect(TimekeepingRecoveryEvent.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
+      # Ordered: a request exists before it is cancelled, and is cancelled before the undo.
+      [ "POST", "/api/v1/employee/leave_requests" ] => lambda {
+        expect(TimekeepingLeaveRequest.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id, status: "pending").count).to eq(1)
+        expect(TimekeepingLeaveRequest.where(employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/leave_requests/cancel" ] => lambda {
+        expect(TimekeepingLeaveRequest.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id).sole.status).to eq("cancelled")
+        expect(TimekeepingLeaveRequest.where(employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/leave_requests/undo_cancel" ] => lambda {
+        expect(TimekeepingLeaveRequest.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id).sole.status).to eq("pending")
+        expect(TimekeepingLeaveRequest.where(employee_id: clock_emp_b.id)).to be_empty
       }
     }
     locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }
