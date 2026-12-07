@@ -276,17 +276,21 @@ function SetUpTwoStepScreen({ onRetry, onSignOut, auto }: { onRetry: () => void;
   const brand = useBrand();
   const { secondStepSetUp, getToken } = useEmployeeAuth();
 
+  // A fresh token carries the new setup; the cached one may not.
+  const retryFresh = useCallback((): void => {
+    void getToken({ fresh: true }).catch(() => null).then(onRetry);
+  }, [getToken, onRetry]);
+
   useEffect(() => {
     if (!secondStepSetUp || !auto || auto.setup) return;
     auto.setup = true;
-    // A fresh token carries the new setup; the cached one may not.
-    void getToken({ fresh: true }).catch(() => null).then(onRetry);
-  }, [secondStepSetUp, auto, getToken, onRetry]);
+    retryFresh();
+  }, [secondStepSetUp, auto, retryFresh]);
 
   return (
     <FullScreenState icon={ShieldCheck} title="Add your phone to keep your pay secure" actions={<>
       <EmpButtonLink block to={SECURITY_PATH}>Set up now</EmpButtonLink>
-      <EmpButton block variant="secondary" onClick={onRetry}>I've set it up</EmpButton>
+      <EmpButton block variant="secondary" onClick={retryFresh}>I've set it up</EmpButton>
       <TroubleLink onSignOut={onSignOut} />
     </>}>
       <p className="emp-lead">You'll get a text code when you sign in.</p>
