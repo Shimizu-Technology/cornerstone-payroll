@@ -28,6 +28,7 @@ module Timekeeping
     ConflictError = Timekeeping::PhoneClock::ConflictError
 
     Value = Data.define(:early_clock_in_minutes, :schedule_required, :daily_alert_minutes, :weekly_alert_minutes,
+      :auto_approve_ordinary_shifts, :auto_approve_max_minutes,
       :lock_version, :persisted, :updated_at, :updated_by_name) do
       def scheduled_rules_on?
         !early_clock_in_minutes.nil? || schedule_required
@@ -36,10 +37,15 @@ module Timekeeping
       def hours_alerts_on?
         !daily_alert_minutes.nil? || !weekly_alert_minutes.nil?
       end
+
+      def auto_approval_on?
+        auto_approve_ordinary_shifts == true && auto_approve_max_minutes.is_a?(Integer) && auto_approve_max_minutes.positive?
+      end
     end
 
     DEFAULT = Value.new(
       early_clock_in_minutes: nil, schedule_required: false, daily_alert_minutes: nil, weekly_alert_minutes: nil,
+      auto_approve_ordinary_shifts: false, auto_approve_max_minutes: nil,
       lock_version: 0, persisted: false, updated_at: nil, updated_by_name: nil
     )
 
@@ -56,6 +62,8 @@ module Timekeeping
         schedule_required: row.schedule_required,
         daily_alert_minutes: row.daily_alert_minutes,
         weekly_alert_minutes: row.weekly_alert_minutes,
+        auto_approve_ordinary_shifts: row.auto_approve_ordinary_shifts,
+        auto_approve_max_minutes: row.auto_approve_max_minutes,
         lock_version: row.lock_version,
         persisted: true,
         updated_at: row.updated_at,
@@ -69,6 +77,8 @@ module Timekeeping
         "schedule_required" => value.schedule_required,
         "daily_alert_minutes" => value.daily_alert_minutes,
         "weekly_alert_minutes" => value.weekly_alert_minutes,
+        "auto_approve_ordinary_shifts" => value.auto_approve_ordinary_shifts,
+        "auto_approve_max_minutes" => value.auto_approve_max_minutes,
         "lock_version" => value.lock_version,
         "saved" => value.persisted,
         "updated_at" => value.updated_at&.in_time_zone(PayrollBusinessClock::TIME_ZONE)&.iso8601,
@@ -76,7 +86,9 @@ module Timekeeping
         "limits" => {
           "max_early_clock_in_minutes" => TimekeepingClockRule::MAX_EARLY_MINUTES,
           "max_daily_alert_minutes" => TimekeepingClockRule::MAX_DAILY_ALERT_MINUTES,
-          "max_weekly_alert_minutes" => TimekeepingClockRule::MAX_WEEKLY_ALERT_MINUTES
+          "max_weekly_alert_minutes" => TimekeepingClockRule::MAX_WEEKLY_ALERT_MINUTES,
+          "max_auto_approve_minutes" => TimekeepingClockRule::MAX_AUTO_APPROVE_MINUTES,
+          "default_auto_approve_minutes" => TimekeepingClockRule::DEFAULT_AUTO_APPROVE_MINUTES
         }
       }
     end
@@ -94,28 +106,49 @@ module Timekeeping
       payload(self.for(company))
     end
 
-    # Saves all four rules at once. `expected_lock_version` is the version the
+    # Saves clock rules at once. `expected_lock_version` is the version the
     # editor loaded (0 before the first save), so two people editing at the
     # same time can't silently overwrite each other.
     def update!(company:, actor:, params:)
       early = parse_minutes(params, "early_clock_in_minutes", min: 0, max: TimekeepingClockRule::MAX_EARLY_MINUTES,
         message: "Enter an early clock-in window from 0 to #{TimekeepingClockRule::MAX_EARLY_MINUTES} minutes, or leave it blank.")
-      required = parse_boolean(params, "schedule_required")
+      required = parse_boolean(params, "schedule_required", message: "Choose whether a scheduled shift is required to clock in.")
       daily = parse_minutes(params, "daily_alert_minutes", min: 1, max: TimekeepingClockRule::MAX_DAILY_ALERT_MINUTES,
         message: "Enter a daily hours alert above 0 and up to 24 hours, or leave it blank.")
       weekly = parse_minutes(params, "weekly_alert_minutes", min: 1, max: TimekeepingClockRule::MAX_WEEKLY_ALERT_MINUTES,
         message: "Enter a weekly hours alert above 0 and up to 168 hours, or leave it blank.")
+      auto_approve_provided = params.key?("auto_approve_ordinary_shifts")
+      auto_max_provided = params.key?("auto_approve_max_minutes")
+      parsed_auto_approve = if auto_approve_provided
+        parse_boolean(params, "auto_approve_ordinary_shifts", message: "Choose whether ordinary shifts are approved automatically.")
+      end
+      parsed_auto_max = if auto_max_provided
+        parse_minutes(params, "auto_approve_max_minutes", min: 1, max: TimekeepingClockRule::MAX_AUTO_APPROVE_MINUTES,
+          message: "Enter a maximum auto-approval shift length above 0 and up to 24 hours.")
+      end
       expected = parse_lock_version(params)
 
       TimekeepingClockRule.transaction do
         CompanyFeatures.without_cache do
           locked_company = Timekeeping::TimeOnly.lock_company!(company)
           require_phone_clock!(locked_company)
+
+          existing = TimekeepingClockRule.find_by(company_id: locked_company.id)
+          auto_approve = auto_approve_provided ? parsed_auto_approve : (existing&.auto_approve_ordinary_shifts || DEFAULT.auto_approve_ordinary_shifts)
+          auto_max = auto_max_provided ? parsed_auto_max : existing&.auto_approve_max_minutes
+          if auto_approve && auto_max.nil?
+            raise ValidationError.new(
+              "invalid_auto_approve_max_minutes",
+              "Enter a maximum auto-approval shift length above 0 and up to 24 hours when auto-approval is on."
+            )
+          end
+
           # Saving the defaults on a company that never saved anything changes
           # nothing, so it leaves no row behind.
-          if expected.zero? && !TimekeepingClockRule.exists?(company_id: locked_company.id) &&
+          if expected.zero? && existing.nil? &&
               early == DEFAULT.early_clock_in_minutes && required == DEFAULT.schedule_required &&
-              daily == DEFAULT.daily_alert_minutes && weekly == DEFAULT.weekly_alert_minutes
+              daily == DEFAULT.daily_alert_minutes && weekly == DEFAULT.weekly_alert_minutes &&
+              auto_approve == DEFAULT.auto_approve_ordinary_shifts && auto_max == DEFAULT.auto_approve_max_minutes
             next payload(DEFAULT)
           end
 
@@ -125,9 +158,26 @@ module Timekeeping
               details: { "current_lock_version" => row.lock_version })
           end
 
+          # Re-evaluate against the locked row in case another commit raced before lock_row!.
+          auto_approve = auto_approve_provided ? parsed_auto_approve : row.auto_approve_ordinary_shifts
+          auto_max = auto_max_provided ? parsed_auto_max : row.auto_approve_max_minutes
+          if auto_approve && auto_max.nil?
+            raise ValidationError.new(
+              "invalid_auto_approve_max_minutes",
+              "Enter a maximum auto-approval shift length above 0 and up to 24 hours when auto-approval is on."
+            )
+          end
+
           before = snapshot(row)
-          row.assign_attributes(early_clock_in_minutes: early, schedule_required: required, daily_alert_minutes: daily,
-            weekly_alert_minutes: weekly, updated_by_user: actor)
+          row.assign_attributes(
+            early_clock_in_minutes: early,
+            schedule_required: required,
+            daily_alert_minutes: daily,
+            weekly_alert_minutes: weekly,
+            auto_approve_ordinary_shifts: auto_approve,
+            auto_approve_max_minutes: auto_max,
+            updated_by_user: actor
+          )
           after = snapshot(row)
           if before != after
             # lock_version is Rails' optimistic lock column, so save! bumps it.
@@ -174,7 +224,9 @@ module Timekeeping
         "early_clock_in_minutes" => row.early_clock_in_minutes,
         "schedule_required" => row.schedule_required,
         "daily_alert_minutes" => row.daily_alert_minutes,
-        "weekly_alert_minutes" => row.weekly_alert_minutes
+        "weekly_alert_minutes" => row.weekly_alert_minutes,
+        "auto_approve_ordinary_shifts" => row.auto_approve_ordinary_shifts,
+        "auto_approve_max_minutes" => row.auto_approve_max_minutes
       }
     end
 
@@ -193,11 +245,11 @@ module Timekeeping
       value
     end
 
-    def parse_boolean(params, key)
+    def parse_boolean(params, key, message: "Choose a valid option.")
       raw = params[key]
       return raw if [ true, false ].include?(raw)
 
-      raise ValidationError.new("invalid_#{key}", "Choose whether a scheduled shift is required to clock in.")
+      raise ValidationError.new("invalid_#{key}", message)
     end
 
     def parse_lock_version(params)

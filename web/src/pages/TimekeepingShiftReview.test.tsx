@@ -23,6 +23,8 @@ vi.mock('@/services/timekeeping-reviews', async () => {
       createCorrection: vi.fn(),
       attestException: vi.fn(),
       bulkDecide: vi.fn(),
+      listBatches: vi.fn(),
+      undoBatch: vi.fn(),
     },
   };
 });
@@ -175,6 +177,7 @@ describe('TimekeepingShiftReview', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(timekeepingReviewsApi.listBatches).mockResolvedValue({ batches: [] });
     // The detail endpoint answers with the shift as the latest queue page lists it, plus its history.
     vi.mocked(timekeepingReviewsApi.getShiftDetail).mockImplementation(async (shiftId) => {
       const pages = vi.mocked(timekeepingReviewsApi.getWorkspace).mock.results;
@@ -819,7 +822,7 @@ describe('TimekeepingShiftReview', () => {
     expect((screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('reviews through the supervisor API and never offers employer attestation to a time supervisor', async () => {
+  it('reviews through the supervisor API, allows bulk approval and batch undo, and never offers period locks or employer attestation to a time supervisor', async () => {
     const shift = buildShift();
     const supervisorApi = {
       getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])),
@@ -827,20 +830,99 @@ describe('TimekeepingShiftReview', () => {
       createDecision: vi.fn(),
       createCorrection: vi.fn(),
       attestException: vi.fn(),
-      bulkDecide: vi.fn(),
+      bulkDecide: vi.fn().mockResolvedValue({
+        action: 'bulk_decide',
+        action_key: 'sup-bulk-1',
+        review_status: 'approved',
+        summary: { requested: 1, saved: 1, replayed: 0, refused: 0 },
+        results: [{ shift_id: '101', outcome: 'saved', decision_number: 1, review_status: 'approved' }],
+      }),
+      listBatches: vi.fn().mockResolvedValue({
+        batches: [
+          {
+            id: '42',
+            action_key: 'sup-bulk-1',
+            review_status: 'approved',
+            status: 'active',
+            reversible: true,
+            reason: 'Verified front team shifts',
+            actor_user_id: 7,
+            actor_name: 'Sam Supervisor',
+            actor_role: 'time_supervisor',
+            requested_count: 2,
+            saved_count: 2,
+            refused_count: 0,
+            review_group_ids: [3],
+            created_at: '2026-12-07T09:00:00+10:00',
+            undone_at: null,
+            undone_by_user_id: null,
+            undone_by_name: null,
+            undo_reason: null,
+            reverted_count: 0,
+            preserved_count: 0,
+          },
+        ],
+      }),
+      undoBatch: vi.fn().mockResolvedValue({
+        action: 'undo_batch',
+        already_undone: false,
+        batch: {
+          id: '42',
+          action_key: 'sup-bulk-1',
+          review_status: 'approved',
+          status: 'undone',
+          reversible: false,
+          reason: 'Verified front team shifts',
+          actor_user_id: 7,
+          actor_name: 'Sam Supervisor',
+          actor_role: 'time_supervisor',
+          requested_count: 2,
+          saved_count: 2,
+          refused_count: 0,
+          review_group_ids: [3],
+          created_at: '2026-12-07T09:00:00+10:00',
+          undone_at: '2026-12-07T09:10:00+10:00',
+          undone_by_user_id: 7,
+          undone_by_name: 'Sam Supervisor',
+          undo_reason: 'Need to recheck meal breaks',
+          reverted_count: 1,
+          preserved_count: 1,
+        },
+        summary: { total: 2, reverted: 1, preserved: 1 },
+        results: [
+          { shift_id: '101', outcome: 'reverted', decision_number: 2, review_status: 'pending' },
+          {
+            shift_id: '102',
+            outcome: 'preserved',
+            code: 'newer_decision_exists',
+            message: 'Preserved newer decision (#2: denied) by Rita Reviewer.',
+          },
+        ],
+      }),
     };
 
     render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
 
     expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
     expect(supervisorApi.getWorkspace).toHaveBeenCalled();
-    // Bulk review and period locks stay staff-only (p2.09).
-    expect(screen.queryByRole('button', { name: 'Approve selected' })).toBeNull();
+    expect(supervisorApi.listBatches).toHaveBeenCalled();
+    // Bulk review and reversible batches are enabled for supervisors (p3.09); period locks and attestations stay staff-only.
+    expect(screen.getByRole('button', { name: 'Approve selected' })).toBeTruthy();
+    expect(await screen.findByText(/Batch #42/)).toBeTruthy();
     expect(screen.queryByText('Locked periods')).toBeNull();
     expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
     expect(screen.queryByText('Employer exception attestation')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record employer attestation' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Save decision' })).toBeTruthy();
+
+    // Supervisor can undo the batch and see reverted vs preserved results.
+    fireEvent.click(screen.getByRole('button', { name: 'Undo batch' }));
+    const undoDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(undoDialog).getByLabelText('Undo batch reason'), { target: { value: 'Need to recheck meal breaks' } });
+    fireEvent.click(within(undoDialog).getByRole('button', { name: 'Confirm undo' }));
+    expect(await within(undoDialog).findByText('1 returned to pending, 1 preserved.')).toBeTruthy();
+    expect(within(undoDialog).getByText(/Preserved newer decision \(#2: denied\) by Rita Reviewer/)).toBeTruthy();
+    expect(supervisorApi.undoBatch).toHaveBeenCalledWith('42', expect.objectContaining({ reason: 'Need to recheck meal breaks' }));
   });
 
   it('tells a supervisor plainly when team review is switched off', async () => {
@@ -851,6 +933,8 @@ describe('TimekeepingShiftReview', () => {
       createCorrection: vi.fn(),
       attestException: vi.fn(),
       bulkDecide: vi.fn(),
+      listBatches: vi.fn().mockResolvedValue({ batches: [] }),
+      undoBatch: vi.fn(),
     };
 
     render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
@@ -1264,6 +1348,73 @@ describe('TimekeepingShiftReview', () => {
           { shift_id: '102', expected_correction_revision: 0, expected_decision_number: 0, expected_revision_token: 's102:c0:d0' },
         ],
       }));
+    });
+
+    it('shows auto-approved badge and provenance in the queue and shift detail', async () => {
+      const autoShift = buildShift({
+        id: '109',
+        current_review_status: 'approved',
+        auto_approved: true,
+        has_exceptions: false,
+        current_decision: {
+          id: '501',
+          shift_id: '109',
+          decision_number: 1,
+          supersedes_decision_id: null,
+          shift_correction_id: null,
+          target_source_revision: 0,
+          review_group_id: 3,
+          decision_source: 'auto_approval',
+          review_batch_id: null,
+          actor_user_id: null,
+          actor_name: 'System (auto-approval)',
+          review_status: 'approved',
+          overtime_authorization_status: 'not_applicable',
+          compensable_worked_seconds: 14400,
+          reason: 'Automatically approved as an ordinary shift within the 8h limit.',
+          decided_at: '2026-12-05T12:00:00+10:00',
+          metadata: { decision_source: 'auto_approval', auto_approve_max_minutes: 480 },
+        },
+        decisions: [
+          {
+            id: '501',
+            shift_id: '109',
+            decision_number: 1,
+            supersedes_decision_id: null,
+            shift_correction_id: null,
+            target_source_revision: 0,
+            review_group_id: 3,
+            decision_source: 'auto_approval',
+            review_batch_id: null,
+            actor_user_id: null,
+            actor_name: 'System (auto-approval)',
+            review_status: 'approved',
+            overtime_authorization_status: 'not_applicable',
+            compensable_worked_seconds: 14400,
+            reason: 'Automatically approved as an ordinary shift within the 8h limit.',
+            decided_at: '2026-12-05T12:00:00+10:00',
+            metadata: { decision_source: 'auto_approval', auto_approve_max_minutes: 480 },
+          },
+        ],
+        history: [
+          {
+            kind: 'decision',
+            occurred_at: '2026-12-05T12:00:00+10:00',
+            actor: 'System',
+            channel: 'auto_approval',
+            reason: 'Automatically approved as an ordinary shift within the 8h limit.',
+            summary: 'Decision 1: approved automatically',
+          },
+        ],
+      });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([autoShift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: autoShift, can_correct_locked_time: false });
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findAllByText('Auto-approved')).toHaveLength(2);
+      expect(screen.getByText(/Approved automatically as an ordinary shift/)).toBeTruthy();
+      expect(screen.getByText(/\(auto-approved\)/)).toBeTruthy();
+      expect(screen.getByText(/By: System \(auto-approval\)/)).toBeTruthy();
     });
 
     it('shows a closed-automatically shift with its system history', async () => {

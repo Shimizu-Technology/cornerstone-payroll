@@ -17,17 +17,24 @@ import {
   timekeepingReviewsApi,
   type BulkDecisionItem,
   type BulkDecisionResponse,
+  type TimekeepingReviewBatchItem,
+  type TimekeepingReviewsApi,
   type TimekeepingShiftHistoryEvent,
+  type UndoBatchResponse,
 } from '@/services/timekeeping-reviews';
 
-// Stuck time, bulk review and period locks for Shift review (p2.09).
+// Stuck time, bulk review, reversible batches and period locks for Shift review (p2.09, p3.09).
 
 const OUTCOME_BADGE = { saved: 'success', replayed: 'default', refused: 'danger' } as const;
 const OUTCOME_LABEL = { saved: 'Saved', replayed: 'Already saved', refused: 'Not saved' } as const;
+const UNDO_OUTCOME_BADGE = { reverted: 'success', preserved: 'warning' } as const;
+const UNDO_OUTCOME_LABEL = { reverted: 'Returned to pending', preserved: 'Preserved newer evidence' } as const;
 const CHANNEL_LABEL: Record<string, string> = {
   staff_assisted: 'Staff',
   system: 'System',
+  auto_approval: 'Auto-approval',
   bulk_review: 'Bulk review',
+  batch_undo: 'Batch undo',
   review: 'Review',
   worker: 'Worker',
   phone: 'Phone',
@@ -71,11 +78,12 @@ interface BulkReviewDialogProps {
   open: boolean;
   status: 'approved' | 'needs_correction';
   items: (BulkDecisionItem & { label: string })[];
+  reviewsApi?: TimekeepingReviewsApi;
   onClose: (changed: boolean) => void;
 }
 
 /** One reason for every selected shift; shows what happened to each. */
-export function BulkReviewDialog({ open, status, items, onClose }: BulkReviewDialogProps) {
+export function BulkReviewDialog({ open, status, items, reviewsApi = timekeepingReviewsApi, onClose }: BulkReviewDialogProps) {
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -98,7 +106,7 @@ export function BulkReviewDialog({ open, status, items, onClose }: BulkReviewDia
     setSaving(true);
     setError('');
     try {
-      const response = await timekeepingReviewsApi.bulkDecide({
+      const response = await reviewsApi.bulkDecide({
         action_key: actionKeyRef.current,
         review_status: status,
         reason: reason.trim(),
@@ -163,6 +171,194 @@ export function BulkReviewDialog({ open, status, items, onClose }: BulkReviewDia
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+interface ReviewBatchesPanelProps {
+  reviewsApi: TimekeepingReviewsApi;
+  refreshToken: number;
+  onUndone: () => void;
+}
+
+/** Recent bulk approval batches in the reviewer's scope, with reversible undo (p3.09). */
+export function ReviewBatchesPanel({ reviewsApi, refreshToken, onUndone }: ReviewBatchesPanelProps) {
+  const [batches, setBatches] = useState<TimekeepingReviewBatchItem[] | null>(null);
+  const [hidden, setHidden] = useState(false);
+  const [undoTarget, setUndoTarget] = useState<TimekeepingReviewBatchItem | null>(null);
+  const [undoReason, setUndoReason] = useState('');
+  const [undoSaving, setUndoSaving] = useState(false);
+  const [undoError, setUndoError] = useState('');
+  const [undoResult, setUndoResult] = useState<UndoBatchResponse | null>(null);
+  const undoKeyRef = useRef('');
+  const loadSeqRef = useRef(0);
+
+  const load = useCallback(async () => {
+    if (typeof reviewsApi.listBatches !== 'function') {
+      setHidden(true);
+      return;
+    }
+    const seq = ++loadSeqRef.current;
+    try {
+      const data = await reviewsApi.listBatches();
+      if (seq === loadSeqRef.current) setBatches(data.batches);
+    } catch (err) {
+      if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) {
+        setHidden(true);
+      }
+    }
+  }, [reviewsApi]);
+
+  useEffect(() => {
+    void load();
+    return () => { loadSeqRef.current += 1; };
+  }, [load, refreshToken]);
+
+  if (hidden || batches === null || batches.length === 0) return null;
+
+  const openUndo = (batch: TimekeepingReviewBatchItem) => {
+    undoKeyRef.current = generateReviewActionKey(`undo-batch-${batch.id}`);
+    setUndoReason('');
+    setUndoError('');
+    setUndoResult(null);
+    setUndoTarget(batch);
+  };
+
+  const closeUndo = (changed: boolean) => {
+    setUndoTarget(null);
+    setUndoResult(null);
+    setUndoError('');
+    if (changed) {
+      void load();
+      onUndone();
+    }
+  };
+
+  const submitUndo = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!undoTarget || !undoReason.trim()) return;
+    setUndoSaving(true);
+    setUndoError('');
+    try {
+      const res = await reviewsApi.undoBatch(undoTarget.id, {
+        action_key: undoKeyRef.current,
+        reason: undoReason.trim(),
+      });
+      setUndoResult(res);
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        undoKeyRef.current = generateReviewActionKey(`undo-batch-${undoTarget.id}`);
+      }
+      setUndoError(err instanceof Error ? err.message : 'Could not undo this approval batch.');
+    } finally {
+      setUndoSaving(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Recent approval batches</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Undoing a batch returns untouched shifts to pending review. Any shift with a newer decision, correction, or locked period is preserved as recorded.
+        </p>
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y text-sm" aria-label="Recent approval batches">
+          {batches.map((batch) => (
+            <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">
+                    Batch #{batch.id} · {batch.saved_count} {batch.saved_count === 1 ? 'shift' : 'shifts'} approved
+                  </span>
+                  <Badge variant={batch.status === 'undone' ? 'default' : 'success'}>
+                    {batch.status === 'undone' ? 'Undone' : 'Active'}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Approved by {batch.actor_name} on {formatGuamInstant(batch.created_at)} · Reason: {batch.reason}
+                </p>
+                {batch.status === 'undone' && (
+                  <p className="text-xs text-muted-foreground">
+                    Undone by {batch.undone_by_name ?? 'a reviewer'}
+                    {batch.undone_at ? ` on ${formatGuamInstant(batch.undone_at)}` : ''}
+                    {` · ${batch.reverted_count} returned to pending, ${batch.preserved_count} preserved`}
+                    {batch.undo_reason ? ` · Reason: ${batch.undo_reason}` : ''}
+                  </p>
+                )}
+              </div>
+              {batch.reversible && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 shrink-0 sm:min-h-9"
+                  onClick={() => openUndo(batch)}
+                >
+                  Undo batch
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+
+      <Dialog open={undoTarget !== null} onOpenChange={(next) => { if (!next && !undoSaving) closeUndo(undoResult !== null); }}>
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Undo approval batch #{undoTarget?.id}</DialogTitle>
+            <DialogDescription>
+              Untouched shifts from this batch return to pending review with an append-only audit entry. Shifts with a newer decision, correction, or locked period stay untouched.
+            </DialogDescription>
+          </DialogHeader>
+          {undoResult ? (
+            <div className="space-y-3">
+              <Alert tone={undoResult.summary.preserved > 0 ? 'warning' : 'success'}>
+                {undoResult.already_undone
+                  ? `Batch #${undoResult.batch.id} was already undone by ${undoResult.batch.undone_by_name ?? 'a reviewer'}. Newer evidence was preserved.`
+                  : `${undoResult.summary.reverted} returned to pending, ${undoResult.summary.preserved} preserved.`}
+              </Alert>
+              <ul className="max-h-72 divide-y overflow-y-auto text-sm" aria-label="Undo batch results">
+                {undoResult.results.map((row) => (
+                  <li key={row.shift_id} className="py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Shift #{row.shift_id}</span>
+                      <Badge variant={UNDO_OUTCOME_BADGE[row.outcome]}>{UNDO_OUTCOME_LABEL[row.outcome]}</Badge>
+                    </div>
+                    {row.outcome === 'preserved' && row.message && (
+                      <p className="text-xs text-muted-foreground">{row.message}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <DialogFooter>
+                <Button type="button" onClick={() => closeUndo(true)}>Done</Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            <form className="space-y-3" onSubmit={(event) => void submitUndo(event)}>
+              {undoError && <Alert tone="error">{undoError}</Alert>}
+              <label className="block space-y-1 text-sm">
+                <span className="font-medium">Undo reason (required)</span>
+                <Input
+                  aria-label="Undo batch reason"
+                  placeholder="Explain why this approval batch is being undone"
+                  value={undoReason}
+                  maxLength={1000}
+                  onChange={(event) => setUndoReason(event.target.value)}
+                />
+              </label>
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={undoSaving} onClick={() => closeUndo(false)}>Cancel</Button>
+                <Button type="submit" disabled={undoSaving || !undoReason.trim()}>
+                  {undoSaving ? 'Undoing…' : 'Confirm undo'}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+    </Card>
   );
 }
 

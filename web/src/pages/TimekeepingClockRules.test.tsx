@@ -11,39 +11,90 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const limits = { max_early_clock_in_minutes: 120, max_daily_alert_minutes: 1440, max_weekly_alert_minutes: 10080 };
+const limits = {
+  max_early_clock_in_minutes: 120,
+  max_daily_alert_minutes: 1440,
+  max_weekly_alert_minutes: 10080,
+  max_auto_approve_minutes: 1440,
+  default_auto_approve_minutes: 480,
+};
 const unsaved: ClockRulesPayload = {
-  early_clock_in_minutes: null, schedule_required: false, daily_alert_minutes: null, weekly_alert_minutes: null,
-  lock_version: 0, saved: false, updated_at: null, updated_by_name: null, limits,
+  early_clock_in_minutes: null,
+  schedule_required: false,
+  daily_alert_minutes: null,
+  weekly_alert_minutes: null,
+  auto_approve_ordinary_shifts: false,
+  auto_approve_max_minutes: null,
+  lock_version: 0,
+  saved: false,
+  updated_at: null,
+  updated_by_name: null,
+  limits,
 };
 
 describe('TimekeepingClockRules', () => {
-  it('starts with every rule off and saves the four rules with the loaded version', async () => {
+  it('starts with every rule off and saves all rules including ordinary-shift auto-approval with the loaded version', async () => {
     const user = userEvent.setup();
     vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue(unsaved);
     const update = vi.spyOn(timekeepingClockRulesApi, 'update').mockResolvedValue({
-      ...unsaved, early_clock_in_minutes: 15, schedule_required: true, daily_alert_minutes: 480, weekly_alert_minutes: 2250,
-      lock_version: 1, saved: true, updated_by_name: 'Rosa Admin',
+      ...unsaved,
+      early_clock_in_minutes: 15,
+      schedule_required: true,
+      daily_alert_minutes: 480,
+      weekly_alert_minutes: 2250,
+      auto_approve_ordinary_shifts: true,
+      auto_approve_max_minutes: 480,
+      lock_version: 1,
+      saved: true,
+      updated_by_name: 'Rosa Admin',
     });
 
     render(<TimekeepingClockRules />);
     const early = await screen.findByLabelText('Early clock-in window (minutes)') as HTMLInputElement;
     expect(early.value).toBe('');
     expect((screen.getByLabelText('Require a scheduled shift to clock in') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText('Automatically approve ordinary shifts') as HTMLInputElement).checked).toBe(false);
 
     await user.type(early, '15');
     await user.click(screen.getByLabelText('Require a scheduled shift to clock in'));
     await user.type(screen.getByLabelText('Daily alert (hours)'), '8');
     await user.type(screen.getByLabelText('Weekly alert (hours)'), '37.5');
+    await user.click(screen.getByLabelText('Automatically approve ordinary shifts'));
+    expect((screen.getByLabelText('Maximum shift length (hours)') as HTMLInputElement).value).toBe('8');
     await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
 
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(update.mock.calls[0][0]).toEqual({
-      early_clock_in_minutes: 15, schedule_required: true, daily_alert_minutes: 480, weekly_alert_minutes: 2250, expected_lock_version: 0,
+      early_clock_in_minutes: 15,
+      schedule_required: true,
+      daily_alert_minutes: 480,
+      weekly_alert_minutes: 2250,
+      auto_approve_ordinary_shifts: true,
+      auto_approve_max_minutes: 480,
+      expected_lock_version: 0,
     });
     expect(await screen.findByText('Clock rules saved.')).toBeTruthy();
     expect(screen.getByText('Last saved by Rosa Admin')).toBeTruthy();
     expect((screen.getByLabelText('Weekly alert (hours)') as HTMLInputElement).value).toBe('37.5');
+  });
+
+  it('requires a valid maximum shift length when ordinary-shift auto-approval is turned on', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue(unsaved);
+    const update = vi.spyOn(timekeepingClockRulesApi, 'update');
+
+    render(<TimekeepingClockRules />);
+    await user.click(await screen.findByLabelText('Automatically approve ordinary shifts'));
+    const maxInput = screen.getByLabelText('Maximum shift length (hours)');
+    await user.clear(maxInput);
+    await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
+    expect(await screen.findByText(/Enter a maximum auto-approval shift length above 0 and up to 24 hours/)).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
+
+    await user.type(maxInput, '25');
+    await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
+    expect(await screen.findByText(/Enter a maximum auto-approval shift length above 0 and up to 24 hours/)).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('checks the fields before saving and reloads when someone else saved first', async () => {

@@ -1508,6 +1508,18 @@ module Timekeeping
         shift.association(:work_attribution).reset
       end
 
+      if action_type == "clock_out"
+        shift.association(:punches).reset
+        Timekeeping::AutoApproval.evaluate_and_approve!(
+          company: company,
+          activation: activation,
+          subject: subject,
+          shift: shift,
+          occurred_at: occurred_at,
+          capture_channel: "phone"
+        )
+      end
+
       punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a
       related = load_related_shifts(company, subject, shift, occurred_at)
       payload = build_outcome_payload(

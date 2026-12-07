@@ -21,6 +21,7 @@ module Timekeeping
     SORT_ORDERS = %w[newest oldest].freeze
     BULK_STATUSES = %w[approved needs_correction].freeze
     BULK_LIMIT = 50
+    RECENT_BATCHES_LIMIT = 20
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -574,7 +575,8 @@ module Timekeeping
       company:, actor:, shift_id:, action_key:, review_status:, reason:,
       expected_correction_revision:, expected_decision_number:,
       expected_revision_token:,
-      overtime_authorization_status: nil, locked_period_override: false, bulk_action_key: nil
+      overtime_authorization_status: nil, locked_period_override: false, bulk_action_key: nil,
+      review_batch_id: nil, decision_source: "manual", require_pending: false
     )
       key = normalize_action_key!(action_key)
       acknowledged = parse_override_acknowledgement!(locked_period_override)
@@ -705,6 +707,27 @@ module Timekeeping
           )
         end
 
+        if require_pending
+          current_status = decision_covers_current_material?(
+            decision: latest_decision,
+            latest_correction: latest_correction,
+            current_material_fingerprint: snapshot[:material_evidence_fingerprint]
+          ) ? latest_decision.review_status : "pending"
+          if current_status != "pending"
+            raise ConflictError.new(
+              "shift_not_pending",
+              "Only pending shifts can be approved in bulk. This shift is currently #{current_status.tr('_', ' ')}.",
+              details: { "current_review_status" => current_status }
+            )
+          end
+          if TimekeepingShiftAutoClosure.exists?(company_id: locked_company.id, shift_id: shift.id) && latest_correction.nil?
+            raise ConflictError.new(
+              "uncorrected_auto_closure",
+              "Correct this auto-closed shift before approving it in bulk."
+            )
+          end
+        end
+
         override_lock = enforce_period_lock!(
           company: locked_company, actor: fresh_actor, acknowledged: acknowledged,
           dates: Timekeeping::PeriodLocks.shift_dates(shift, correction_dates(latest_correction))
@@ -724,6 +747,8 @@ module Timekeeping
           module_switch: activation,
           review_group: review_group,
           actor_user: fresh_actor,
+          decision_source: decision_source,
+          review_batch_id: review_batch_id,
           decision_number: actual_dec + 1,
           supersedes_decision: latest_decision,
           shift_correction: latest_correction,
@@ -737,6 +762,7 @@ module Timekeeping
           decided_at: now,
           metadata: {
             "actor_role" => fresh_actor.role,
+            "decision_source" => decision_source,
             "prior_review_status" => latest_decision&.review_status || "pending",
             "prior_overtime_authorization_status" => latest_decision&.overtime_authorization_status,
             "overtime_flagged" => policy_facts[:overtime_flagged],
@@ -747,6 +773,7 @@ module Timekeeping
             "workweek_starts_on_weekday" => policy_facts.dig(:workweek, "starts_on_weekday"),
             "material_evidence_fingerprint" => material_fp
           }.merge(bulk_action_key ? { "bulk_action_key" => bulk_action_key } : {})
+            .merge(review_batch_id ? { "review_batch_id" => review_batch_id.to_s } : {})
             .merge(override_lock ? { "locked_period_override" => override_metadata(override_lock, fresh_actor) } : {})
         )
 
@@ -762,6 +789,8 @@ module Timekeeping
             "decision_number" => decision.decision_number,
             "target_source_revision" => decision.target_source_revision,
             "review_status" => decision.review_status,
+            "decision_source" => decision.decision_source,
+            "review_batch_id" => decision.review_batch_id,
             "overtime_authorization_status" => decision.overtime_authorization_status,
             "compensable_worked_seconds" => decision.compensable_worked_seconds,
             "bulk_action_key" => bulk_action_key
@@ -793,12 +822,10 @@ module Timekeeping
       handle_unique_constraint_error!(error)
     end
 
-    # Bulk review (p2.09): one reason applied to each selected shift through
-    # decide_shift!, so every row gets the same authorization, self-review ban,
-    # review-group scope, stale-revision check and period-lock refusal as a
-    # single decision, plus its own decision row naming this bulk action. Each
-    # row commits on its own; the response says what happened to each one.
-    # needs_correction reverses an earlier approval the same way.
+    # Bulk review (p2.09 / p3.09): creates a first-class reversible review batch
+    # for both staff and company-scoped time supervisors. Repeating the same
+    # idempotency key returns the original batch result without creating
+    # duplicate decisions or overwriting newer evidence.
     def bulk_decide!(company:, actor:, action_key:, review_status:, reason:, items:)
       key = normalize_action_key!(action_key)
       status = review_status.to_s.strip
@@ -810,12 +837,50 @@ module Timekeeping
       require_module_on!(company)
       ensure_company_reviewer_access!(company: company, actor: actor, request_method: "POST", action_name: "bulk_decide")
 
+      assigned_group_ids = self.class.assigned_review_group_ids_for(company: company, actor: actor)
+      if assigned_group_ids.empty?
+        raise ForbiddenError.new(
+          "reviewer_scope_required",
+          "You are not assigned to any timekeeping review group for this company."
+        )
+      end
+
+      batch_fingerprint = Digest::SHA256.hexdigest(
+        JSON.generate(
+          action: "bulk_decide",
+          company_id: company.id,
+          actor_user_id: actor.id,
+          review_status: status,
+          reason: normalized_reason,
+          items: rows.map do |row|
+            {
+              shift_id: row[:shift_id],
+              expected_correction_revision: row[:expected_correction_revision],
+              expected_decision_number: row[:expected_decision_number],
+              expected_revision_token: row[:expected_revision_token]
+            }
+          end
+        )
+      )
+
+      batch, replayed_result = find_or_initialize_review_batch!(
+        company: company,
+        actor: actor,
+        action_key: key,
+        review_status: status,
+        reason: normalized_reason,
+        fingerprint: batch_fingerprint,
+        requested_count: rows.size
+      )
+      return replayed_result if replayed_result
+
       results = rows.map do |row|
         result = decide_shift!(
           company: company, actor: actor, shift_id: row[:shift_id], action_key: bulk_row_key(key, row[:shift_id]),
           review_status: status, reason: normalized_reason,
           expected_correction_revision: row[:expected_correction_revision], expected_decision_number: row[:expected_decision_number],
-          expected_revision_token: row[:expected_revision_token], bulk_action_key: key
+          expected_revision_token: row[:expected_revision_token], bulk_action_key: key,
+          review_batch_id: batch.id, decision_source: "bulk_batch", require_pending: (status == "approved")
         )
         decision = result.payload["decision"]
         {
@@ -834,18 +899,290 @@ module Timekeeping
           "message" => "Phone clock is switched off for this company.", "details" => {} }
       end
 
-      {
-        "action" => "bulk_decide",
-        "action_key" => key,
-        "review_status" => status,
-        "summary" => {
-          "requested" => rows.size,
-          "saved" => results.count { |row| row["outcome"] == "saved" },
-          "replayed" => results.count { |row| row["outcome"] == "replayed" },
-          "refused" => results.count { |row| row["outcome"] == "refused" }
+      finalized_batch = finalize_review_batch!(
+        company: company,
+        actor: actor,
+        batch_id: batch.id,
+        action_key: key,
+        review_status: status,
+        reason: normalized_reason,
+        requested_count: rows.size,
+        results: results
+      )
+
+      Result.new(
+        status_code: 200,
+        payload: {
+          "action" => "bulk_decide",
+          "action_key" => key,
+          "review_status" => status,
+          "batch" => serialize_batch(finalized_batch),
+          "summary" => {
+            "requested" => rows.size,
+            "saved" => results.count { |row| row["outcome"] == "saved" },
+            "replayed" => results.count { |row| row["outcome"] == "replayed" },
+            "refused" => results.count { |row| row["outcome"] == "refused" }
+          },
+          "results" => results
         },
-        "results" => results
+        replayed: false
+      )
+    end
+
+    # Recent bulk approval batches strictly within the reviewer's assigned
+    # review groups (p3.09, #882). Zero pay fields are ever included.
+    def list_batches(company:, actor:, limit: RECENT_BATCHES_LIMIT)
+      require_module_on!(company)
+      ensure_company_reviewer_access!(company: company, actor: actor, request_method: "GET", action_name: "batches")
+
+      assigned_group_ids = self.class.assigned_review_group_ids_for(company: company, actor: actor)
+      if assigned_group_ids.empty?
+        raise ForbiddenError.new(
+          "reviewer_scope_required",
+          "You are not assigned to any timekeeping review group for this company."
+        )
+      end
+
+      candidates = TimekeepingReviewBatch
+        .where(company_id: company.id, review_status: "approved")
+        .finalized
+        .where("saved_count > 0")
+        .includes(:actor_user, :undone_by_user)
+        .recent_first
+        .limit(limit * 3)
+        .to_a
+
+      visible = candidates.select do |batch|
+        batch.review_group_ids.any? && (batch.review_group_ids - assigned_group_ids).empty?
+      end.first(limit)
+
+      {
+        "batches" => visible.map { |batch| serialize_batch(batch) }
       }
+    end
+
+    # Reversible batch undo (p3.09, #882): appends a `pending` decision for
+    # each shift still at the batch's exact decision in an unlocked period, and
+    # preserves untouched any shift with a newer decision, correction, evidence
+    # change, locked period, or self-review restriction.
+    def undo_batch!(company:, actor:, batch_id:, action_key:, reason:)
+      raise ForbiddenError unless company.is_a?(Company) && actor.is_a?(User)
+
+      parsed_batch_id = parse_required_positive_id(batch_id, code: "invalid_batch_id", message: "Supply a valid review batch ID.")
+      key = normalize_action_key!(action_key)
+      normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Give a reason for undoing this batch.")
+      undo_fingerprint = Digest::SHA256.hexdigest(
+        JSON.generate(
+          action: "undo_review_batch",
+          company_id: company.id,
+          batch_id: parsed_batch_id,
+          actor_user_id: actor.id,
+          reason: normalized_reason
+        )
+      )
+
+      TimekeepingReviewBatch.transaction do
+        ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache do
+            locked_organization = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
+            locked_company = Company.lock("FOR SHARE").find(company.id)
+            raise ForbiddenError unless locked_company.organization_id == locked_organization.id
+            raise ForbiddenError unless locked_organization.active? && locked_company.active? &&
+              locked_company.operating? && !locked_company.practice_copy?
+
+            locked_company.association(:organization).target = locked_organization
+
+            ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
+              locked_company.company_assignments.where(user_id: fresh_actor&.id).lock("FOR SHARE").load
+              fresh_actor.association(:organization).target = locked_organization if fresh_actor&.organization_id == locked_organization.id
+              fresh_actor.association(:company).target = locked_company if fresh_actor&.company_id == locked_company.id
+
+              ensure_company_reviewer_access!(
+                company: locked_company,
+                actor: fresh_actor,
+                request_method: "POST",
+                action_name: "undo_batch"
+              )
+
+              assigned_group_ids = self.class.assigned_review_group_ids_for(
+                company: locked_company,
+                actor: fresh_actor,
+                lock: "FOR SHARE"
+              )
+              if assigned_group_ids.empty?
+                raise ForbiddenError.new(
+                  "reviewer_scope_required",
+                  "You are not assigned to any timekeeping review group for this company."
+                )
+              end
+
+              if TimekeepingReviewBatch.where(company_id: locked_company.id, undo_action_key: key).where.not(id: parsed_batch_id).exists?
+                raise ConflictError.new(
+                  "action_key_conflict",
+                  "This action key was already used to undo another review batch."
+                )
+              end
+
+              batch = TimekeepingReviewBatch.where(company_id: locked_company.id)
+                .includes(:actor_user, :undone_by_user)
+                .lock("FOR UPDATE")
+                .find_by(id: parsed_batch_id)
+              raise NotFoundError.new("batch_not_found", "Review batch was not found.") unless batch && batch.finalized_at.present?
+
+              unless batch.review_group_ids.any? && (batch.review_group_ids - assigned_group_ids).empty?
+                raise ForbiddenError.new(
+                  "review_group_unauthorized",
+                  "You are not assigned to the review groups covered by this batch."
+                )
+              end
+
+              unless batch.review_status == "approved" && batch.saved_count.positive?
+                raise ValidationError.new(
+                  "batch_not_reversible",
+                  "Only bulk approval batches with approved shifts can be undone."
+                )
+              end
+
+              if batch.undone?
+                if batch.undo_action_key == key
+                  if batch.undone_by_user_id != fresh_actor.id || batch.undo_request_fingerprint != undo_fingerprint
+                    raise ConflictError.new(
+                      "action_key_conflict",
+                      "This action key was already used for a different batch undo request."
+                    )
+                  end
+
+                  next Result.new(
+                    status_code: 200,
+                    payload: {
+                      "action" => "undo_batch",
+                      "batch" => serialize_batch(batch),
+                      "already_undone" => false,
+                      "summary" => {
+                        "total" => batch.reverted_count + batch.preserved_count,
+                        "reverted" => batch.reverted_count,
+                        "preserved" => batch.preserved_count
+                      },
+                      "results" => batch.undo_results_snapshot
+                    },
+                    replayed: true
+                  )
+                end
+
+                total = batch.reverted_count + batch.preserved_count
+                next Result.new(
+                  status_code: 200,
+                  payload: {
+                    "action" => "undo_batch",
+                    "batch" => serialize_batch(batch),
+                    "already_undone" => true,
+                    "summary" => {
+                      "total" => total,
+                      "reverted" => 0,
+                      "preserved" => total,
+                      "previously_reverted" => batch.reverted_count,
+                      "previously_preserved" => batch.preserved_count
+                    },
+                    "results" => batch.undo_results_snapshot
+                  },
+                  replayed: true
+                )
+              end
+
+              now = Time.current.floor(6)
+              batch_decisions = TimekeepingShiftReviewDecision
+                .where(company_id: locked_company.id, review_batch_id: batch.id, decision_source: "bulk_batch")
+                .order(:clock_subject_id, :shift_id, :id)
+                .to_a
+
+              employee_ids = batch_decisions.filter_map(&:employee_id).uniq.sort
+              Employee.where(company_id: locked_company.id, id: employee_ids).order(:id).lock("FOR SHARE").load if employee_ids.any?
+
+              subject_ids = batch_decisions.map(&:clock_subject_id).uniq.sort
+              subjects_by_id = TimekeepingClockSubject
+                .where(company_id: locked_company.id, id: subject_ids)
+                .order(:id)
+                .lock("FOR UPDATE")
+                .index_by(&:id)
+
+              self_employee_ids = EmployeeAccountLink
+                .where(company_id: locked_company.id, user_id: fresh_actor.id)
+                .pluck(:employee_id)
+                .to_set
+
+              results = batch_decisions.map do |batch_decision|
+                undo_single_batch_decision!(
+                  company: locked_company,
+                  activation: activation,
+                  actor: fresh_actor,
+                  batch: batch,
+                  batch_decision: batch_decision,
+                  subject: subjects_by_id[batch_decision.clock_subject_id],
+                  assigned_group_ids: assigned_group_ids,
+                  self_employee_ids: self_employee_ids,
+                  undo_action_key: key,
+                  reason: normalized_reason,
+                  now: now
+                )
+              end
+              results.sort_by! { |row| row["shift_id"].to_i }
+
+              reverted_rows = results.select { |row| row["outcome"] == "reverted" }
+              preserved_rows = results.select { |row| row["outcome"] == "preserved" }
+
+              batch.update!(
+                status: "undone",
+                undone_at: now,
+                undone_by_user: fresh_actor,
+                undo_reason: normalized_reason,
+                undo_action_key: key,
+                undo_request_fingerprint: undo_fingerprint,
+                reverted_count: reverted_rows.size,
+                preserved_count: preserved_rows.size,
+                undo_results_snapshot: results
+              )
+
+              AuditLog.record!(
+                user: fresh_actor,
+                organization_id: locked_company.organization_id,
+                company_id: locked_company.id,
+                action: "timekeeping_review_batch#undo",
+                record_type: "TimekeepingReviewBatch",
+                record_id: batch.id,
+                metadata: {
+                  batch_id: batch.id,
+                  undo_action_key: key,
+                  actor_role: fresh_actor.role,
+                  reason: normalized_reason,
+                  reverted_count: reverted_rows.size,
+                  preserved_count: preserved_rows.size,
+                  reverted_shift_ids: reverted_rows.map { |r| r["shift_id"].to_i },
+                  preserved_shift_ids: preserved_rows.map { |r| r["shift_id"].to_i }
+                }
+              )
+
+              Result.new(
+                status_code: 200,
+                payload: {
+                  "action" => "undo_batch",
+                  "batch" => serialize_batch(batch.reload),
+                  "already_undone" => false,
+                  "summary" => {
+                    "total" => results.size,
+                    "reverted" => reverted_rows.size,
+                    "preserved" => preserved_rows.size
+                  },
+                  "results" => results
+                },
+                replayed: false
+              )
+            end
+          end
+        end
+      end
+    rescue ActiveRecord::RecordNotUnique => error
+      handle_unique_constraint_error!(error)
     end
 
     def correct_shift!(
@@ -1501,14 +1838,33 @@ module Timekeeping
       end
       events += decisions.map do |decision|
         override = decision.metadata&.dig("locked_period_override")
-        {
-          "kind" => "decision", "at" => decision.decided_at, "occurred_at" => self.class.format_precise_iso8601(decision.decided_at, zone),
-          "actor" => actor_label(decision.actor_user), "channel" => decision.metadata&.dig("bulk_action_key") ? "bulk_review" : "review",
-          "reason" => decision.reason,
-          "summary" => "Decision #{decision.decision_number}: #{decision.review_status.humanize.downcase}" \
-            "#{' (bulk)' if decision.metadata&.dig('bulk_action_key')}#{' (locked period override)' if override}",
-          "locked_period_override" => override.present?
-        }
+        if decision.auto_approval?
+          {
+            "kind" => "decision", "at" => decision.decided_at, "occurred_at" => self.class.format_precise_iso8601(decision.decided_at, zone),
+            "actor" => "System", "channel" => "auto_approval",
+            "reason" => decision.reason,
+            "summary" => "Decision #{decision.decision_number}: approved automatically",
+            "locked_period_override" => false
+          }
+        elsif decision.batch_undo?
+          {
+            "kind" => "decision", "at" => decision.decided_at, "occurred_at" => self.class.format_precise_iso8601(decision.decided_at, zone),
+            "actor" => actor_label(decision.actor_user), "channel" => "batch_undo",
+            "reason" => decision.reason,
+            "summary" => "Decision #{decision.decision_number}: returned to pending (batch undo)",
+            "locked_period_override" => false
+          }
+        else
+          bulk = decision.bulk_batch? || decision.metadata&.dig("bulk_action_key").present?
+          {
+            "kind" => "decision", "at" => decision.decided_at, "occurred_at" => self.class.format_precise_iso8601(decision.decided_at, zone),
+            "actor" => actor_label(decision.actor_user), "channel" => bulk ? "bulk_review" : "review",
+            "reason" => decision.reason,
+            "summary" => "Decision #{decision.decision_number}: #{decision.review_status.humanize.downcase}" \
+              "#{' (bulk)' if bulk}#{' (locked period override)' if override}",
+            "locked_period_override" => override.present?
+          }
+        end
       end
       events.sort_by { |event| event["at"] }.map { |event| event.except("at") }
     end
@@ -1885,6 +2241,392 @@ module Timekeeping
       "bulk-#{Digest::SHA256.hexdigest("#{key}/#{shift_id}")[0, 48]}"
     end
 
+    def batch_undo_row_key(key, batch_id, shift_id)
+      "undo-#{Digest::SHA256.hexdigest("#{key}/#{batch_id}/#{shift_id}")[0, 48]}"
+    end
+
+    def find_or_initialize_review_batch!(company:, actor:, action_key:, review_status:, reason:, fingerprint:, requested_count:)
+      TimekeepingReviewBatch.transaction do
+        ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache do
+            locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
+            locked_company = Company.lock("FOR SHARE").find(company.id)
+            raise ForbiddenError unless locked_company.organization_id == locked_org.id &&
+              locked_org.active? && locked_company.active? && locked_company.operating? && !locked_company.practice_copy?
+
+            locked_company.association(:organization).target = locked_org
+
+            ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              existing = TimekeepingReviewBatch.where(company_id: locked_company.id, action_key: action_key)
+                .includes(:actor_user, :undone_by_user)
+                .lock("FOR UPDATE")
+                .first
+              if existing
+                if existing.actor_user_id != actor.id || existing.request_fingerprint != fingerprint
+                  raise ConflictError.new(
+                    "action_key_conflict",
+                    "This action key was already used for a different bulk review."
+                  )
+                end
+
+                if existing.finalized_at.present?
+                  replayed_results = Array(existing.results_snapshot).map do |row|
+                    row["outcome"] == "saved" ? row.merge("outcome" => "replayed") : row
+                  end
+                  replayed_payload = {
+                    "action" => "bulk_decide",
+                    "action_key" => action_key,
+                    "review_status" => existing.review_status,
+                    "batch" => serialize_batch(existing),
+                    "summary" => {
+                      "requested" => existing.requested_count,
+                      "saved" => 0,
+                      "replayed" => existing.saved_count,
+                      "refused" => existing.refused_count
+                    },
+                    "results" => replayed_results
+                  }
+                  next [ existing, Result.new(status_code: 200, payload: replayed_payload, replayed: true) ]
+                end
+
+                next [ existing, nil ]
+              end
+
+              batch = TimekeepingReviewBatch.create!(
+                company: locked_company,
+                module_switch: activation,
+                actor_user: actor,
+                actor_role: actor.role,
+                review_status: review_status,
+                reason: reason,
+                action_key: action_key,
+                request_fingerprint: fingerprint,
+                status: "active",
+                requested_count: requested_count,
+                saved_count: 0,
+                refused_count: 0,
+                review_group_ids: [],
+                results_snapshot: []
+              )
+              [ batch, nil ]
+            end
+          end
+        end
+      end
+    rescue ActiveRecord::RecordNotUnique
+      existing = TimekeepingReviewBatch.where(company_id: company.id, action_key: action_key)
+        .includes(:actor_user, :undone_by_user)
+        .first
+      if existing && existing.actor_user_id == actor.id && existing.request_fingerprint == fingerprint
+        if existing.finalized_at.present?
+          replayed_results = Array(existing.results_snapshot).map do |row|
+            row["outcome"] == "saved" ? row.merge("outcome" => "replayed") : row
+          end
+          return [
+            existing,
+            Result.new(
+              status_code: 200,
+              payload: {
+                "action" => "bulk_decide",
+                "action_key" => action_key,
+                "review_status" => existing.review_status,
+                "batch" => serialize_batch(existing),
+                "summary" => {
+                  "requested" => existing.requested_count,
+                  "saved" => 0,
+                  "replayed" => existing.saved_count,
+                  "refused" => existing.refused_count
+                },
+                "results" => replayed_results
+              },
+              replayed: true
+            )
+          ]
+        end
+        return [ existing, nil ]
+      end
+
+      raise ConflictError.new("action_key_conflict", "This action key was already used for a different bulk review.")
+    end
+
+    def finalize_review_batch!(company:, actor:, batch_id:, action_key:, review_status:, reason:, requested_count:, results:)
+      TimekeepingReviewBatch.transaction do
+        batch = TimekeepingReviewBatch.where(company_id: company.id)
+          .includes(:actor_user, :undone_by_user)
+          .lock("FOR UPDATE")
+          .find(batch_id)
+        next batch if batch.finalized_at.present?
+
+        saved_rows = results.select { |row| %w[saved replayed].include?(row["outcome"]) }
+        refused_rows = results.select { |row| row["outcome"] == "refused" }
+        snapshot_rows = results.map { |row| row["outcome"] == "replayed" ? row.merge("outcome" => "saved") : row }
+        group_ids = TimekeepingShiftReviewDecision
+          .where(company_id: company.id, review_batch_id: batch.id, decision_source: "bulk_batch")
+          .distinct
+          .pluck(:review_group_id)
+          .sort
+
+        batch.update!(
+          saved_count: saved_rows.size,
+          refused_count: refused_rows.size,
+          review_group_ids: group_ids,
+          results_snapshot: snapshot_rows,
+          finalized_at: Time.current.floor(6)
+        )
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: company.organization_id,
+          company_id: company.id,
+          action: "timekeeping_review_batch#create",
+          record_type: "TimekeepingReviewBatch",
+          record_id: batch.id,
+          metadata: {
+            batch_id: batch.id,
+            action_key: action_key,
+            review_status: review_status,
+            actor_role: actor.role,
+            reason: reason,
+            requested_count: requested_count,
+            saved_count: saved_rows.size,
+            refused_count: refused_rows.size,
+            review_group_ids: group_ids,
+            shift_ids: saved_rows.map { |row| row["shift_id"].to_i }
+          }
+        )
+        batch.reload
+      end
+    end
+
+    def undo_single_batch_decision!(
+      company:, activation:, actor:, batch:, batch_decision:, subject:,
+      assigned_group_ids:, self_employee_ids:, undo_action_key:, reason:, now:
+    )
+      shift_id_str = batch_decision.shift_id.to_s
+      if batch_decision.employee_id.present? && self_employee_ids.include?(batch_decision.employee_id)
+        return {
+          "shift_id" => shift_id_str,
+          "outcome" => "preserved",
+          "code" => "self_review_forbidden",
+          "message" => "A worker cannot undo a review decision on their own shift."
+        }
+      end
+
+      unless subject
+        return {
+          "shift_id" => shift_id_str,
+          "outcome" => "preserved",
+          "code" => "shift_not_found",
+          "message" => "Shift was not found."
+        }
+      end
+
+      shift = TimekeepingShift.where(company_id: company.id, clock_subject_id: subject.id)
+        .lock("FOR UPDATE")
+        .find_by(id: batch_decision.shift_id)
+      unless shift
+        return {
+          "shift_id" => shift_id_str,
+          "outcome" => "preserved",
+          "code" => "shift_not_found",
+          "message" => "Shift was not found."
+        }
+      end
+
+      group_id = self.class.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE")
+      unless group_id && assigned_group_ids.include?(group_id)
+        return {
+          "shift_id" => shift_id_str,
+          "outcome" => "preserved",
+          "code" => "review_group_unauthorized",
+          "message" => "You are not assigned to the review group for this shift."
+        }
+      end
+
+      review_group = TimekeepingReviewGroup.where(company_id: company.id).lock("FOR SHARE").find(group_id)
+      latest_decision = shift.review_decisions.where(company_id: company.id).includes(:actor_user).latest_first.first
+      latest_correction = shift.corrections.where(company_id: company.id).includes(:actor_user).latest_first.first
+
+      if latest_decision.nil? || latest_decision.id != batch_decision.id
+        actor_name = latest_decision ? decision_actor_name(latest_decision) : "another reviewer"
+        return {
+          "shift_id" => shift_id_str,
+          "outcome" => "preserved",
+          "code" => "newer_decision_exists",
+          "message" => "Preserved newer decision (##{latest_decision&.decision_number}: #{latest_decision&.review_status}) by #{actor_name}.",
+          "newer_decision" => latest_decision ? {
+            "id" => latest_decision.id.to_s,
+            "decision_number" => latest_decision.decision_number,
+            "review_status" => latest_decision.review_status,
+            "decision_source" => latest_decision.decision_source,
+            "actor_name" => actor_name,
+            "decided_at" => self.class.format_precise_iso8601(latest_decision.decided_at, PayrollBusinessClock::TIME_ZONE)
+          } : nil
+        }.compact
+      end
+
+      if latest_correction&.id != batch_decision.shift_correction_id ||
+          (latest_correction&.revision_number || 0) != batch_decision.target_source_revision
+        corr_actor = latest_correction ? actor_label(latest_correction.actor_user) : "another reviewer"
+        return {
+          "shift_id" => shift_id_str,
+          "outcome" => "preserved",
+          "code" => "newer_correction_exists",
+          "message" => "Preserved newer shift correction (r#{latest_correction&.revision_number}) by #{corr_actor}.",
+          "newer_correction" => latest_correction ? {
+            "id" => latest_correction.id.to_s,
+            "revision_number" => latest_correction.revision_number,
+            "actor_name" => corr_actor,
+            "recorded_at" => self.class.format_precise_iso8601(latest_correction.recorded_at, latest_correction.timezone)
+          } : nil
+        }.compact
+      end
+
+      dates = Timekeeping::PeriodLocks.shift_dates(shift, correction_dates(latest_correction))
+      if Timekeeping::PeriodLocks.covering_lock(company_id: company.id, from: dates.first, to: dates.last).present?
+        return {
+          "shift_id" => shift_id_str,
+          "outcome" => "preserved",
+          "code" => Timekeeping::PeriodLocks::LOCKED_CODE,
+          "message" => Timekeeping::PeriodLocks::LOCKED_MESSAGE
+        }
+      end
+
+      snapshot = material_snapshot_for_shift(company: company, shift: shift, now: now)
+      unless decision_covers_current_material?(
+        decision: batch_decision,
+        latest_correction: latest_correction,
+        current_material_fingerprint: snapshot[:material_evidence_fingerprint]
+      )
+        return {
+          "shift_id" => shift_id_str,
+          "outcome" => "preserved",
+          "code" => "newer_evidence_exists",
+          "message" => "Newer shift evidence superseded this batch decision and was preserved."
+        }
+      end
+
+      policy_facts = snapshot[:policy_facts]
+      effective_calendar = snapshot[:effective_calendar]
+      row_key = batch_undo_row_key(undo_action_key, batch.id, shift.id)
+      row_fingerprint = build_fingerprint(
+        action: "undo_batch_decision",
+        company_id: company.id,
+        clock_subject_id: subject.id,
+        shift_id: shift.id,
+        actor_user_id: actor.id,
+        params: {
+          review_batch_id: batch.id,
+          undone_decision_id: batch_decision.id,
+          reason: reason
+        }
+      )
+
+      undo_decision = TimekeepingShiftReviewDecision.create!(
+        company: company,
+        clock_subject: subject,
+        employee_id: subject.employee_id,
+        shift: shift,
+        module_switch: activation,
+        review_group: review_group,
+        actor_user: actor,
+        decision_source: "batch_undo",
+        review_batch: batch,
+        decision_number: latest_decision.decision_number + 1,
+        supersedes_decision: latest_decision,
+        shift_correction: latest_correction,
+        target_source_revision: snapshot[:correction_revision],
+        review_status: "pending",
+        overtime_authorization_status: policy_facts[:overtime_flagged] ? "pending" : "not_applicable",
+        compensable_worked_seconds: effective_calendar[:worked_seconds],
+        reason: reason,
+        action_key: row_key,
+        request_fingerprint: row_fingerprint,
+        decided_at: now,
+        metadata: {
+          "actor_role" => actor.role,
+          "decision_source" => "batch_undo",
+          "review_batch_id" => batch.id.to_s,
+          "undone_batch_id" => batch.id.to_s,
+          "undone_decision_id" => batch_decision.id.to_s,
+          "prior_review_status" => batch_decision.review_status,
+          "prior_overtime_authorization_status" => batch_decision.overtime_authorization_status,
+          "overtime_flagged" => policy_facts[:overtime_flagged],
+          "weekly_worked_seconds" => policy_facts[:weekly_worked_seconds],
+          "weekly_overtime_seconds" => policy_facts[:weekly_overtime_seconds],
+          "work_profile_pay_basis" => policy_facts.dig(:work_profile, "pay_basis"),
+          "work_profile_overtime_status" => policy_facts.dig(:work_profile, "overtime_status"),
+          "workweek_starts_on_weekday" => policy_facts.dig(:workweek, "starts_on_weekday"),
+          "material_evidence_fingerprint" => snapshot[:material_evidence_fingerprint]
+        }
+      )
+
+      AuditLog.create!(
+        company_id: company.id,
+        user_id: actor.id,
+        action: "timekeeping_shift_review#batch_undo_decision",
+        record_type: "TimekeepingShiftReviewDecision",
+        record_id: undo_decision.id,
+        metadata: {
+          "shift_id" => shift.id,
+          "review_group_id" => review_group.id,
+          "review_batch_id" => batch.id,
+          "undone_decision_id" => batch_decision.id,
+          "decision_number" => undo_decision.decision_number,
+          "review_status" => undo_decision.review_status,
+          "decision_source" => undo_decision.decision_source,
+          "reason" => reason
+        }
+      )
+
+      {
+        "shift_id" => shift_id_str,
+        "outcome" => "reverted",
+        "decision_id" => undo_decision.id.to_s,
+        "decision_number" => undo_decision.decision_number,
+        "review_status" => undo_decision.review_status
+      }
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      {
+        "shift_id" => shift_id_str,
+        "outcome" => "preserved",
+        "code" => "ambiguous_cross_date_unpaid_break",
+        "message" => Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+      }
+    end
+
+    def decision_actor_name(decision)
+      return "System (auto-approval)" if decision.auto_approval?
+
+      actor_label(decision.actor_user)
+    end
+
+    # Batch summary for both staff and supervisors; contains zero pay/wage fields.
+    def serialize_batch(batch)
+      {
+        "id" => batch.id.to_s,
+        "action_key" => batch.action_key,
+        "review_status" => batch.review_status,
+        "status" => batch.status,
+        "reversible" => batch.reversible?,
+        "reason" => batch.reason,
+        "actor_user_id" => batch.actor_user_id,
+        "actor_name" => actor_label(batch.actor_user),
+        "actor_role" => batch.actor_role,
+        "requested_count" => batch.requested_count,
+        "saved_count" => batch.saved_count,
+        "refused_count" => batch.refused_count,
+        "review_group_ids" => batch.review_group_ids,
+        "created_at" => self.class.format_precise_iso8601(batch.finalized_at || batch.created_at, PayrollBusinessClock::TIME_ZONE),
+        "undone_at" => self.class.format_precise_iso8601(batch.undone_at, PayrollBusinessClock::TIME_ZONE),
+        "undone_by_user_id" => batch.undone_by_user_id,
+        "undone_by_name" => batch.undone_by_user ? actor_label(batch.undone_by_user) : nil,
+        "undo_reason" => batch.undo_reason,
+        "reverted_count" => batch.reverted_count,
+        "preserved_count" => batch.preserved_count
+      }
+    end
+
     def parse_override_acknowledgement!(raw)
       return false if raw.nil? || raw == false || raw == "" || raw == "false"
       return true if raw == true || raw == "true"
@@ -2116,11 +2858,12 @@ module Timekeeping
       )
 
       current_review_status = decision_current ? latest_decision.review_status : "pending"
-      current_ot_status = if decision_current
+      current_ot_status = if decision_current && latest_decision.review_status != "pending"
         latest_decision.overtime_authorization_status
       else
         full_policy_facts[:overtime_flagged] ? "pending" : "not_applicable"
       end
+      auto_approved = decision_current && latest_decision.auto_approval?
 
       # Dated waiver evidence can remain applicable after its anchor shift moved
       # out of the interval window. Its visibility still comes from that anchor.
@@ -2163,6 +2906,7 @@ module Timekeeping
         "entry_source" => shift.entry_source,
         "self_review_blocked" => employee ? self_employee_ids.include?(employee.id) : false,
         "current_review_status" => current_review_status,
+        "auto_approved" => auto_approved,
         "has_exceptions" => has_exceptions,
         "attendance" => (Timekeeping::Attendance.shift_payload(shift.attendance) if shift.respond_to?(:attendance)),
         "original" => {
@@ -2277,7 +3021,7 @@ module Timekeeping
         "stuck" => shift.active? && shift.clocked_in_at <= now - Timekeeping::StuckShifts::THRESHOLD,
         "period_lock" => period_lock_for(shift, latest_correction, period_locks),
         "history" => (build_history(shift, punches, recovery_events, corrections, decisions) if include_history),
-        "current_decision" => decision_current ? serialize_decision(latest_decision, supervisor_view: supervisor_view) : nil,
+        "current_decision" => decision_current && latest_decision.review_status != "pending" ? serialize_decision(latest_decision, supervisor_view: supervisor_view) : nil,
         "source_revision" => {
           "shift_id" => shift.id.to_s,
           "clock_subject_id" => shift.clock_subject_id.to_s,
@@ -2543,8 +3287,10 @@ module Timekeeping
         "shift_correction_id" => decision.shift_correction_id&.to_s,
         "target_source_revision" => decision.target_source_revision,
         "review_group_id" => decision.review_group_id,
+        "review_batch_id" => decision.review_batch_id&.to_s,
+        "decision_source" => decision.decision_source,
         "actor_user_id" => decision.actor_user_id,
-        "actor_name" => decision.actor_user&.name,
+        "actor_name" => decision.auto_approval? ? "System (auto-approval)" : decision.actor_user&.name,
         "review_status" => decision.review_status,
         "overtime_authorization_status" => decision.overtime_authorization_status,
         "compensable_worked_seconds" => decision.compensable_worked_seconds,
@@ -3013,10 +3759,10 @@ module Timekeeping
 
     def normalize_review_status!(raw)
       value = raw.to_s.strip
-      unless TimekeepingShiftReviewDecision::REVIEW_STATUSES.include?(value)
+      unless TimekeepingShiftReviewDecision::MANUAL_REVIEW_STATUSES.include?(value)
         raise ValidationError.new(
           "invalid_review_status",
-          "review_status must be one of: #{TimekeepingShiftReviewDecision::REVIEW_STATUSES.join(', ')}."
+          "review_status must be one of: #{TimekeepingShiftReviewDecision::MANUAL_REVIEW_STATUSES.join(', ')}."
         )
       end
 

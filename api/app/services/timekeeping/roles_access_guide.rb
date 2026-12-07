@@ -34,7 +34,7 @@ module Timekeeping
         name: "Time supervisor",
         scope: "Assigned review groups at assigned companies",
         can: [
-          "Review team shifts in their review groups: approve, deny, ask for a correction or correct the times",
+          "Review team shifts in their review groups: approve, deny, ask for a correction, bulk approve and undo approval batches, or correct the times",
           "See hours and break details for those shifts",
           "Open their own employee view with the same sign-in, if they also work here"
         ],

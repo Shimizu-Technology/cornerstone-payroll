@@ -1,0 +1,715 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# p3.09 (#882): ordinary-shift auto-approval (off by default, max shift length,
+# exceptions and shifts needing a different reviewer stay in review) and
+# reversible bulk approval batches for staff and company-scoped time supervisors.
+RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review batches", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+  include EmployeeLinkHelpers
+
+  let(:guam) { Time.find_zone("Pacific/Guam") }
+  let!(:organization) { create(:organization) }
+  let!(:company) do
+    create(:company,
+      organization: organization,
+      name: "Harbor Finch Demo Co",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "harbor-p309-#{SecureRandom.hex(3)}",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "harbor-p309" })
+  end
+  let!(:real_company) { create(:company, organization: organization, name: "Real Client Co", demo: false) }
+
+  let!(:org_admin) do
+    create(:user, role: :org_admin, organization: organization, company: company, name: "Rosa Admin",
+      clerk_id: "user_p309_admin", email: "admin@p309.example")
+  end
+  let!(:staff_reviewer) do
+    create(:user, role: :manager, organization: organization, company: company, name: "Rita Reviewer",
+      clerk_id: "user_p309_staff", email: "staff@p309.example")
+  end
+  let(:supervisor_front) do
+    create(:user, role: :time_supervisor, organization: organization, company: company, name: "Sam Supervisor",
+      clerk_id: "user_p309_sup_front", email: "sup-front@p309.example")
+  end
+  let(:supervisor_back) do
+    create(:user, role: :time_supervisor, organization: organization, company: company, name: "Bea BackSup",
+      clerk_id: "user_p309_sup_back", email: "sup-back@p309.example")
+  end
+
+  def make_employee(first, last)
+    TenantScope.with_company(company.id) do
+      create(:employee, company: company, department: nil, first_name: first, last_name: last,
+        email: "#{first.downcase}.#{last.downcase}@p309.example")
+    end
+  end
+
+  let!(:ana) { make_employee("Ana", "Cruz") }
+  let!(:ben) { make_employee("Ben", "Santos") }
+  let!(:sam_emp) { make_employee("Sam", "Supervisor") }
+  let!(:cara) { make_employee("Cara", "Diaz") }
+
+  let(:demo_origin) { "https://#{company.subdomain_slug}.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" }
+
+  around do |example|
+    env_keys = [ "AUTH_ENABLED", "REQUIRE_MFA", DemoOutbound::ENV_KEY ]
+    saved = env_keys.index_with { |key| ENV[key] }
+    ENV["AUTH_ENABLED"] = "true"
+    ENV["REQUIRE_MFA"] = "false"
+    ENV[DemoOutbound::ENV_KEY] = (%w[sup-front@p309.example sup-back@p309.example] + [ ana, ben, sam_emp, cara ].map(&:email)).join(",")
+    travel_to(guam.local(2026, 12, 7, 8, 0, 0))
+    example.run
+  ensure
+    travel_back
+    saved.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
+  end
+
+  before do
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    EmployeeAppSwitch::Enforcement.reset_cache!
+    enable_employee_app!(company, subdomain: true)
+    TenantSubdomainRegistry.invalidate!
+    TenantScope.with_company(company.id) do
+      ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: nil)
+      CompanyWorkweek.create!(
+        company: company, starts_on_weekday: 0, effective_on: Date.new(2026, 1, 1),
+        confirmation_status: "confirmed", confirmed_by: org_admin, confirmed_at: 30.days.ago,
+        notes: "Confirmed Sunday workweek"
+      )
+    end
+    CompanyAssignment.create!(user: staff_reviewer, company: company)
+    CompanyAssignment.create!(user: supervisor_front, company: company)
+    CompanyAssignment.create!(user: supervisor_back, company: company)
+  end
+
+  def staff_headers(user, target_company: company)
+    bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge(
+      "X-Company-Id" => target_company.id.to_s,
+      "CONTENT_TYPE" => "application/json"
+    )
+  end
+
+  def impersonated_headers(user, target_company: company)
+    bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true, act: { "sub" => "user_support" }).merge(
+      "X-Company-Id" => target_company.id.to_s,
+      "CONTENT_TYPE" => "application/json"
+    )
+  end
+
+  def worker_headers(user, link)
+    bearer(user.clerk_id, azp: demo_origin, fva: [ 0, 0 ], two_factor_enabled: true).merge(
+      "X-Employee-Link-Id" => link.id.to_s,
+      "Origin" => demo_origin,
+      "CONTENT_TYPE" => "application/json"
+    )
+  end
+
+  def make_worker(employee, clerk_id, user: nil)
+    account = user || create(:user, role: :portal_employee, organization: organization, company: company,
+      clerk_id: clerk_id, email: employee.email)
+    link = TenantScope.with_company(company.id) do
+      EmployeeAccountLink.create!(company: company, employee: employee, user: account, status: "active", activated_at: 3.days.ago)
+    end
+    [ account, link ]
+  end
+
+  def setup_team!(flexible: [])
+    TenantScope.with_company(company.id) do
+      @front = TimekeepingReviewGroup.create!(company: company, name: "Front", status: "active", created_by_user: org_admin)
+      @back = TimekeepingReviewGroup.create!(company: company, name: "Back", status: "active", created_by_user: org_admin)
+      [
+        [ @front, org_admin ], [ @front, staff_reviewer ], [ @front, supervisor_front ],
+        [ @back, org_admin ], [ @back, supervisor_back ]
+      ].each do |group, user|
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: group, user: user, status: "active",
+          assigned_by_user: org_admin, assigned_at: 10.days.ago)
+      end
+
+      @site = TimekeepingSite.create!(company: company, name: "Main Site", code: "MAIN", status: "active", created_by_user: org_admin)
+      @category = TimekeepingWorkCategory.create!(company: company, name: "Service", code: "SVC", status: "active", created_by_user: org_admin)
+
+      { ana => @front, cara => @front, sam_emp => @front, ben => @back }.each do |emp, group|
+        subject = TimekeepingClockSubject.find_or_create_by!(company: company, employee: emp, subject_kind: "employee")
+        assignment = TimekeepingWorkerAssignment.create!(
+          company: company, clock_subject: subject, employee: emp, review_group: group,
+          flexible_hours: flexible.include?(emp), version: 1, status: "active",
+          assigned_by_user: org_admin, assigned_at: 10.days.ago
+        )
+        TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: @site, is_primary: true)
+        TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: @category)
+        EmployeeWorkProfile.create!(
+          company: company, employee: emp, effective_on: Date.new(2026, 1, 1),
+          pay_basis: "hourly", overtime_status: "nonexempt", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: 30.days.ago, notes: "Confirmed hourly profile",
+          standard_weekly_hours: 40
+        )
+      end
+    end
+  end
+
+  def save_rules!(user: org_admin, **overrides)
+    get "/api/v1/admin/timekeeping_clock_rules", headers: staff_headers(user)
+    expect(response).to have_http_status(:ok), response.body
+    body = {
+      early_clock_in_minutes: response.parsed_body["early_clock_in_minutes"],
+      schedule_required: response.parsed_body["schedule_required"],
+      daily_alert_minutes: response.parsed_body["daily_alert_minutes"],
+      weekly_alert_minutes: response.parsed_body["weekly_alert_minutes"],
+      auto_approve_ordinary_shifts: response.parsed_body["auto_approve_ordinary_shifts"],
+      auto_approve_max_minutes: response.parsed_body["auto_approve_max_minutes"],
+      expected_lock_version: response.parsed_body["lock_version"]
+    }.merge(overrides)
+    put "/api/v1/admin/timekeeping_clock_rules", params: body.to_json, headers: staff_headers(user)
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
+  def schedule!(employee, date, start_min, end_min, early: 10)
+    post "/api/v1/admin/timekeeping_schedule_board/shifts",
+      params: { employee_ids: [ employee.id ], work_dates: [ date ], start_time_minutes: start_min,
+                end_time_minutes: end_min, early_clock_in_minutes: early }.to_json,
+      headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:created), response.body
+  end
+
+  def clock_in!(user, link, key)
+    post "/api/v1/employee/clock/in",
+      params: { action_key: key, site_id: @site.id, work_category_id: @category.id }.to_json,
+      headers: worker_headers(user, link)
+    expect(response).to have_http_status(:created), response.body
+    response.parsed_body.dig("shift", "id")
+  end
+
+  def clock_out!(user, link, key)
+    post "/api/v1/employee/clock/out", params: { action_key: key }.to_json, headers: worker_headers(user, link)
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
+  def shift_detail(shift_id, user: org_admin, base: "admin")
+    get "/api/v1/#{base}/timekeeping_reviews/shifts/#{shift_id}", headers: staff_headers(user)
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body["shift"]
+  end
+
+  def bulk_item(shift_id, user: org_admin, base: "admin")
+    rev = shift_detail(shift_id, user: user, base: base).fetch("source_revision")
+    {
+      shift_id: shift_id,
+      expected_correction_revision: rev["correction_revision"],
+      expected_decision_number: rev["decision_number"],
+      expected_revision_token: rev["revision_token"]
+    }
+  end
+
+  def iso(day, hour, minute = 0)
+    guam.local(2026, 12, day, hour, minute, 0).iso8601
+  end
+
+  describe "ordinary-shift auto-approval settings" do
+    it "is off by default, validates bounds and optimistic lock, logs audits, and blocks supervisors and impersonation" do
+      setup_team!
+
+      get "/api/v1/admin/timekeeping_clock_rules", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "auto_approve_ordinary_shifts" => false,
+        "auto_approve_max_minutes" => nil,
+        "saved" => false
+      )
+      expect(response.parsed_body["limits"]).to include("max_auto_approve_minutes" => 1440, "default_auto_approve_minutes" => 480)
+
+      # Saving defaults leaves no row behind.
+      put "/api/v1/admin/timekeeping_clock_rules",
+        params: {
+          early_clock_in_minutes: nil, schedule_required: false, daily_alert_minutes: nil, weekly_alert_minutes: nil,
+          auto_approve_ordinary_shifts: false, auto_approve_max_minutes: nil, expected_lock_version: 0
+        }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok)
+      expect(TimekeepingClockRule.unscoped.where(company_id: company.id).count).to eq(0)
+
+      # Validation failures: enabling without max length, 0, >1440, non-boolean.
+      [
+        [ { auto_approve_ordinary_shifts: true, auto_approve_max_minutes: nil }, "invalid_auto_approve_max_minutes" ],
+        [ { auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 0 }, "invalid_auto_approve_max_minutes" ],
+        [ { auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 1441 }, "invalid_auto_approve_max_minutes" ],
+        [ { auto_approve_ordinary_shifts: "yes", auto_approve_max_minutes: 480 }, "invalid_auto_approve_ordinary_shifts" ]
+      ].each do |overrides, code|
+        put "/api/v1/admin/timekeeping_clock_rules",
+          params: {
+            early_clock_in_minutes: nil, schedule_required: false, daily_alert_minutes: nil, weekly_alert_minutes: nil,
+            expected_lock_version: 0
+          }.merge(overrides).to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:unprocessable_entity), overrides.inspect
+        expect(response.parsed_body["code"]).to eq(code)
+      end
+
+      # Supervisor & impersonation cannot change auto-approval rules.
+      put "/api/v1/admin/timekeeping_clock_rules",
+        params: {
+          early_clock_in_minutes: nil, schedule_required: false, daily_alert_minutes: nil, weekly_alert_minutes: nil,
+          auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480, expected_lock_version: 0
+        }.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:forbidden)
+
+      put "/api/v1/admin/timekeeping_clock_rules",
+        params: {
+          early_clock_in_minutes: nil, schedule_required: false, daily_alert_minutes: nil, weekly_alert_minutes: nil,
+          auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480, expected_lock_version: 0
+        }.to_json,
+        headers: impersonated_headers(org_admin)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+
+      # Authorized operator enables it and records an audit entry.
+      saved = save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
+      expect(saved).to include("auto_approve_ordinary_shifts" => true, "auto_approve_max_minutes" => 480, "lock_version" => 1)
+
+      audit = TenantScope.with_company(company.id) { AuditLog.where(company_id: company.id, action: "timekeeping_clock_rules#update").sole }
+      expect(audit.metadata["before"]).to include("auto_approve_ordinary_shifts" => false, "auto_approve_max_minutes" => nil)
+      expect(audit.metadata["after"]).to include("auto_approve_ordinary_shifts" => true, "auto_approve_max_minutes" => 480)
+
+      # Turning it back off works and bumps lock_version.
+      turned_off = save_rules!(auto_approve_ordinary_shifts: false, auto_approve_max_minutes: 480)
+      expect(turned_off).to include("auto_approve_ordinary_shifts" => false, "auto_approve_max_minutes" => 480, "lock_version" => 2)
+    end
+  end
+
+  describe "ordinary-shift auto-approval on clock-out" do
+    it "auto-approves ordinary phone and kiosk shifts within max length and stays compatible with native day projection" do
+      setup_team!
+      ana_user, ana_link = make_worker(ana, "user_p309_ana")
+      KioskSpecHelpers.use_worker_code_and_pin!(company, actor: org_admin)
+
+      # Schedule Ana 09:00-13:00 (4h) on Dec 7, and Ben 09:00-13:00 (4h) on Dec 7.
+      schedule!(ana, "2026-12-07", 540, 780)
+      schedule!(ben, "2026-12-07", 540, 780)
+
+      # While auto-approval is OFF (default), Ana's ordinary shift stays pending.
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { @off_shift = clock_in!(ana_user, ana_link, "ana-off-in") }
+      travel_to(guam.local(2026, 12, 7, 13, 0)) { clock_out!(ana_user, ana_link, "ana-off-out") }
+      expect(shift_detail(@off_shift)["current_review_status"]).to eq("pending")
+      expect(shift_detail(@off_shift)["auto_approved"]).to be(false)
+
+      # Turn auto-approval ON with max 4h (240 min).
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 240)
+
+      # Schedule Ana on Dec 8 09:00-13:00 (exact 240 min boundary) -> auto-approved!
+      schedule!(ana, "2026-12-08", 540, 780)
+      travel_to(guam.local(2026, 12, 8, 9, 0)) { @phone_ok = clock_in!(ana_user, ana_link, "ana-on-in") }
+      travel_to(guam.local(2026, 12, 8, 13, 0)) { clock_out!(ana_user, ana_link, "ana-on-out") }
+
+      detail = shift_detail(@phone_ok)
+      expect(detail["current_review_status"]).to eq("approved")
+      expect(detail["auto_approved"]).to be(true)
+      expect(detail["current_decision"]).to include(
+        "decision_source" => "auto_approval",
+        "actor_user_id" => nil,
+        "actor_name" => "System (auto-approval)",
+        "review_status" => "approved"
+      )
+      expect(detail["history"].last).to include("kind" => "decision", "actor" => "System", "channel" => "auto_approval")
+
+      # AuditLog recorded for auto-approval.
+      TenantScope.with_company(company.id) do
+        audit = AuditLog.where(company_id: company.id, action: "timekeeping_shift_review#auto_approve").sole
+        expect(audit.user_id).to be_nil
+        expect(audit.metadata).to include("shift_id" => @phone_ok.to_i, "decision_source" => "auto_approval", "auto_approve_max_minutes" => 240)
+      end
+
+      # Compatible with NativeDayProjection (payroll preview accepts the auto-approved shift).
+      projection = TenantScope.with_company(company.id) do
+        subject_id = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: ana.id).id
+        Timekeeping::NativeDayProjection.new.project_subject_days!(
+          company: company, actor: org_admin, clock_subject_id: subject_id,
+          start_date: Date.new(2026, 12, 8), end_date: Date.new(2026, 12, 8), persist: false
+        )
+      end
+      expect(projection.held_days).to be_empty
+      day_proj = projection.projected_days.fetch(Date.new(2026, 12, 8))
+      expect(day_proj).to include(reported_seconds: 14_400, pending_projection: true)
+      expect(day_proj[:actor_evidence]).to include("worked_hours_decimal" => "4.0")
+      expect(day_proj[:actor_evidence].dig("contributing_shifts", 0)).to include(
+        "review_status" => "approved", "reviewer_name" => "System (auto-approval)", "reviewer_user_id" => nil
+      )
+
+      # Kiosk ordinary shift within limit also auto-approves.
+      put "/api/v1/admin/timekeeping_kiosks/workers/#{ben.id}/credential",
+        params: { worker_code: "W201", pin: "2468" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/admin/timekeeping_kiosks",
+        params: { site_id: @site.id, name: "Front Kiosk" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      pairing_code = response.parsed_body.fetch("pairing_code")
+      post "/api/v1/kiosk/pair", params: { pairing_code: pairing_code }.to_json, headers: { "CONTENT_TYPE" => "application/json" }
+      expect(response).to have_http_status(:created), response.body
+      device_token = response.parsed_body.fetch("device_token")
+      kiosk_headers = { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        post "/api/v1/kiosk/sessions", params: { worker_code: "W201", pin: "2468" }.to_json, headers: kiosk_headers
+        post "/api/v1/kiosk/clock/in", params: { action_key: "kiosk-in-ben" }.to_json,
+          headers: kiosk_headers.merge("X-Kiosk-Session-Token" => response.parsed_body.fetch("session_token"))
+        expect(response).to have_http_status(:created), response.body
+        @kiosk_shift = response.parsed_body.dig("shift", "id")
+      end
+      travel_to(guam.local(2026, 12, 7, 13, 0)) do
+        post "/api/v1/kiosk/sessions", params: { worker_code: "W201", pin: "2468" }.to_json, headers: kiosk_headers
+        post "/api/v1/kiosk/clock/out", params: { action_key: "kiosk-out-ben" }.to_json,
+          headers: kiosk_headers.merge("X-Kiosk-Session-Token" => response.parsed_body.fetch("session_token"))
+        expect(response).to have_http_status(:ok), response.body
+      end
+
+      kiosk_detail = shift_detail(@kiosk_shift)
+      expect(kiosk_detail["current_review_status"]).to eq("approved")
+      expect(kiosk_detail["auto_approved"]).to be(true)
+    end
+
+    it "keeps shifts pending for max-length excess, meal/overtime/hours-alert/schedule exceptions, missing work details, and shifts needing a different reviewer" do
+      setup_team!(flexible: [ cara ])
+      ana_user, ana_link = make_worker(ana, "user_p309_ana_exc")
+      cara_user, cara_link = make_worker(cara, "user_p309_cara_exc")
+      # Sam is BOTH a time_supervisor AND an employee -> Sam's shifts need a different reviewer!
+      sam_user, sam_link = make_worker(sam_emp, "user_p309_sam_exc", user: supervisor_front)
+
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 240)
+
+      # 1. Exceeds max length (241 min > 240 min) -> stays pending.
+      schedule!(ana, "2026-12-07", 540, 781)
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { @too_long = clock_in!(ana_user, ana_link, "exc-long-in") }
+      travel_to(guam.local(2026, 12, 7, 13, 1)) { clock_out!(ana_user, ana_link, "exc-long-out") }
+      expect(shift_detail(@too_long)["current_review_status"]).to eq("pending")
+
+      # 2. Needs a different reviewer (Sam is a time_supervisor) -> ordinary scheduled 4h shift stays pending!
+      schedule!(sam_emp, "2026-12-07", 540, 780)
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { @needs_other = clock_in!(sam_user, sam_link, "exc-sam-in") }
+      travel_to(guam.local(2026, 12, 7, 13, 0)) { clock_out!(sam_user, sam_link, "exc-sam-out") }
+      expect(shift_detail(@needs_other)["current_review_status"]).to eq("pending")
+
+      # 3. Late clock-in (after 09:10 grace) -> stays pending.
+      schedule!(ana, "2026-12-08", 540, 780, early: 10)
+      travel_to(guam.local(2026, 12, 8, 9, 15)) { @late_in = clock_in!(ana_user, ana_link, "exc-late-in") }
+      travel_to(guam.local(2026, 12, 8, 13, 0)) { clock_out!(ana_user, ana_link, "exc-late-out") }
+      expect(shift_detail(@late_in)["current_review_status"]).to eq("pending")
+
+      # 4. Early clock-out (leaves 30m before scheduled end) -> stays pending.
+      schedule!(ana, "2026-12-09", 540, 780, early: 10)
+      travel_to(guam.local(2026, 12, 9, 9, 0)) { @early_out = clock_in!(ana_user, ana_link, "exc-early-in") }
+      travel_to(guam.local(2026, 12, 9, 12, 30)) { clock_out!(ana_user, ana_link, "exc-early-out") }
+      expect(shift_detail(@early_out)["current_review_status"]).to eq("pending")
+
+      # 5. Unscheduled shift for non-flexible worker -> stays pending.
+      travel_to(guam.local(2026, 12, 10, 9, 0)) { @unsched = clock_in!(ana_user, ana_link, "exc-unsched-in") }
+      travel_to(guam.local(2026, 12, 10, 12, 0)) { clock_out!(ana_user, ana_link, "exc-unsched-out") }
+      expect(shift_detail(@unsched)["current_review_status"]).to eq("pending")
+
+      # 6. Missed meal (> 5h without qualifying unpaid meal) even when max length allows 8h -> stays pending.
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { @missed_meal = clock_in!(cara_user, cara_link, "exc-meal-in") }
+      travel_to(guam.local(2026, 12, 7, 15, 0)) { clock_out!(cara_user, cara_link, "exc-meal-out") }
+      expect(shift_detail(@missed_meal)["current_review_status"]).to eq("pending")
+
+      # 7. Hours alert exceeded -> stays pending.
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480, daily_alert_minutes: 180)
+      travel_to(guam.local(2026, 12, 8, 9, 0)) { @hours_alert_shift = clock_in!(cara_user, cara_link, "exc-alert-in") }
+      travel_to(guam.local(2026, 12, 8, 13, 0)) { clock_out!(cara_user, cara_link, "exc-alert-out") }
+      expect(shift_detail(@hours_alert_shift)["current_review_status"]).to eq("pending")
+
+      # 8. Missing required work details -> stays pending.
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480, daily_alert_minutes: nil)
+      TenantScope.with_company(company.id) do
+        TimekeepingWorkDetailSetting.create!(company: company, required_from: Date.new(2026, 12, 1), updated_by_user: org_admin)
+      end
+      travel_to(guam.local(2026, 12, 9, 9, 0)) { @missing_details = clock_in!(cara_user, cara_link, "exc-details-in") }
+      travel_to(guam.local(2026, 12, 9, 12, 0)) { clock_out!(cara_user, cara_link, "exc-details-out") }
+      expect(shift_detail(@missing_details)["current_review_status"]).to eq("pending")
+
+      # 9. Staff-assisted entry is never auto-approved.
+      post "/api/v1/admin/timekeeping_team/staff_assisted_entries",
+        params: {
+          employee_id: cara.id, action_key: "exc-staff-entry",
+          clocked_in_at: iso(6, 9), clocked_out_at: iso(6, 12),
+          reason: "Paper timesheet", recovery_source: "missed_punch"
+        }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      expect(shift_detail(response.parsed_body.dig("shift", "id"))["current_review_status"]).to eq("pending")
+
+      # 10. On-duty meal break keeps shift pending even within max length.
+      TenantScope.with_company(company.id) do
+        setting = TimekeepingWorkDetailSetting.find_by!(company_id: company.id)
+        setting.update!(required_from: nil, version: setting.version + 1)
+      end
+      travel_to(guam.local(2026, 12, 10, 9, 0)) { @on_duty_shift = clock_in!(cara_user, cara_link, "exc-odm-in") }
+      travel_to(guam.local(2026, 12, 10, 10, 0)) do
+        post "/api/v1/employee/clock/breaks/start",
+          params: { action_key: "exc-odm-brk-start", break_type: "on_duty_meal" }.to_json,
+          headers: worker_headers(cara_user, cara_link)
+        expect(response).to have_http_status(:created), response.body
+      end
+      travel_to(guam.local(2026, 12, 10, 10, 30)) do
+        post "/api/v1/employee/clock/breaks/end",
+          params: { action_key: "exc-odm-brk-end", fully_relieved: false }.to_json,
+          headers: worker_headers(cara_user, cara_link)
+        expect(response).to have_http_status(:ok), response.body
+      end
+      travel_to(guam.local(2026, 12, 10, 12, 0)) { clock_out!(cara_user, cara_link, "exc-odm-out") }
+      expect(shift_detail(@on_duty_shift)["current_review_status"]).to eq("pending")
+    end
+  end
+
+  describe "reversible bulk approval batches (supervisor and admin)" do
+    def create_shift!(employee, day, from_h, to_h)
+      post "/api/v1/admin/timekeeping_team/staff_assisted_entries",
+        params: {
+          employee_id: employee.id, action_key: "entry-#{employee.id}-#{day}-#{SecureRandom.hex(4)}",
+          clocked_in_at: iso(day, from_h), clocked_out_at: iso(day, to_h),
+          reason: "Recorded shift", recovery_source: "missed_punch"
+        }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      response.parsed_body.dig("shift", "id")
+    end
+
+    it "lets a supervisor bulk approve eligible shifts, repeat idempotently, undo untouched shifts while preserving newer decisions/corrections/locks, and enforces group, self-review, pay-redaction, and impersonation rules" do
+      setup_team!
+      # Link Sam Supervisor to sam_emp so self-review exclusion is tested.
+      make_worker(sam_emp, "user_p309_sam_batch", user: supervisor_front)
+
+      s1 = create_shift!(ana, 3, 9, 13)
+      s2 = create_shift!(cara, 3, 9, 13)
+      # Use Dec 6 (next Sunday workweek) for s3 so correcting s3 does not invalidate s1's workweek fingerprint.
+      s3 = create_shift!(ana, 6, 9, 13)
+      s_self = create_shift!(sam_emp, 4, 9, 13)
+      s_other_group = create_shift!(ben, 4, 9, 13)
+      s_already_approved = create_shift!(cara, 4, 9, 13)
+
+      # Pre-approve s_already_approved so bulk approval skips it cleanly.
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s_already_approved}/decisions",
+        params: bulk_item(s_already_approved).except(:shift_id).merge(
+          action_key: "pre-approve", review_status: "approved", reason: "Pre-approved"
+        ).to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created)
+
+      # Impersonated supervisor write is forbidden.
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "sup-imp-1", review_status: "approved", reason: "No", items: [ bulk_item(s1, user: supervisor_front, base: "supervisor") ] }.to_json,
+        headers: impersonated_headers(supervisor_front)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+
+      # Supervisor bulk approves 3 eligible shifts + 3 ineligible (self, out-of-group, already approved).
+      items = [
+        bulk_item(s1, user: supervisor_front, base: "supervisor"),
+        bulk_item(s2, user: supervisor_front, base: "supervisor"),
+        bulk_item(s3, user: supervisor_front, base: "supervisor"),
+        bulk_item(s_self, user: supervisor_front, base: "supervisor"),
+        bulk_item(s_other_group, user: org_admin, base: "admin"),
+        bulk_item(s_already_approved, user: supervisor_front, base: "supervisor")
+      ]
+      bulk_payload = {
+        action_key: "sup-batch-1",
+        review_status: "approved",
+        reason: "Front team shifts verified",
+        items: items
+      }
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
+        params: bulk_payload.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+
+      body = response.parsed_body
+      expect(body["summary"]).to eq("requested" => 6, "saved" => 3, "replayed" => 0, "refused" => 3)
+      outcomes = body["results"].index_by { |r| r["shift_id"] }
+      expect(outcomes[s1]).to include("outcome" => "saved", "review_status" => "approved")
+      expect(outcomes[s2]).to include("outcome" => "saved", "review_status" => "approved")
+      expect(outcomes[s3]).to include("outcome" => "saved", "review_status" => "approved")
+      expect(outcomes[s_self]).to include("outcome" => "refused", "code" => "self_review_forbidden")
+      expect(outcomes[s_other_group]).to include("outcome" => "refused", "code" => "review_group_unauthorized")
+      expect(outcomes[s_already_approved]).to include("outcome" => "refused", "code" => "shift_not_pending")
+
+      # Zero pay/wage fields leaked in supervisor batch payload.
+      expect(response.body).not_to include("pay_basis", "overtime_status", "standard_weekly_hours")
+
+      batch_id = body.dig("batch", "id")
+      expect(batch_id).to be_present
+      expect(body["batch"]).to include(
+        "status" => "active",
+        "reversible" => true,
+        "actor_name" => "Sam Supervisor",
+        "saved_count" => 3,
+        "refused_count" => 3
+      )
+
+      # Newer evidence arrives on s2 (newer decision by Rita) and s3 (newer correction by Rosa).
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s2}/decisions",
+        params: bulk_item(s2, user: staff_reviewer).except(:shift_id).merge(
+          action_key: "newer-dec-s2", review_status: "denied", reason: "Duplicate shift reported"
+        ).to_json,
+        headers: staff_headers(staff_reviewer)
+      expect(response).to have_http_status(:created), response.body
+
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s3}/corrections",
+        params: bulk_item(s3, user: org_admin).except(:shift_id).merge(
+          action_key: "newer-corr-s3", corrected_clocked_in_at: iso(6, 9), corrected_clocked_out_at: iso(6, 12, 30),
+          reason: "Left 30m early"
+        ).to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+
+      # Repeating the same bulk approve with the same idempotency key returns the original batch
+      # result as replayed WITHOUT creating duplicate decisions or overwriting s2/s3!
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
+        params: bulk_payload.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      expect(response.parsed_body["summary"]).to eq("requested" => 6, "saved" => 0, "replayed" => 3, "refused" => 3)
+      expect(shift_detail(s2)["current_review_status"]).to eq("denied")
+      expect(shift_detail(s3)["source_revision"]["correction_revision"]).to eq(1)
+
+      # Out-of-group supervisor (Back only) cannot see or undo Front's batch!
+      get "/api/v1/supervisor/timekeeping_reviews/batches", headers: staff_headers(supervisor_back)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["batches"]).to be_empty
+
+      post "/api/v1/supervisor/timekeeping_reviews/batches/#{batch_id}/undo",
+        params: { action_key: "back-undo", reason: "Not my group" }.to_json,
+        headers: staff_headers(supervisor_back)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+
+      # Front supervisor sees the batch in list.
+      get "/api/v1/supervisor/timekeeping_reviews/batches", headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["batches"].map { |b| b["id"] }).to eq([ batch_id ])
+
+      # Impersonation on undo is forbidden.
+      post "/api/v1/supervisor/timekeeping_reviews/batches/#{batch_id}/undo",
+        params: { action_key: "imp-undo", reason: "No" }.to_json,
+        headers: impersonated_headers(supervisor_front)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+
+      # Front supervisor undoes the batch:
+      # - s1 (untouched) returns to pending via append-only batch_undo decision.
+      # - s2 (newer decision by Rita Reviewer) is preserved untouched.
+      # - s3 (newer correction by Rosa Admin) is preserved untouched.
+      post "/api/v1/supervisor/timekeeping_reviews/batches/#{batch_id}/undo",
+        params: { action_key: "undo-batch-1", reason: "Need to verify meal breaks first" }.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+
+      undo_body = response.parsed_body
+      expect(undo_body["already_undone"]).to be(false)
+      expect(undo_body["summary"]).to eq("total" => 3, "reverted" => 1, "preserved" => 2)
+      undo_outcomes = undo_body["results"].index_by { |r| r["shift_id"] }
+      expect(undo_outcomes[s1]).to include("outcome" => "reverted", "review_status" => "pending", "decision_number" => 2)
+      expect(undo_outcomes[s2]).to include("outcome" => "preserved", "code" => "newer_decision_exists")
+      expect(undo_outcomes[s2]["newer_decision"]).to include("actor_name" => "Rita Reviewer", "review_status" => "denied")
+      expect(undo_outcomes[s3]).to include("outcome" => "preserved", "code" => "newer_correction_exists")
+      expect(undo_outcomes[s3]["newer_correction"]).to include("actor_name" => "Rosa Admin", "revision_number" => 1)
+
+      # Original batch decision on s1 is NEVER deleted/mutated; decision #2 is append-only batch_undo!
+      s1_detail = shift_detail(s1, user: supervisor_front, base: "supervisor")
+      expect(s1_detail["current_review_status"]).to eq("pending")
+      expect(s1_detail["current_decision"]).to be_nil
+      expect(s1_detail["decisions"].map { |d| [ d["decision_number"], d["review_status"], d["decision_source"], d["actor_name"] ] }).to eq([
+        [ 1, "approved", "bulk_batch", "Sam Supervisor" ],
+        [ 2, "pending", "batch_undo", "Sam Supervisor" ]
+      ])
+      expect(s1_detail["history"].last).to include("kind" => "decision", "channel" => "batch_undo", "actor" => "Sam Supervisor")
+
+      # Undone shift s1 is cleanly held by NativeDayProjection (pending, NOT approved and NOT denied).
+      s1_projection = TenantScope.with_company(company.id) do
+        subject_id = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: ana.id).id
+        Timekeeping::NativeDayProjection.new.project_subject_days!(
+          company: company, actor: org_admin, clock_subject_id: subject_id,
+          start_date: Date.new(2026, 12, 3), end_date: Date.new(2026, 12, 3), persist: false
+        )
+      end
+      expect(s1_projection.projected_days).to be_empty
+      expect(s1_projection.held_days.fetch(Date.new(2026, 12, 3))).to include(work_date: Date.new(2026, 12, 3), status: "held_unapproved", hold_reasons: [ "pending" ])
+
+      # Newer decision on s1 AFTER undo is preserved if undo is repeated!
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s1}/decisions",
+        params: bulk_item(s1, user: org_admin).except(:shift_id).merge(
+          action_key: "after-undo-approve", review_status: "approved", reason: "Re-verified after undo"
+        ).to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created)
+
+      # Repeating undo with SAME action_key replays cleanly without touching s1's decision #3.
+      post "/api/v1/supervisor/timekeeping_reviews/batches/#{batch_id}/undo",
+        params: { action_key: "undo-batch-1", reason: "Need to verify meal breaks first" }.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      expect(shift_detail(s1)["current_review_status"]).to eq("approved")
+      expect(shift_detail(s1)["decisions"].size).to eq(3)
+
+      # Repeating undo with a NEW action_key is also idempotent and preserves decision #3.
+      post "/api/v1/supervisor/timekeeping_reviews/batches/#{batch_id}/undo",
+        params: { action_key: "undo-batch-1-again", reason: "Retry" }.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["already_undone"]).to be(true)
+      expect(shift_detail(s1)["current_review_status"]).to eq("approved")
+      expect(shift_detail(s1)["decisions"].size).to eq(3)
+
+      # Audit logs captured batch creation and batch undo.
+      TenantScope.with_company(company.id) do
+        create_audit = AuditLog.where(company_id: company.id, action: "timekeeping_review_batch#create").sole
+        expect(create_audit.metadata).to include("batch_id" => batch_id.to_i, "saved_count" => 3, "refused_count" => 3)
+        undo_audit = AuditLog.where(company_id: company.id, action: "timekeeping_review_batch#undo").sole
+        expect(undo_audit.metadata).to include("batch_id" => batch_id.to_i, "reverted_count" => 1, "preserved_count" => 2)
+      end
+    end
+
+    it "preserves shifts in a locked period when undoing an admin bulk approval batch and returns 404 when Phone clock is off" do
+      setup_team!
+      s_locked = create_shift!(ana, 3, 9, 13)
+      s_open_period = create_shift!(ana, 6, 9, 13)
+
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        params: {
+          action_key: "admin-batch-lock-test",
+          review_status: "approved",
+          reason: "Batch approve",
+          items: [ bulk_item(s_locked), bulk_item(s_open_period) ]
+        }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      batch_id = response.parsed_body.dig("batch", "id")
+
+      # Lock Dec 1..Dec 4 after the batch was created.
+      post "/api/v1/admin/timekeeping_period_locks",
+        params: { action_key: "lock-dec-1-4", starts_on: "2026-12-01", ends_on: "2026-12-04", reason: "Closed for payroll" }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+
+      post "/api/v1/admin/timekeeping_reviews/batches/#{batch_id}/undo",
+        params: { action_key: "undo-locked-batch", reason: "Reopen unlocked shifts" }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+
+      outcomes = response.parsed_body["results"].index_by { |r| r["shift_id"] }
+      expect(outcomes[s_locked]).to include("outcome" => "preserved", "code" => "period_locked")
+      expect(outcomes[s_open_period]).to include("outcome" => "reverted", "review_status" => "pending")
+      expect(shift_detail(s_locked)["current_review_status"]).to eq("approved")
+      expect(shift_detail(s_open_period)["current_review_status"]).to eq("pending")
+
+      # Dark-gated 404 when Phone clock is off.
+      get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(org_admin, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+    end
+  end
+end
