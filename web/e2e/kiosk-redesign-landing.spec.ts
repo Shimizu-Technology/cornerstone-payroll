@@ -60,12 +60,14 @@ const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
   '375x667 +40%': [
     'startBreak→breakType', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'stillOnBreak→actions', 'forgotBreak→actions', 'goBack(short)→actions', 'continue→lost clock-in',
+    'continue→actions', 'newShift→actions',
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
     'tryNow(saveFailed)→success',
   ],
   '390x844 +40%': [
     'startBreak→breakType', 'backToWork(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'stillOnBreak→actions', 'forgotBreak→actions', 'goBack(short)→actions',
+    'continue→lost clock-in', 'forgotOut(on break)→countdown',
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
   ],
 };

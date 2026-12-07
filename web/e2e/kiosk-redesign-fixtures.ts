@@ -306,11 +306,13 @@ export function collectErrors(page: Page): string[] {
     if (/^Viewport argument key "interactive-widget" not recognized and ignored\.$/.test(text)) return;
     // The employee shell's install manifest (install.ts) is a blob: URL it revokes on cleanup;
     // the dev server's StrictMode runs that effect twice, and WebKit then fetches the revoked
-    // first URL. Only that exact WebKit failure, for a blob: URL on this origin.
+    // first URL. macOS WebKit includes the Cocoa NSError suffix; Linux WebKit logs plain
+    // "Failed to load resource". Match only that exact revoked-blob failure on this origin.
     const source = msg.location().url;
-    if (text === 'Failed to load resource: The operation couldn’t be completed. (WebKitBlobResource error 1.)'
-      && source.startsWith(`blob:${new URL(page.url()).origin}/`)) return;
-    errors.push(`console: ${text}`);
+    const isRevokedBlobError = text === 'Failed to load resource: The operation couldn’t be completed. (WebKitBlobResource error 1.)'
+      || text === 'Failed to load resource';
+    if (isRevokedBlobError && source.startsWith(`blob:${new URL(page.url()).origin}/`)) return;
+    errors.push(`console: ${text}${source ? ` (${source})` : ''}`);
   });
   return errors;
 }

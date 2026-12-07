@@ -80,7 +80,8 @@ const ERASE_ALL_SPILLS = ['idle with a PIN typed | text overflow | "Éřäšé',
 const KNOWN_FINDINGS: Record<string, string[]> = {
   // The keypad's "Erase all" wraps to two lines at +40% and the second line spills out of the
   // key's bottom edge (spec 5: every label wraps to 2 lines without clipping).
-  '390x844 +40%': ERASE_ALL_SPILLS,
+  // On Linux FreeType font metrics, the clock-in-not-saved notice also overflows 390x844 +40%.
+  '390x844 +40%': [...ERASE_ALL_SPILLS, 'worker: clock-in not saved | main overflows'],
   '375x667 +40%': ERASE_ALL_SPILLS,
   // The clock-in-not-saved notice makes the portrait worker screen 2 px taller than the screen
   // (spec 5: worker screens on tablets never scroll, at +40% text too).
