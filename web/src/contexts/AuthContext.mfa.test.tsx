@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ClerkRuntimeError } from '@clerk/react/errors';
 import { apiClient, ApiError, authApi, setAuthTokenProvider } from '@/services/api';
 
 const clerk = vi.hoisted(() => ({
@@ -11,13 +12,33 @@ const clerk = vi.hoisted(() => ({
   signOut: vi.fn().mockResolvedValue(undefined),
   openUserProfile: vi.fn(),
   sessionReload: vi.fn().mockResolvedValue(undefined),
+  // Clerk's "verify it's you" prompt: resolves when finished, rejects when closed.
+  reverify: vi.fn<(level: unknown) => Promise<void>>(),
+  user: { twoFactorEnabled: false } as { twoFactorEnabled: boolean },
 }));
 vi.mock('@clerk/react', () => ({
   useAuth: () => ({ isSignedIn: clerk.isSignedIn, isLoaded: true, getToken: clerk.getToken, signOut: clerk.signOut }),
   useClerk: () => ({ openUserProfile: clerk.openUserProfile, session: { reload: clerk.sessionReload } }),
+  useUser: () => ({ user: clerk.user }),
+  // Like Clerk's hook: a reverification hint opens the prompt, then the fetcher runs again.
+  useReverification: <Args extends unknown[]>(fetcher: (...args: Args) => Promise<unknown>) => async (...args: Args) => {
+    const first = await fetcher(...args) as { clerk_error?: { reason?: string; metadata?: { reverification?: { level?: string } } } };
+    if (first?.clerk_error?.reason !== 'reverification-error') return first;
+    await clerk.reverify(first.clerk_error.metadata?.reverification?.level);
+    return fetcher(...args);
+  },
   SignIn: () => <div data-testid="clerk-sign-in" />,
   Show: ({ when, children }: { when: string; children: ReactNode }) => (when === 'signed-out' && !clerk.isSignedIn ? children : null),
 }));
+
+function jwt(claims: Record<string, unknown>): string {
+  const part = (value: unknown) => btoa(JSON.stringify(value)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `${part({ alg: 'RS256' })}.${part(claims)}.signature`;
+}
+const unverifiedToken = jwt({ sid: 'sess_synthetic', two_factor_enabled: true, fva: [2880, -1] });
+const verifiedToken = jwt({ sid: 'sess_synthetic', two_factor_enabled: true, fva: [2880, 0] });
+const unenrolledToken = jwt({ sid: 'sess_synthetic', two_factor_enabled: false, fva: [0, -1] });
+const cancelled = () => new ClerkRuntimeError('User cancelled attempted verification', { code: 'reverification_cancelled' });
 
 const account = {
   user: {
@@ -32,13 +53,17 @@ const mfaSetup = {
 const mfaSignIn = {
   mfa_required: true, mfa_verified: false, code: 'mfa_required', error: 'Multi-factor authentication is required before accessing payroll.',
 } as const;
-const setupTitle = 'Set up two-step sign-in';
-const signInTitle = 'Finish two-step sign-in';
+const setupTitle = 'Add your phone to keep payroll secure.';
+const verifyTitle = 'One more step to keep payroll secure.';
+const troubleLink = 'Having trouble? Sign out and start over';
 
 beforeEach(() => {
   clerk.isSignedIn = true;
   clerk.getToken.mockReset().mockImplementation(async (options) => options?.skipCache ? 'fresh-token' : 'cached-token');
   clerk.sessionReload.mockReset().mockResolvedValue(undefined);
+  clerk.reverify.mockReset().mockRejectedValue(cancelled());
+  clerk.user = { twoFactorEnabled: false };
+  document.querySelectorAll('.cl-modalBackdrop').forEach((node) => node.remove());
 });
 
 afterEach(() => {
@@ -68,73 +93,156 @@ async function renderLogin() {
   return () => rerender(ui());
 }
 
-it('opens Clerk account security, keeps the session on denial, and retries with a fresh token only on demand', async () => {
+it('opens the verify step by itself for an enrolled sign-in, then opens payroll with a fresh token', async () => {
+  clerk.getToken.mockImplementation(async (options) => options?.skipCache ? verifiedToken : unverifiedToken);
+  clerk.reverify.mockResolvedValue(undefined);
   const fetch = vi.fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(Response.json(mfaSetup))
-    .mockResolvedValueOnce(Response.json(mfaSetup))
+    .mockResolvedValueOnce(Response.json(mfaSignIn))
     .mockResolvedValueOnce(Response.json({ ...account, mfa_required: true, mfa_verified: true }));
   vi.stubGlobal('fetch', fetch);
   await renderLogin();
 
-  expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
-  expect(screen.getAllByText(/text-message codes/i).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/passkey/i).length).toBeGreaterThan(0);
-  expect(screen.getByText(/Save your backup codes/i)).toBeTruthy();
-  expect(screen.getByText(/Ask your Cornerstone administrator/i)).toBeTruthy();
-  expect(screen.queryByTestId('clerk-sign-in')).toBeNull();
-  expect(clerk.signOut).not.toHaveBeenCalled();
-  expect(fetch).toHaveBeenCalledExactlyOnceWith(
-    expect.stringMatching(/\/auth\/me$/),
-    expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer cached-token' }) }),
-  );
-
-  fireEvent.click(screen.getByRole('button', { name: 'Open account settings' }));
-  expect(clerk.openUserProfile).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('status').textContent).toMatch(/Finished setting up text codes/i);
-  expect(fetch).toHaveBeenCalledTimes(1);
-
-  clerk.getToken.mockClear();
-  fireEvent.click(screen.getByRole('button', { name: 'Check verification' }));
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Check verification' }) as HTMLButtonElement).disabled).toBe(false));
-  expect(clerk.sessionReload).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('heading', { name: setupTitle })).toBeTruthy();
-  expect(screen.getByRole('status').textContent).toMatch(/still needs a fresh two-step check/i);
-  expect(screen.getByRole('button', { name: 'Sign out and sign back in' })).toBeTruthy();
-
-  fireEvent.click(screen.getByRole('button', { name: 'Check verification' }));
-  expect(await screen.findByRole('heading', { name: 'Payroll workspace' })).toBeTruthy();
-  expect(clerk.sessionReload).toHaveBeenCalledTimes(2);
-  expect(fetch).toHaveBeenCalledTimes(3);
-  expect(fetch.mock.calls.slice(1).map(([, init]) => new Headers(init?.headers).get('Authorization')))
-    .toEqual(['Bearer fresh-token', 'Bearer fresh-token']);
-  expect(clerk.getToken.mock.calls).toEqual([[{ skipCache: true }], [{ skipCache: true }]]);
+  expect(await screen.findByRole('heading', { name: 'Payroll workspace' }, { timeout: 5000 })).toBeTruthy();
+  expect(clerk.reverify).toHaveBeenCalledExactlyOnceWith('second_factor');
+  expect(clerk.sessionReload).toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization')))
+    .toEqual([`Bearer ${unverifiedToken}`, `Bearer ${verifiedToken}`]);
   expect(clerk.signOut).not.toHaveBeenCalled();
 });
 
-it('asks an enrolled login to sign in again for the stable mfa_required 403', async () => {
+it('leaves one Verify now button when the prompt is closed, and asks the API nothing until it finishes', async () => {
+  clerk.getToken.mockImplementation(async (options) => options?.skipCache ? verifiedToken : unverifiedToken);
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(mfaSignIn))
+    .mockResolvedValueOnce(Response.json({ ...account, mfa_required: true, mfa_verified: true }));
+  vi.stubGlobal('fetch', fetch);
+  await renderLogin();
+
+  expect(await screen.findByRole('heading', { name: verifyTitle }, { timeout: 5000 })).toBeTruthy();
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Verify now' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(clerk.reverify).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('status').textContent).toBe('Tap Verify now to finish signing in.');
+  expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Verify now', troubleLink]);
+  expect(screen.queryByText(/Check verification/i)).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  clerk.reverify.mockResolvedValueOnce(undefined);
+  fireEvent.click(screen.getByRole('button', { name: 'Verify now' }));
+  expect(await screen.findByRole('heading', { name: 'Payroll workspace' }, { timeout: 5000 })).toBeTruthy();
+  expect(clerk.reverify).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('says so in one line, without asking the API, when the prompt ends but the second step does not show', async () => {
+  clerk.getToken.mockResolvedValue(unverifiedToken);
+  clerk.reverify.mockResolvedValue(undefined);
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(mfaSignIn));
+  vi.stubGlobal('fetch', fetch);
+  await renderLogin();
+
+  await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/didn.t finish signing in/));
+  expect(screen.getByRole('heading', { name: verifyTitle })).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  // Fresh tokens were tried a few times while Clerk caught up.
+  expect(clerk.getToken.mock.calls.filter(([options]) => options?.skipCache)).toHaveLength(3);
+});
+
+it('says so in one line when the API still refuses after the prompt finished', async () => {
+  clerk.getToken.mockImplementation(async (options) => options?.skipCache ? verifiedToken : unverifiedToken);
+  clerk.reverify.mockResolvedValue(undefined);
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(mfaSignIn));
+  vi.stubGlobal('fetch', fetch);
+  await renderLogin();
+
+  await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/didn.t finish signing in/), { timeout: 3000 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Verify now' })).toBeTruthy();
+});
+
+it('keeps sign-out as the fallback on the verify step', async () => {
   vi.spyOn(authApi, 'me').mockRejectedValue(
     new ApiError('Multi-factor authentication is required before accessing payroll.', 403, undefined, { code: 'mfa_required' }),
   );
   await renderLogin();
 
-  expect(await screen.findByRole('heading', { name: signInTitle })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Open account settings' })).toBeNull();
+  expect(await screen.findByRole('heading', { name: verifyTitle }, { timeout: 5000 })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Set up now' })).toBeNull();
+  await waitFor(() => expect((screen.getByRole('button', { name: troubleLink }) as HTMLButtonElement).disabled).toBe(false));
   expect(clerk.signOut).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Sign out and sign back in' }));
+  fireEvent.click(screen.getByRole('button', { name: troubleLink }));
   expect(clerk.signOut).toHaveBeenCalledTimes(1);
 });
 
-it('shows the text-code setup steps when the API returns mfa_enrollment_required', async () => {
-  vi.spyOn(authApi, 'me').mockRejectedValue(
-    new ApiError('Set up two-step sign-in to make this change.', 403, undefined, { code: 'mfa_enrollment_required' }),
-  );
+it('shows short setup steps, keeps them while account settings are open, then verifies by itself once they close', async () => {
+  clerk.getToken.mockImplementation(async (options) => options?.skipCache ? verifiedToken : unenrolledToken);
+  clerk.reverify.mockResolvedValue(undefined);
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(mfaSetup))
+    .mockResolvedValueOnce(Response.json({ ...account, mfa_required: true, mfa_verified: true }));
+  vi.stubGlobal('fetch', fetch);
+  const rerender = await renderLogin();
+
+  expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
+  expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    'Tap Set up now, then add your mobile number.',
+    'Copy or print your backup codes, and keep them somewhere safe.',
+    'Tap Finish and close the window, and we’ll text you one last code.',
+  ]);
+  expect(screen.getByText(/ask your Cornerstone administrator/i)).toBeTruthy();
+  expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Set up now', troubleLink]);
+  expect(screen.queryByTestId('clerk-sign-in')).toBeNull();
+
+  // Account settings open on Security, over the page; the phone gets added inside them.
+  const modal = document.createElement('div');
+  modal.className = 'cl-modalBackdrop';
+  fireEvent.click(screen.getByRole('button', { name: 'Set up now' }));
+  expect(clerk.openUserProfile).toHaveBeenCalledExactlyOnceWith({ __experimental_startPath: '/security' });
+  await act(async () => { document.body.appendChild(modal); });
+  clerk.user = { twoFactorEnabled: true };
+  rerender();
+
+  // Still the setup steps behind the open window, and no prompt over the backup codes.
+  expect(screen.getByRole('heading', { name: setupTitle })).toBeTruthy();
+  expect(clerk.reverify).not.toHaveBeenCalled();
+
+  await act(async () => { modal.remove(); });
+  expect(await screen.findByRole('heading', { name: 'Payroll workspace' }, { timeout: 5000 })).toBeTruthy();
+  expect(clerk.reverify).toHaveBeenCalledExactlyOnceWith('second_factor');
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(clerk.signOut).not.toHaveBeenCalled();
+});
+
+it('waits for account settings already open when the setup screen appears', async () => {
+  clerk.user = { twoFactorEnabled: true };
+  clerk.getToken.mockImplementation(async (options) => options?.skipCache ? verifiedToken : unenrolledToken);
+  const modal = document.createElement('div');
+  modal.className = 'cl-modalBackdrop';
+  document.body.appendChild(modal);
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(mfaSetup)));
   await renderLogin();
 
   expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
-  expect(screen.getAllByText(/text-message codes/i).length).toBeGreaterThan(0);
-  expect(screen.getByText(/Ask your Cornerstone administrator/i)).toBeTruthy();
-  expect(clerk.signOut).not.toHaveBeenCalled();
+  expect(clerk.reverify).not.toHaveBeenCalled();
+
+  await act(async () => { modal.remove(); });
+  expect(await screen.findByRole('heading', { name: verifyTitle }, { timeout: 5000 })).toBeTruthy();
+  await waitFor(() => expect(clerk.reverify).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole('status').textContent).toBe('Last step. Enter the new code we text you.');
+});
+
+it('does not open the verify step while the fresh token still shows no phone set up', async () => {
+  clerk.user = { twoFactorEnabled: true };
+  clerk.getToken.mockResolvedValue(unenrolledToken);
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(mfaSetup));
+  vi.stubGlobal('fetch', fetch);
+  await renderLogin();
+
+  await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/still being set up/), { timeout: 5000 });
+  expect(clerk.getToken.mock.calls.filter(([options]) => options?.skipCache)).toHaveLength(3);
+  expect(clerk.reverify).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('keeps the MFA prompt available when Clerk sign-out fails', async () => {
@@ -143,10 +251,10 @@ it('keeps the MFA prompt available when Clerk sign-out fails', async () => {
   await renderLogin();
 
   await screen.findByRole('heading', { name: setupTitle });
-  fireEvent.click(screen.getByRole('button', { name: 'Sign out and sign back in' }));
+  fireEvent.click(screen.getByRole('button', { name: troubleLink }));
 
   expect((await screen.findByRole('alert')).textContent).toContain('Could not sign out');
-  expect(screen.getByRole('button', { name: 'Sign out and sign back in' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: troubleLink })).toBeTruthy();
 });
 
 it('clears the MFA prompt when the user signs out of Clerk elsewhere', async () => {
@@ -242,38 +350,6 @@ it.each([
   expect(screen.getByText(code)).toBeTruthy();
   expect(me).toHaveBeenCalledTimes(1);
   expect(clerk.signOut).not.toHaveBeenCalled();
-});
-
-it('still force-refreshes the token and guides sign-out when Clerk session reload throws', async () => {
-  clerk.sessionReload.mockRejectedValueOnce(new Error('Offline session reload'));
-  vi.spyOn(authApi, 'me').mockResolvedValue(mfaSetup);
-  await renderLogin();
-
-  await screen.findByRole('heading', { name: setupTitle });
-  clerk.getToken.mockClear();
-  fireEvent.click(screen.getByRole('button', { name: 'Check verification' }));
-
-  await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/still needs a fresh two-step check/i));
-  expect(clerk.getToken).toHaveBeenCalledWith({ skipCache: true });
-});
-
-it('sends an enrolled login that skipped the second step to sign in again, not to add an authenticator', async () => {
-  vi.spyOn(authApi, 'me').mockResolvedValue(mfaSignIn);
-  await renderLogin();
-
-  expect(await screen.findByRole('heading', { name: signInTitle })).toBeTruthy();
-  expect(screen.queryByRole('heading', { name: setupTitle })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Open account settings' })).toBeNull();
-  expect(screen.queryByText(/Save your backup codes/i)).toBeNull();
-  expect(screen.getByText(/enter the text-message code sent to your phone, use your passkey, or enter one of your backup codes/i)).toBeTruthy();
-
-  fireEvent.click(screen.getByRole('button', { name: 'Check verification' }));
-  await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/still hasn.t finished two-step sign-in/i));
-  expect(clerk.sessionReload).toHaveBeenCalledTimes(1);
-
-  fireEvent.click(screen.getByRole('button', { name: 'Sign out and sign back in' }));
-  expect(clerk.signOut).toHaveBeenCalledTimes(1);
-  expect(clerk.openUserProfile).not.toHaveBeenCalled();
 });
 
 it.each([
