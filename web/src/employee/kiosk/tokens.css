@@ -79,7 +79,8 @@
 }
 
 .kiosk *, .kiosk *::before, .kiosk *::after { box-sizing: border-box; }
-.kiosk button { font: inherit; color: inherit; }
+/* The reset sits at zero specificity so .k-btn, .k-tile and the rest set their own display font, weight and color (spec 5). */
+:where(.kiosk button) { font: inherit; color: inherit; }
 .kiosk button, .kiosk summary {
   touch-action: manipulation;
   -webkit-user-select: none;
@@ -435,7 +436,7 @@
 .k-q-title { margin: 0; font: 800 var(--k-fs-title)/1.2 var(--k-display); overflow-wrap: anywhere; }
 .k-q-help { margin: 12px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-meta); }
 .k-q-body { margin: 12px 0 0; color: var(--k-ink-2); }
-.k-eyebrow { margin: 0 0 8px; font: 700 var(--k-fs-meta)/1.3 var(--k-body); color: var(--k-ink-2); display: flex; gap: 8px; align-items: center; }
+.k-eyebrow { margin: 0 0 8px; font: 700 var(--k-fs-meta)/1.3 var(--k-body); font-variant-numeric: tabular-nums; color: var(--k-ink-2); display: flex; gap: 8px; align-items: center; }
 .k-eyebrow-alert { color: var(--k-brk-ink); background: var(--k-brk-tint); border-left: 4px solid var(--k-brk-line); padding: 6px 10px; border-radius: 6px; }
 .k-check-fact { margin: 0 0 10px; font: 700 var(--k-fs-btn)/1.3 var(--k-display); color: var(--k-ink); overflow-wrap: anywhere; }
 .k-pay-line { margin: 10px 0 0; font: 700 var(--k-fs-body)/1.35 var(--k-body); color: var(--k-ink); overflow-wrap: anywhere; }

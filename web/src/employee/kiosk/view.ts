@@ -69,8 +69,8 @@ export function mealLength(state: WorkerState, serverNow: number | null): string
 }
 
 /** The break tiles in the spec's order, rest then meal, whatever order the server sends (4.8). */
-export const BREAK_TILE_ORDER: readonly KioskBreakType[] = ['paid_rest', 'unpaid_meal'];
-export function breakTiles(types: readonly KioskBreakType[]): KioskBreakType[] {
+export const BREAK_TILE_ORDER = ['paid_rest', 'unpaid_meal'] as const satisfies readonly KioskBreakType[];
+export function breakTiles(types: readonly KioskBreakType[]): (typeof BREAK_TILE_ORDER)[number][] {
   return BREAK_TILE_ORDER.filter((type) => types.includes(type));
 }
 

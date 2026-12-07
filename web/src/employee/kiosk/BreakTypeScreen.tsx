@@ -36,7 +36,7 @@ export function BreakTypeScreen({
       tiles
       info={<h1 ref={headingRef} tabIndex={-1} className="k-q-title">{t('break.whichTitle')}</h1>}
       answers={breakTiles(types).map((type) => {
-        const tile = TILE[type as keyof typeof TILE];
+        const tile = TILE[type];
         return (
           <button key={type} type="button" className="k-tile k-tile-line" data-lock="fwd" data-kiosk-answer={type} onClick={() => onChoose(type)}>
             <Icon name={tile.icon} />

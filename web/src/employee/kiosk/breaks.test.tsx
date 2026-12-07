@@ -17,7 +17,7 @@ import {
   type KioskShiftSummary,
   type KioskWorker,
 } from '../kiosk-api';
-import { INPUT_LOCK_MS } from './tapGuard';
+import { INPUT_LOCK_MS, LANDING_GUARD_MS } from './tapGuard';
 
 const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] };
 const TZ = 'Pacific/Guam';
@@ -174,6 +174,8 @@ describe('break type (4.8, 11.2 #6)', () => {
     await tap('Start break');
     expect(screenName()).toBe('breakType');
     expect(heading('Which break are you taking?')).toBeTruthy();
+    // Focus lands on the headline so a screen reader reads the question first.
+    expect(document.activeElement).toBe(document.querySelector('main h1'));
     const rest = screen.getByRole('button', { name: 'Rest break, A short break · paid' });
     const meal = screen.getByRole('button', { name: 'Meal break, For your meal · paid if under 30 minutes or you do any work' });
     // Rest first, then meal; both forward-locked, both in band Q, each with its own SVG icon.
@@ -304,6 +306,7 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
       'Work means any task, even a short one.',
     ]);
     expect(info.querySelector('h1')?.textContent).toBe('Did you do any work on your break?');
+    expect(document.activeElement).toBe(info.querySelector('h1'));
     // Two neutral, equal answers: same classes, no icon, accessible name exactly the label, in band Q.
     const no = screen.getByRole('button', { name: 'No, I did no work' });
     const yes = screen.getByRole('button', { name: 'Yes, I did some work' });
@@ -316,6 +319,20 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     expect(screen.getByRole('button', { name: 'Back' }).closest('.k-slot-l')).toBeTruthy();
     expect(document.querySelector('.kiosk')?.textContent).not.toMatch(EMOJI);
     expect(punches()).toBe(0);
+  });
+
+  it('the eyebrow ticks with the clock (33 min → 34 min) without announcing itself', async () => {
+    await boot();
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
+    await tap('Back to work, End my break');
+    const eyebrow = document.querySelector('[data-kiosk-eyebrow="length"]') as HTMLElement;
+    const before = eyebrow.textContent;
+    expect(before).toMatch(/^Meal break · \d+ min$/);
+    const minutes = Number(before?.match(/(\d+) min/)?.[1]);
+    await flush(60_000);
+    expect(eyebrow.textContent).toBe(`Meal break · ${minutes + 1} min`);
+    expect(eyebrow.hasAttribute('role')).toBe(false);
+    expect(eyebrow.hasAttribute('aria-live')).toBe(false);
   });
 
   it('names the length in hours and minutes past an hour, never "75 minutes"', async () => {
@@ -534,6 +551,7 @@ describe('the chained check (4.20, 4.22)', () => {
     expect(screen.getByText('You clocked in on Sunday at 7:02 AM. That was 25 hours 58 minutes ago.')).toBeTruthy();
     await tap('Yes, still working');
     expect(heading('Are you still on your break?')).toBeTruthy();
+    expect(document.activeElement).toBe(document.querySelector('main h1'));
     const band = document.querySelector('[data-band="Q"]') as HTMLElement;
     expect(band.hasAttribute('data-chained')).toBe(true);
     expect(band.classList.contains('k-chained')).toBe(true);
@@ -599,8 +617,8 @@ describe('W3 tap safety (4.22, 11.2 #20)', () => {
   });
 
   function pointerTap(el: Element) {
-    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 60, clientY: 40, pointerId: 1 }));
-    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 60, clientY: 40, pointerId: 1 }));
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 60, clientY: 40, pointerId: 1, isPrimary: true }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 60, clientY: 40, pointerId: 1, isPrimary: true }));
     el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
   }
 
@@ -643,6 +661,19 @@ describe('W3 tap safety (4.22, 11.2 #20)', () => {
       expect(title()).toBe(first);
       // No tap reached Cancel or "now": nothing was sent, and the count is still the first tap's.
       expect(punches()).toBe(before);
+    });
+
+    it(`${c.name}: a tap 2000 ms later, once the landing guard has ended, is a real tap`, async () => {
+      await boot();
+      await c.setup();
+      await flush(INPUT_LOCK_MS);
+      pointerTap(c.trigger());
+      await flush();
+      expect(screenName()).toBe(c.screen);
+      await flush(LANDING_GUARD_MS);
+      pointerTap(underFinger());
+      await flush();
+      expect(screenName()).not.toBe(c.screen);
     });
   }
 });
