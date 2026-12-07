@@ -10,9 +10,11 @@ import {
   Building2,
   LayoutDashboard,
   Users,
+  UsersRound,
   Mail,
   Building,
   CalendarDays,
+  CalendarRange,
   CalendarCheck,
   FileBarChart2,
   FileSpreadsheet,
@@ -20,6 +22,7 @@ import {
   FolderOpen,
   HandCoins,
   ListPlus,
+  ListChecks,
   SlidersHorizontal,
   Printer,
   Bell,
@@ -43,6 +46,8 @@ import {
   Smartphone,
   ToggleRight,
   Package,
+  Timer,
+
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -55,6 +60,7 @@ import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
+import { safeExternalUrl } from '@/lib/safe-url';
 import { ORGANIZATION_PACKAGE_PATH, companyPackagePath, employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
 
 interface NavItem {
@@ -62,6 +68,8 @@ interface NavItem {
   href: string;
   icon: React.ReactNode;
   count?: number;
+  /** A short second line that tells two similar names apart. */
+  hint?: string;
 }
 
 interface SidebarProps {
@@ -126,10 +134,14 @@ const clientSettingsNavigation: NavItem[] = [
   { name: 'Pay Schedule', href: '/pay-schedule-settings', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employee app branding & help', href: '/employee-app', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employee app switch', href: '/employee-app/switch', icon: <ToggleRight className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Schedules & work choices', href: '/timekeeping-assignments', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Schedules & work choices', href: '/timekeeping-assignments', hint: 'Sites and work categories for hourly staff', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Client & task choices', href: '/timekeeping-practice-choices', hint: 'The practice’s clients, categories and tasks', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Site kiosks', href: '/timekeeping-kiosks', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Shift review & corrections', href: '/timekeeping-review', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Roles & access', href: '/timekeeping-roles-access', icon: <ShieldCheck className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Work details & Unassigned', href: '/timekeeping-work-details', hint: 'Required client, category and task', icon: <ListChecks className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Weekly schedule', href: '/timekeeping-schedule', icon: <CalendarRange className="h-[18px] w-[18px] shrink-0" /> },
+  { name: "Who's working & team activity", href: '/timekeeping-team', icon: <UsersRound className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'My Printer & Checks', href: '/check-settings', icon: <Printer className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Payroll Fields', href: '/payroll-fields', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Payroll Reminders', href: '/payroll-reminders', icon: <Bell className="h-[18px] w-[18px] shrink-0" /> },
@@ -245,7 +257,12 @@ function CollapsedNavLink({
         }
       >
         {item.icon}
-        {!collapsed && <span>{item.name}</span>}
+        {!collapsed && (item.hint ? (
+          <span className="flex flex-col leading-tight">
+            <span>{item.name}</span>
+            <span className="text-[11px] font-normal text-neutral-500">{item.hint}</span>
+          </span>
+        ) : <span>{item.name}</span>)}
         {!!item.count && <span className={cn('rounded-full bg-primary-100 px-2 py-0.5 text-xs font-bold tabular-nums text-primary-900', collapsed ? 'absolute -right-1 -top-1' : 'ml-auto')}>{item.count > 99 ? '99+' : item.count}</span>}
       </NavLink>
       {collapsed && <FloatingTooltip anchorRef={anchorRef} label={item.name} visible={tooltipVisible} />}
@@ -284,6 +301,8 @@ function SectionDivider({ icon, label, collapsed }: { icon: React.ReactNode; lab
 export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette }: SidebarProps) {
   const counts = usePortalCounts();
   const { user, isAccountant, hasCapability, signOut } = useAuth();
+  const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
+  const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
   const navigate = useNavigate();
   const isAdmin = user?.role === 'admin' || user?.role === 'org_admin' || user?.role === 'super_admin';
@@ -331,9 +350,13 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/employee-app') return !!activeCompanyId && (isClient ? user?.client_access_level !== 'viewer' : canManageClientAdministration);
     if (item.href === '/employee-app/switch') return !!activeCompanyId && hasCapability('manage_employee_app_switch');
     if (item.href === '/timekeeping-assignments') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
+    if (item.href === '/timekeeping-practice-choices') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
     if (item.href === '/timekeeping-kiosks') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
     if (item.href === '/timekeeping-review') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (item.href === '/timekeeping-roles-access') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
+    if (item.href === '/timekeeping-work-details') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
+    if (item.href === '/timekeeping-schedule') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
+    if (item.href === '/timekeeping-team') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (!canManageClientConfiguration) return false;
     return true;
   }).map((item) => {
@@ -342,9 +365,13 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/employee-app' && activeCompanyId) return { ...item, href: employeeAppSettingsPath(activeCompanyId) };
     if (item.href === '/employee-app/switch' && activeCompanyId) return { ...item, href: employeeAppSwitchPath(activeCompanyId) };
     if (item.href === '/timekeeping-assignments' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-assignments` };
+    if (item.href === '/timekeeping-practice-choices' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-practice-choices` };
     if (item.href === '/timekeeping-kiosks' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-kiosks` };
     if (item.href === '/timekeeping-review' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-review` };
     if (item.href === '/timekeeping-roles-access' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-roles-access` };
+    if (item.href === '/timekeeping-work-details' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-work-details` };
+    if (item.href === '/timekeeping-schedule' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-schedule` };
+    if (item.href === '/timekeeping-team' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-team` };
     return item;
   });
   const primaryNavigation = (isClient ? portalNavigation : clientNavigation).map((item): NavItem => {
@@ -590,16 +617,39 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               <NavLink
                 to="/app/account-security"
                 onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
               >
                 <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
                 Account &amp; security
               </NavLink>
+              {/* View switch for a login with more than one role (p2.01). Each destination checks its own access. */}
+              {employeeAppUrl && (
+                <a
+                  href={employeeAppUrl}
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                >
+                  <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  My employee app
+                </a>
+              )}
+              {timeEntryUrl && (
+                <a
+                  href={timeEntryUrl}
+                  title="Record time for client costing. It isn't paid time."
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                >
+                  <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="flex min-w-0 flex-col">
+                    <span>Time for costing</span>
+                    <span className="text-xs text-neutral-600">Not paid time</span>
+                  </span>
+                </a>
+              )}
               {user?.role !== 'employee' && (
                 <NavLink
                   to="/app/notifications"
                   onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
                 >
                   <Bell className="h-4 w-4" />
                   Notifications
@@ -607,7 +657,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               )}
               <button
                 type="button"
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-danger-600 hover:bg-danger-50"
+                className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-danger-600 hover:bg-danger-50"
                 onClick={() => void handleSignOut()}
               >
                 <LogOut className="h-4 w-4" />

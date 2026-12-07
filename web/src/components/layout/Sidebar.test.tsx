@@ -11,16 +11,20 @@ const actor = vi.hoisted(() => ({
   role: 'accountant',
   access: 'manager',
   mosa: false,
+  demo: false,
   queue: false,
   otherOpen: false,
   logoDigest: null as string | null,
   displayName: null as string | null,
+  employeeAppUrl: null as string | null,
+  timeEntryUrl: null as string | null,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  user: { role: actor.role, organization_id: 1, client_access_level: actor.access, name: 'Assigned accountant', email: 'accountant@example.test' },
+  user: { role: actor.role, organization_id: 1, client_access_level: actor.access, name: 'Assigned accountant', email: 'accountant@example.test',
+    employee_app_url: actor.employeeAppUrl, time_entry_url: actor.timeEntryUrl },
   isAccountant: true, signOut: vi.fn(),
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
 }) }));
@@ -30,6 +34,7 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompany: {
     id: 7,
     active: true,
+    demo: actor.demo,
     client_managed_employee_lifecycle: actor.queue,
     name: 'Assigned client',
     brand_display_name: actor.displayName,
@@ -46,14 +51,18 @@ beforeEach(() => {
   getBlobMock.mockReset();
   actor.allowed = true;
   actor.delegated = false;
+  actor.demo = false;
   actor.selectedId = 7;
   actor.role = 'accountant';
   actor.access = 'manager';
   actor.mosa = false;
+  actor.demo = false;
   actor.queue = false;
   actor.otherOpen = false;
   actor.logoDigest = null;
   actor.displayName = null;
+  actor.employeeAppUrl = null;
+  actor.timeEntryUrl = null;
 });
 afterEach(() => {
   cleanup();
@@ -80,10 +89,69 @@ describe('Accountant personal connection navigation', () => {
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.queryByRole('link', { name: 'Pay Schedule' })).toBeNull();
   });
+  it('shows the weekly schedule and team views for a demo client with their own icons', () => {
+    actor.delegated = true;
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Weekly schedule' })).toBeNull();
+    actor.demo = true;
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const weekly = screen.getByRole('link', { name: 'Weekly schedule' });
+    const team = screen.getByRole('link', { name: "Who's working & team activity" });
+    expect(weekly.getAttribute('href')).toContain('/companies/7/timekeeping-schedule');
+    expect(team.getAttribute('href')).toContain('/companies/7/timekeeping-team');
+    const iconOf = (link: HTMLElement) => link.querySelector('svg')?.getAttribute('class') ?? '';
+    // Each item has its own icon, distinct from its neighbours.
+    expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Schedules & work choices' })));
+    expect(iconOf(team)).not.toBe(iconOf(screen.getByRole('link', { name: 'Shift review & corrections' })));
+  });
 
 });
 
+describe('Similar timekeeping choice pages', () => {
+  it('tells Schedules & work choices apart from Client & task choices with a short hint under each', () => {
+    actor.delegated = true;
+    actor.demo = true;
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const schedules = screen.getByRole('link', { name: 'Schedules & work choices' });
+    const clients = screen.getByRole('link', { name: 'Client & task choices' });
+    expect(schedules.getAttribute('href')).toBe('/companies/7/timekeeping-assignments');
+    expect(clients.getAttribute('href')).toBe('/companies/7/timekeeping-practice-choices');
+    expect(schedules.textContent).toContain('Sites and work categories for hourly staff');
+    expect(clients.textContent).toContain('The practice’s clients, categories and tasks');
+  });
+});
+
 describe('Account menu', () => {
+  it('switches a dual-role login to its employee app and time entry only when the server names them', () => {
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: 'My employee app' })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Time for costing/ })).toBeNull();
+
+    actor.employeeAppUrl = 'https://employees.example.test';
+    actor.timeEntryUrl = 'https://employees.example.test/time';
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'My employee app' }).getAttribute('href')).toBe('https://employees.example.test');
+    const timeLink = screen.getByRole('link', { name: /^Time for costing/ });
+    expect(timeLink.getAttribute('href')).toBe('https://employees.example.test/time');
+    expect(timeLink.textContent).toContain('Not paid time');
+    expect(timeLink.getAttribute('title')).toMatch(/isn't paid time/);
+    // Every account menu entry is a 44px touch target.
+    for (const name of ['Account & security', 'My employee app', /^Time for costing/, 'Notifications']) {
+      expect(screen.getByRole('link', { name }).className).toContain('min-h-11');
+    }
+    expect(screen.getByRole('button', { name: 'Log out' }).className).toContain('min-h-11');
+  });
+
+  it('never turns an unsafe server link into a menu entry', () => {
+    actor.employeeAppUrl = 'javascript:alert(1)';
+    actor.timeEntryUrl = 'http://employees.example.test/time';
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: 'My employee app' })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Time for costing/ })).toBeNull();
+  });
+
   it('links to account & security and personal notification settings for staff and clients', () => {
     const onNavigate = vi.fn();
     const view = render(<MemoryRouter><Sidebar onNavigate={onNavigate} /></MemoryRouter>);

@@ -14,6 +14,13 @@ module Timekeeping
     SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS = %w[work_profile_pay_basis work_profile_overtime_status].freeze
     CURSOR_VERSION = 1
     MAX_CURSOR_LENGTH = 256
+    # Queue flags (p2.09). auto_closed, stuck, unscheduled and staff_assisted
+    # filter in SQL before the page limit; exceptions and overtime need the
+    # computed policy facts, so they filter the page like the status filter.
+    FLAG_FILTERS = %w[all auto_closed stuck unscheduled staff_assisted exceptions overtime].freeze
+    SORT_ORDERS = %w[newest oldest].freeze
+    BULK_STATUSES = %w[approved needs_correction].freeze
+    BULK_LIMIT = 50
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -335,6 +342,10 @@ module Timekeeping
         raise ValidationError.new("invalid_status_filter", "Status filter must be all, pending, approved, denied, or needs_correction.")
       end
       exceptions_only = ActiveModel::Type::Boolean.new.cast(filters[:exceptions_only])
+      flag = filters[:flag].to_s.strip.presence || "all"
+      raise ValidationError.new("invalid_flag_filter", "Flag filter must be one of: #{FLAG_FILTERS.join(', ')}.") unless FLAG_FILTERS.include?(flag)
+      sort = filters[:sort].to_s.strip.presence || "newest"
+      raise ValidationError.new("invalid_sort", "Sort must be newest or oldest.") unless SORT_ORDERS.include?(sort)
       from_date = parse_optional_date(filters[:work_date_from], code: "invalid_work_date", message: "Invalid work_date_from (YYYY-MM-DD).")
       to_date = parse_optional_date(filters[:work_date_to], code: "invalid_work_date", message: "Invalid work_date_to (YYYY-MM-DD).")
       cursor = parse_optional_cursor(filters[:cursor])
@@ -351,21 +362,25 @@ module Timekeeping
         employee_id: requested_employee_id,
         from_date: from_date,
         to_date: to_date,
-        cursor: cursor
+        cursor: cursor,
+        sort: sort
       )
+      authorized_scope = apply_flag_filter(authorized_scope, flag, now)
 
       candidates = authorized_scope
         .includes(
           :breaks,
           :punches,
           :recovery_events,
+          :attendance,
+          :auto_closure,
           { shift_exceptions: :actor_user },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
           { review_decisions: :actor_user },
           { clock_subject: :employee }
         )
-        .recent_first
+        .then { |scope| sort == "oldest" ? scope.order(clocked_in_at: :asc, id: :asc) : scope.recent_first }
         .limit(SHIFTS_LIMIT + 1)
         .to_a
 
@@ -388,6 +403,7 @@ module Timekeeping
 
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
+      period_locks = locks_for_shifts(company.id, page_candidates)
 
       serialized = page_candidates.map do |shift|
         shift_window = effective_policy_window_for(shift, now: now)
@@ -406,16 +422,18 @@ module Timekeeping
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
           supervisor_view: actor.time_supervisor?,
-          now: now
+          now: now,
+          period_locks: period_locks
         )
       end
 
       if requested_status && requested_status != "all"
         serialized.select! { |row| row["current_review_status"] == requested_status }
       end
-      if exceptions_only
+      if exceptions_only || flag == "exceptions"
         serialized.select! { |row| row["has_exceptions"] }
       end
+      serialized.select! { |row| row.dig("compensable_time", "overtime_flagged") } if flag == "overtime"
 
       bounded_shifts = serialized
       workweek = CompanyWorkweek.for_date(company.id, PayrollBusinessClock.today)
@@ -439,8 +457,14 @@ module Timekeeping
           "denied_count" => bounded_shifts.count { |r| r["current_review_status"] == "denied" },
           "needs_correction_count" => bounded_shifts.count { |r| r["current_review_status"] == "needs_correction" },
           "exceptions_count" => bounded_shifts.count { |r| r["has_exceptions"] },
-          "overtime_flagged_count" => bounded_shifts.count { |r| r.dig("compensable_time", "overtime_flagged") }
+          "overtime_flagged_count" => bounded_shifts.count { |r| r.dig("compensable_time", "overtime_flagged") },
+          "auto_closed_count" => bounded_shifts.count { |r| r["auto_closure"] },
+          "stuck_count" => bounded_shifts.count { |r| r["stuck"] },
+          "period_locked_count" => bounded_shifts.count { |r| r["period_lock"] }
         },
+        "filters" => { "flag" => flag, "sort" => sort },
+        "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(user: actor, company: company),
+        "stuck_after_hours" => Timekeeping::StuckShifts::THRESHOLD.in_hours.to_i,
         "pagination" => {
           "next_cursor" => next_cursor
         },
@@ -469,8 +493,10 @@ module Timekeeping
       shift = TimekeepingShift.where(company_id: company.id)
         .includes(
           :breaks,
-          :punches,
-          :recovery_events,
+          :attendance,
+          :auto_closure,
+          { punches: :actor_user },
+          { recovery_events: :actor_user },
           { shift_exceptions: :actor_user },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
@@ -518,8 +544,11 @@ module Timekeeping
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
           supervisor_view: actor.time_supervisor?,
-          now: now
-        )
+          now: now,
+          period_locks: locks_for_shifts(company.id, [ shift ]),
+          include_history: true
+        ),
+        "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(user: actor, company: company)
       }
     rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
       raise ValidationError.new(
@@ -532,9 +561,10 @@ module Timekeeping
       company:, actor:, shift_id:, action_key:, review_status:, reason:,
       expected_correction_revision:, expected_decision_number:,
       expected_revision_token:,
-      overtime_authorization_status: nil
+      overtime_authorization_status: nil, locked_period_override: false, bulk_action_key: nil
     )
       key = normalize_action_key!(action_key)
+      acknowledged = parse_override_acknowledgement!(locked_period_override)
       parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
       normalized_status = normalize_review_status!(review_status)
       normalized_ot_status = normalize_optional_ot_status!(overtime_authorization_status)
@@ -575,7 +605,7 @@ module Timekeeping
             expected_correction_revision: exp_corr,
             expected_decision_number: exp_dec,
             expected_revision_token: exp_token
-          }
+          }.merge(acknowledged ? { locked_period_override: true } : {})
         )
 
         existing = TimekeepingShiftReviewDecision.find_by(
@@ -662,6 +692,11 @@ module Timekeeping
           )
         end
 
+        override_lock = enforce_period_lock!(
+          company: locked_company, actor: fresh_actor, acknowledged: acknowledged,
+          dates: Timekeeping::PeriodLocks.shift_dates(shift, correction_dates(latest_correction))
+        )
+
         effective_calendar = snapshot[:effective_calendar]
         material_fp = snapshot[:material_evidence_fingerprint]
         policy_facts = snapshot[:policy_facts]
@@ -698,7 +733,8 @@ module Timekeeping
             "work_profile_overtime_status" => policy_facts.dig(:work_profile, "overtime_status"),
             "workweek_starts_on_weekday" => policy_facts.dig(:workweek, "starts_on_weekday"),
             "material_evidence_fingerprint" => material_fp
-          }
+          }.merge(bulk_action_key ? { "bulk_action_key" => bulk_action_key } : {})
+            .merge(override_lock ? { "locked_period_override" => override_metadata(override_lock, fresh_actor) } : {})
         )
 
         AuditLog.create!(
@@ -714,9 +750,12 @@ module Timekeeping
             "target_source_revision" => decision.target_source_revision,
             "review_status" => decision.review_status,
             "overtime_authorization_status" => decision.overtime_authorization_status,
-            "compensable_worked_seconds" => decision.compensable_worked_seconds
-          }
+            "compensable_worked_seconds" => decision.compensable_worked_seconds,
+            "bulk_action_key" => bulk_action_key
+          }.compact
         )
+        record_override_audit!(company: locked_company, actor: fresh_actor, lock: override_lock, shift: shift,
+          record: decision, reason: normalized_reason)
 
         shift.association(:review_decisions).reset
         Result.new(
@@ -741,15 +780,71 @@ module Timekeeping
       handle_unique_constraint_error!(error)
     end
 
+    # Bulk review (p2.09): one reason applied to each selected shift through
+    # decide_shift!, so every row gets the same authorization, self-review ban,
+    # review-group scope, stale-revision check and period-lock refusal as a
+    # single decision, plus its own decision row naming this bulk action. Each
+    # row commits on its own; the response says what happened to each one.
+    # needs_correction reverses an earlier approval the same way.
+    def bulk_decide!(company:, actor:, action_key:, review_status:, reason:, items:)
+      key = normalize_action_key!(action_key)
+      status = review_status.to_s.strip
+      unless BULK_STATUSES.include?(status)
+        raise ValidationError.new("invalid_review_status", "Bulk review can approve or send back for correction.")
+      end
+      normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Give the reason for this bulk review.")
+      rows = parse_bulk_items!(items)
+      require_module_on!(company)
+      ensure_company_reviewer_access!(company: company, actor: actor, request_method: "POST", action_name: "bulk_decide")
+
+      results = rows.map do |row|
+        result = decide_shift!(
+          company: company, actor: actor, shift_id: row[:shift_id], action_key: bulk_row_key(key, row[:shift_id]),
+          review_status: status, reason: normalized_reason,
+          expected_correction_revision: row[:expected_correction_revision], expected_decision_number: row[:expected_decision_number],
+          expected_revision_token: row[:expected_revision_token], bulk_action_key: key
+        )
+        decision = result.payload["decision"]
+        {
+          "shift_id" => row[:shift_id].to_s,
+          "outcome" => result.replayed ? "replayed" : "saved",
+          "decision_id" => decision&.dig("id"),
+          "decision_number" => decision&.dig("decision_number"),
+          "review_status" => decision&.dig("review_status"),
+          "revision_token" => result.payload.dig("shift", "source_revision", "revision_token")
+        }
+      rescue Error => error
+        { "shift_id" => row[:shift_id].to_s, "outcome" => "refused", "code" => error.code, "message" => error.message,
+          "details" => error.details }
+      rescue ModuleSwitch::Off
+        { "shift_id" => row[:shift_id].to_s, "outcome" => "refused", "code" => "module_switched_off",
+          "message" => "Phone clock is switched off for this company.", "details" => {} }
+      end
+
+      {
+        "action" => "bulk_decide",
+        "action_key" => key,
+        "review_status" => status,
+        "summary" => {
+          "requested" => rows.size,
+          "saved" => results.count { |row| row["outcome"] == "saved" },
+          "replayed" => results.count { |row| row["outcome"] == "replayed" },
+          "refused" => results.count { |row| row["outcome"] == "refused" }
+        },
+        "results" => results
+      }
+    end
+
     def correct_shift!(
       company:, actor:, shift_id:, action_key:,
       corrected_clocked_in_at:, corrected_clocked_out_at:,
       reason:, expected_correction_revision:, expected_decision_number:,
       expected_revision_token:,
       corrected_paid_break_seconds: nil, corrected_unpaid_break_seconds: nil,
-      unpaid_meal_intervals: nil
+      unpaid_meal_intervals: nil, locked_period_override: false
     )
       key = normalize_action_key!(action_key)
+      acknowledged = parse_override_acknowledgement!(locked_period_override)
       parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
       in_at = parse_required_timestamp!(corrected_clocked_in_at, code: "invalid_clocked_in_at", message: "Supply a valid ISO-8601 corrected_clocked_in_at timestamp.")
       out_at = parse_required_timestamp!(corrected_clocked_out_at, code: "invalid_clocked_out_at", message: "Supply a valid ISO-8601 corrected_clocked_out_at timestamp.")
@@ -807,7 +902,7 @@ module Timekeeping
           clock_subject_id: subject.id,
           shift_id: shift.id,
           actor_user_id: fresh_actor.id,
-          params: fingerprint_params
+          params: fingerprint_params.merge(acknowledged ? { locked_period_override: true } : {})
         )
 
         existing = TimekeepingShiftCorrection.find_by(
@@ -947,6 +1042,12 @@ module Timekeeping
 
         in_cal = resolve_calendar(locked_company.id, in_at)
         out_work_date = PayrollBusinessClock.date_for(out_at)
+        # The time it moves from and the time it moves to both count.
+        override_lock = enforce_period_lock!(
+          company: locked_company, actor: fresh_actor, acknowledged: acknowledged,
+          dates: Timekeeping::PeriodLocks.shift_dates(shift, correction_dates(latest_correction),
+            { clock_in_work_date: in_cal[:work_date], clock_out_work_date: out_work_date })
+        )
 
         if in_cal[:work_date] < out_work_date && resolved_unpaid.positive?
           # Named meal intervals place the deduction on the right dates, so they count as exact.
@@ -1031,7 +1132,7 @@ module Timekeeping
           }.merge(meal_interval_correction_metadata(
             meal_intervals, carried_forward: meal_intervals_carried_forward, cleared: meal_intervals_cleared,
             paid_break_base: paid_break_base
-          ))
+          )).merge(override_lock ? { "locked_period_override" => override_metadata(override_lock, fresh_actor) } : {})
         )
 
         AuditLog.create!(
@@ -1049,6 +1150,8 @@ module Timekeeping
             "unpaid_meal_interval_count" => meal_intervals.length
           }
         )
+        record_override_audit!(company: locked_company, actor: fresh_actor, lock: override_lock, shift: shift,
+          record: correction, reason: normalized_reason)
 
         shift.association(:corrections).reset
         Result.new(
@@ -1161,6 +1264,13 @@ module Timekeeping
       snapshot.merge(decision_current: decision_current, policy_summary: policy_summary)
     end
 
+    # Practice work-line corrections (Timekeeping::WorkLines::Review) take the
+    # same reviewer locks and checks as a shift correction.
+    def with_shift_review_locks(company:, actor:, shift_id:, request_method:, action_name:, &)
+      with_locked_review_context(company: company, actor: actor, shift_id: shift_id, request_method: request_method,
+        action_name: action_name, &)
+    end
+
     private
 
     def require_module_on!(company)
@@ -1183,7 +1293,7 @@ module Timekeeping
       TimekeepingReviewGroup.where(company_id: company.id, id: group_ids).ordered.to_a
     end
 
-    def build_authorized_shifts_scope(company_id:, target_group_ids:, employee_id:, from_date:, to_date:, cursor: nil)
+    def build_authorized_shifts_scope(company_id:, target_group_ids:, employee_id:, from_date:, to_date:, cursor: nil, sort: "newest")
       resolved_group_sql = "(CASE WHEN wcr.id IS NOT NULL THEN wcr.review_group_id ELSE hist_wa.review_group_id END)"
 
       scope = TimekeepingShift.where(company_id: company_id)
@@ -1237,13 +1347,137 @@ module Timekeeping
 
       if cursor
         scope = scope.where(
-          "(timekeeping_shifts.clocked_in_at, timekeeping_shifts.id) < (?, ?)",
+          "(timekeeping_shifts.clocked_in_at, timekeeping_shifts.id) #{sort == 'oldest' ? '>' : '<'} (?, ?)",
           cursor[:clocked_in_at],
           cursor[:id]
         )
       end
 
       scope
+    end
+
+    def apply_flag_filter(scope, flag, now)
+      case flag
+      when "auto_closed"
+        scope.where(
+          "EXISTS (SELECT 1 FROM timekeeping_shift_auto_closures ac " \
+          "WHERE ac.company_id = timekeeping_shifts.company_id AND ac.shift_id = timekeeping_shifts.id)"
+        )
+      when "stuck"
+        scope.where(status: TimekeepingShift::ACTIVE_STATUSES)
+          .where("timekeeping_shifts.clocked_in_at <= ?", now - Timekeeping::StuckShifts::THRESHOLD)
+      when "unscheduled"
+        scope.where(
+          "EXISTS (SELECT 1 FROM timekeeping_shift_attendances sa WHERE sa.company_id = timekeeping_shifts.company_id " \
+          "AND sa.shift_id = timekeeping_shifts.id AND sa.unscheduled_review_required)"
+        )
+      when "staff_assisted"
+        scope.where(
+          "EXISTS (SELECT 1 FROM timekeeping_punches sp WHERE sp.company_id = timekeeping_shifts.company_id " \
+          "AND sp.shift_id = timekeeping_shifts.id AND sp.capture_channel = 'manual_recovery' AND sp.metadata ->> 'staff_assisted' = 'true')"
+        )
+      else
+        scope
+      end
+    end
+
+    # Locked periods that could touch these shifts, read once per page.
+    def locks_for_shifts(company_id, shifts)
+      return [] if shifts.empty?
+
+      dates = shifts.flat_map do |shift|
+        [ shift.clock_in_work_date, shift.clock_out_work_date || PayrollBusinessClock.today,
+          *shift.corrections.flat_map { |c| [ c.corrected_clock_in_work_date, c.corrected_clock_out_work_date ] } ]
+      end.compact
+      TimekeepingPeriodLock.locked.where(company_id: company_id).covering_range(dates.min, dates.max).order(:starts_on).to_a
+    end
+
+    def period_lock_for(shift, latest_correction, locks)
+      return nil if locks.blank?
+
+      from, to = Timekeeping::PeriodLocks.shift_dates(shift, correction_dates(latest_correction))
+      lock = locks.find { |row| row.starts_on <= to && row.ends_on >= from }
+      lock && Timekeeping::PeriodLocks.serialize_brief(lock)
+    end
+
+    def serialize_auto_closure(shift)
+      closure = shift.auto_closure
+      return nil unless closure
+
+      {
+        "id" => closure.id.to_s,
+        "author" => "system",
+        "prior_status" => closure.prior_status,
+        "threshold_hours" => closure.threshold_seconds / 3600.0,
+        "original_clocked_in_at" => self.class.format_precise_iso8601(closure.original_clocked_in_at, shift.timezone),
+        "closed_at" => self.class.format_precise_iso8601(closure.closed_at, shift.timezone),
+        "detected_at" => self.class.format_precise_iso8601(closure.detected_at, shift.timezone),
+        "required_details_missing" => closure.required_details_missing,
+        "missing_details" => closure.metadata["missing_details"] || [],
+        "period_locked" => closure.period_locked,
+        "reason" => closure.reason
+      }
+    end
+
+    # Everything that happened to the shift, oldest first: punches (worker,
+    # kiosk or staff), recovery, the automatic close, corrections and
+    # decisions, each with who did it and why.
+    def build_history(shift, punches, recovery_events, corrections, decisions)
+      zone = shift.timezone
+      events = punches.map do |punch|
+        staff = punch.metadata&.dig("staff_assisted") == true
+        {
+          "kind" => punch.punch_type,
+          "at" => punch.created_at || punch.occurred_at,
+          "occurred_at" => self.class.format_precise_iso8601(punch.occurred_at, zone),
+          "actor" => punch.capture_channel == "kiosk" ? "Kiosk" : actor_label(punch.actor_user),
+          "channel" => staff ? "staff_assisted" : punch.capture_channel,
+          "reason" => punch.metadata&.dig("reason"),
+          "summary" => staff ? "Staff #{punch.punch_type.tr('_', '-')}" : punch.punch_type.tr("_", "-").capitalize
+        }
+      end
+      events += recovery_events.map do |event|
+        {
+          "kind" => "recovery", "at" => event.occurred_at, "occurred_at" => self.class.format_precise_iso8601(event.occurred_at, zone),
+          "actor" => actor_label(event.actor_user), "channel" => event.changes_summary&.dig("staff_assisted") ? "staff_assisted" : "worker",
+          "reason" => event.reason, "summary" => event.changes_summary&.dig("summary") || event.recovery_kind.humanize
+        }
+      end
+      if (closure = shift.auto_closure)
+        events << {
+          "kind" => "auto_close", "at" => closure.detected_at, "occurred_at" => self.class.format_precise_iso8601(closure.closed_at, zone),
+          "actor" => "System", "channel" => "system", "reason" => closure.reason,
+          "summary" => "Closed automatically after #{(closure.threshold_seconds / 3600.0).round(1).to_s.delete_suffix('.0')} hours open"
+        }
+      end
+      events += corrections.map do |correction|
+        override = correction.metadata&.dig("locked_period_override")
+        {
+          "kind" => "correction", "at" => correction.recorded_at, "occurred_at" => self.class.format_precise_iso8601(correction.recorded_at, zone),
+          "actor" => actor_label(correction.actor_user), "channel" => "review", "reason" => correction.reason,
+          "summary" => "Correction #{correction.revision_number}: #{self.class.format_precise_iso8601(correction.corrected_clocked_in_at, zone)} to " \
+            "#{self.class.format_precise_iso8601(correction.corrected_clocked_out_at, zone)}#{' (locked period override)' if override}",
+          "locked_period_override" => override.present?
+        }
+      end
+      events += decisions.map do |decision|
+        override = decision.metadata&.dig("locked_period_override")
+        {
+          "kind" => "decision", "at" => decision.decided_at, "occurred_at" => self.class.format_precise_iso8601(decision.decided_at, zone),
+          "actor" => actor_label(decision.actor_user), "channel" => decision.metadata&.dig("bulk_action_key") ? "bulk_review" : "review",
+          "reason" => decision.reason,
+          "summary" => "Decision #{decision.decision_number}: #{decision.review_status.humanize.downcase}" \
+            "#{' (bulk)' if decision.metadata&.dig('bulk_action_key')}#{' (locked period override)' if override}",
+          "locked_period_override" => override.present?
+        }
+      end
+      events.sort_by { |event| event["at"] }.map { |event| event.except("at") }
+    end
+
+    def actor_label(user)
+      return "Unknown" unless user
+
+      user.name.presence || user.email
     end
 
     def encode_cursor(shift)
@@ -1539,6 +1773,86 @@ module Timekeeping
       end
     end
 
+    # A locked period refuses routine review writes. The authorized correction
+    # route is the same request with locked_period_override acknowledged by a
+    # reviewer who may override locks (PeriodLocks.can_override?); it returns
+    # the lock so the write records the override.
+    def enforce_period_lock!(company:, actor:, dates:, acknowledged:)
+      lock = Timekeeping::PeriodLocks.covering_lock(company_id: company.id, from: dates.first, to: dates.last)
+      return nil unless lock
+
+      can_override = Timekeeping::PeriodLocks.can_override?(user: actor, company: company)
+      if acknowledged && !can_override
+        raise ForbiddenError.new("period_lock_override_unauthorized", "Only an organization admin can change time in a locked period.")
+      end
+      return lock if acknowledged
+
+      raise ConflictError.new(
+        Timekeeping::PeriodLocks::LOCKED_CODE,
+        Timekeeping::PeriodLocks::LOCKED_MESSAGE,
+        details: {
+          "locked_period" => Timekeeping::PeriodLocks.serialize_brief(lock),
+          "authorized_correction_available" => can_override
+        }
+      )
+    end
+
+    def correction_dates(correction)
+      correction && { clock_in_work_date: correction.corrected_clock_in_work_date, clock_out_work_date: correction.corrected_clock_out_work_date }
+    end
+
+    def override_metadata(lock, actor)
+      Timekeeping::PeriodLocks.serialize_brief(lock).merge("acknowledged_by_user_id" => actor.id, "acknowledged" => true)
+    end
+
+    def record_override_audit!(company:, actor:, lock:, shift:, record:, reason:)
+      return unless lock
+
+      AuditLog.record!(
+        user: actor, organization_id: company.organization_id, company_id: company.id,
+        action: "timekeeping_period_lock#authorized_override", record_type: record.class.name, record_id: record.id,
+        metadata: { shift_id: shift.id, period_lock_id: lock.id, starts_on: lock.starts_on.iso8601, ends_on: lock.ends_on.iso8601,
+                    reason: reason, override_of: record.is_a?(TimekeepingShiftCorrection) ? "correction" : "decision" }
+      )
+    end
+
+    def parse_bulk_items!(raw)
+      raw = raw.to_a if raw.is_a?(ActionController::Parameters)
+      unless raw.is_a?(Array) && raw.any? && raw.length <= BULK_LIMIT
+        raise ValidationError.new("invalid_bulk_items", "Select between 1 and #{BULK_LIMIT} shifts.")
+      end
+
+      rows = raw.map do |entry|
+        entry = entry.to_unsafe_h if entry.respond_to?(:to_unsafe_h)
+        raise ValidationError.new("invalid_bulk_items", "Each selected shift needs its id and the revision you reviewed.") unless entry.is_a?(Hash)
+
+        entry = entry.stringify_keys
+        {
+          shift_id: parse_required_positive_id(entry["shift_id"], code: "invalid_shift_id", message: "Supply a valid shift ID."),
+          expected_correction_revision: entry["expected_correction_revision"],
+          expected_decision_number: entry["expected_decision_number"],
+          expected_revision_token: entry["expected_revision_token"]
+        }
+      end
+      if rows.map { |row| row[:shift_id] }.uniq.size != rows.size
+        raise ValidationError.new("invalid_bulk_items", "Each shift can be selected once.")
+      end
+
+      rows
+    end
+
+    # Each row's own action key, so a retried bulk replays row by row.
+    def bulk_row_key(key, shift_id)
+      "bulk-#{Digest::SHA256.hexdigest("#{key}/#{shift_id}")[0, 48]}"
+    end
+
+    def parse_override_acknowledgement!(raw)
+      return false if raw.nil? || raw == false || raw == "" || raw == "false"
+      return true if raw == true || raw == "true"
+
+      raise ValidationError.new("invalid_locked_period_override", "locked_period_override must be true or false.")
+    end
+
     def handle_unique_constraint_error!(error)
       message = error.message.to_s
       if message.include?("action_key")
@@ -1622,7 +1936,7 @@ module Timekeeping
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
       assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
-      dated_meal_waivers: [], supervisor_view: false
+      dated_meal_waivers: [], supervisor_view: false, period_locks: nil, include_history: false
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -1795,6 +2109,7 @@ module Timekeeping
         "self_review_blocked" => employee ? self_employee_ids.include?(employee.id) : false,
         "current_review_status" => current_review_status,
         "has_exceptions" => has_exceptions,
+        "attendance" => (Timekeeping::Attendance.shift_payload(shift.attendance) if shift.respond_to?(:attendance)),
         "original" => {
           "clocked_in_at" => self.class.format_precise_iso8601(shift.clocked_in_at, shift.timezone),
           "clocked_out_at" => self.class.format_precise_iso8601(shift.clocked_out_at, shift.timezone),
@@ -1901,6 +2216,10 @@ module Timekeeping
         "corrections" => corrections.map { |c| serialize_correction(c) },
         "long_break_corrections" => long_break_correction_sources(breaks: breaks, exceptions: exceptions),
         "decisions" => decisions.map { |d| serialize_decision(d, supervisor_view: supervisor_view) },
+        "auto_closure" => serialize_auto_closure(shift),
+        "stuck" => shift.active? && shift.clocked_in_at <= now - Timekeeping::StuckShifts::THRESHOLD,
+        "period_lock" => period_lock_for(shift, latest_correction, period_locks),
+        "history" => (build_history(shift, punches, recovery_events, corrections, decisions) if include_history),
         "current_decision" => decision_current ? serialize_decision(latest_decision, supervisor_view: supervisor_view) : nil,
         "source_revision" => {
           "shift_id" => shift.id.to_s,

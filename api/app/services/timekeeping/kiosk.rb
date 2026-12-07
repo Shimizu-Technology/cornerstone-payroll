@@ -1113,6 +1113,8 @@ module Timekeeping
 
         occurred_at = recheck.call(capture_punch_at!(employee))
         calendar = resolve_calendar(locked_company.id, occurred_at)
+        Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: calendar[:work_date], to: calendar[:work_date],
+          error_class: ConflictError)
 
         overlapping = subject.shifts.where(company_id: locked_company.id)
           .overlapping_raw_or_effective_interval(occurred_at, nil)
@@ -1199,6 +1201,10 @@ module Timekeeping
           .lock("FOR UPDATE")
           .first
         occurred_at = recheck.call(capture_punch_at!(employee))
+        if shift
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: shift.clock_in_work_date,
+            to: [ shift.clock_in_work_date, PayrollBusinessClock.date_for(occurred_at) ].max, error_class: ConflictError)
+        end
 
         unless shift
           next record_rejected_outcome!(

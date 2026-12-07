@@ -1,6 +1,7 @@
 // Client for /api/v1/employee/*. Every call carries the Clerk session token
 // (except sign-up's activation, made before any session); every call except
-// links, claim and reactivate also carries X-Employee-Link-Id.
+// links, claim, reactivate, workspaces and time entry also carries
+// X-Employee-Link-Id. Time entry carries X-Time-Only-Grant-Id instead.
 // The API answers every employee failure with a bare 404 so it never reveals
 // whether a person or record exists. Recheck the link before using a scoped
 // 404 to close the session. The client still never distinguishes inaccessible
@@ -9,6 +10,12 @@
 import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, type W4Entries, type W4History,
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
+import {
+  parseTimeOnlyEntryResult, parseTimeOnlyState, parseWorkspaces,
+  type TimeOnlyEntry, type TimeOnlyState, type WorkspaceDestinations,
+} from './time-only-contracts';
+import { parseWorkLinesState, parseWorkLog, type SavedWorkLog, type WorkLinesState } from './work-lines-contracts';
+import type { WorkLineInput } from '@/lib/work-lines';
 import {
   parseWorkerScheduleState,
   type WorkerScheduleState,
@@ -49,19 +56,42 @@ export type EmployeeApiErrorKind =
   | 'clock_action_key_reused' | 'invalid_action_key'
   | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
   | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
-  | 'incomplete_work_choice';
+  | 'incomplete_work_choice'
+  | 'work_choice_retired' | 'work_choice_merged' | 'work_choices_unavailable'
+  | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client'
+  | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
+  | 'work_details_required' | 'invalid_service_period' | 'invalid_lines' | 'split_total_mismatch' | 'session_too_old'
+  | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused'
+  | 'clock_in_too_early' | 'scheduled_shift_ended';
+
+/** Work line refusals whose body says which line and what it needs (p2.03). */
+const WORK_LINE_DETAIL_CODES = new Set(['work_details_required', 'invalid_service_period', 'invalid_minutes', 'invalid_description',
+  'invalid_work_choice', 'client_required', 'category_required_for_task', 'category_not_for_client', 'work_choice_retired', 'work_choice_merged',
+  'split_total_mismatch']);
 
 export class EmployeeApiError extends Error {
   readonly kind: EmployeeApiErrorKind;
   readonly status: number | null;
   readonly retryAfterSeconds: number | null;
+  /** The client a merged client's work now belongs to, when the API names one (work_choice_merged). */
+  readonly replacementName: string | null;
+  /** For a work line refusal: the response body (the line, what it misses, the expected minutes). */
+  readonly details: Record<string, unknown> | null;
 
-  constructor(kind: EmployeeApiErrorKind, status: number | null = null, retryAfterSeconds: number | null = null) {
+  constructor(
+    kind: EmployeeApiErrorKind,
+    status: number | null = null,
+    retryAfterSeconds: number | null = null,
+    replacementName: string | null = null,
+    details: Record<string, unknown> | null = null,
+  ) {
     super(`Employee API ${kind}${status ? ` (${status})` : ''}`);
     this.name = 'EmployeeApiError';
     this.kind = kind;
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.replacementName = replacementName;
+    this.details = details;
   }
 }
 
@@ -118,6 +148,8 @@ export interface EmployeeApiOptions {
 
 interface RequestOptions {
   linkId?: string;
+  /** A time-only contributor's grant (p2.01), sent in place of a link. */
+  timeOnlyGrantId?: string;
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal;
@@ -141,7 +173,12 @@ function retryAfter(header: string | null): number | null {
 }
 
 /** Only known codes affect the user-facing error. */
-export function errorForStatus(status: number, retryAfterHeader: string | null = null, code: unknown = null): EmployeeApiError {
+export function errorForStatus(
+  status: number,
+  retryAfterHeader: string | null = null,
+  code: unknown = null,
+  body: unknown = null,
+): EmployeeApiError {
   if (status === 401) return new EmployeeApiError('unauthorized', status);
   if (status === 403 && code === 'mfa_enrollment_required') return new EmployeeApiError('mfa_enrollment_required', status);
   if (status === 403 && code === 'mfa_required') return new EmployeeApiError('mfa_required', status);
@@ -175,8 +212,20 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'work_category_archived'
     || code === 'no_active_assignment'
     || code === 'incomplete_work_choice'
+    || code === 'invalid_work_choice'
+    || code === 'client_required'
+    || code === 'category_required_for_task'
+    || code === 'category_not_for_client'
+    || code === 'invalid_minutes'
+    || code === 'invalid_description'
+    || code === 'work_details_required'
+    || code === 'invalid_service_period'
+    || code === 'invalid_lines'
+    || code === 'split_total_mismatch'
+    || code === 'session_too_old'
+    || code === 'session_too_short'
   )) {
-    return new EmployeeApiError(code, status);
+    return new EmployeeApiError(code, status, null, null, WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
   }
   if (status === 429) return new EmployeeApiError('rate_limited', status, retryAfter(retryAfterHeader));
   if (status === 409 && (
@@ -206,12 +255,30 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'work_date_not_covered_by_shift'
     || code === 'clock_action_key_reused'
     || code === 'assignment_changed'
+    || code === 'work_choice_retired'
+    || code === 'work_choice_merged'
+    || code === 'work_choices_unavailable'
+    || code === 'time_entry_key_reused'
+    || code === 'work_lines_unavailable'
+    || code === 'shift_already_split'
+    || code === 'shift_not_completed'
+    || code === 'work_log_key_reused'
+    || code === 'clock_in_too_early'
+    || code === 'scheduled_shift_ended'
   )) {
-    return new EmployeeApiError(code, status);
+    return new EmployeeApiError(code, status, null, code === 'work_choice_merged' ? replacementName(body) : null,
+      WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
   }
   if (status === 409) return new EmployeeApiError('conflict', status);
   if (status === 422 || status === 400) return new EmployeeApiError('invalid', status);
   return new EmployeeApiError('server', status);
+}
+
+/** The name of the client a merged one now belongs to, only if it is plain, short text. */
+function replacementName(body: unknown): string | null {
+  const replacement = record(record(body)?.replacement);
+  const name = replacement?.name;
+  return typeof name === 'string' && name.trim() !== '' && name.length <= 240 ? name.trim() : null;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -321,14 +388,16 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     return token;
   }
 
-  async function send(url: URL, { linkId, method = 'GET', body, signal, stepUp = false, anonymous = false }: RequestOptions, accept: string): Promise<Response> {
+  async function send(url: URL, { linkId, timeOnlyGrantId, method = 'GET', body, signal, stepUp = false, anonymous = false }: RequestOptions, accept: string): Promise<Response> {
     if (linkId !== undefined && !isLinkId(linkId)) throw new EmployeeApiError('not_found');
+    if (timeOnlyGrantId !== undefined && !isLinkId(timeOnlyGrantId)) throw new EmployeeApiError('not_found');
     if (!isOnline()) throw new EmployeeApiError('offline');
 
     const headers: Record<string, string> = { Accept: accept };
     if (!anonymous) headers.Authorization = `Bearer ${await sessionToken(stepUp)}`;
     if (grantToken) headers[SUPPORT_HEADER] = grantToken;
     else if (linkId !== undefined) headers['X-Employee-Link-Id'] = linkId;
+    else if (timeOnlyGrantId !== undefined) headers['X-Time-Only-Grant-Id'] = timeOnlyGrantId;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     let response: Response;
@@ -352,6 +421,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 
     if (!response.ok) {
       let code: unknown = null;
+      let errorBody: unknown = null;
       let w4Problem: W4ApiProblem | undefined;
       const isW4 = url.pathname.startsWith(`${base.path}/employee/w4`);
       if ((isW4 && [403, 404, 409, 422, 503].includes(response.status)) || response.status === 403 || ((stepUp || method !== 'GET') && [409, 422, 429].includes(response.status))) {
@@ -359,12 +429,13 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         const hint = stepUp && response.status === 403 ? reverificationHint(body) : null;
         if (hint) throw new StepUpRequiredError(hint);
         code = record(body)?.code ?? null;
+        errorBody = body;
         const message = record(body)?.error;
         if (isW4 && typeof code === 'string' && code.startsWith('w4_') && typeof message === 'string') {
           w4Problem = new W4ApiProblem(code, message);
         }
       }
-      const error = errorForStatus(response.status, response.headers.get('Retry-After'), code);
+      const error = errorForStatus(response.status, response.headers.get('Retry-After'), code, errorBody);
       if (error.kind === 'not_found' && linkId && url.pathname !== contextUrl.pathname && !signal?.aborted) {
         // A missing record and a closed link have the same response. Only the
         // separate context check can confirm that the link itself stopped working.
@@ -402,6 +473,33 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     request,
     async links(signal?: AbortSignal): Promise<EmployeeLink[]> {
       return parseLinks(await request<unknown>('/employee/links', { signal }));
+    },
+    /** Other destinations for this login (staff console, time entry). Never stops the employee app from opening. */
+    async workspaces(signal?: AbortSignal): Promise<WorkspaceDestinations> {
+      return parseWorkspaces(await request<unknown>('/employee/workspaces', { signal }));
+    },
+    async timeOnly(grantId: string, signal?: AbortSignal): Promise<TimeOnlyState> {
+      const parsed = parseTimeOnlyState(await request<unknown>('/employee/time_only', { timeOnlyGrantId: grantId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async submitTimeOnlyEntry(
+      grantId: string,
+      actionKey: string,
+      entry: { workDate: string; minutes: number; description: string },
+    ): Promise<{ entry: TimeOnlyEntry; replayed: boolean }> {
+      const response = await send(
+        employeeUrl(base, '/employee/time_only/entries'),
+        {
+          timeOnlyGrantId: grantId,
+          method: 'POST',
+          body: { action_key: actionKey, work_date: entry.workDate, minutes: entry.minutes, description: entry.description },
+        },
+        'application/json',
+      );
+      const parsed = parseTimeOnlyEntryResult(await readJson<unknown>(response));
+      if (!parsed) throw new EmployeeApiError('server');
+      return { entry: parsed, replayed: response.headers.get('X-Idempotent-Replay') === 'true' };
     },
     async context(linkId: string, signal?: AbortSignal): Promise<EmployeeContextInfo> {
       return parseContext(await request<unknown>('/employee/context', { linkId, signal }));
@@ -501,6 +599,32 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     async deliveryConsents(linkId: string, signal?: AbortSignal): Promise<DeliveryConsentsState> {
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents', { linkId, signal }));
     },
+    /** Practice work lines (p2.03): what Log my day and splitting a session need. */
+    async workLines(linkId: string, signal?: AbortSignal): Promise<WorkLinesState> {
+      const parsed = parseWorkLinesState(await request<unknown>('/employee/work_lines', { linkId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async submitDayLog(linkId: string, actionKey: string, log: { workDate: string; lines: WorkLineInput[] }): Promise<{ workLog: SavedWorkLog; replayed: boolean }> {
+      const response = await send(
+        employeeUrl(base, '/employee/work_lines/day_logs'),
+        { linkId, method: 'POST', body: { action_key: actionKey, work_date: log.workDate, lines: log.lines } },
+        'application/json',
+      );
+      const parsed = parseWorkLog(record(await readJson<unknown>(response))?.work_log);
+      if (!parsed) throw new EmployeeApiError('server');
+      return { workLog: parsed, replayed: response.headers.get('X-Idempotent-Replay') === 'true' };
+    },
+    async splitSession(linkId: string, actionKey: string, split: { shiftId: string; lines: WorkLineInput[] }): Promise<{ workLog: SavedWorkLog; replayed: boolean }> {
+      const response = await send(
+        employeeUrl(base, '/employee/work_lines/splits'),
+        { linkId, method: 'POST', body: { action_key: actionKey, shift_id: split.shiftId, lines: split.lines } },
+        'application/json',
+      );
+      const parsed = parseWorkLog(record(await readJson<unknown>(response))?.work_log);
+      if (!parsed) throw new EmployeeApiError('server');
+      return { workLog: parsed, replayed: response.headers.get('X-Idempotent-Replay') === 'true' };
+    },
     async clockStatus(linkId: string, signal?: AbortSignal): Promise<PhoneClockState> {
       const parsed = parseClockState(await request<unknown>('/employee/clock', { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
@@ -510,8 +634,16 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       linkId: string,
       actionKey: string,
       workChoice?: { siteId?: string | null; workCategoryId?: string | null; assignmentVersion?: number | null },
+      practiceChoice?: { clientId: string; categoryId?: string | null; taskId?: string | null },
     ): Promise<PhoneClockActionResult> {
       const body: Record<string, unknown> = { action_key: actionKey };
+      if (practiceChoice?.clientId) {
+        body.practice_choice = {
+          client_id: practiceChoice.clientId,
+          ...(practiceChoice.categoryId ? { category_id: practiceChoice.categoryId } : {}),
+          ...(practiceChoice.taskId ? { task_id: practiceChoice.taskId } : {}),
+        };
+      }
       if (workChoice?.siteId) body.site_id = workChoice.siteId;
       if (workChoice?.workCategoryId) body.work_category_id = workChoice.workCategoryId;
       if (workChoice?.assignmentVersion !== undefined && workChoice?.assignmentVersion !== null) {
@@ -698,7 +830,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     },
     async schedule(
       linkId: string,
-      optionsOrSignal?: AbortSignal | { page?: number; perPage?: number },
+      optionsOrSignal?: AbortSignal | { page?: number; perPage?: number; weekStart?: string },
       maybeSignal?: AbortSignal,
     ): Promise<WorkerScheduleState> {
       const isSignal = optionsOrSignal instanceof AbortSignal;
@@ -707,6 +839,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       const query = new URLSearchParams();
       if (options?.page && options.page > 0) query.set('page', String(options.page));
       if (options?.perPage && options.perPage > 0) query.set('per_page', String(options.perPage));
+      if (options?.weekStart && /^\d{4}-\d{2}-\d{2}$/.test(options.weekStart)) query.set('week_start', options.weekStart);
       const suffix = query.toString() ? `?${query.toString()}` : '';
       const parsed = parseWorkerScheduleState(await request<unknown>(`/employee/schedule${suffix}`, { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
