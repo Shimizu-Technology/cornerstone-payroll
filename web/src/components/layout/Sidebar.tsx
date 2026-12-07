@@ -43,6 +43,7 @@ import {
   Smartphone,
   ToggleRight,
   Package,
+  MailCheck,
   ListChecks,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -144,6 +145,8 @@ const clientSettingsNavigation: NavItem[] = [
   { name: 'Review AIRE history', href: '/app/aire-history-approval', icon: <Link2 className="h-[18px] w-[18px] shrink-0" /> },
 ];
 
+// Approved demo emails; shown only when the organization has a demo company.
+const DEMO_ACCESS_PATH = '/settings/demo-access';
 const adminNavigation: NavItem[] = [
   { name: 'Live Activity', href: '/settings/activity', icon: <ActivityIcon className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Client Management', href: '/settings/clients', icon: <Building2 className="h-[18px] w-[18px] shrink-0" /> },
@@ -155,6 +158,7 @@ const adminNavigation: NavItem[] = [
     matchesTab: (tab) => tab === FIRM_CHECKLISTS_TAB },
   { name: 'Tax Configuration', href: '/settings/tax-config', icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'User Management', href: '/settings/users', icon: <UserCog className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Demo access', href: DEMO_ACCESS_PATH, icon: <MailCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Activity History', href: '/settings/audit-logs', icon: <ClipboardList className="h-[18px] w-[18px] shrink-0" /> },
 ];
 const platformNavigation: NavItem[] = [
@@ -311,6 +315,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isSuperAdmin = user?.role === 'super_admin';
   const isClient = user?.role === 'client';
+  const hasDemoCompany = companies?.some((company) => company.demo) ?? false;
   const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(activeCompanyId, !isClient && hasCapability('payroll_operations'));
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
@@ -537,7 +542,8 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               <NavSection
                 items={isAdmin
                   // Organization admins and platform admins manage the organization package and switches.
-                  ? adminNavigation.filter((item) => !ORGANIZATION_PACKAGE_ENTRIES.includes(item.href) || hasCapability('manage_organization_modules'))
+                  ? adminNavigation.filter((item) => (!ORGANIZATION_PACKAGE_ENTRIES.includes(item.href) || hasCapability('manage_organization_modules')) &&
+                    (item.href !== DEMO_ACCESS_PATH || hasDemoCompany))
                   : adminNavigation.filter((item) => item.href === CLIENT_MANAGEMENT_PATH)}
                 collapsed={collapsed}
                 onNavigate={onNavigate}

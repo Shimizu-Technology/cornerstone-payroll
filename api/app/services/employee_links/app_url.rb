@@ -18,11 +18,13 @@ module EmployeeLinks
     end
 
     # The companies a signed-in login can open its own employee view at: each
-    # has an active, portal-enabled link inside the demo boundary. Shared by the
+    # has an active, portal-enabled link inside the demo boundary, and a demo
+    # still lists the login's address (Settings → Demo access). Shared by the
     # auth bootstrap and the supervisor workspace.
     def employee_companies_for_login(user)
       user.employee_account_links.portal_eligible.active.includes(company: :organization).filter_map do |link|
-        link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(user, link.company)
+        link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(user, link.company) &&
+          EmployeeLinks.demo_address_listed?(user, link.company)
       end.uniq
     end
 

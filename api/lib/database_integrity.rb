@@ -3,6 +3,7 @@
 require_relative "../db/migrate/support/m3_7_child_companies"
 require_relative "../db/migrate/support/login_link_decision_function"
 require_relative "../db/migrate/support/login_eligible_link_function"
+require_relative "../db/migrate/support/demo_email_approval_function"
 require_relative "../db/migrate/support/demo_shape_migration_functions"
 require_relative "../db/migrate/support/payroll_bridge_overlap_evidence_guards"
 require_relative "../db/migrate/support/timekeeping_phone_clock_guards"
@@ -90,7 +91,7 @@ module DatabaseIntegrity
   def self.snapshot_sql(connection = ActiveRecord::Base.connection)
     schema = connection.select_value("SELECT current_schema()")
     File.read(PATH) + M3_7ChildCompanies.schema_sql + LoginLinkDecisionFunction.schema_sql(schema) +
-      LoginEligibleLinkFunction.schema_sql(schema) +
+      LoginEligibleLinkFunction.schema_sql(schema) + DemoEmailApprovalFunction.schema_sql(schema) +
       DemoShapeMigrationFunctions.schema_sql(schema, include_agency_notices: true, include_form_941x: true, include_w2c: true) +
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql +
       TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true) +

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_230000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1275,6 +1275,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.index ["user_id"], name: "index_delivery_preferences_on_user_id"
     t.check_constraint "choice::text = 'keep_paper'::text", name: "delivery_preferences_choice_check"
     t.check_constraint "kind::text = ANY (ARRAY['pay_statements'::character varying::text, 'w2gu'::character varying::text])", name: "delivery_preferences_kind_check"
+  end
+
+  create_table "demo_access_settings", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.boolean "only_listed_addresses", default: false, null: false
+    t.bigint "updated_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id" ], name: "idx_demo_access_settings_company", unique: true
+    t.index [ "updated_by_id" ], name: "idx_demo_access_settings_updated_by", where: "(updated_by_id IS NOT NULL)"
+  end
+
+  create_table "demo_email_approvals", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "email", null: false
+    t.string "source", null: false
+    t.bigint "created_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "email" ], name: "idx_demo_email_approvals_company_email", unique: true
+    t.index [ "created_by_id" ], name: "idx_demo_email_approvals_created_by", where: "(created_by_id IS NOT NULL)"
+    t.check_constraint "email::text = lower(btrim(email::text)) AND char_length(email::text) >= 3 AND char_length(email::text) <= 254 AND POSITION(('@'::text) IN (email)) > 1", name: "demo_email_approvals_email_check"
+    t.check_constraint "source::text = ANY (ARRAY['admin_added'::character varying, 'client_invite'::character varying, 'supervisor_invite'::character varying]::text[])", name: "demo_email_approvals_source_check"
   end
 
   create_table "demo_shape_conversions", force: :cascade do |t|
@@ -7972,6 +7995,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   add_foreign_key "delivery_preferences", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_delivery_preferences_link", on_delete: :restrict
   add_foreign_key "delivery_preferences", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_delivery_preferences_employee", on_delete: :restrict
   add_foreign_key "delivery_preferences", "users", on_delete: :restrict
+  add_foreign_key "demo_access_settings", "companies", on_delete: :restrict
+  add_foreign_key "demo_access_settings", "users", column: "updated_by_id", on_delete: :nullify
+  add_foreign_key "demo_email_approvals", "companies", on_delete: :restrict
+  add_foreign_key "demo_email_approvals", "users", column: "created_by_id", on_delete: :nullify
   add_foreign_key "demo_shape_conversions", "companies"
   add_foreign_key "demo_shape_conversions", "organizations"
   add_foreign_key "demo_shape_conversions", "users", column: "actor_id"
