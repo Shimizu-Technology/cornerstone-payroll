@@ -9,34 +9,60 @@
 # Three ways to record an entry:
 #
 # - record_tax_audit!(category, ...) writes now and raises AuditWriteFailed if
-#   the write fails. Call it inside a mutation's transaction, so a failed
-#   audit rolls the mutation back, or before send_data for a download.
-# - tax_audit(category, ...) defers the entry until the action has rendered,
-#   then writes it with the response status before the response leaves. If
-#   that write fails the rendered body is discarded for a 503.
+#   the write fails. Call it inside a mutation's or upload's transaction, so a
+#   failed audit rolls the change back, or before send_data for a download.
+# - tax_audit(category, ...) defers a read, download or export entry until the
+#   action has rendered, then writes it with the response status before the
+#   response leaves. If that write fails the rendered body is discarded for a
+#   503. It refuses mutation and upload, which must roll back with their audit.
 # - render_tax_denied(:forbidden or :not_found, ...) writes a denied entry and
 #   renders the plain 403 or 404, before or inside a Tax scope. Only a failed
 #   audit write turns a denial into a 503; it never becomes a 500 or a 200.
 #
-# Every failed write responds 503 with no taxpayer data. Inside a Tax scope
-# the entry must name that scope's organization; before any scope it may name
-# any organization, or none.
+# The deferred entry is written from send_action, which runs inside every
+# around_action, so it always lands inside the controller's Tax scope however
+# the base class orders include TaxAuditable and its scope callback. A scope
+# the action enters and leaves itself has closed by then, so a deferred
+# success entry is refused (503); use record_tax_audit! inside such a scope.
+#
+# Every failed write responds 503 with no taxpayer data. PostgreSQL decides
+# what an entry may claim: inside a Tax scope only that scope's organization
+# (and portal client); before any scope only a denied or error outcome.
 module TaxAuditable
   extend ActiveSupport::Concern
 
   class AuditWriteFailed < StandardError; end
 
   DENIALS = { forbidden: [ 403, "Forbidden" ], not_found: [ 404, "Not found" ] }.freeze
+  DEFERRED_CATEGORIES = %w[read download export security].freeze
   UNAVAILABLE = { error: "Tax audit logging is unavailable. Try again shortly.", code: "tax_audit_unavailable" }.freeze
-  # Rendered-response headers that could describe or deliver the withheld body.
-  WITHHELD_HEADERS = %w[Content-Disposition Content-Transfer-Encoding Content-Length ETag Last-Modified].freeze
+  # Rendered-response headers that could describe, deliver or point at the
+  # withheld body, including a signed redirect or a proxy-served file.
+  WITHHELD_HEADERS = %w[
+    Content-Disposition Content-Transfer-Encoding Content-Length ETag Last-Modified Location X-Sendfile X-Accel-Redirect
+  ].freeze
 
   included do
-    around_action :write_deferred_tax_audit
     rescue_from TaxAuditable::AuditWriteFailed, with: :render_tax_audit_unavailable
   end
 
   private
+
+  # An exception from the action reaches here before the scope callbacks
+  # unwind and before any rescue_from (including a rescue_from StandardError)
+  # turns it into a response, so the pending entry records the status Rails
+  # maps the exception to (404 for RecordNotFound, 500 otherwise) and the
+  # exception carries on to those handlers.
+  def send_action(method_name, *args)
+    result = super
+    write_pending_tax_audit(response.status)
+    result
+  rescue AuditWriteFailed
+    raise
+  rescue StandardError => error
+    write_pending_tax_audit(ActionDispatch::ExceptionWrapper.status_code_for_exception(error.class.name)) if @tax_audit_pending
+    raise
+  end
 
   def record_tax_audit!(event_category, outcome: "success", **attributes)
     TaxAuditLog.append!(**tax_audit_attributes(event_category, outcome: outcome, **attributes))
@@ -49,24 +75,28 @@ module TaxAuditable
   end
 
   def tax_audit(event_category, **attributes)
+    unless DEFERRED_CATEGORIES.include?(event_category.to_s)
+      raise ArgumentError, "Record #{event_category} with record_tax_audit! inside its transaction so a failed audit rolls it back"
+    end
+    raise ArgumentError, "tax_audit was already called for this action" if @tax_audit_pending
+
     @tax_audit_pending = [ event_category, attributes ]
   end
 
+  # Replaces any deferred entry, so the denial is recorded once.
   def render_tax_denied(status = :forbidden, event_category: "security", reason: nil, **attributes)
+    @tax_audit_pending = nil
     code, message = DENIALS.fetch(status)
     record_tax_audit!(event_category, outcome: "denied", http_status: code, reason: reason, **attributes)
     response.headers["Cache-Control"] = "no-store"
     render json: { error: message }, status: code
   end
 
-  def write_deferred_tax_audit
-    @tax_audit_pending = nil
-    yield
+  def write_pending_tax_audit(status)
     return unless @tax_audit_pending
 
     event_category, attributes = @tax_audit_pending
     @tax_audit_pending = nil
-    status = response.status
     outcome = if status < 400 then "success"
     elsif [ 401, 403, 404 ].include?(status) then "denied"
     else "error"
@@ -125,7 +155,7 @@ module TaxAuditable
 
   # The real person behind a View-As session, never the user being viewed.
   def tax_audit_user
-    user = Current.real_user || Current.user
+    user = Current.real_user || Current.user || (current_user if respond_to?(:current_user, true))
     user if user.is_a?(User)
   end
 end

@@ -79,11 +79,14 @@ class TenantScope
   #
   # Every entry first appends a tax_audit_logs row with the actor, reason,
   # organization_id (only recorded; the scope still sees every organization)
-  # and metadata (#969). If that write fails the block never runs.
+  # and metadata (#969). If that write fails the block never runs. The write
+  # runs in its own savepoint, so inside an enclosing transaction it commits
+  # or rolls back with that transaction, like the block's own writes.
   def self.as_tax_system(reason:, actor:, organization_id: nil, action: "tax_system_scope", metadata: {}, &)
     raise ArgumentError, "TenantScope requires a Tax system reason" if reason.blank?
     raise ArgumentError, "TenantScope requires a Tax system actor" if actor.blank?
     raise ArgumentError, "TenantScope requires a Tax system action" if action.blank?
+    raise ArgumentError, "TenantScope requires a saved Tax system actor" if actor.is_a?(User) && actor.id.blank?
 
     organization_id = positive_id!(organization_id, "organization") unless organization_id.nil?
     enter_isolated("tax_system", isolated_settings(tax_scope: "system"), rls_mode: "tax_system") do

@@ -178,7 +178,13 @@ RSpec.describe "Tax audit log sink", :rls do
     expect(system_actions).not_to include("forged", "imported-again")
   end
 
-  it "refuses another organization inside a Tax scope and any write from a Payroll scope" do
+  # Leases Website settings the way p3.05's Website scopes will.
+  def with_website_settings(**values, &)
+    settings = RlsConnection::ISOLATED_SETTINGS.map { |name| values.fetch(name.delete_prefix("app.").to_sym, "").to_s }
+    connection.with_tenant_settings(nil, "", settings, &)
+  end
+
+  it "pins Tax scopes to their organization and portal client" do
     enforce_as_runtime_role!
 
     TenantScope.with_tax_staff(org_a.id) do
@@ -187,16 +193,56 @@ RSpec.describe "Tax audit log sink", :rls do
     end
     TenantScope.with_tax_portal(org_a.id, 7) do
       refused(/active Tax scope's organization/) { append(org_b.id, "spoofed", actor_type: "tax_client") }
+      refused(/active portal scope's client/) { append(org_a.id, "other-client", actor_type: "tax_client", tax_client_id: 8) }
       expect(append(org_a.id, "portal-read", actor_type: "tax_client", tax_client_id: 7)).to be_positive
+      expect(append(org_a.id, "portal-read-no-client", actor_type: "tax_client")).to be_positive
     end
     TenantScope.with_public_tax_intake(org_a.id, intake_submission) do
       refused(/active Tax scope's organization/) { append(org_b.id, "spoofed", actor_type: "public_intake") }
     end
-    TenantScope.with_company(company_a.id) { refused(/only in a Tax scope or before any scope/) { append(org_a.id, "payroll") } }
-    TenantScope.as_system(reason: "Prove Payroll system mode can't write Tax audit rows") do
-      refused(/only in a Tax scope or before any scope/) { append(org_a.id, "payroll") }
+    expect(system_actions).to eq(%w[portal-read portal-read-no-client tax_system_scope])
+  end
+
+  it "lets Payroll as_system and with_company record entries without backdating or another organization" do
+    enforce_as_runtime_role!
+
+    TenantScope.as_system(reason: "Record a Tax client security event") do
+      expect(append(org_b.id, "security-event", event_category: "security", actor_type: "tax_client")).to be_positive
+      expect(append(nil, "security-event-unknown-org", event_category: "security", actor_type: "anonymous")).to be_positive
+      refused(/only in the Tax system scope/) { append(org_a.id, "backdated", occurred_at: 1.day.ago) }
+      refused(/only in the Tax system scope/) { append(org_a.id, "legacy", legacy_source_id: "legacy-9") }
     end
-    expect(system_actions).to eq(%w[portal-read tax_system_scope])
+    TenantScope.with_company(company_a.id) do
+      expect(append(org_a.id, "route-denial", event_category: "security", outcome: "denied", actor_type: "tax_client")).to be_positive
+      refused(/active company's organization/) { append(org_b.id, "spoofed") }
+      refused(/active company's organization/) { append(nil, "spoofed") }
+      refused(/only in the Tax system scope/) { append(org_a.id, "legacy", legacy_actor_name: "Someone") }
+    end
+    expect(system_actions).to eq(%w[security-event security-event-unknown-org route-denial tax_system_scope])
+  end
+
+  it "refuses every Website scope" do
+    enforce_as_runtime_role!
+
+    [
+      { current_organization_id: org_a.id, website_scope: "org" }, { current_organization_id: org_a.id, website_org_scope: "edit" },
+      { website_company_scope: "edit" }, { website_public_site_id: 5 }, { website_scope: "public_write" }
+    ].each do |values|
+      with_website_settings(**values) do
+        refused(/never runs in a Website scope/) { append(org_a.id, "website", outcome: "denied") }
+      end
+    end
+    expect(system_actions).to eq(%w[tax_system_scope])
+  end
+
+  it "accepts only denied or error outcomes before any scope" do
+    enforce_as_runtime_role!
+
+    expect(append(org_a.id, "pre-scope-denial", outcome: "denied", http_status: 403)).to be_positive
+    expect(append(nil, "pre-scope-error", outcome: "error", http_status: 500)).to be_positive
+    refused(/only denied or error outcomes before any scope/) { append(org_a.id, "forged-success") }
+    refused(/only denied or error outcomes before any scope/) { append(nil, "forged-success") }
+    expect(system_actions).to eq(%w[pre-scope-denial pre-scope-error tax_system_scope])
   end
 
   it "fails verify_isolated_runtime! when a revoke, trigger or the append function's privileges drift" do
@@ -275,10 +321,11 @@ RSpec.describe "Tax audit log sink", :rls do
       expect(ran).to be(false)
     end
 
-    it "validates the recorded organization" do
+    it "validates the recorded organization, action and actor" do
       expect { TenantScope.as_tax_system(reason: "Valid", actor: "spec", organization_id: "1 OR true") { } }
         .to raise_error(ArgumentError, /organization ID/)
       expect { TenantScope.as_tax_system(reason: "Valid", actor: "spec", action: " ") { } }.to raise_error(ArgumentError, /action/)
+      expect { TenantScope.as_tax_system(reason: "Valid", actor: User.new) { } }.to raise_error(ArgumentError, /saved Tax system actor/)
     end
   end
 
@@ -305,6 +352,33 @@ RSpec.describe "Tax audit log sink", :rls do
       expect { append(org_a.id, " ") }.to raise_error(ArgumentError, /action/)
       expect { append(org_a.id, "x", http_status: 999) }.to raise_error(ArgumentError, /HTTP status/)
       expect { append("1; DROP TABLE users", "x") }.to raise_error(ArgumentError, /organization ID/)
+      expect { append(2**63, "x") }.to raise_error(ArgumentError, /positive bigint/)
+      expect { append(org_a.id, "x", tax_client_id: "9223372036854775808") }.to raise_error(ArgumentError, /tax client ID/)
+    end
+
+    it "refuses bulk writes on the class and on relations" do
+      row = { organization_id: org_a.id, actor_type: "staff", event_category: "read", action: "bulk", outcome: "success" }
+      writes = {
+        insert: [ row ], insert!: [ row ], insert_all: [ [ row ] ], insert_all!: [ [ row ] ], upsert: [ row ],
+        upsert_all: [ [ row ] ], update_all: [ { action: "tampered" } ], delete_all: [], delete: [ 1 ]
+      }
+      writes.each do |name, args|
+        expect { TaxAuditLog.public_send(name, *args) }.to raise_error(ActiveRecord::ReadOnlyRecord), name.to_s
+      end
+      TenantScope.with_tax_staff(org_a.id) do
+        expect { TaxAuditLog.where(organization_id: org_a.id).update_all(action: "tampered") }.to raise_error(ActiveRecord::ReadOnlyRecord)
+        expect { TaxAuditLog.where(organization_id: org_a.id).delete_all }.to raise_error(ActiveRecord::ReadOnlyRecord)
+      end
+      seed!
+      TenantScope.as_tax_system(reason: "Try deleting one entry", actor: "spec") do
+        expect { TaxAuditLog.find_by!(action: "a-read").delete }.to raise_error(ActiveRecord::ReadOnlyRecord)
+      end
+    end
+
+    it "raises a clear error when a duplicate import returns no id" do
+      allow(TaxAuditLog.connection).to receive(:select_value).and_call_original
+      allow(TaxAuditLog.connection).to receive(:select_value).with(/tax_audit_log_append/).and_return(nil)
+      expect { append(org_a.id, "x", outcome: "denied") }.to raise_error(TaxAuditLog::AppendFailed, /no id/)
     end
 
     it "redacts sensitive metadata keys and bounds depth and length" do
@@ -320,6 +394,17 @@ RSpec.describe "Tax audit log sink", :rls do
       expect(metadata["nested"]).to include("refresh_token" => "[REDACTED]", "list" => [ { "otp" => "[REDACTED]" } ])
       expect(metadata.dig("nested", "deep", "a", "b", "c")).to eq(TaxAuditLog::TRUNCATED)
       expect(metadata["note"].length).to eq(TaxAuditLog::METADATA_STRING_LIMIT)
+    end
+
+    it "redacts taxpayer identifiers, acronym camelCase keys and bearer credentials" do
+      redacted = %w[
+        SSNNumber TINValue EINCode social_security_number socialSecurityNumber date_of_birth dateOfBirth dob birthdate
+        birth_date taxpayer_id taxpayerId tax_id taxId bank_routing routing_number jwt bearer_token BearerValue
+      ]
+      kept = %w[tax_client_id tax_intake_submission_id document_id status shipping settings]
+      metadata = TaxAuditLog.sanitize_metadata((redacted + kept).index_with { "value" })
+      expect(metadata.slice(*redacted).values).to all(eq(TaxAuditLog::REDACTED))
+      expect(metadata.slice(*kept).values).to all(eq("value"))
     end
   end
 

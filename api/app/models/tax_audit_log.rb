@@ -9,19 +9,23 @@ require Rails.root.join("db/migrate/support/tax_audit_log_guards")
 # Records are read-only in ActiveRecord; payroll_app has no write grant and
 # the table's triggers refuse UPDATE, DELETE and TRUNCATE.
 class TaxAuditLog < ApplicationRecord
+  class AppendFailed < StandardError; end
+
   ACTOR_TYPES = %w[staff tax_client public_intake system anonymous].freeze
   EVENT_CATEGORIES = %w[read download upload export mutation security system_scope].freeze
   OUTCOMES = %w[success denied error].freeze
   REDACTED = "[REDACTED]"
   TRUNCATED = "[TRUNCATED]"
-  # Metadata key segments, alone or as two adjacent segments, that never
-  # belong in an audit entry. Keys are split on non-alphanumerics and
-  # camelCase, so "accessToken", "api_key" and "bank_account" match while
-  # "shipping", "module_key" and "account_status" don't.
+  # Metadata key segments, alone or as two or three adjacent segments joined,
+  # that never belong in an audit entry. Keys are split on non-alphanumerics
+  # and camelCase (acronyms included), so "accessToken", "api_key",
+  # "SSNNumber", "date_of_birth" and "social_security_number" match while
+  # "shipping", "module_key", "account_status" and "tax_client_id" don't.
   SENSITIVE_KEY_SEGMENTS = %w[
-    password passwd passphrase secret token apikey accesskey privatekey secretkey authorization cookie
-    session otp totp pin ssn tin itin ein credential credentials signature ciphertext encrypted
-    bankaccount accountnumber routingnumber
+    password passwd passphrase secret token apikey accesskey privatekey secretkey authorization bearer jwt
+    cookie session otp totp pin ssn tin itin ein socialsecuritynumber taxpayerid taxid dob dateofbirth
+    birthdate credential credentials signature ciphertext encrypted bankaccount bankrouting accountnumber
+    routingnumber
   ].to_set.freeze
   METADATA_DEPTH = 5
   METADATA_STRING_LIMIT = 1_000
@@ -33,6 +37,7 @@ class TaxAuditLog < ApplicationRecord
     ip_address: 100, user_agent: 500, request_id: 200, legacy_source_id: 200,
     legacy_actor_name: 200, legacy_actor_email: 320
   }.freeze
+  BULK_WRITES = %i[insert insert! insert_all insert_all! upsert upsert_all update_all delete_all delete].freeze
   APPEND_SQL = <<~SQL.squish.freeze
     SELECT #{TaxAuditLogGuards::APPEND_NAME}(
       #{TaxAuditLogGuards::APPEND_PARAMETERS.map { |name, type| "#{name} => CAST(:#{name.delete_prefix('p_')} AS #{type})" }.join(', ')}
@@ -48,8 +53,22 @@ class TaxAuditLog < ApplicationRecord
 
   scope :newest_first, -> { order(occurred_at: :desc, id: :desc) }
 
+  # Bulk writes skip readonly? and callbacks, so they're refused on the class
+  # and on every relation; PostgreSQL would refuse them too.
+  module BulkWriteGuard
+    BULK_WRITES.each do |name|
+      define_method(name) { |*, **| raise ActiveRecord::ReadOnlyRecord, "Tax audit entries are written only through TaxAuditLog.append!" }
+    end
+  end
+  singleton_class.prepend(BulkWriteGuard)
+  relation_delegate_class(ActiveRecord::Relation).prepend(BulkWriteGuard)
+
   def readonly?
     true
+  end
+
+  def delete
+    refuse_direct_write
   end
 
   # Appends one entry and returns its id. occurred_at and legacy_* are accepted
@@ -85,7 +104,12 @@ class TaxAuditLog < ApplicationRecord
 
     # A savepoint keeps a refused write from aborting the caller's transaction,
     # so the caller can still roll back or render its fail-closed response.
-    transaction(requires_new: true) { Integer(connection.select_value(sanitize_sql_array([ APPEND_SQL, values ]))) }
+    id = transaction(requires_new: true) { connection.select_value(sanitize_sql_array([ APPEND_SQL, values ])) }
+    # A duplicate legacy import committed after this REPEATABLE READ or
+    # SERIALIZABLE snapshot conflicts but isn't visible to return.
+    raise AppendFailed, "tax_audit_log_append returned no id for a duplicate legacy import not visible to this transaction" if id.nil?
+
+    Integer(id)
   end
 
   # A JSON-safe copy of metadata with sensitive keys redacted and depth,
@@ -114,16 +138,18 @@ class TaxAuditLog < ApplicationRecord
   end
 
   def self.sensitive_key?(key)
-    segments = key.to_s.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase.split(/[^a-z0-9]+/)
-    segments.any? { |segment| SENSITIVE_KEY_SEGMENTS.include?(segment) } ||
-      segments.each_cons(2).any? { |pair| SENSITIVE_KEY_SEGMENTS.include?(pair.join) }
+    segments = key.to_s.gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2').gsub(/([a-z\d])([A-Z])/, '\1_\2')
+      .downcase.split(/[^a-z0-9]+/).reject(&:empty?)
+    (1..3).any? { |size| segments.each_cons(size).any? { |window| SENSITIVE_KEY_SEGMENTS.include?(window.join) } }
   end
 
   def self.optional_id(value, label)
     return if value.nil?
 
     id = value.to_s
-    raise ArgumentError, "Tax audit #{label} ID must be positive" unless id.match?(TenantScope::POSITIVE_ID)
+    unless id.match?(TenantScope::POSITIVE_ID) && id.to_i <= 2**63 - 1
+      raise ArgumentError, "Tax audit #{label} ID must be a positive bigint"
+    end
 
     id.to_i
   end

@@ -20,10 +20,15 @@ require "pg"
 #      'system'): any organization, or none, plus occurred_at and the legacy_*
 #      fields Phase 4 imports carry. A repeated (organization_id,
 #      legacy_source_id) is skipped and returns the existing row's id.
-#    - A Tax staff, portal or intake scope: only that scope's organization.
-#    - No scope at all (a denial before the controller enters a Tax scope):
-#      any organization, or none when it isn't known.
-#    Anything else, including a Payroll or Website scope, raises 42501, as do
+#    - A Tax staff, portal or intake scope: only that scope's organization,
+#      and in a portal scope only that scope's client.
+#    - Payroll as_system: any organization, or none (p2.08 security events).
+#    - Payroll with_company (app.rls_mode = 'company'): only the organization
+#      that owns the company (tax_client route denials).
+#    - No scope at all (a denial before the controller enters a scope): any
+#      organization, or none, but only a denied or error outcome, so an
+#      unscoped caller can't forge a success entry.
+#    Any Website scope, or any other combination, raises 42501, as do
 #    occurred_at and legacy_* outside the Tax system scope, so a runtime
 #    caller can't backdate an entry or squat on a legacy source id.
 module TaxAuditLogGuards
@@ -127,8 +132,15 @@ module TaxAuditLogGuards
         v_rls_mode text := COALESCE(current_setting('app.rls_mode', true), '');
         v_tax_scope text := #{target}.app_try_tax_scope();
         v_scope_organization_id bigint := #{target}.app_try_organization_id();
+        v_company_id bigint := #{target}.app_try_company_id();
         v_id bigint;
       BEGIN
+        IF #{target}.app_try_website_scope() IS NOT NULL OR #{target}.app_try_website_org_scope() IS NOT NULL
+          OR #{target}.app_try_website_company_scope() IS NOT NULL OR #{target}.app_try_website_public_site_id() IS NOT NULL THEN
+          RAISE EXCEPTION 'tax_audit_log_append never runs in a Website scope'
+            USING ERRCODE = 'insufficient_privilege';
+        END IF;
+
         IF NOT (v_rls_mode = 'tax_system' AND v_tax_scope IS NOT DISTINCT FROM 'system') THEN
           IF p_occurred_at IS NOT NULL OR p_legacy_source_id IS NOT NULL
             OR p_legacy_actor_name IS NOT NULL OR p_legacy_actor_email IS NOT NULL THEN
@@ -137,14 +149,35 @@ module TaxAuditLogGuards
           END IF;
 
           IF v_tax_scope IS NOT NULL THEN
-            IF v_rls_mode <> '' OR v_tax_scope NOT IN ('staff', 'portal', 'intake_write')
+            IF v_rls_mode <> '' OR v_company_id IS NOT NULL OR v_tax_scope NOT IN ('staff', 'portal', 'intake_write')
               OR v_scope_organization_id IS NULL OR p_organization_id IS DISTINCT FROM v_scope_organization_id THEN
               RAISE EXCEPTION 'tax_audit_log_append can only write the active Tax scope''s organization'
                 USING ERRCODE = 'insufficient_privilege';
             END IF;
-          ELSIF v_rls_mode <> '' OR v_scope_organization_id IS NOT NULL
-            OR #{target}.app_try_company_id() IS NOT NULL OR #{target}.app_try_website_scope() IS NOT NULL THEN
-            RAISE EXCEPTION 'tax_audit_log_append runs only in a Tax scope or before any scope'
+            IF v_tax_scope = 'portal' AND p_tax_client_id IS NOT NULL
+              AND p_tax_client_id IS DISTINCT FROM #{target}.app_try_tax_client_id() THEN
+              RAISE EXCEPTION 'tax_audit_log_append can only write the active portal scope''s client'
+                USING ERRCODE = 'insufficient_privilege';
+            END IF;
+          ELSIF v_scope_organization_id IS NOT NULL THEN
+            RAISE EXCEPTION 'tax_audit_log_append runs only in a Tax, Payroll or no scope'
+              USING ERRCODE = 'insufficient_privilege';
+          ELSIF v_rls_mode = 'system' THEN
+            NULL;
+          ELSIF v_rls_mode = 'company' AND v_company_id IS NOT NULL THEN
+            IF p_organization_id IS NULL OR NOT EXISTS (
+              SELECT 1 FROM #{target}.companies c WHERE c.id = v_company_id AND c.organization_id = p_organization_id
+            ) THEN
+              RAISE EXCEPTION 'tax_audit_log_append can only write the active company''s organization'
+                USING ERRCODE = 'insufficient_privilege';
+            END IF;
+          ELSIF v_rls_mode = '' THEN
+            IF p_outcome IS DISTINCT FROM 'denied' AND p_outcome IS DISTINCT FROM 'error' THEN
+              RAISE EXCEPTION 'tax_audit_log_append records only denied or error outcomes before any scope'
+                USING ERRCODE = 'insufficient_privilege';
+            END IF;
+          ELSE
+            RAISE EXCEPTION 'tax_audit_log_append runs only in a Tax, Payroll or no scope'
               USING ERRCODE = 'insufficient_privilege';
           END IF;
         END IF;
