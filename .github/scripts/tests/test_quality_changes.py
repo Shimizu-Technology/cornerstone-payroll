@@ -907,14 +907,14 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         )
         self.assertIn("--config config/bundler-audit.yml", str(api_audit_steps[0].get("run", "")))
 
-        # Backend RSpec matrix: 2 runners x 4 workers (8 shards), fail-fast disabled,
+        # Backend RSpec matrix: 2 runners x 3 workers (6 shards), fail-fast disabled,
         # YJIT enabled, PG16 on tmpfs, pinned timings cache key, exact-once verification.
         specs_job = jobs["backend-specs"]
         self.assertEqual(specs_job["strategy"]["fail-fast"], False)
         self.assertEqual(specs_job["strategy"]["matrix"]["group"], [1, 2])
         self.assertEqual(specs_job["env"]["RUBY_YJIT_ENABLE"], "1")
         self.assertEqual(specs_job["env"]["RSPEC_GROUPS"], "2")
-        self.assertEqual(specs_job["env"]["RSPEC_WORKERS"], "4")
+        self.assertEqual(specs_job["env"]["RSPEC_WORKERS"], "3")
         pg = specs_job["services"]["postgres"]
         self.assertEqual(pg["image"], "postgres:16")
         self.assertEqual(pg["env"]["POSTGRES_INITDB_ARGS"], "--nosync")

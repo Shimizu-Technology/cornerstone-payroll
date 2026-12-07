@@ -148,7 +148,7 @@ jobs:
         run: bash .github/scripts/download-run-artifacts.sh 'backend-specs-*' tmp/quality-rspec --merge
       - name: Prove full RSpec coverage and collect timings
         if: needs.changes.outputs.backend != 'false'
-        run: python3 .github/scripts/quality_rspec.py verify --count 8 --groups 2 --directory tmp/quality-rspec
+        run: python3 .github/scripts/quality_rspec.py verify --count 6 --groups 2 --directory tmp/quality-rspec
       - uses: actions/cache/save@v4
         if: needs.changes.outputs.backend != 'false'
         with:
@@ -160,7 +160,9 @@ jobs:
           name: backend-coverage-proof
           path: tmp/quality-rspec
 
-  # Two runner groups x four isolated workers (one per vCPU of the 4-vCPU runner) = eight balanced shards.
+  # Two runner groups x three isolated workers = six balanced shards. Four workers per 4-vCPU runner
+  # was measured (PR #1047): the slowest shard only improved 14.8 -> 14.1 min because Postgres, YJIT
+  # and the workers contend for the same vCPUs, so it is not worth the extra load.
   # Each runner loads the schema and collects --dry-run inventory once, clones
   # disposable tmpfs worker DBs via createdb -T, and runs Ruby 3.3 with YJIT.
   backend-specs:
@@ -196,7 +198,7 @@ jobs:
       RUBY_YJIT_ENABLE: "1"
       RSPEC_GROUP: ${{ matrix.group }}
       RSPEC_GROUPS: "2"
-      RSPEC_WORKERS: "4"
+      RSPEC_WORKERS: "3"
     steps:
       - uses: actions/checkout@v4
       - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
@@ -221,7 +223,7 @@ jobs:
           key: ${{ needs.changes.outputs.rspec_timings_key }}
           # Both groups must partition from the same snapshot; a mid-run eviction fails loudly.
           fail-on-cache-miss: true
-      - name: Run four isolated RSpec workers
+      - name: Run three isolated RSpec workers
         run: bash ../.github/scripts/quality-rspec-workers.sh
       - uses: actions/upload-artifact@v4
         if: always()
