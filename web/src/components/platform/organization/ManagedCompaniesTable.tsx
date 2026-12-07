@@ -1,9 +1,9 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { LockKeyhole, Search } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components/ui/table';
 import { companyPackagePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import {
@@ -21,6 +21,9 @@ const COMPANY_FILTERS = [
 type CompanyFilter = typeof COMPANY_FILTERS[number]['id'];
 
 const SEARCH_DELAY_MS = 250;
+// Opaque on every header cell, so rows scrolling underneath never show through.
+const HEADER_CELL = 'sticky top-0 whitespace-nowrap bg-neutral-50 px-4 py-3 text-left text-xs font-medium text-neutral-600';
+const STICKY_COLUMN_EDGE = 'border-r border-neutral-200 shadow-[12px_0_18px_-14px_rgba(15,23,42,0.45)]';
 
 /** Counted against the client limit: active, live payroll, not a demo or practice copy. */
 const countsAsLiveClient = (company: ManagedCompanyEntitlement) =>
@@ -60,14 +63,21 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
   const query = params.get('q') ?? '';
   const filter = readCompanyFilter(params.get('show'));
   const [search, setSearch] = useState(query);
+  // The q this box last wrote, so its own debounced write landing never overwrites what's being typed.
+  const written = useRef<string | null>(null);
 
   // Back and Forward change the URL under the box; follow it.
-  useEffect(() => setSearch(query), [query]);
+  useEffect(() => {
+    if (query === written.current) return;
+    written.current = null;
+    setSearch(query);
+  }, [query]);
 
   // Typing replaces the history entry instead of adding one per letter.
   useEffect(() => {
     if (search === query) return;
     const timer = window.setTimeout(() => {
+      written.current = search.trim() ? search : '';
       setParams((current) => {
         const next = new URLSearchParams(current);
         if (search.trim()) next.set('q', search); else next.delete('q');
@@ -127,15 +137,14 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
               : 'No companies match. Clear the search or choose All companies.'}
           </div>
           // The table scrolls inside its own box both ways; its header row and company column stay put (UI-03).
-          : <Table stickyHeader aria-describedby={captionId} containerClassName="max-h-[28rem] rounded-xl border border-neutral-200">
+          // Plain cells with their own sticky classes: the corner (30) sits over the header (20), which sits over the company column (10).
+          : <Table aria-describedby={captionId} containerClassName="max-h-[28rem] rounded-xl border border-neutral-200">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead stickyLeft scope="col" className="z-30 px-4">Company</TableHead>
-                <TableHead scope="col" className="px-4">Status</TableHead>
-                <TableHead scope="col" className="px-4">Plan</TableHead>
-                <TableHead scope="col" className="px-4">Add-ons</TableHead>
-                <TableHead scope="col" className="px-4">Who pays</TableHead>
-                <TableHead scope="col" className="px-4">Plan enforcement</TableHead>
+                <th scope="col" className={cn(HEADER_CELL, STICKY_COLUMN_EDGE, 'left-0 z-30')}>Company</th>
+                {['Status', 'Plan', 'Add-ons', 'Who pays', 'Plan enforcement'].map((label) => (
+                  <th key={label} scope="col" className={cn(HEADER_CELL, 'z-20')}>{label}</th>
+                ))}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -143,12 +152,12 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
                 const status = statusOf(company);
                 return (
                   <TableRow key={company.id} className="bg-white">
-                    <TableHead stickyLeft scope="row" className="max-w-[11rem] whitespace-normal bg-white px-4 py-3 text-sm font-medium text-neutral-950 sm:max-w-[16rem]">
+                    <th scope="row" className={cn(STICKY_COLUMN_EDGE, 'sticky left-0 z-10 max-w-[11rem] whitespace-normal bg-inherit px-4 py-3 text-left text-sm font-medium text-neutral-900 sm:max-w-[16rem]')}>
                       <Link to={`${companyPackagePath(company.id)}?${new URLSearchParams({ return_to: returnTo })}`}
                         className="break-words text-primary-800 underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
                         {company.name}
                       </Link>
-                    </TableHead>
+                    </th>
                     <TableCell className="px-4 py-3"><Badge variant={status.variant}>{status.label}</Badge></TableCell>
                     <TableCell className="px-4 py-3">
                       {company.practice_copy ? <span className="text-neutral-600">No package</span>

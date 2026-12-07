@@ -30,7 +30,8 @@ type LimitKey = 'client_limit' | 'staff_seat_limit' | 'seasonal_seat_limit';
 
 const DRAFT_PREFIX = 'organization-package-draft:';
 const PREVIEW_DELAY_MS = 350;
-const MAX_CLIENT_LIMIT = 2_147_483_647;
+// The API's client limit ceiling; seats get the same sane upper bound.
+const MAX_LIMIT = 2_147_483_647;
 
 const limitText = (value: number | null | undefined) => (value === null || value === undefined ? null : String(value));
 
@@ -57,9 +58,9 @@ function limitError(key: LimitKey, value: string | null): string | null {
   if (value === '') return key === 'seasonal_seat_limit' ? 'Enter 0 or more seats.' : 'Enter a number, or choose No limit.';
   if (!/^\d+$/.test(value)) return 'Enter a whole number.';
   const number = Number(value);
+  if (!Number.isSafeInteger(number) || number > MAX_LIMIT) return 'That number is too large.';
   if (key === 'seasonal_seat_limit') return null;
   if (number < 1) return 'Enter 1 or more, or choose No limit.';
-  if (key === 'client_limit' && number > MAX_CLIENT_LIMIT) return 'That number is too large.';
   return null;
 }
 const toLimit = (value: string | null) => (value === null ? null : Number(value));
@@ -95,6 +96,10 @@ function summarize(draft: Draft, initial: Draft, catalog: PlatformCatalog | null
   if (removed.length) parts.push(`removes ${removed.map((key) => moduleLabel(key, catalog)).join(', ')}`);
   if (draft.client_limit !== initial.client_limit) parts.push(`client limit ${draft.client_limit || 'no limit'}`);
   if (draft.staff_seat_limit !== initial.staff_seat_limit) parts.push(`staff seats ${draft.staff_seat_limit || 'no limit'}`);
+  if (draft.seasonal_seat_limit !== initial.seasonal_seat_limit) parts.push(`seasonal seats ${draft.seasonal_seat_limit || '0'}`);
+  if (draft.seasonal_seats_active_until !== initial.seasonal_seats_active_until) {
+    parts.push(draft.seasonal_seats_active_until ? `seasonal seats through ${formatDate(draft.seasonal_seats_active_until)} (Guam, ChST)` : 'no seasonal end date');
+  }
   if (draft.enforcement_mode !== initial.enforcement_mode) {
     parts.push(`${ENFORCEMENT_LABELS[initial.enforcement_mode]} to ${ENFORCEMENT_LABELS[draft.enforcement_mode].toLowerCase()}`);
   }
@@ -209,6 +214,8 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
   }, [key, onSaved]);
   const flow = useEntitlementChange<OrganizationEntitlementChanges, OrganizationEntitlementView>({ previewRequest, sendRequest, onSaved: handleSaved });
   const { runPreview, reset } = flow;
+  const [editedSinceFailure, setEditedSinceFailure] = useState(false);
+  useEffect(() => setEditedSinceFailure(false), [flow.failure]);
 
   // Keep the draft across reload and Back until it is saved or discarded; it never follows another login or organization.
   useEffect(() => {
@@ -225,6 +232,7 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
 
   function update<K extends keyof Draft>(field: K, value: Draft[K]) {
     setDraft((current) => ({ ...current, [field]: value }));
+    setEditedSinceFailure(true);
   }
 
   function discard() {
@@ -253,7 +261,9 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
   const clientConflict = preview?.conflicts.limit_conflicts.find((item) => item.limit_key === 'client_limit');
   const seatConflict = preview?.conflicts.limit_conflicts.find((item) => item.limit_key === 'staff_seat_limit');
   const proposedSeats = preview?.proposed.capacity.staff_seats;
-  const failure = flow.confirmation ? null : flow.failure;
+  // After an edit, Try again would resend the values from before; the stale lock notice goes and Save runs the normal flow.
+  const staleLock = flow.failure?.kind === 'lock_conflict' && editedSinceFailure;
+  const failure = flow.confirmation || staleLock ? null : flow.failure;
   const addons = catalog?.plans.organization_addons.length
     ? catalog.plans.organization_addons
     : ORGANIZATION_ADDON_KEYS.map((addonKey) => ({ key: addonKey, label: moduleLabel(addonKey) }));

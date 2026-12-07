@@ -43,12 +43,13 @@ export function OrganizationPackagePanel({ access }: OrganizationPanelProps) {
   const readable = access.lock?.kind !== 'view_as' && access.role !== 'other';
 
   useEffect(() => {
+    if (!readable) return;
     const controller = new AbortController();
     void platformEntitlementsApi.catalog(controller.signal)
       .then((data) => { if (!controller.signal.aborted) setCatalog(data); })
       .catch(() => { /* Labels fall back to the built-in names. */ });
     return () => controller.abort();
-  }, []);
+  }, [readable]);
 
   useEffect(() => {
     if (!readable) return;
@@ -61,7 +62,9 @@ export function OrganizationPackagePanel({ access }: OrganizationPanelProps) {
   }, [organizationId, readable, attempt]);
 
   if (!readable) {
-    return <Alert tone="info">The organization package isn’t available in a support view. End the support view to review it.</Alert>;
+    return <Alert tone="info">{access.lock?.kind === 'view_as'
+      ? 'The organization package isn’t available in a support view. End the support view to review it.'
+      : 'The organization package is for organization admins, admins and platform administrators. Ask one of them if you need to know what the firm includes.'}</Alert>;
   }
   if (!state) return <WorkspaceLoader label="Loading organization package" />;
   if ('error' in state) {

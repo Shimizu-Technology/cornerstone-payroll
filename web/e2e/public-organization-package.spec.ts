@@ -51,6 +51,8 @@ interface World {
   staffCount: number;
   entitlement: Omit<OrganizationEntitlement, 'capacity' | 'companies' | 'organization_name' | 'implied_module_keys' | 'module_keys'>;
   switches: OrganizationModuleSwitch[];
+  /** The managed companies the organization payload lists (defaults to managed). */
+  companies?: ManagedCompanyEntitlement[];
   writes: Record<string, unknown>[];
   switchWrites: Record<string, unknown>[];
 }
@@ -195,11 +197,11 @@ async function mockApi(page: Page, world: World) {
               ? { ...item, on: false, open_switch_id: null, expected_id: null, history: [{ id: item.latest_id!, on: false, at: guamNow.toISOString(), by: 'Example Platform Admin', reason: `plan_revoked: ${input.reason}` }, ...item.history] }
               : item);
             world.entitlement = proposed;
-            body = { ...presented(world), organization_name: 'Example Firm', companies: managed, conflicts };
+            body = { ...presented(world), organization_name: 'Example Firm', companies: world.companies ?? managed, conflicts };
           }
         }
       } else {
-        body = { ...presented(world), organization_name: 'Example Firm', companies: managed };
+        body = { ...presented(world), organization_name: 'Example Firm', companies: world.companies ?? managed };
       }
     } else if (path.includes(`/admin/organizations/${organizationId}/module_switches`)) {
       if (request.method() === 'PATCH') {
@@ -421,6 +423,58 @@ test.describe('Organization package journeys (J5)', () => {
     await expect(page.getByRole('button', { name: /Turn on/ })).toHaveCount(0);
     expect(world.writes).toEqual([]);
     expect(world.switchWrites).toEqual([]);
+  });
+
+  test('managed companies keep the corner over the header over the company column while scrolling both ways', async ({ page }) => {
+    const companies = Array.from({ length: 40 }, (_, index) => ({
+      ...managed[0], id: 100 + index, name: `Example Client ${String(index + 1).padStart(2, '0')}`,
+      addon_module_keys: ['company.website', 'company.register_import', 'company.certified_payroll'],
+    }));
+    await mockApi(page, baseWorld({ companies }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/settings/organization-package');
+    const table = page.getByRole('table');
+    await expect(table).toBeVisible();
+    await table.evaluate((element) => element.parentElement!.scrollIntoView({ block: 'start' }));
+
+    const result = await table.evaluate((element) => {
+      const box = element.parentElement!;
+      const corner = element.querySelector('thead th:first-child') as HTMLElement;
+      const header = element.querySelectorAll('thead th')[1] as HTMLElement;
+      const rowHeader = element.querySelector('tbody th[scope="row"]') as HTMLElement;
+      const style = (cell: HTMLElement) => getComputedStyle(cell);
+      const before = {
+        scrollsDown: box.scrollHeight > box.clientHeight, scrollsAcross: box.scrollWidth > box.clientWidth,
+        zIndex: [style(corner).zIndex, style(header).zIndex, style(rowHeader).zIndex],
+        backgrounds: [style(corner).backgroundColor, style(header).backgroundColor],
+        positions: [style(corner).position, style(header).position, style(rowHeader).position],
+      };
+      box.scrollTop = 300;
+      box.scrollLeft = 300;
+      const cornerRect = corner.getBoundingClientRect();
+      const boxRect = box.getBoundingClientRect();
+      const hit = (x: number, y: number) => document.elementFromPoint(x, y)?.closest('th, td');
+      const cornerHit = hit(cornerRect.left + cornerRect.width / 2, cornerRect.top + cornerRect.height / 2);
+      const headerHit = hit(cornerRect.right + 20, cornerRect.top + cornerRect.height / 2);
+      const columnHit = hit(cornerRect.left + cornerRect.width / 2, cornerRect.bottom + 30);
+      return {
+        ...before,
+        cornerPinned: Math.abs(cornerRect.top - boxRect.top) < 2 && Math.abs(cornerRect.left - boxRect.left) < 2,
+        cornerHit: cornerHit === corner,
+        headerHit: headerHit?.parentElement?.parentElement?.tagName,
+        columnHit: columnHit?.tagName === 'TH' && columnHit.getAttribute('scope') === 'row',
+      };
+    });
+    expect(result.scrollsDown).toBe(true);
+    expect(result.scrollsAcross).toBe(true);
+    expect(result.positions).toEqual(['sticky', 'sticky', 'sticky']);
+    expect(result.zIndex).toEqual(['30', '20', '10']);
+    for (const background of result.backgrounds) expect(background).not.toBe('rgba(0, 0, 0, 0)');
+    expect(result.cornerPinned).toBe(true);
+    expect(result.cornerHit).toBe(true);
+    expect(result.headerHit).toBe('THEAD');
+    expect(result.columnHit).toBe(true);
+    await expectNoHorizontalOverflow(page);
   });
 
   for (const [width, height] of [[390, 844], [1280, 800]] as const) {

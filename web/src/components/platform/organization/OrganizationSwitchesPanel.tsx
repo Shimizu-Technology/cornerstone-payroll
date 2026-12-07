@@ -63,6 +63,9 @@ function switchFailure(status: number, body: unknown, label: string): SwitchFail
       return { message: 'A demo or practice company is selected, so organization changes are turned off. Switch to a live client, then try again.', reload: false };
     }
     if (code === 'view_as_forbidden') return { message: 'Support views can’t change organization switches. Nothing was changed.', reload: false };
+    if (code === 'mfa_enrollment_required' || code === 'mfa_required') {
+      return { message: `${server ?? `Set up two-step sign-in on your own account before turning on ${label}.`} Nothing was changed.`, reload: false };
+    }
     return { message: server ?? 'Your login isn’t allowed to change organization switches. Nothing was changed.', reload: false };
   }
   if (status === 422 && code === 'organization_module_not_ready') {
@@ -73,6 +76,19 @@ function switchFailure(status: number, body: unknown, label: string): SwitchFail
   if (status === 503) return { message: `${server ?? 'Payroll is briefly paused for maintenance.'} Nothing was saved. Try again in a few minutes.`, reload: false };
   if (status === 422 || status === 404) return { message: server ?? 'The switch could not be changed. Check the form and try again.', reload: false };
   return { message: 'Payroll couldn’t confirm whether the switch changed. Reload the switches to see where it stands before trying again.', reload: true };
+}
+
+/** A refused read in plain English, and whether trying again could help (as on the package tab). */
+function switchesLoadFailure(problem: unknown): { message: string; retry: boolean } {
+  if (problem instanceof ApiError) {
+    if (problem.status === 401) return { message: 'Your sign-in has ended. Sign in again to see the organization switches.', retry: false };
+    if (problem.status === 403 || problem.status === 404) {
+      return { message: 'Organization switches aren’t available to your login. An organization admin or platform administrator can review them.', retry: false };
+    }
+    if (problem.status === 409 && problem.message) return { message: problem.message, retry: true };
+    if (problem.status === 429) return { message: 'Too many tries in a short time. Wait a minute, then try again.', retry: true };
+  }
+  return { message: 'Organization switches could not be loaded. Check your connection and try again.', retry: true };
 }
 
 function StatusBadge({ item }: { item: OrganizationModuleSwitch }) {
@@ -112,11 +128,7 @@ export function OrganizationSwitchesPanel({ access }: OrganizationPanelProps) {
     organizationModuleSwitchesApi.get(organizationId, controller.signal).then(
       (data) => { if (!controller.signal.aborted) setStatus(data); },
       (problem: unknown) => {
-        if (controller.signal.aborted) return;
-        const refused = problem instanceof ApiError && (problem.status === 403 || problem.status === 404);
-        setLoadError(refused
-          ? { message: 'Organization switches aren’t available to your login.', retry: false }
-          : { message: 'Organization switches could not be loaded. Check your connection and try again.', retry: true });
+        if (!controller.signal.aborted) setLoadError(switchesLoadFailure(problem));
       },
     );
     return () => controller.abort();

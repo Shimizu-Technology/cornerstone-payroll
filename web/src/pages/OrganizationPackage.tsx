@@ -4,6 +4,7 @@ import { Header } from '@/components/layout/Header';
 import { organizationAccess, type OrganizationLock, type OrganizationRole } from '@/components/platform/organization/access';
 import { OrganizationLockNotice } from '@/components/platform/organization/OrganizationLockNotice';
 import { ORGANIZATION_TABS, organizationTab } from '@/components/platform/organization/organizationTabs';
+import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -29,7 +30,7 @@ function roleOf(role: string | undefined): OrganizationRole {
  */
 export function OrganizationPackage() {
   const { user } = useAuth();
-  const { activeOrganizationId, activeOrganizationName, organizations, activeCompany, companies } = useCompany();
+  const { activeOrganizationId, activeOrganizationName, organizations, activeCompany, companies, loading: companyLoading } = useCompany();
   const { viewAs } = useEntitlements();
   const [params, setParams] = useSearchParams();
   const tab = organizationTab(params.get('tab'));
@@ -38,8 +39,11 @@ export function OrganizationPackage() {
   const organizationName = (organizationId === activeOrganizationId ? activeOrganizationName : null)
     ?? organizations.find((item) => item.id === organizationId)?.name ?? user?.organization_name ?? 'This organization';
 
-  const header = <Header title="Organization Package & Firm Defaults" organizationWide contextLabel="Organization" contextValue={organizationName}
-    description="The firm’s modules, limits, managed companies and organization switches. Prices are never shown here." />;
+  const header = <Header title="Organization Package & Firm Defaults" organizationWide contextLabel="Organization" contextValue={companyLoading ? undefined : organizationName}
+    description="The firm’s modules, limits, managed companies and organization switches." />;
+
+  // Until the client list loads, the selected organization and any demo or practice lock aren't known yet.
+  if (companyLoading) return <>{header}<WorkspaceLoader label="Loading organization workspace" /></>;
 
   if (!user || !organizationId) {
     return <>{header}<div className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8">

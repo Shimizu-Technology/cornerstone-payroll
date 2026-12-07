@@ -37,13 +37,14 @@ const actor = vi.hoisted(() => ({
   userId: 1,
   viewAs: false,
   activeOrganizationId: 1 as number | null,
+  companyLoading: false,
   activeCompany: { id: 7, name: 'Example Client', organization_id: 1, active: true, payroll_environment: 'live' } as Record<string, unknown>,
   companies: [] as Record<string, unknown>[],
   switchCompany: vi.fn(),
   refreshUser: vi.fn(),
 }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
-  loading: false,
+  loading: actor.companyLoading,
   activeOrganizationId: actor.activeOrganizationId,
   activeOrganizationName: actor.activeOrganizationId === 1 ? 'Example Firm' : 'Second Firm',
   organizations: [{ id: 1, name: 'Example Firm' }, { id: 2, name: 'Second Firm' }],
@@ -179,6 +180,7 @@ beforeEach(() => {
   actor.userId = 1;
   actor.viewAs = false;
   actor.activeOrganizationId = 1;
+  actor.companyLoading = false;
   actor.activeCompany = { id: 7, name: 'Example Client', organization_id: 1, active: true, payroll_environment: 'live' };
   actor.companies = [actor.activeCompany];
   actor.refreshUser.mockResolvedValue(undefined);
@@ -610,12 +612,134 @@ describe('Organization package locked states', () => {
   it('follows the selected organization for a platform admin and never carries a draft across', async () => {
     actor.activeOrganizationId = 2;
     actor.activeCompany = { id: 20, name: 'Second Client', organization_id: 2, active: true, payroll_environment: 'live' };
-    window.sessionStorage.setItem('organization-package-draft:1:1', JSON.stringify({ base: 'x', draft: {}, reason: 'Other org draft' }));
+    // Same package signature as organization 2's, so only the organization in the key keeps it out.
+    const base = JSON.stringify([firm.version, [...firm.enabled_module_keys].sort(), firm.enforcement_mode, firm.limits, firm.seasonal_seats_active_until]);
+    window.sessionStorage.setItem('organization-package-draft:1:1', JSON.stringify({
+      base, reason: 'Other org draft',
+      draft: { enabled_module_keys: [], enforcement_mode: 'enforced', client_limit: '9', staff_seat_limit: '5', seasonal_seat_limit: '0', seasonal_seats_active_until: '' },
+    }));
     entitlementsApi.organization.mockResolvedValue({ ...firm, organization_id: 2, organization_name: 'Second Firm', companies: [] });
     renderPage('/settings/organization-package?view=change');
     await screen.findByRole('form', { name: 'Change organization package' });
     expect(entitlementsApi.organization).toHaveBeenCalledWith(2, expect.anything());
     expect(screen.getByText('Second Firm')).toBeTruthy();
     expect((screen.getByLabelText('Reason for this change') as HTMLTextAreaElement).value).toBe('');
+    expect(screen.queryByText('We kept your unsaved changes from before.')).toBeNull();
+    expect((screen.getByLabelText('Client limit') as HTMLInputElement).value).toBe('5');
+  });
+
+  it('waits for the client list before choosing an organization or deciding on a lock', async () => {
+    actor.companyLoading = true;
+    actor.activeOrganizationId = null;
+    renderPage('/settings/organization-package?view=change');
+    expect(screen.getByText('Loading organization workspace')).toBeTruthy();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    await act(async () => { await Promise.resolve(); });
+    expect(entitlementsApi.organization).not.toHaveBeenCalled();
+    expect(entitlementsApi.catalog).not.toHaveBeenCalled();
+  });
+});
+
+describe('Organization package R1 follow-ups', () => {
+  it('leaves lock-conflict retry once the form is edited, so Save previews and sends the new values', async () => {
+    const user = userEvent.setup();
+    entitlementsApi.previewOrganization.mockImplementation(async (_id, changes) => dryRun({ ...view(firm), limits: { ...firm.limits, ...changes.limits } }));
+    getToken.mockResolvedValue('verified-token');
+    entitlementsApi.sendOrganizationWithToken
+      .mockResolvedValueOnce(Response.json({ code: 'entitlement_lock_conflict', error: 'busy' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ...firm, limits: { ...firm.limits, client_limit: 7 }, conflicts: noConflicts }));
+    renderPage('/settings/organization-package?view=change');
+    const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
+    await user.clear(form.getByLabelText('Client limit'));
+    await user.type(form.getByLabelText('Client limit'), '6');
+    await user.type(form.getByLabelText('Reason for this change'), 'Growth');
+    await user.click(form.getByRole('button', { name: 'Save package' }));
+    expect(await form.findByText(/Someone else is changing this account right now/)).toBeTruthy();
+    expect(form.getByRole('button', { name: 'Try again' })).toBeTruthy();
+
+    await user.clear(form.getByLabelText('Client limit'));
+    await user.type(form.getByLabelText('Client limit'), '7');
+    expect(form.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(form.queryByText(/Someone else is changing this account right now/)).toBeNull();
+    await waitFor(() => expect(entitlementsApi.previewOrganization).toHaveBeenLastCalledWith(1, { effective_on: '2026-12-07', limits: { client_limit: 7 } }));
+    await user.click(form.getByRole('button', { name: 'Save package' }));
+    expect(await screen.findByText('Organization package saved. Nothing was turned on or off.')).toBeTruthy();
+    expect(entitlementsApi.sendOrganizationWithToken).toHaveBeenLastCalledWith('verified-token', 1, { effective_on: '2026-12-07', limits: { client_limit: 7 }, reason: 'Growth' });
+  });
+
+  it('assigns a legacy organization its first package with every setting', async () => {
+    const user = userEvent.setup();
+    const legacy: OrganizationEntitlement = { ...firm, legacy: true, version: null, effective_on: null, enabled_module_keys: [], module_keys: [], implied_module_keys: [],
+      limits: { client_limit: 10, staff_seat_limit: null, seasonal_seat_limit: 0, custom_domain_limit: null } };
+    entitlementsApi.organization.mockResolvedValue(legacy);
+    entitlementsApi.previewOrganization.mockResolvedValue(dryRun(view(legacy)));
+    getToken.mockResolvedValue('verified-token');
+    entitlementsApi.sendOrganizationWithToken.mockResolvedValue(Response.json({ ...legacy, legacy: false, version: 1, conflicts: noConflicts }));
+    renderPage();
+    expect(await screen.findByText(/doesn’t have a package yet\. Nothing is limited and nothing is enforced/)).toBeTruthy();
+    expect(screen.getByText('No package assigned yet')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Change package' }));
+    const form = within(screen.getByRole('form', { name: 'Change organization package' }));
+    await user.type(form.getByLabelText('Reason for this change'), 'First package');
+    await user.click(form.getByRole('button', { name: 'Save package' }));
+    expect(await screen.findByText('Organization package saved. Nothing was turned on or off.')).toBeTruthy();
+    expect(entitlementsApi.sendOrganizationWithToken).toHaveBeenCalledWith('verified-token', 1, {
+      effective_on: '2026-12-07', enabled_module_keys: [], enforcement_mode: 'advisory',
+      limits: { client_limit: 10, staff_seat_limit: null, seasonal_seat_limit: 0 }, seasonal_seats_active_until: null, reason: 'First package',
+    });
+  });
+
+  it('counts a seasonal boost through its last Guam day, and ignores a leftover date on a zero boost', async () => {
+    entitlementsApi.organization.mockResolvedValue({ ...firm,
+      limits: { ...firm.limits, seasonal_seat_limit: 2 }, seasonal_seats_active_until: '2026-12-07',
+      capacity: capacity({ seats: { count: 6, seasonal_limit: 2, seasonal_seats_active_until: '2026-12-07', seasonal_boost_active: true, capacity: 7 } }) });
+    renderPage('/settings/organization-package');
+    expect(await screen.findByText('Through Dec 7, 2026 · Guam (ChST)')).toBeTruthy();
+    expect(screen.queryByText(/seasonal seat boost ended/)).toBeNull();
+    cleanup();
+
+    entitlementsApi.organization.mockResolvedValue({ ...firm,
+      capacity: capacity({ seats: { count: 7, seasonal_limit: 0, seasonal_seats_active_until: '2026-11-30', seasonal_boost_active: false, capacity: 5, over_limit: true } }) });
+    renderPage('/settings/organization-package');
+    expect(await screen.findByText('Seasonal boost: none')).toBeTruthy();
+    expect(screen.queryByText(/seasonal seat boost ended/)).toBeNull();
+    cleanup();
+
+    entitlementsApi.previewOrganization.mockResolvedValue(dryRun(view(firm)));
+    renderPage('/settings/organization-package?view=change');
+    const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
+    fireEvent.change(form.getByLabelText('Seasonal seats last through · Guam (ChST)'), { target: { value: '2026-12-07' } });
+    expect(form.getByText('The extra seats count through the end of Dec 7, 2026 on Guam’s calendar.')).toBeTruthy();
+    fireEvent.change(form.getByLabelText('Seasonal seats last through · Guam (ChST)'), { target: { value: '2026-12-06' } });
+    expect(form.getByText('Dec 6, 2026 has passed, so the extra seats no longer count.')).toBeTruthy();
+  });
+
+  it.each([
+    [new ApiError('Unauthorized', 401), 'Your sign-in has ended. Sign in again to see the organization switches.', false],
+    [new ApiError('Forbidden', 403), 'Organization switches aren’t available to your login. An organization admin or platform administrator can review them.', false],
+    [new ApiError('This test workspace is still being prepared. Try again after its verified copy is ready.', 409), 'This test workspace is still being prepared. Try again after its verified copy is ready.', true],
+    [new ApiError('Too many', 429), 'Too many tries in a short time. Wait a minute, then try again.', true],
+  ])('explains a refused switches load (%s)', async (problem, message, retry) => {
+    switchesApi.get.mockRejectedValue(problem);
+    renderPage('/settings/organization-package?tab=switches');
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(Boolean(screen.queryByRole('button', { name: 'Try again' }))).toBe(retry);
+  });
+
+  it.each([
+    [403, { code: 'module_not_entitled', error: 'x' }, 'Firm Operations isn’t in the organization’s package, so it can’t be turned on. A platform administrator can add it.'],
+    [403, { code: 'contained_company_restricted', error: 'x' }, 'A demo or practice company is selected, so organization changes are turned off. Switch to a live client, then try again.'],
+    [403, { code: 'view_as_forbidden', error: 'x' }, 'Support views can’t change organization switches. Nothing was changed.'],
+    [403, { code: 'mfa_enrollment_required', error: 'Set up two-step sign-in on your own account before turning on Firm Operations.' }, 'Set up two-step sign-in on your own account before turning on Firm Operations. Nothing was changed.'],
+    [429, { error: 'Rate limited' }, 'Too many tries in a short time, so nothing was saved. Wait a minute, then try again.'],
+    [503, { code: 'write_maintenance', error: 'Payroll is briefly paused for maintenance.' }, 'Payroll is briefly paused for maintenance. Nothing was saved. Try again in a few minutes.'],
+  ])('explains a refused switch change (%s %o)', async (status, body, message) => {
+    const user = userEvent.setup();
+    switchesApi.update.mockRejectedValue(new ApiError(String(body.error), status, undefined, body));
+    renderPage('/settings/organization-package?tab=switches');
+    const card = within(await screen.findByRole('region', { name: 'Firm Operations' }));
+    await user.click(card.getByRole('button', { name: 'Turn on Firm Operations' }));
+    await user.click(within(card.getByRole('form')).getByRole('button', { name: 'Turn on Firm Operations' }));
+    expect(await card.findByText(message)).toBeTruthy();
   });
 });

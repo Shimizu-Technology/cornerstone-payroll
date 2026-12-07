@@ -12,7 +12,8 @@ const BILLABLE_STAFF_NOTE = 'Counts active organization admins, admins, managers
 
 /** The seasonal boost ended and today's active staff are above the regular seats. */
 function seasonalBoostLapsed(seats: CapacitySummary['staff_seats']): boolean {
-  return !seats.seasonal_boost_active && Boolean(seats.seasonal_seats_active_until)
+  // A zero boost with a leftover date never "ended" anything.
+  return !seats.seasonal_boost_active && (seats.seasonal_limit ?? 0) > 0 && Boolean(seats.seasonal_seats_active_until)
     && seats.regular_limit !== null && seats.count > seats.regular_limit;
 }
 
