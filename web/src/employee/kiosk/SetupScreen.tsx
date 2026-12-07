@@ -201,6 +201,7 @@ export function SetupScreen({
           ref={connectRef}
           type="button"
           className="k-btn k-btn-ink k-connect"
+          data-lock="fwd"
           disabled={busy || !complete}
           onClick={submit}
         >

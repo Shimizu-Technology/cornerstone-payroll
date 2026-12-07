@@ -232,7 +232,7 @@ export const STRINGS = {
   'failed.exitSub': 'The time clock keeps trying',
   'unconfirmed.b': 'Remember this time and tell your manager. You can take a photo of this screen.',
   'unconfirmed.later': 'You can also sign in again later to check.',
-  'unconfirmed.clears': 'This screen closes in {n} seconds',
+  'unconfirmed.clears': 'This screen closes in {time}',
 
   // Success (4.12)
   'success.clock_in': "You're clocked in",
@@ -248,7 +248,7 @@ export const STRINGS = {
   'success.leavingDetail': 'Nothing was clocked in or out. Tell your manager what time you started today.',
   'success.breakStarted': "{type} · {pay}. Sign in again when you're back.",
   'success.breakEnded': '{type}: {dur} · {pay}',
-  'success.clears': 'This screen closes in {n} seconds',
+  'success.clears': 'This screen closes in {time}',
   'success.moreTime': 'More time added',
   'success.done': 'Done',
   'success.fixLater': 'Tapped the wrong thing? Tell your manager. They can fix it in Payroll.',
@@ -355,6 +355,12 @@ export const STRINGS = {
   'time.seconds': '{n} seconds',
   'dur.hm': '{h} h {m} min',
   'dur.m': '{m} min',
+  'dur.word.hour': '1 hour',
+  'dur.word.hours': '{n} hours',
+  'dur.word.minute': '1 minute',
+  'dur.word.minutes': '{n} minutes',
+  'region.actions': 'Actions',
+  'region.answers': 'Answers',
 } as const;
 
 export type StringKey = keyof typeof STRINGS;
