@@ -35,7 +35,7 @@ module Api
         end
 
         def require_statement_email!
-          return head :not_found if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+          return head :not_found if impersonated_session? || @employee_link.nil?
 
           module_switched_off unless WorkerStatements.available?(@employee_link.company)
         end

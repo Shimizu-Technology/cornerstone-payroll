@@ -3,7 +3,7 @@ import { Download } from 'lucide-react';
 import { API_BASE_URL } from './config';
 import { savePdf } from './download';
 import { useDocumentTitle } from './hooks';
-import { currentStatementLinkToken, parseLinkSummary, type LinkSummary } from './statementLinkToken';
+import { currentStatementLinkToken, forgetStatementLinkToken, parseLinkSummary, TERMINAL_STATES, type LinkSummary } from './statementLinkToken';
 import { EmpButton, FormMessage } from './ui';
 
 // The page behind an emailed pay stub link (#880):
@@ -58,10 +58,12 @@ export function StatementLinkScreen(): ReactElement {
     try {
       const response = await linkRequest('lookup', token);
       if (response.status === 404) {
+        forgetStatementLinkToken();
         setView({ status: 'missing' });
         return;
       }
       const link = response.ok ? parseLinkSummary(await response.json()) : null;
+      if (link && TERMINAL_STATES.has(link.state)) forgetStatementLinkToken();
       setView(link ? { status: 'ready', link } : { status: 'error' });
     } catch {
       setView({ status: 'error' });
@@ -103,13 +105,13 @@ export function StatementLinkScreen(): ReactElement {
         )}
         {view.status === 'ready' && (
           <>
-            <p className="emp-lead">
-              {view.link.firstName ? `Hi ${view.link.firstName}. ` : ''}Here&apos;s your pay stub from {view.link.employer} for {payDateLabel(view.link.payDate)}.
-            </p>
             {view.link.state === 'active' ? (
               <>
+                <p className="emp-lead">
+                  {view.link.firstName ? `Hi ${view.link.firstName}. ` : ''}Here&apos;s your pay stub from {view.link.employer} for {payDateLabel(view.link.payDate ?? '')}.
+                </p>
                 <p className="text-[0.95rem] text-neutral-700">
-                  {view.link.usesLeft === 1 ? '1 download left' : `${view.link.usesLeft} downloads left`}, until {expiryLabel(view.link.expiresAt)} (Guam time).
+                  {view.link.usesLeft === 1 ? '1 download left' : `${view.link.usesLeft} downloads left`}, until {expiryLabel(view.link.expiresAt ?? '')} (Guam time).
                   Don&apos;t forward this link: anyone with it can open your pay stub.
                 </p>
                 <EmpButton block onClick={() => { void download(view.link); }} disabled={downloading} aria-busy={downloading}>
@@ -118,7 +120,7 @@ export function StatementLinkScreen(): ReactElement {
                 </EmpButton>
               </>
             ) : (
-              <FormMessage tone="info">{view.link.message ?? 'This link isn’t active. Ask your employer to send a new one.'}</FormMessage>
+              <FormMessage tone="info">{view.link.message ?? "This link isn't active. Ask your employer to send a new one."}</FormMessage>
             )}
             {/* Reserved, so the button doesn't move when a problem shows (UI-07). */}
             <p role="alert" className="emp-field-error" style={{ minHeight: '1.5em' }}>{problem}</p>

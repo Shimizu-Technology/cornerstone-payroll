@@ -171,7 +171,8 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
   end
 
   def link_post(action, token)
-    post "/api/v1/public/statement_links/#{action}", params: { token: token }.to_json, headers: { "CONTENT_TYPE" => "application/json" }
+    post "/api/v1/public/statement_links/#{action}", params: { token: token }.to_json,
+      headers: { "CONTENT_TYPE" => "application/json", "HTTP_USER_AGENT" => "RSpec/3.0 (link-spec)" }
     response
   end
 
@@ -235,9 +236,14 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       end
       expect(link_post("download", token)).to have_http_status(:gone)
       expect(response.parsed_body.fetch("code")).to eq("link_used_up")
-      expect(link_post("lookup", token).parsed_body).to include("state" => "used_up", "uses_left" => 0)
+      used_up_body = link_post("lookup", token).parsed_body
+      expect(used_up_body).to include("state" => "used_up", "uses_left" => 0)
+      expect(used_up_body.keys).not_to include("employer", "first_name", "pay_date", "period_start", "period_end", "expires_at")
       expect(audits("worker_statement#link_downloaded").size).to eq(3)
-      expect(audits("worker_statement#link_denied").map { |row| row.metadata["reason"] }).to eq(%w[used_up used_up])
+      denied = audits("worker_statement#link_denied")
+      expect(denied.map { |row| row.metadata["reason"] }).to eq(%w[used_up used_up])
+      expect(denied.map(&:ip_address)).to all(be_present)
+      expect(denied.map(&:user_agent)).to all(be_present)
     end
 
     it "never sends a coworker's stub, an unknown one, or to an unverified address" do
@@ -267,7 +273,7 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(email_own(others.first.id.to_s)).to have_http_status(:created)
       expect(email_own(others.last.id.to_s)).to have_http_status(:created)
       expect(email_own(post_stub!(employee_a, Date.new(2026, 10, 16)).id.to_s)).to have_http_status(:too_many_requests)
-      expect(response.parsed_body.fetch("error")).to include("5 pay stubs today")
+      expect(response.parsed_body.fetch("error")).to include("5 pay stubs in the last 24 hours")
 
       travel 1.day + 1.minute
       expect(email_own(stub_a.id.to_s)).to have_http_status(:created)
@@ -285,7 +291,9 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       email_own(stub_a.id.to_s)
       fresh = emailed_token
       TenantScope.with_company(company.id) { employee_a.update_columns(termination_date: Date.new(2026, 12, 1)) }
-      expect(link_post("lookup", fresh).parsed_body).to include("state" => "inactive")
+      inactive_body = link_post("lookup", fresh).parsed_body
+      expect(inactive_body).to include("state" => "inactive", "uses_left" => 0)
+      expect(inactive_body.keys).not_to include("employer", "first_name", "pay_date", "expires_at")
       expect(link_post("download", fresh)).to have_http_status(:gone)
       expect(link_post("lookup", "x" * 43)).to have_http_status(:not_found)
       expect(link_post("lookup", nil)).to have_http_status(:not_found)
@@ -307,6 +315,29 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(email_own(stub_a.id.to_s)).to have_http_status(:bad_gateway)
       expect(links.map(&:email_status)).to eq([ "failed" ])
       expect(audits("worker_statement#link_failed").first.metadata).to include("error_class" => "Timeout::Error")
+    end
+
+    it "serves the current PDF revision even when the stub was reissued after the link was sent" do
+      # Send a link pointing to rev-1, then post a replacement PDF (rev-2).
+      email_own(stub_a.id.to_s)
+      emitted_token = emailed_token
+
+      # Simulate reissue: mark rev-1 as replaced and create rev-2 for the same payroll_item.
+      new_bytes = "%PDF-1.4 reissued #{stub_a.payroll_item_id}"
+      new_key = "employee_documents/test/#{stub_a.payroll_item_id}-2.pdf"
+      stored[new_key] = new_bytes.b
+      TenantScope.with_company(company.id) do
+        stub_a.update_columns(status: "replaced")
+        EmployeeDocument.create!(
+          company_id: company.id, payroll_item_id: stub_a.payroll_item_id,
+          replaces_document_id: stub_a.id, corrected: true, revision: 2, status: "posted",
+          storage_key: new_key, sha256: Digest::SHA256.hexdigest(new_bytes),
+          posted_at: Time.current, payment_line: "Direct deposit"
+        )
+      end
+
+      expect(link_post("download", emitted_token)).to have_http_status(:ok)
+      expect(response.body).to eq(new_bytes)
     end
   end
 
@@ -514,6 +545,29 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
     supervisor_role = response.parsed_body.fetch("roles").find { |role| role["key"] == "time_supervisor" }
     expect(supervisor_role.fetch("can")).to include(a_string_including("only to the email on that person's record"))
     expect(supervisor_role.fetch("cannot")).to include(a_string_including("See the pay stub, its amounts or the link they send"))
+  end
+
+  describe "per-sender 30/hr rate limit (sender advisory lock)" do
+    let!(:stub_a) { post_stub!(employee_a, Date.new(2026, 11, 27)) }
+    let!(:stub_k) { post_stub!(employee_k, Date.new(2026, 11, 27)) }
+
+    it "counts the sender's own sends across workers and enforces the 30/hr cap" do
+      # Build 30 prior links by the same sender (admin) in the last hour.
+      TenantScope.with_company(company.id) do
+        30.times do |i|
+          WorkerStatementLink.create!(
+            company: company, employee: employee_a, origin: "staff", sent_by_user: admin,
+            statement_ref: stub_a.id.to_s, pay_date: Date.new(2026, 11, 27),
+            recipient_digest: Digest::SHA256.hexdigest("addr#{i}"), token_digest: Digest::SHA256.hexdigest("tok_sender_#{i}"),
+            expires_at: Time.current + 72.hours, max_uses: 3, email_status: "captured", emailed_at: Time.current
+          )
+        end
+      end
+
+      expect(deliver("/api/v1/admin/timekeeping_statements", employee_k, headers: staff_headers)).to have_http_status(:too_many_requests)
+      expect(response.parsed_body.fetch("code")).to eq("statement_send_limited")
+      expect(response.parsed_body.fetch("error")).to include("30 pay stub links in the last hour")
+    end
   end
 
   describe "the dark-merge gate" do

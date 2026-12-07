@@ -26,6 +26,8 @@ export function takeStatementLinkToken(location: { hash: string }): void {
     } catch {
       // Storage full or blocked: the token still lasts until the page reloads.
     }
+  } else {
+    forgetStatementLinkToken();
   }
   window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`);
 }
@@ -58,14 +60,20 @@ export function forgetStatementLinkToken(): void {
 }
 
 // What the link page reads from POST /public/statement_links/lookup.
+export type LinkState = 'active' | 'expired' | 'used_up' | 'revoked' | 'failed' | 'pending' | 'inactive';
+export const TERMINAL_STATES: ReadonlySet<LinkState> = new Set<LinkState>(['expired', 'used_up', 'revoked', 'failed', 'inactive']);
+
 export interface LinkSummary {
-  state: 'active' | 'expired' | 'used_up' | 'revoked' | 'failed' | 'pending' | 'inactive';
+  state: LinkState;
   message: string | null;
-  employer: string;
-  firstName: string | null;
-  payDate: string;
-  expiresAt: string;
   usesLeft: number;
+  // Only present on active links — omitted entirely by the server otherwise.
+  employer?: string;
+  firstName?: string | null;
+  payDate?: string;
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  expiresAt?: string;
 }
 
 function summaryRecord(value: unknown): Record<string, unknown> | null {
@@ -75,16 +83,21 @@ function summaryRecord(value: unknown): Record<string, unknown> | null {
 export function parseLinkSummary(data: unknown): LinkSummary | null {
   const body = summaryRecord(data);
   const state = body?.state;
-  const states = ['active', 'expired', 'used_up', 'revoked', 'failed', 'pending', 'inactive'] as const;
-  if (!body || typeof state !== 'string' || !(states as readonly string[]).includes(state)) return null;
-  if (typeof body.employer !== 'string' || typeof body.pay_date !== 'string' || typeof body.expires_at !== 'string') return null;
-  return {
-    state: state as LinkSummary['state'],
+  const states: readonly string[] = ['active', 'expired', 'used_up', 'revoked', 'failed', 'pending', 'inactive'];
+  if (!body || typeof state !== 'string' || !states.includes(state)) return null;
+  const summary: LinkSummary = {
+    state: state as LinkState,
     message: typeof body.message === 'string' ? body.message : null,
-    employer: body.employer,
-    firstName: typeof body.first_name === 'string' ? body.first_name : null,
-    payDate: body.pay_date,
-    expiresAt: body.expires_at,
     usesLeft: typeof body.uses_left === 'number' ? body.uses_left : 0,
   };
+  if (state === 'active') {
+    if (typeof body.employer !== 'string' || typeof body.pay_date !== 'string' || typeof body.expires_at !== 'string') return null;
+    summary.employer = body.employer;
+    summary.firstName = typeof body.first_name === 'string' ? body.first_name : null;
+    summary.payDate = body.pay_date;
+    summary.periodStart = typeof body.period_start === 'string' ? body.period_start : null;
+    summary.periodEnd = typeof body.period_end === 'string' ? body.period_end : null;
+    summary.expiresAt = body.expires_at;
+  }
+  return summary;
 }

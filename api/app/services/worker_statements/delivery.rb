@@ -178,6 +178,7 @@ module WorkerStatements
       token = WorkerStatementLink.generate_token
       sent = WorkerStatements.with_locked_company(company) do |locked_company|
         actor, employee = yield(locked_company)
+        WorkerStatements.lock_sender!(actor.id) unless origin == "self"
         WorkerStatements.lock_worker!(employee.id)
         request = lock_open_request!(locked_company, employee, request_id) if request_id
         recipient = recipient_for!(locked_company, employee, origin)

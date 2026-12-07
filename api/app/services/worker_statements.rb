@@ -21,6 +21,7 @@ module WorkerStatements
   POSITIVE_ID = /\A[1-9]\d{0,18}\z/
   REASON_MAX = 500
   ADVISORY_LOCK_NAMESPACE = 710_880
+  SENDER_ADVISORY_LOCK_NAMESPACE = 710_881
 
   STAFF_SCOPE = :staff
   SUPERVISOR_SCOPE = :supervisor
@@ -28,11 +29,11 @@ module WorkerStatements
 
   # Durable limits counted from saved rows, under the worker's advisory lock.
   LIMITS = {
-    self_sends: { max: 5, window: 1.day, message: "You've emailed yourself 5 pay stubs today. Try again tomorrow." },
-    sends_to_worker: { max: 10, window: 1.day, message: "10 pay stub links have already gone to this worker today. Try again tomorrow." },
+    self_sends: { max: 5, window: 1.day, message: "You've emailed yourself 5 pay stubs in the last 24 hours. Try again later." },
+    sends_to_worker: { max: 10, window: 1.day, message: "10 pay stub links have already gone to this worker in the last 24 hours. Try again later." },
     sends_by_sender: { max: 30, window: 1.hour, message: "You've sent 30 pay stub links in the last hour. Wait a few minutes and try again." },
-    per_statement: { max: 3, window: 1.day, message: "This pay stub has already been emailed 3 times today. Try again tomorrow." },
-    kiosk_requests: { max: 3, window: 1.day, message: "You've asked for your pay stub 3 times today. The office will follow up." }
+    per_statement: { max: 3, window: 1.day, message: "This pay stub has already been emailed 3 times in the last 24 hours. Try again later." },
+    kiosk_requests: { max: 3, window: 1.day, message: "You've asked for your pay stub 3 times in the last 24 hours. The office will follow up." }
   }.freeze
 
   NotFoundError = Timekeeping::Kiosk::NotFoundError
@@ -72,6 +73,7 @@ module WorkerStatements
 
   def available?(company)
     company.present? && company.demo? && !company.practice_copy? && company.active? &&
+      company.operating? && company.organization&.active? &&
       ModuleSwitch.on?(company, SWITCH_KEY) && CompanyFeatures.for(company).employee_portal_feature?(:stubs)
   end
 
@@ -104,6 +106,13 @@ module WorkerStatements
     key = Integer(employee_id) % 2_147_483_647
     ApplicationRecord.connection.execute(
       ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(?, ?)", ADVISORY_LOCK_NAMESPACE, key ])
+    )
+  end
+
+  def lock_sender!(actor_id)
+    key = Integer(actor_id) % 2_147_483_647
+    ApplicationRecord.connection.execute(
+      ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(?, ?)", SENDER_ADVISORY_LOCK_NAMESPACE, key ])
     )
   end
 

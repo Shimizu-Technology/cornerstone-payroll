@@ -35,7 +35,9 @@ module Api
           end
 
           link_id, company_id = resolved
-          TenantScope.with_company(company_id) { yield WorkerStatements::LinkAccess.new(link_id: link_id) }
+          Current.set(request_id: request.request_id, ip_address: request.remote_ip, user_agent: request.user_agent) do
+            TenantScope.with_company(company_id) { yield WorkerStatements::LinkAccess.new(link_id: link_id) }
+          end
         end
 
         def set_no_store_headers!

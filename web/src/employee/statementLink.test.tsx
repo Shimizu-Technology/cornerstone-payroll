@@ -9,6 +9,7 @@ const ACTIVE = {
   state: 'active', message: null, employer: 'Harbor Finch Kitchen', first_name: 'Kai', pay_date: '2026-11-27',
   period_start: '2026-11-14', period_end: '2026-11-21', expires_at: '2026-12-10T23:00:00Z', uses_left: 3,
 };
+const USED_UP = { state: 'used_up', uses_left: 0, message: 'This link has been used the most times it can. Ask your employer to send a new one.' };
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -53,20 +54,43 @@ describe('emailed pay stub link (#880)', () => {
     expect(screen.getByRole('button', { name: /Download pay stub/ })).toBeTruthy();
   });
 
-  it('explains a used-up link and a missing one', async () => {
+  it('explains a used-up link without leaking employer/pay-date metadata, and forgets the token', async () => {
     window.history.replaceState(null, '', `/pay-stub#link=${TOKEN}`);
     takeStatementLinkToken(window.location);
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({
-      ...ACTIVE, state: 'used_up', uses_left: 0, message: 'This link has been used the most times it can. Ask your employer to send a new one.',
-    }));
+    expect(currentStatementLinkToken()).toBe(TOKEN);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(USED_UP));
     render(<StatementLinkScreen />);
     expect(await screen.findByText(/used the most times it can/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Download pay stub/ })).toBeNull();
+    // No greeting, employer or pay-date shown for non-active state.
+    expect(screen.queryByText(/Hi Kai/)).toBeNull();
+    expect(screen.queryByText(/Harbor Finch Kitchen/)).toBeNull();
+    // Token cleared from storage on terminal state.
+    expect(currentStatementLinkToken()).toBeNull();
     cleanup();
 
     forgetStatementLinkToken();
     render(<StatementLinkScreen />);
     expect(screen.getByText(/This link isn.t valid/)).toBeTruthy();
+  });
+
+  it('forgets the token on a 404 response', async () => {
+    window.history.replaceState(null, '', `/pay-stub#link=${TOKEN}`);
+    takeStatementLinkToken(window.location);
+    expect(currentStatementLinkToken()).toBe(TOKEN);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ code: 'link_not_found' }, 404));
+    render(<StatementLinkScreen />);
+    expect(await screen.findByText(/This link isn.t valid/)).toBeTruthy();
+    expect(currentStatementLinkToken()).toBeNull();
+  });
+
+  it('forgets the token on a malformed hash fragment', () => {
+    window.history.replaceState(null, '', `/pay-stub#link=short`);
+    // Store a good token first so we can verify it is cleared.
+    takeStatementLinkToken({ hash: `#link=${TOKEN}` });
+    expect(currentStatementLinkToken()).toBe(TOKEN);
+    takeStatementLinkToken({ hash: '#link=bad-token' });
+    expect(currentStatementLinkToken()).toBeNull();
   });
 
   it('shows a refused download without moving the button', async () => {
@@ -83,8 +107,17 @@ describe('emailed pay stub link (#880)', () => {
   });
 
   it('parses only the expected shape', () => {
-    expect(parseLinkSummary(ACTIVE)).toMatchObject({ state: 'active', firstName: 'Kai', usesLeft: 3 });
+    expect(parseLinkSummary(ACTIVE)).toMatchObject({ state: 'active', firstName: 'Kai', usesLeft: 3, employer: 'Harbor Finch Kitchen' });
     expect(parseLinkSummary({ ...ACTIVE, state: 'other' })).toBeNull();
+    // Active without required active-only fields fails.
     expect(parseLinkSummary({ state: 'active' })).toBeNull();
+    // Non-active succeeds without employer/pay_date/expires_at.
+    const usedUp = parseLinkSummary(USED_UP);
+    expect(usedUp).not.toBeNull();
+    expect(usedUp?.state).toBe('used_up');
+    expect(usedUp?.usesLeft).toBe(0);
+    expect(usedUp).not.toHaveProperty('employer');
+    expect(usedUp).not.toHaveProperty('payDate');
+    expect(usedUp).not.toHaveProperty('expiresAt');
   });
 });

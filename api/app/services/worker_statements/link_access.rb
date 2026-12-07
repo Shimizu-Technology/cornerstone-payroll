@@ -39,16 +39,18 @@ module WorkerStatements
       link = WorkerStatementLink.includes(:company, :employee).find(@link_id)
       state = state_for(link)
       deny!(link, state) unless state == "active"
+      return { state: state, message: UNAVAILABLE[state], uses_left: 0 } unless state == "active"
+
       {
         state: state,
-        message: UNAVAILABLE[state],
+        message: nil,
         employer: link.company.name,
         first_name: link.employee.first_name.to_s.squish.presence,
         pay_date: link.pay_date.iso8601,
         period_start: link.period_start&.iso8601,
         period_end: link.period_end&.iso8601,
         expires_at: link.expires_at.iso8601,
-        uses_left: state == "active" ? link.uses_left : 0
+        uses_left: link.uses_left
       }
     end
 
@@ -57,7 +59,7 @@ module WorkerStatements
     def download!
       denial = nil
       reserved = WorkerStatementLink.transaction do
-        link = WorkerStatementLink.lock("FOR UPDATE").includes(:company, :employee).find(@link_id)
+        link = WorkerStatementLink.lock("FOR UPDATE OF worker_statement_links").includes(:company, :employee).find(@link_id)
         state = state_for(link)
         next denial = [ link, state ] unless state == "active"
 
@@ -95,9 +97,10 @@ module WorkerStatements
     end
 
     def current_document(link)
-      return unless WorkerStatements.find_sendable(link.company_id, link.employee_id, link.statement_ref)
+      entry = WorkerStatements.find_sendable(link.company_id, link.employee_id, link.statement_ref)
+      return unless entry
 
-      WorkerStatements.statements_for(link.company_id, link.employee_id).pdf_document(link.statement_ref)
+      WorkerStatements.statements_for(link.company_id, link.employee_id).pdf_document(entry.id)
     end
 
     def refund!(link)

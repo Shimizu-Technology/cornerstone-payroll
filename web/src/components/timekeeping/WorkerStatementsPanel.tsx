@@ -39,7 +39,7 @@ function periodLabel(statement: Pick<SendableStatement, 'period_start' | 'period
 function failureMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError && error.status === 404) {
     const code = (error.data as { code?: unknown } | undefined)?.code;
-    if (code === 'statement_not_found') return 'That pay stub isn’t available to send anymore. Refresh and choose another.';
+    if (code === 'statement_not_found') return "That pay stub isn't available to send anymore. Refresh and choose another.";
     return 'This worker or request is no longer in your list. Refresh to see the current list.';
   }
   if (error instanceof ApiError && error.status === 403 && (error.data as { code?: unknown } | undefined)?.code === 'impersonated') {
@@ -129,7 +129,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
     if (dialogue?.step !== 'dismiss') return;
     const reason = dialogue.reason.trim();
     if (!reason) {
-      setDialogue({ ...dialogue, error: 'Say why you’re closing this request.' });
+      setDialogue({ ...dialogue, error: "Say why you're closing this request." });
       return;
     }
     setBusy(dialogue.request.id);
@@ -144,7 +144,9 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
     }
   };
 
-  if (hidden) return null;
+  if (hidden) return (
+    <p className="text-sm text-neutral-500">Pay stub sending is not available for this company right now.</p>
+  );
 
   const limits = help?.limits;
   const intro = audience === 'supervisor'
@@ -255,7 +257,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
             <p className="text-sm text-neutral-600">
               {audience === 'supervisor'
                 ? 'A worker without an email on file needs Payroll to add one to their record first.'
-                : 'Add an email to a worker’s record before sending them a pay stub.'}
+                : "Add an email to a worker's record before sending them a pay stub."}
             </p>
           )}
         </div>

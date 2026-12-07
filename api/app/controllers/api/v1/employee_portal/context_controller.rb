@@ -61,7 +61,8 @@ module Api
         def statement_email_open?
           return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
 
-          WorkerStatements.available?(@employee_link.company) && @employee_link.active?
+          WorkerStatements.available?(@employee_link.company) && @employee_link.active? &&
+            WorkerStatements.current_worker?(@employee_link.employee)
         end
 
         # Profile cards close at a former link's original cutoff, even while a
