@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { StepUpCancelledError, StepUpRequiredError } from './api';
+import { EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
 import { EmployeeAuthContext, type EmployeeAuthValue } from './contexts';
 import { TwoStepScreen, type TwoStepAuto } from './StateScreens';
 
@@ -30,6 +30,12 @@ function renderScreen(kind: 'setup' | 'verify', value: EmployeeAuthValue, auto: 
     </MemoryRouter>
   );
   return { onRetry, ...render(ui), ui };
+}
+
+
+function jwt(claims: Record<string, unknown>): string {
+  const body = btoa(JSON.stringify(claims)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `h.${body}.s`;
 }
 
 afterEach(cleanup);
@@ -110,6 +116,24 @@ describe('TwoStepScreen', () => {
     expect(stepUp).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole('button', { name: 'Verify now' }));
     expect(await screen.findByText(/didn.t finish signing in/)).toBeTruthy();
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it('waits for a just-added phone to reach the token before trying again', async () => {
+    const tokens = [jwt({ two_factor_enabled: false }), jwt({ two_factor_enabled: true, fva: [0, -1] })];
+    const getToken = vi.fn(async () => tokens.shift() ?? jwt({ two_factor_enabled: true, fva: [0, -1] }));
+    const { onRetry } = renderScreen('setup', auth({ secondStepSetUp: true, getToken }), { verify: false, setup: false });
+
+    await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+    expect(getToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('points to sign out and start over when the prompt finished but the API still refuses', async () => {
+    const stepUp = vi.fn().mockRejectedValue(new EmployeeApiError('server', 403));
+    const { onRetry } = renderScreen('verify', auth({ stepUp }), { verify: false, setup: false });
+
+    expect(await screen.findByText(/try again, or sign out and start over below/)).toBeTruthy();
+    expect(screen.queryByText(/internet connection/)).toBeNull();
     expect(onRetry).not.toHaveBeenCalled();
   });
 });

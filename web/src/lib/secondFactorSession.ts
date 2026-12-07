@@ -41,6 +41,14 @@ export function tokenShowsSecondFactorEnrolled(token: string | null | undefined)
 }
 
 /**
+ * Whether a token can be read and shows no second step set up yet. A token
+ * that can't be read (the local preview's) says nothing either way.
+ */
+export function tokenShowsSecondFactorNotEnrolled(token: string | null | undefined): boolean {
+  return Boolean(token) && tokenClaims(token as string) !== null && !tokenShowsSecondFactorEnrolled(token);
+}
+
+/**
  * Whether a Clerk session token shows a finished second step, by the same
  * rule as MfaPolicy.verified_second_factor? (enrolled, and fva[1] >= 0). It
  * reads the token without checking its signature, so it's only a hint for

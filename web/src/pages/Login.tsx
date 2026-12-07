@@ -98,7 +98,7 @@ function MfaPrompt() {
 type VerifyNotice = 'unverified' | 'not_enrolled' | 'failed' | null;
 
 const verifyNoticeText: Record<Exclude<VerifyNotice, null>, string> = {
-  unverified: 'That didn’t finish signing in. Tap Verify now to try again.',
+  unverified: 'That didn’t finish signing in. Tap Verify now to try again, or sign out and start over below.',
   not_enrolled: 'Your phone is still being set up. Wait a moment, then tap Verify now.',
   failed: 'Something went wrong. Check your internet connection, then tap Verify now.',
 };

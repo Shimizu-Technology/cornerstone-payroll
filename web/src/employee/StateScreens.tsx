@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { CircleAlert, LoaderCircle, Lock, Power, RefreshCw, ShieldCheck, Timer, UserX, WifiOff, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { SECOND_FACTOR_REVERIFICATION_HINT, tokenShowsUnfinishedSecondFactor } from '@/lib/secondFactorSession';
-import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, StepUpCancelledError, StepUpRequiredError } from './api';
+import {
+  SECOND_FACTOR_REVERIFICATION_HINT,
+  tokenShowsSecondFactorNotEnrolled,
+  tokenShowsUnfinishedSecondFactor,
+  waitForSecondFactorToken,
+} from '@/lib/secondFactorSession';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
 import { askManager } from './brand';
 import { useBrand, useEmployeeAuth } from './contexts';
 import { useDocumentTitle } from './hooks';
@@ -276,9 +281,13 @@ function SetUpTwoStepScreen({ onRetry, onSignOut, auto }: { onRetry: () => void;
   const brand = useBrand();
   const { secondStepSetUp, getToken } = useEmployeeAuth();
 
-  // A fresh token carries the new setup; the cached one may not.
+  // A fresh token carries the new setup; the cached one may not, and Clerk can
+  // take a moment to put a just-added phone in the token, so try a few times.
   const retryFresh = useCallback((): void => {
-    void getToken({ fresh: true }).catch(() => null).then(onRetry);
+    const settled = (token: string | null): boolean => !tokenShowsSecondFactorNotEnrolled(token);
+    void waitForSecondFactorToken(() => getToken({ fresh: true }).catch(() => null), undefined, settled)
+      .catch(() => false)
+      .then(() => onRetry());
   }, [getToken, onRetry]);
 
   useEffect(() => {
@@ -306,11 +315,13 @@ function VerifyTwoStepScreen({ onVerified, onSignOut, auto }: { onVerified: () =
   const brand = useBrand();
   const { stepUp, getToken } = useEmployeeAuth();
   const [verifying, setVerifying] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // 'unfinished': the API still refused after the prompt; 'other': anything
+  // else, most often the connection.
+  const [failure, setFailure] = useState<'unfinished' | 'other' | null>(null);
 
   const verifyNow = useCallback(async (): Promise<void> => {
     setVerifying(true);
-    setFailed(false);
+    setFailure(null);
     let asked = false;
     try {
       // The first attempt only asks for the prompt: this sign-in is known to
@@ -327,7 +338,9 @@ function VerifyTwoStepScreen({ onVerified, onSignOut, auto }: { onVerified: () =
       });
     } catch (error) {
       setVerifying(false);
-      if (!(error instanceof StepUpCancelledError)) setFailed(true);
+      if (!(error instanceof StepUpCancelledError)) {
+        setFailure(error instanceof EmployeeApiError && error.status === 403 ? 'unfinished' : 'other');
+      }
       return;
     }
     onVerified();
@@ -347,7 +360,11 @@ function VerifyTwoStepScreen({ onVerified, onSignOut, auto }: { onVerified: () =
       <TroubleLink onSignOut={onSignOut} disabled={verifying} />
     </>}>
       <p className="emp-lead" role="status">
-        {failed ? 'That didn’t finish signing in. Check your internet connection, then tap Verify now.' : 'Tap Verify now to finish signing in.'}
+        {failure === 'unfinished'
+          ? 'That didn’t finish signing in. Tap Verify now to try again, or sign out and start over below.'
+          : failure === 'other'
+            ? 'That didn’t finish signing in. Check your internet connection, then tap Verify now.'
+            : 'Tap Verify now to finish signing in.'}
       </p>
       <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
     </FullScreenState>
