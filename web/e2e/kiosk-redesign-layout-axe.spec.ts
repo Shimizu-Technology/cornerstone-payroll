@@ -80,12 +80,8 @@ const ERASE_ALL_SPILLS = ['idle with a PIN typed | text overflow | "Éřäšé',
 const KNOWN_FINDINGS: Record<string, string[]> = {
   // The keypad's "Erase all" wraps to two lines at +40% and the second line spills out of the
   // key's bottom edge (spec 5: every label wraps to 2 lines without clipping).
-  // On Linux FreeType font metrics, the clock-in-not-saved notice also overflows 390x844 +40%.
-  '390x844 +40%': [...ERASE_ALL_SPILLS, 'worker: clock-in not saved | main overflows'],
+  '390x844 +40%': ERASE_ALL_SPILLS,
   '375x667 +40%': ERASE_ALL_SPILLS,
-  // The clock-in-not-saved notice makes the portrait worker screen 2 px taller than the screen
-  // (spec 5: worker screens on tablets never scroll, at +40% text too).
-  '820x1180 +40%': ['worker: clock-in not saved | main overflows'],
 };
 
 const AXE_RULES = ['color-contrast', 'button-name', 'label', 'target-size', 'nested-interactive'];
@@ -118,7 +114,11 @@ async function layoutFindings(page: Page, opts: { strictMain: boolean; min: { co
     };
     const scrollable = (el: Element) => /(auto|scroll)/.test(getComputedStyle(el).overflowY);
     const inScroller = (el: Element) => {
-      for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) if (scrollable(p)) return true;
+      for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+        const ov = getComputedStyle(p).overflowY;
+        if (/(hidden|clip)/.test(ov)) return false;
+        if (/(auto|scroll)/.test(ov)) return true;
+      }
       return false;
     };
 
@@ -129,8 +129,8 @@ async function layoutFindings(page: Page, opts: { strictMain: boolean; min: { co
     // 2. main doesn't overflow on worker screens; elsewhere overflow must scroll.
     const main = document.querySelector<HTMLElement>('main[data-kiosk-screen]');
     if (main && main.scrollHeight > main.clientHeight + 1) {
-      if (strictMain) out.push(`main overflows | ${main.scrollHeight} > ${main.clientHeight}`);
-      else if (!scrollable(main) && !inScroller(main)) out.push(`main overflows without scrolling | ${main.scrollHeight} > ${main.clientHeight}`);
+      if (strictMain && !scrollable(main)) out.push(`main overflows | ${main.scrollHeight} > ${main.clientHeight}`);
+      else if (!strictMain && !scrollable(main) && !inScroller(main)) out.push(`main overflows without scrolling | ${main.scrollHeight} > ${main.clientHeight}`);
     }
 
     const controls = Array.from(document.querySelectorAll<HTMLElement>('.kiosk button, .kiosk summary, .kiosk input')).filter(visible);

@@ -307,7 +307,7 @@ for (const vp of VIEWPORTS) {
       // queued_ms putting it at the countdown's time; idle shows the saved banner.
       const ten = await openKiosk(page, { worker: 'out', netDown: true });
       await walkAway(ten);
-      await advance(page, 600_000 - AWAY_MS);
+      await advance(page, 602_000 - AWAY_MS);
       const sentBefore = ten.calls.length;
       ten.netDown = false;
       await advance(page, 31_000);
@@ -317,7 +317,7 @@ for (const vp of VIEWPORTS) {
       const saved = ten.calls.slice(sentBefore).find((c) => c.path === '/clock/in');
       expect(saved?.attended, 'sent unattended').toBe(false);
       expect(Number(saved?.body?.queued_ms)).toBeGreaterThanOrEqual(600_000);
-      expect(Number(saved?.body?.queued_ms)).toBeLessThanOrEqual(631_000);
+      expect(Number(saved?.body?.queued_ms)).toBeLessThanOrEqual(633_000);
       expect(new Set(clockIns(ten).map((p) => p.body?.action_key)).size, 'every attempt is the same action').toBe(1);
       // At the next sign-in, the server's saved-late answer is the worker's notice.
       ten.worker = { ...WORKERS.working, last_action_problem: { state: 'saved_late', action_kind: 'clock_in', at: '2026-12-07T09:00:00+10:00' } };

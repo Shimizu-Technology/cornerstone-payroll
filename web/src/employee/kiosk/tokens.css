@@ -129,6 +129,11 @@
 /* Manager screens scroll; short phones get a safety scroll on every screen (5, "Scrolling"). */
 .k-body.k-scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; }
 @media (max-width: 599px) and (max-height: 740px) { .k-body { overflow-y: auto; } }
+/* Portrait phones and portrait tablets: worker action screens scroll on overflow (spec 5)
+   so a large notice at +40% text does not trap the Exit button off-screen. */
+@media (max-width: 899px), (orientation: portrait) {
+  .k-body.k-wk-actions { overflow-y: auto; }
+}
 .k-enter { animation: k-fade .15s ease-out; }
 @keyframes k-fade { from { opacity: 0; } to { opacity: 1; } }
 

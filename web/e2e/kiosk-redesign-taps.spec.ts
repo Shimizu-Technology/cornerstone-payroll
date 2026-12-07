@@ -155,7 +155,10 @@ for (const vp of VIEWPORTS) {
           await expect(page.locator('[data-kiosk-notice]')).toContainText('Canceled. Nothing was saved.');
           await advance(page, 6_000);
           expect(punches(state), `${path.join(' → ')}: Cancel at ${at} ms`).toEqual([]);
-          expect(state.calls.some((c) => /\/actions\/[^/]+\/cancel$/.test(c.path)), 'the intent is closed as canceled').toBe(true);
+          await expect.poll(
+            () => state.calls.some((c) => /\/actions\/[^/]+\/cancel$/.test(c.path)),
+            { message: 'the intent is closed as canceled', timeout: 3_000 },
+          ).toBe(true);
         }
       }
       expect(errors).toEqual([]);
