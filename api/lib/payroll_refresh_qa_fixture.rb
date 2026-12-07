@@ -11,6 +11,17 @@ class PayrollRefreshQaFixture
       pay_rate: 18, effective_on: period.end_date + 1).call!
   end
 
+  # Back-pay runs for new hires with no regular pay yet are taxed on their own
+  # (#1057); staff record a review of that warning before approval, as here.
+  def self.review_withholding_warnings!(period, actor)
+    PayrollWageWarnings.new(period).warnings.each do |warning|
+      next unless warning.fetch(:code) == PayrollWageWarnings::SUPPLEMENTAL_STANDALONE
+
+      PayrollWageWarnings.record_review!(period: period, warning_key: warning.fetch(:key), user: actor,
+        reason: "Synthetic QA: back pay for a new hire with no regular pay yet this year.")
+    end
+  end
+
   def self.seed!(output_path:)
     raise "Synthetic QA requires Rails test and E2E_TEST_MODE=true" unless Rails.env.test? && ENV["E2E_TEST_MODE"] == "true"
     raise "Synthetic QA requires an empty application database" if Company.exists? || User.exists? || Employee.exists?
@@ -59,6 +70,7 @@ class PayrollRefreshQaFixture
           item.calculate!
           item.save!
           period.update!(status: "calculated")
+          review_withholding_warnings!(period, actor)
           PayPeriodLifecycleService.new(pay_period: period, actor: actor).approve! if %w[approved committed delivered].include?(status)
           PayPeriodLifecycleService.new(pay_period: period, actor: actor).commit! if %w[committed delivered].include?(status)
           if status == "delivered"
@@ -103,6 +115,7 @@ class PayrollRefreshQaFixture
       multirate_item.calculate!
       multirate_item.save!
       multirate_period.update!(status: "calculated")
+      review_withholding_warnings!(multirate_period, actor)
       multirate_lifecycle = PayPeriodLifecycleService.new(pay_period: multirate_period, actor: actor)
       multirate_lifecycle.approve!
       multirate_lifecycle.commit!

@@ -2,8 +2,9 @@
 
 module ClientOperatingProfiles
   # The firm-defaultable settings as the app resolves them from one profile
-  # version on one date or pay period: the portal preferences through
-  # CompanyFeatures, and the pay-calculation settings through
+  # version on one date or pay period: the portal preferences and the
+  # supplemental withholding method through CompanyFeatures, and the intake
+  # pay-calculation settings through
   # PayrollIntake::EffectiveSettings for each intake format the company could
   # use (what payroll reads; a version 1 workbook baseline's own stored tip
   # treatment, for one, is never used). Comparing two versions' results tells
@@ -22,7 +23,7 @@ module ClientOperatingProfiles
       date = (on || pay_period.end_date).to_date
       features = CompanyFeatures.new(company: company, as_of: date,
         profile: profile || LegacyProfileBuilder.build(company, effective_on: date))
-      feature_keys = PlatformConfigCatalog::SETTING_KEYS - PlatformConfigCatalog::PAY_CALC_KEYS
+      feature_keys = PlatformConfigCatalog::SETTING_KEYS - INTAKE_FIELDS.keys
       result = { "features" => feature_keys.index_with { |key| features.option(key) } }
       source_types.each do |source_type|
         settings = PayrollIntake::EffectiveSettings.for(company: company, source_type: source_type, pay_period: pay_period,

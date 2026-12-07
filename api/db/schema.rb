@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_190000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -372,6 +372,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190000) do
     t.text "source_references"
     t.decimal "ss_rate", precision: 6, scale: 5, default: "0.062", null: false
     t.decimal "ss_wage_base", precision: 12, scale: 2, null: false
+    t.decimal "supplemental_flat_rate", precision: 6, scale: 5, default: "0.22", null: false
+    t.decimal "supplemental_mandatory_rate", precision: 6, scale: 5, default: "0.37", null: false
+    t.decimal "supplemental_mandatory_threshold", precision: 14, scale: 2, default: "1000000.0", null: false
     t.integer "tax_year", null: false
     t.datetime "updated_at", null: false
     t.bigint "updated_by_id"
@@ -381,6 +384,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190000) do
     t.jsonb "withholding_source"
     t.index ["is_active"], name: "index_annual_tax_configs_on_is_active"
     t.index ["tax_year"], name: "index_annual_tax_configs_on_tax_year", unique: true
+    t.check_constraint "supplemental_flat_rate >= 0::numeric AND supplemental_flat_rate < 1::numeric AND supplemental_mandatory_rate >= 0::numeric AND supplemental_mandatory_rate < 1::numeric AND supplemental_mandatory_threshold > 0::numeric", name: "annual_tax_supplemental_rates"
     t.check_constraint "verification_status::text = ANY (ARRAY['draft'::character varying::text, 'verified'::character varying::text])", name: "annual_tax_verification_status"
   end
 
@@ -4424,6 +4428,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190000) do
     t.date "start_date", null: false
     t.string "status", default: "draft"
     t.bigint "superseded_by_id"
+    t.string "supplemental_withholding_method"
+    t.text "supplemental_withholding_method_reason"
+    t.datetime "supplemental_withholding_method_set_at"
+    t.bigint "supplemental_withholding_method_set_by_id"
     t.integer "tax_sync_attempts", default: 0, null: false, comment: "Retired: Cornerstone Tax payroll push was removed; not read or written."
     t.string "tax_sync_idempotency_key", comment: "Retired: Cornerstone Tax payroll push was removed; not read or written."
     t.text "tax_sync_last_error", comment: "Retired: Cornerstone Tax payroll push was removed; not read or written."
@@ -4483,6 +4491,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190000) do
     t.check_constraint "run_purpose::text <> 'off_cycle_tips'::text OR includes_base_salary = false", name: "pay_periods_off_cycle_tips_salary_check"
     t.check_constraint "run_purpose::text = ANY (ARRAY['regular'::character varying::text, 'off_cycle_tips'::character varying::text, 'bonus'::character varying::text, 'commission'::character varying::text, 'correction'::character varying::text, 'final'::character varying::text, 'adjustment'::character varying::text])", name: "pay_periods_run_purpose_check"
     t.check_constraint "run_purpose_source::text = ANY (ARRAY['operator_selected'::character varying::text, 'system_correction'::character varying::text, 'production_migration'::character varying::text, 'legacy_system_default'::character varying::text])", name: "pay_periods_run_purpose_source_check"
+    t.check_constraint "supplemental_withholding_method IS NULL AND supplemental_withholding_method_reason IS NULL OR supplemental_withholding_method IS NOT NULL AND length(btrim(supplemental_withholding_method_reason)) > 0", name: "pay_periods_supplemental_withholding_reason_check"
+    t.check_constraint "supplemental_withholding_method IS NULL OR (supplemental_withholding_method::text = ANY (ARRAY['flat_rate'::character varying, 'aggregate'::character varying]::text[]))", name: "pay_periods_supplemental_withholding_method_check"
     t.check_constraint "test_workspace_role IS NULL OR (test_workspace_role::text = ANY (ARRAY['baseline'::character varying::text, 'practice'::character varying::text]))", name: "pay_periods_test_workspace_role_check"
   end
 
@@ -8360,6 +8370,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190000) do
   add_foreign_key "pay_periods", "pay_periods", column: "test_workspace_source_pay_period_id", on_delete: :restrict
   add_foreign_key "pay_periods", "payroll_intake_sessions", column: "intake_stale_session_id", on_delete: :nullify
   add_foreign_key "pay_periods", "users", column: "promoted_payment_prepared_by_id"
+  add_foreign_key "pay_periods", "users", column: "supplemental_withholding_method_set_by_id"
   add_foreign_key "pay_periods", "users", column: "voided_by_id", on_delete: :nullify
   add_foreign_key "payroll_bridge_overlap_decisions", "companies", on_delete: :restrict
   add_foreign_key "payroll_bridge_overlap_decisions", "historical_paychecks", column: ["historical_paycheck_id", "company_id", "employee_id", "historical_import_batch_id"], primary_key: ["id", "company_id", "employee_id", "historical_import_batch_id"], name: "fk_bridge_overlap_import_identity", on_delete: :restrict

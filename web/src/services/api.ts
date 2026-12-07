@@ -1207,6 +1207,10 @@ export interface TaxConfig {
   medicare_rate: number;
   additional_medicare_rate: number;
   additional_medicare_threshold: number;
+  // Decimal strings (#1057).
+  supplemental_flat_rate: string;
+  supplemental_mandatory_rate: string;
+  supplemental_mandatory_threshold: string;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -1741,6 +1745,10 @@ export const payPeriodsApi = {
   reviewWageWarning: (id: number, companyId: number, warningKey: string, reason: string) =>
     api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
       `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }
+    ),
+  setSupplementalWithholdingMethod: (id: number, companyId: number, method: import('@/types').SupplementalWithholdingMethod | null, reason: string) =>
+    api.patch<PayPeriodResponse>(
+      `/admin/pay_periods/${id}/supplemental_withholding_method`, { supplemental_withholding_method: method, reason }, { companyId }
     ),
   publishAireCalendar: (id: number) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; created: boolean }>(

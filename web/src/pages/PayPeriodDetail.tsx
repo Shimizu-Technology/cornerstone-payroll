@@ -1,4 +1,5 @@
 import { PayRunWageWarnings } from './pay-periods/pay-run/PayRunWageWarnings';
+import { PayRunSupplementalWithholding } from './pay-periods/pay-run/PayRunSupplementalWithholding';
 import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
 import { PayRunCloseoutChecklist } from '@/components/payroll/PayRunCloseoutChecklist';
 import { canWriteCompany } from '@/lib/company-write-access';
@@ -167,6 +168,9 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
       <section hidden={activeTab !== 'work'} aria-label="Payroll workspace" className="space-y-6">
         {sections.processing.isCalculated && sections.processing.payrollItems.length === 0 && <div role="status" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900"><p className="font-semibold">This run has no saved pay</p><p>Open Hours and use Enter pay to re-enter each employee’s hours and adjustments from your source records, then calculate payroll. Recalculating alone cannot restore missing hours.</p></div>}
         <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)} />
+        <PayRunSupplementalWithholding key={`${payPeriod.id}:${payPeriod.supplemental_withholding?.resolution.method}:${payPeriod.supplemental_withholding?.resolution.source}`}
+          payPeriod={payPeriod} canEdit={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)}
+          onChanged={() => sections.corrections.loadPayPeriod(payPeriod.id, true, true)} />
         <PayRunSteps sections={sections} />
         {payPeriod.status === 'committed' && (
           <PayrollCommitReceiptCard

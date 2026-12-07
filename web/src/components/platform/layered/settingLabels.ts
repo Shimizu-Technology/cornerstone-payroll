@@ -18,6 +18,10 @@ export const SETTING_VALUE_LABELS: Record<string, Record<string, string>> = {
     aligned: 'Aligned',
     warn_if_offset: 'Warn if offset',
   },
+  'withholding.supplemental_method': {
+    flat_rate: 'Flat supplemental rate',
+    aggregate: 'Aggregate with regular pay',
+  },
 };
 
 const BOOLEAN_LABELS: Record<string, [string, string]> = {
