@@ -101,5 +101,8 @@ RSpec.describe BankingCalendar do
     expect { described_class.business_day?(d("2024-12-31"), calendar: "fed_only") }
       .to raise_error(BusinessCalendar::UnsupportedYearError)
     expect { described_class.business_day?(d("2027-01-04"), calendar: "guam") }.to raise_error(ArgumentError)
+    # Weekends are validated too, not read as closed without a check.
+    expect { described_class.business_day?(d("2046-01-06"), calendar: "fed_only") }.to raise_error(BusinessCalendar::UnsupportedYearError)
+    expect { described_class.business_day?(d("2027-01-02"), calendar: "guam") }.to raise_error(ArgumentError)
   end
 end

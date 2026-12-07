@@ -187,17 +187,60 @@ RSpec.describe PaydayRule do
       expect(decision.reason).to include("leaves only 1 day")
     end
 
-    it "uses an approved payday exception's longer limit for forward shifts" do
-      schedule = spike_schedule
-      allow(schedule).to receive_messages(payday_exception?: true, payday_exception_reason: "Approved", pay_date_offset_days: 6)
-      decision = described_class.decide_for(schedule, d("2026-12-26"), rule: "next_business_day", calendar: "fed_and_guam")
-      expect(decision.limit_on).to eq(d("2027-01-01"))
+    it "uses an approved payday exception's longer limit only until it expires" do
+      approver = create(:user, company: spike, role: "super_admin")
+      schedule = persist_legacy_configuration(CompanyPaySchedule, company: spike, frequency: "biweekly", period_rule: "biweekly",
+        period_start_weekday: 0, period_anchor_date: d("2026-12-13"), pay_date_rule: "days_after_period_end", pay_date_offset_days: 10,
+        payday_exception_reason: "Approved funding delay", payday_exception_ends_on: d("2027-01-31"), timezone: "Pacific/Guam",
+        source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: approver, confirmed_at: Time.current,
+        notes: "Synthetic confirmation", effective_on: d("2026-01-01"))
+      # Tue Jul 21, 2026 (Liberation Day) is 10 days after Sat Jul 11, inside the exception.
+      active = described_class.decide_for(schedule, d("2026-07-11"), rule: "next_business_day", calendar: "fed_and_guam")
+      expect(active).to have_attributes(limit_on: d("2026-07-21"), status: "needs_decision")
+      expect(active.reason).to include("approved 10-day payday exception")
+      # Tue Nov 2, 2027 (All Souls' Day) falls after the exception ended: back to 7 days.
+      expired = described_class.decide_for(schedule, d("2027-10-23"), rule: "next_business_day", calendar: "fed_and_guam")
+      expect(expired).to have_attributes(limit_on: d("2027-10-30"))
+      expect(expired.reason).to include("7-day limit (22 GCA § 3201)")
     end
 
     it "reports calendar_unavailable instead of silently not shifting outside the supported years" do
       decision = described_class.decide_for(spike_schedule, d("2046-01-06"), rule: "keep_in_calendar_year", calendar: "fed_and_guam")
       expect(decision).to have_attributes(status: "calendar_unavailable", pay_on: decision.scheduled_on)
       expect(decision.reason).to include("isn't supported", "Check this pay date by hand")
+    end
+  end
+
+  describe ".proposed_pay_date and .recorded_payday" do
+    it "never offers an unconfirmed year change to non-interactive callers" do
+      set_payday_settings(spike, rule: "keep_in_calendar_year")
+      expect(described_class.proposed_pay_date(spike_schedule, d("2026-12-26"))).to eq(d("2027-01-01"))
+      expect(described_class.proposed_pay_date(spike_schedule, d("2026-06-27"))).to eq(d("2026-07-02"))
+    end
+
+    it "keeps a period's recorded payday when the rule changes later" do
+      period = PayPeriod.create!(company: spike, start_date: d("2026-06-14"), end_date: d("2026-06-27"), pay_date: d("2026-07-03"))
+      set_payday_settings(spike, rule: "keep_in_calendar_year")
+      expect(described_class.recorded_payday(spike_schedule, period)).to eq(d("2026-07-03"))
+      period.update_columns(pay_date: d("2026-07-02"), scheduled_pay_date: d("2026-07-03"), pay_date_shift_reason: "Moved.")
+      expect(described_class.recorded_payday(spike_schedule, period)).to eq(d("2026-07-02"))
+    end
+  end
+
+  describe ".year_calendar settings" do
+    it "keeps a rule passed without a calendar, and resolves each period on its own date otherwise" do
+      expect(described_class.year_calendar(spike_schedule, 2026, rule: "keep_in_calendar_year")[:count]).to eq(27)
+      profile = set_payday_settings(spike, rule: "keep_in_calendar_year")
+      profile.update_columns(effective_on: d("2026-12-13"))
+      expect(described_class.year_calendar(spike_schedule, 2026)[:count]).to eq(27)
+    end
+
+    it "counts a void-and-redo replacement run's pay date" do
+      voided = PayPeriod.create!(company: spike, start_date: d("2026-12-13"), end_date: d("2026-12-26"), pay_date: d("2027-01-01"))
+      voided.update_columns(correction_status: "voided")
+      replacement = PayPeriod.create!(company: spike, start_date: d("2026-12-13"), end_date: d("2026-12-26"), pay_date: d("2026-12-31"))
+      replacement.update_columns(correction_status: "correction")
+      expect(described_class.year_calendar(spike_schedule, 2026, rule: "no_shift", calendar: "fed_and_guam")[:count]).to eq(27)
     end
   end
 
@@ -215,6 +258,9 @@ RSpec.describe PaydayRule do
       expect(described_class.pay_date_follows_schedule?(spike_schedule, d("2026-12-26"), d("2026-12-31"))).to be(false)
       period = PayPeriod.new(scheduled_pay_date: d("2027-01-01"), pay_date: d("2026-12-31"), pay_date_shift_reason: "Confirmed by staff.")
       expect(described_class.pay_date_follows_schedule?(spike_schedule, d("2026-12-26"), d("2026-12-31"), pay_period: period)).to be(true)
+      # A confirmed date the rule could never have chosen stays off-schedule.
+      period.pay_date = d("2026-12-29")
+      expect(described_class.pay_date_follows_schedule?(spike_schedule, d("2026-12-26"), d("2026-12-29"), pay_period: period)).to be(false)
     end
   end
 end

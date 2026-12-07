@@ -58,10 +58,32 @@ RSpec.describe "Payday rule on pay period create and edit", type: :request do
     expect(json).to include("pay_date" => "2026-12-31", "scheduled_pay_date" => "2027-01-01")
     expect(json.fetch("pay_date_shift_reason")).to include("New Year's Day", "Confirmed by staff.")
 
+    # The confirmation adds an audit entry; the normal create audit still runs.
+    expect(AuditLog.where(action: "pay_periods#create", record_id: json.fetch("id"))).to exist
     audit = AuditLog.find_by!(action: "pay_date_confirmed", record_id: json.fetch("id"))
     expect(audit.user_id).to eq(admin_user.id)
     expect(audit.metadata).to include("scheduled_pay_date" => "2027-01-01", "chosen_pay_date" => "2026-12-31",
       "year_change" => true, "rule" => "keep_in_calendar_year", "projected_pay_counts" => { "2027" => 26, "2026" => 27 })
+  end
+
+  it "requires confirmation for any pay date on a period the rule couldn't settle, such as the late Jan 4" do
+    choose_rule("keep_in_calendar_year")
+    post "/api/v1/admin/pay_periods", params: { pay_period: spike_period.merge(pay_date: "2027-01-04") }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("Confirm this pay date")
+
+    post "/api/v1/admin/pay_periods", params: { pay_period: spike_period.merge(pay_date: "2027-01-04"), confirm_pay_date: true }
+    expect(response).to have_http_status(:created)
+    expect(AuditLog.find_by!(action: "pay_date_confirmed", record_id: response.parsed_body.dig("pay_period", "id")).metadata)
+      .to include("chosen_pay_date" => "2027-01-04", "year_change" => false, "rule_status" => "needs_decision")
+  end
+
+  it "checks the pay date when a draft becomes a regular run without date changes" do
+    period = PayPeriod.create!(company: company, start_date: d("2026-12-13"), end_date: d("2026-12-26"), pay_date: d("2026-12-31"),
+      run_purpose: "bonus", includes_base_salary: false, includes_recurring_items: false)
+    patch "/api/v1/admin/pay_periods/#{period.id}", params: { pay_period: { run_purpose: "regular" } }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("Confirm the year change")
   end
 
   it "requires confirmation for any pay date in another year than the scheduled one, even without a rule" do
@@ -115,6 +137,20 @@ RSpec.describe "Payday rule on pay period create and edit", type: :request do
     july = calendar.fetch("pay_dates").find { |row| row["scheduled_on"] == "2026-07-03" }
     expect(july).to include("pay_on" => "2026-07-02", "status" => "shifted")
     expect(calendar.fetch("flags").sole).to include("code" => "extra_payday", "count" => 27)
+  end
+
+  it "clears a recorded rule shift when a committed pay date is corrected" do
+    period = PayPeriod.create!(company: company, start_date: d("2026-06-14"), end_date: d("2026-06-27"), pay_date: d("2026-07-02"))
+    period.update_columns(status: "committed", scheduled_pay_date: d("2026-07-03"), pay_date_shift_reason: "Moved.")
+    PayPeriodPayDateCorrectionService.call(pay_period: period, new_pay_date: d("2026-07-01"), reason: "Clerical", actor: admin_user)
+    expect(period.reload).to have_attributes(pay_date: d("2026-07-01"), pay_date_shift_reason: nil)
+    expect(PaydayRule.pay_date_follows_schedule?(schedule, period.end_date, period.pay_date, pay_period: period)).to be(false)
+  end
+
+  it "defaults the payday calendar to this year" do
+    get "/api/v1/admin/pay_schedule_settings/payday_calendar"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("payday_calendar", "year")).to eq(PayrollBusinessClock.today.year)
   end
 
   it "shows the company's payday rule on the pay schedule settings" do

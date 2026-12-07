@@ -89,12 +89,24 @@ module PaydayRule
       Decider.new(schedule: schedule, period_end: period_end, scheduled_on: scheduled_on, rule: rule, calendar: calendar).call
     end
 
-    # The pay date to offer for a period that doesn't exist yet: the rule's
-    # date (a needs_decision proposal still needs staff to confirm it when the
-    # period is created), or the scheduled date.
+    # The pay date non-interactive callers show for a period that doesn't
+    # exist yet: the rule's shifted date, or the scheduled date. A
+    # needs_decision proposal is never used without staff confirming it.
     def proposed_pay_date(schedule, period_end)
       decision = decide_for(schedule, period_end)
-      decision ? decision.pay_on : schedule&.scheduled_pay_date_for(period_end)
+      return schedule&.scheduled_pay_date_for(period_end) unless decision
+
+      decision.shifted? ? decision.pay_on : decision.scheduled_on
+    end
+
+    # The payday an existing period was scheduled for, as recorded when it was
+    # saved: its stored date when the rule moved it, otherwise the nominal
+    # date. A later rule change never re-dates an existing period.
+    def recorded_payday(schedule, pay_period)
+      scheduled_on = schedule&.scheduled_pay_date_for(pay_period.end_date)
+      return scheduled_on unless scheduled_on && recorded_rule_shift?(pay_period, scheduled_on)
+
+      pay_period.pay_date
     end
 
     # Whether a regular period's pay date follows its schedule: the scheduled
@@ -107,13 +119,24 @@ module PaydayRule
       scheduled_on = schedule.scheduled_pay_date_for(period_end)
       return false unless scheduled_on
       return true if pay_date == scheduled_on
-      if pay_period && pay_period.scheduled_pay_date == scheduled_on && pay_period.pay_date == pay_date &&
-          pay_period.pay_date_shift_reason.present?
-        return true
-      end
+      return true if pay_period && pay_period.pay_date == pay_date && recorded_rule_shift?(pay_period, scheduled_on)
 
       decision = decide_for(schedule, period_end)
       decision.shifted? && decision.pay_on == pay_date
+    end
+
+    # A shift recorded on the period that the rule could have made: the
+    # business day just before or after the scheduled date on either bank
+    # calendar. A staff-confirmed date elsewhere stays off-schedule.
+    def recorded_rule_shift?(pay_period, scheduled_on)
+      return false unless pay_period.scheduled_pay_date == scheduled_on && pay_period.pay_date_shift_reason.present?
+
+      BankingCalendar::CALENDARS.any? do |calendar|
+        [ BankingCalendar.previous_business_day(scheduled_on, calendar: calendar),
+          BankingCalendar.next_business_day(scheduled_on, calendar: calendar) ].include?(pay_period.pay_date)
+      end
+    rescue BusinessCalendar::UnsupportedYearError
+      false
     end
 
     # Period ends a schedule produces between two dates (inclusive), by its
@@ -147,12 +170,19 @@ module PaydayRule
     # A regular pay period that already exists for a period end counts with
     # its stored pay date (status "recorded"), so a confirmed year change
     # shows in the counts; the rest are projected by the rule.
+    #
+    # Without a forced rule or calendar, each period uses the settings in
+    # effect on its own period end (as decide_for does); the header shows the
+    # settings in effect today, or at the year's edge.
     def year_calendar(schedule, year, rule: nil, calendar: nil)
-      rule, calendar = settings_for(schedule.company, on: Date.new(year, 1, 1)) if rule.nil? || calendar.nil?
+      header_on = PayrollBusinessClock.today.clamp(Date.new(year, 1, 1), Date.new(year, 12, 31))
+      header_rule, header_calendar = settings_for(schedule.company, on: header_on) if rule.nil? || calendar.nil?
       ends = period_ends(schedule, from: Date.new(year - 1, 11, 1), to: Date.new(year, 12, 31))
       recorded = recorded_periods(schedule, ends)
+      tracking = tracking_for(schedule.company)
       rows = ends.filter_map do |period_end|
-        decision = decide(schedule, period_end, rule, calendar)
+        period_rule, period_calendar = settings_for(schedule.company, on: period_end) if rule.nil? || calendar.nil?
+        decision = decide(schedule, period_end, rule || period_rule, calendar || period_calendar, tracking)
         next unless decision
 
         period = recorded[period_end]
@@ -166,12 +196,16 @@ module PaydayRule
       listed = rows.select { |row| in_year.(row, :pay_on) || in_year.(row, :scheduled_on) }
       count = rows.count { |row| in_year.(row, :pay_on) }
       scheduled_count = rows.count { |row| in_year.(row, :scheduled_on) }
+      rule ||= header_rule
+      calendar ||= header_calendar
+      # A schedule that produces no periods (no biweekly anchor) has no count to flag.
+      flags = ends.empty? ? [] : count_flags(schedule.frequency, year, count)
       {
         year: year, frequency: schedule.frequency, rule: rule, rule_label: RULE_LABELS.fetch(rule), calendar: calendar,
         pay_dates: listed.sort_by { |row| row.fetch(:scheduled_on) },
         count: count, scheduled_count: scheduled_count,
         expected_count: EXPECTED_PAYDAYS_PER_YEAR[schedule.frequency],
-        flags: count_flags(schedule.frequency, year, count)
+        flags: flags
       }
     end
 
@@ -198,25 +232,35 @@ module PaydayRule
 
     private
 
-    # Regular runs already created for these period ends, one per end date.
+    # Regular runs already created for these period ends, one per end date:
+    # the live run, or its void-and-redo replacement (the latest wins).
     def recorded_periods(schedule, ends)
       return {} if ends.empty? || schedule.company_id.nil?
 
       PayPeriod.where(company_id: schedule.company_id, end_date: ends, cycle: "regular", run_purpose: "regular",
-        correction_status: nil, parallel_run: false, test_workspace_role: nil)
-        .order(:id).to_a.group_by(&:end_date).transform_values(&:first)
+        correction_status: [ nil, "correction" ], parallel_run: false, test_workspace_role: nil)
+        .where.not(status: "retired_history").order(id: :desc).to_a.group_by(&:end_date).transform_values(&:first)
     end
 
-    def decide(schedule, period_end, rule, calendar)
+    def tracking_for(company)
+      sources = company.time_tracking_sources.active
+      { aire: sources.exists?(source_type: "aire_services"), any: sources.exists? }
+    end
+
+    def decide(schedule, period_end, rule, calendar, tracking = nil)
       scheduled_on = schedule.scheduled_pay_date_for(period_end)
       return unless scheduled_on
 
-      Decider.new(schedule: schedule, period_end: period_end, scheduled_on: scheduled_on, rule: rule, calendar: calendar).call
+      Decider.new(schedule: schedule, period_end: period_end, scheduled_on: scheduled_on, rule: rule, calendar: calendar,
+        tracking: tracking).call
     end
   end
 
   class Decider
-    def initialize(schedule:, period_end:, scheduled_on:, rule:, calendar:)
+    # tracking: { aire:, any: } active time-tracking sources, when the caller
+    # already looked them up for many decisions.
+    def initialize(schedule:, period_end:, scheduled_on:, rule:, calendar:, tracking: nil)
+      @tracking = tracking
       @schedule = schedule
       @period_end = period_end
       @scheduled_on = scheduled_on
@@ -304,7 +348,7 @@ module PaydayRule
     def next_note
       unless next_ok?
         return "The next business day, #{fmt(@next_on)}, is #{days_after(@next_on)} after the period ended on #{fmt(@period_end)}, " \
-          "past the #{max_offset}-day limit (22 GCA § 3201)."
+          "past the #{approved_exception? ? "approved #{max_offset}-day payday exception" : "#{max_offset}-day limit (22 GCA § 3201)"}."
       end
       return "The next business day, #{fmt(@next_on)}, moves these wages into #{@next_on.year}." unless same_year?(@next_on)
 
@@ -349,9 +393,14 @@ module PaydayRule
     end
 
     def max_offset
-      return @schedule.pay_date_offset_days.to_i if @schedule.payday_exception? && @schedule.payday_exception_reason.present?
+      return CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS unless approved_exception?
 
-      CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS
+      @schedule.pay_date_offset_days.to_i
+    end
+
+    def approved_exception?
+      @schedule.payday_exception? && @schedule.payday_exception_reason.present? &&
+        !@schedule.payday_exception_expired_for?(@period_end)
     end
 
     def floor_on
@@ -362,9 +411,9 @@ module PaydayRule
     def floor_days
       @floor_days ||= begin
         days = 1
-        sources = @schedule.company.time_tracking_sources.active
-        days = [ days, CompanyPaySchedule::MIN_AIRE_PAY_DATE_OFFSET_DAYS ].max if sources.exists?(source_type: "aire_services")
-        if @schedule.time_tracking_cutoff_rule == "before_pay_date" && sources.exists?
+        tracking = @tracking || PaydayRule.send(:tracking_for, @schedule.company)
+        days = [ days, CompanyPaySchedule::MIN_AIRE_PAY_DATE_OFFSET_DAYS ].max if tracking.fetch(:aire)
+        if @schedule.time_tracking_cutoff_rule == "before_pay_date" && tracking.fetch(:any)
           days = [ days, @schedule.time_tracking_cutoff_days.to_i + 1 ].max
         end
         [ days, (@scheduled_on - @period_end).to_i ].min

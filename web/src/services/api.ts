@@ -5154,7 +5154,9 @@ export type PaydayCalendarKey = 'fed_and_guam' | 'fed_only';
 export interface PaydayDecision {
   scheduled_on: string;
   pay_on: string;
-  status: 'on_schedule' | 'kept' | 'shifted' | 'needs_decision' | 'calendar_unavailable';
+  // 'recorded' only in year calendars: a saved pay period's stored date.
+  status: 'on_schedule' | 'kept' | 'shifted' | 'needs_decision' | 'calendar_unavailable' | 'recorded';
+  pay_period_id?: number;
   rule: PaydayRuleKey;
   rule_label: string;
   calendar: PaydayCalendarKey;

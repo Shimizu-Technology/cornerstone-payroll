@@ -352,6 +352,15 @@ describe('payday rule', () => {
     expect(apiMocks.payPeriodCreate).not.toHaveBeenCalled();
 
     fireEvent.click(within(notice).getByRole('checkbox', { name: /These wages count in 2026/ }));
+    // Changing the period clears a confirmation given for the old one.
+    fireEvent.change(within(form).getByLabelText('End Date'), { target: { value: '2026-12-27' } });
+    await waitFor(() => expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-12-13', '2026-12-27'));
+    const refreshed = await screen.findByRole('status', { name: 'Payday rule' });
+    expect((within(refreshed).getByRole('checkbox', { name: /These wages count in 2026/ }) as HTMLInputElement).checked).toBe(false);
+    fireEvent.change(within(form).getByLabelText('End Date'), { target: { value: '2026-12-26' } });
+    const restored = await screen.findByRole('status', { name: 'Payday rule' });
+    await waitFor(() => expect(apiMocks.paydayProposal).toHaveBeenLastCalledWith('2026-12-13', '2026-12-26'));
+    fireEvent.click(within(restored).getByRole('checkbox', { name: /These wages count in 2026/ }));
     fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
     await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(expect.objectContaining({ pay_date: '2026-12-31' }), true));
   });

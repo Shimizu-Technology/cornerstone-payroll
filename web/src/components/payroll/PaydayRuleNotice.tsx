@@ -21,12 +21,13 @@ export function PaydayRuleNotice({ startDate, endDate, payDate, regular, confirm
 
   useEffect(() => {
     let current = true;
-    if (!regular || !startDate || !endDate || endDate < startDate) {
-      setDecision(null);
-      setFlags([]);
-      onDecision?.(null);
-      return;
-    }
+    // A confirmation belongs to the period it was given for: a new period
+    // clears it and the stale decision until the new one arrives.
+    setDecision(null);
+    setFlags([]);
+    onDecision?.(null);
+    onConfirmedChange(false);
+    if (!regular || !startDate || !endDate || endDate < startDate) return;
     payScheduleSettingsApi.paydayProposal(startDate, endDate)
       .then((response) => {
         if (!current) return;
@@ -41,7 +42,7 @@ export function PaydayRuleNotice({ startDate, endDate, payDate, regular, confirm
         onDecision?.(null);
       });
     return () => { current = false; };
-    // onDecision is a setter callback; refetch only when the period changes.
+    // onDecision and onConfirmedChange are setter callbacks; refetch only when the period changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startDate, endDate, regular]);
 

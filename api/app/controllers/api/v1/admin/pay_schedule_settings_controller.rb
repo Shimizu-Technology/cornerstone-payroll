@@ -31,7 +31,7 @@ module Api
         # today's), after the company's weekend and holiday rule, with the pay
         # count and the 27th-check flag.
         def payday_calendar
-          year = Integer(params.fetch(:year, PayrollBusinessClock.today.year), 10)
+          year = Integer(params[:year].presence || PayrollBusinessClock.today.year.to_s, 10)
           schedule = CompanyPaySchedule.for_date(current_company_id, Date.new(year, 1, 1)) || current_schedule
           return render json: { payday_calendar: nil, reason: "No automatic pay schedule is set up." } unless automatic?(schedule)
 

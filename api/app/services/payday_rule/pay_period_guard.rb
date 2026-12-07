@@ -5,8 +5,9 @@ module PaydayRule
   #
   # Records the scheduled payday and, when the pay date is the one the rule
   # chose, why it moved. A pay date in a different calendar year than the
-  # scheduled payday, or a date the rule only proposed (needs_decision), is
-  # refused until staff confirm it; the confirmation is audited after save.
+  # scheduled payday, or any pay date for a period the rule couldn't settle
+  # (needs_decision), is refused until staff confirm it; the confirmation is
+  # audited after save.
   # Other pay dates are staff's own entries and keep today's behavior.
   class PayPeriodGuard
     class ConfirmationRequired < StandardError
@@ -52,22 +53,25 @@ module PaydayRule
       pay_period.pay_date_shift_reason = if chose_rule_date
         [ decision.reason, (confirmation_needed? ? "Confirmed by staff." : nil) ].compact.join(" ")
       elsif confirmation_needed?
-        "Staff confirmed #{pay_period.pay_date.iso8601} instead of the scheduled #{decision.scheduled_on.iso8601}, " \
-          "a different calendar year."
+        year_note = pay_period.pay_date.year == decision.scheduled_on.year ? "" : ", a different calendar year"
+        "Staff confirmed #{pay_period.pay_date.iso8601} (scheduled #{decision.scheduled_on.iso8601}#{year_note}). #{decision.reason}".strip
       end
     end
 
     def confirmation_needed?
       return false unless decision
 
-      pay_period.pay_date.year != decision.scheduled_on.year ||
-        (decision.needs_decision? && decision.moved? && pay_period.pay_date == decision.pay_on)
+      pay_period.pay_date.year != decision.scheduled_on.year || decision.needs_decision?
     end
 
     # The audit entry for a confirmed year change or proposed date.
+    # The request's own change audit (pay_periods#create/update with before and
+    # after values) still runs: record! would otherwise mark the request as
+    # already audited.
     def record_confirmation!(actor:)
       return unless decision && confirmation_needed? && @confirmed
 
+      previous_domain_audit = Current.domain_audit_recorded
       AuditLog.record!(
         user: actor, company_id: pay_period.company_id, action: "pay_date_confirmed",
         record_type: "PayPeriod", record_id: pay_period.id,
@@ -78,6 +82,8 @@ module PaydayRule
           projected_pay_counts: pay_counts
         }
       )
+    ensure
+      Current.domain_audit_recorded = previous_domain_audit if decision && confirmation_needed? && @confirmed
     end
 
     private
@@ -96,7 +102,8 @@ module PaydayRule
 
     def dates_changing?
       pay_period.new_record? || pay_period.will_save_change_to_pay_date? || pay_period.will_save_change_to_end_date? ||
-        pay_period.will_save_change_to_start_date?
+        pay_period.will_save_change_to_start_date? || pay_period.will_save_change_to_run_purpose? ||
+        pay_period.will_save_change_to_cycle?
     end
 
     def confirmation_message

@@ -59,7 +59,9 @@ class PayPeriodPayDateCorrectionService
         action: "correcting its pay date"
       )
 
-      locked.update!(pay_date: new_pay_date)
+      # A clerical correction isn't the payday rule; clear any recorded rule
+      # shift so it can't vouch for the corrected date.
+      locked.update!(pay_date: new_pay_date, pay_date_shift_reason: nil)
 
       PayrollLiabilityPostingService.restate_for_pay_date!(
         pay_period: locked,

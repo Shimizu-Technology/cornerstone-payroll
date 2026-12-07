@@ -21,24 +21,27 @@ namespace :payday_rule do
         company_rule company_rule_pay_on company_rule_status default_rule_pay_on default_rule_status default_rule_reason
       ])
       companies.order(:id).find_each do |company|
-        rule, calendar = PaydayRule.settings_for(company, on: from)
-        PayPeriod.where(company_id: company.id, cycle: "regular", run_purpose: "regular", correction_status: nil,
-          parallel_run: false, test_workspace_role: nil).where(pay_date: from..).includes(:company_pay_schedule).order(:pay_date, :id)
-          .each do |period|
-          schedule = period.company_pay_schedule
-          closure = begin
-            BankingCalendar.closure_reason(period.pay_date, calendar: calendar)
-          rescue BusinessCalendar::UnsupportedYearError
-            "calendar unavailable"
-          end
-          current = PaydayRule.decide_for(schedule, period.end_date, rule: rule, calendar: calendar)
-          default = PaydayRule.decide_for(schedule, period.end_date, rule: PaydayRule::DEFAULT_RULE, calendar: calendar)
-          next if closure.nil? && (default.nil? || default.pay_on == period.pay_date)
+        # A savepoint per company, so one company's SQL error can't abort the rest.
+        ActiveRecord::Base.transaction(requires_new: true) do
+          rule, calendar = PaydayRule.settings_for(company, on: from)
+          PayPeriod.where(company_id: company.id, cycle: "regular", run_purpose: "regular", correction_status: nil,
+            parallel_run: false, test_workspace_role: nil).where(pay_date: from..).includes(:company_pay_schedule).order(:pay_date, :id)
+            .each do |period|
+            schedule = period.company_pay_schedule
+            closure = begin
+              BankingCalendar.closure_reason(period.pay_date, calendar: calendar)
+            rescue BusinessCalendar::UnsupportedYearError
+              "calendar unavailable"
+            end
+            current = PaydayRule.decide_for(schedule, period.end_date, rule: rule, calendar: calendar)
+            default = PaydayRule.decide_for(schedule, period.end_date, rule: PaydayRule::DEFAULT_RULE, calendar: calendar)
+            next if closure.nil? && (default.nil? || default.pay_on == period.pay_date)
 
-          puts CSV.generate_line([
-            company.id, company.name, period.id, period.status, period.start_date, period.end_date, period.pay_date, closure,
-            current&.scheduled_on, rule, current&.pay_on, current&.status, default&.pay_on, default&.status, default&.reason
-          ])
+            puts CSV.generate_line([
+              company.id, company.name, period.id, period.status, period.start_date, period.end_date, period.pay_date, closure,
+              current&.scheduled_on, rule, current&.pay_on, current&.status, default&.pay_on, default&.status, default&.reason
+            ])
+          end
         end
       rescue StandardError => e
         # One company's problem must not hide every other company's result.
@@ -52,13 +55,15 @@ namespace :payday_rule do
         schedule = CompanyPaySchedule.for_date(company.id, from)
         next unless schedule && schedule.scheduled_pay_date_for(from).present?
 
-        rule, calendar = PaydayRule.settings_for(company, on: from)
-        [ from.year, from.year + 1 ].each do |year|
-          current = PaydayRule.year_calendar(schedule, year, rule: rule, calendar: calendar)
-          default = PaydayRule.year_calendar(schedule, year, rule: PaydayRule::DEFAULT_RULE, calendar: calendar)
-          flags = (current[:flags] + default[:flags]).map { |flag| flag[:message] }.uniq.join(" ")
-          puts CSV.generate_line([ company.id, company.name, schedule.id, schedule.frequency, schedule.pay_date_rule, year, rule,
-            current[:count], default[:count], current[:expected_count], flags ])
+        ActiveRecord::Base.transaction(requires_new: true) do
+          rule, calendar = PaydayRule.settings_for(company, on: from)
+          [ from.year, from.year + 1 ].each do |year|
+            current = PaydayRule.year_calendar(schedule, year, rule: rule, calendar: calendar)
+            default = PaydayRule.year_calendar(schedule, year, rule: PaydayRule::DEFAULT_RULE, calendar: calendar)
+            flags = (current[:flags] + default[:flags]).map { |flag| flag[:message] }.uniq.join(" ")
+            puts CSV.generate_line([ company.id, company.name, schedule.id, schedule.frequency, schedule.pay_date_rule, year, rule,
+              current[:count], default[:count], current[:expected_count], flags ])
+          end
         end
       rescue StandardError => e
         warn "company #{company.id}: #{e.class}: #{e.message.to_s.lines.first.to_s.strip}"

@@ -11,6 +11,7 @@ const statusLabels: Record<string, string> = {
   needs_decision: 'Needs a decision',
   kept: 'Kept on a closed day',
   calendar_unavailable: 'Check by hand',
+  recorded: 'Saved pay period',
 };
 
 // The year's paydays after the company's weekend and holiday rule: each moved
@@ -41,7 +42,10 @@ export function PaydayCalendarCard({ companyId, rule }: {
     return () => { current = false; };
   }, [year, companyId]);
 
-  const moved = calendar?.pay_dates.filter((row) => row.status !== 'on_schedule') ?? [];
+  // Only paydays the rule moved or flagged, and saved periods paid on another day.
+  const moved = calendar?.pay_dates.filter((row) => (
+    row.status === 'recorded' ? row.pay_on !== row.scheduled_on : row.status !== 'on_schedule'
+  )) ?? [];
 
   return (
     <Card>

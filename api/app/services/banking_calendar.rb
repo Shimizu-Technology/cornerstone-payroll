@@ -59,8 +59,8 @@ class BankingCalendar
     end
 
     def business_day?(date, calendar:)
-      validate_date!(date)
-      !weekend?(date) && closure_on(date, calendar: calendar).nil?
+      closure = closure_on(date, calendar: calendar)
+      !weekend?(date) && closure.nil?
     end
 
     def previous_business_day(date, calendar:)
