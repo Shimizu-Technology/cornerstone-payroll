@@ -317,6 +317,12 @@ class Rack::Attack
     throttle_ip(request) if kiosk_sign_in?(request)
   end
 
+  # Emailed pay stub links (#880): the token is the only credential, so a
+  # caller gets a few tries a minute, not enough to guess one.
+  throttle("statement_links/ip", limit: 20, period: 1.minute) do |request|
+    throttle_ip(request) if TenantSubdomainRegistry::STATEMENT_LINK_PATH.match?(throttle_path(request))
+  end
+
   # Public dependency probe: throttle per IP so an external caller cannot force
   # repeated database/cache checks (especially on the smaller employee pool).
   # Keep /up completely untouched for load-balancer liveness checks.

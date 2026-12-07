@@ -100,6 +100,20 @@ module Api
           end
         end
 
+        # "Send me my pay stub" (#880) for the signed-in worker. The answer
+        # says only that the office got it.
+        def request_statement
+          with_resolved_device do |company_id, device_id, device_token|
+            payload = Timekeeping::KioskStatementRequests.new.request_statement!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header
+            )
+            render json: payload, status: payload["status"] == "requested" ? :created : :ok
+          end
+        end
+
         private
 
         def service

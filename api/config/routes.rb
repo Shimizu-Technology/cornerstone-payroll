@@ -17,6 +17,9 @@ Rails.application.routes.draw do
     namespace :v1 do
       namespace :public do
         get :employee_terms, to: "employee_terms#show", format: false if employee_routes
+        # An emailed pay stub link's page (#880): the token is in the body.
+        post "statement_links/lookup", to: "statement_links#lookup", format: false if employee_routes
+        post "statement_links/download", to: "statement_links#download", format: false if employee_routes
         get :tenant_branding, to: "tenant_branding#show", format: false
         get "tenant_branding/logo/:slug/:file", to: "tenant_branding#logo", format: false,
             constraints: { slug: /[a-z0-9-]+/, file: /[0-9a-f]{16}\.(?:png|webp)/ }
@@ -125,6 +128,7 @@ Rails.application.routes.draw do
         get :schedule, to: "schedule#show", format: false
         get :kiosk_pin, to: "kiosk_pin#show", format: false
         patch :kiosk_pin, to: "kiosk_pin#update", format: false
+        post :statement_email, to: "statement_emails#create", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
@@ -159,7 +163,9 @@ Rails.application.routes.draw do
         post "sessions/end", to: "kiosks#end_session"
         post "clock/in", to: "kiosks#clock_in"
         post "clock/out", to: "kiosks#clock_out"
+        post :statement_requests, to: "kiosks#request_statement"
       end if employee_routes
+
 
       # Company-scoped time supervisor workspace (#874): team review, the
       # Roles & access guide and kiosk PIN help for their review groups (#877).
@@ -173,6 +179,10 @@ Rails.application.routes.draw do
         get :kiosk_pins, to: "kiosk_pins#index"
         post "kiosk_pins/workers/:employee_id/unlock", to: "kiosk_pins#unlock"
         post "kiosk_pins/workers/:employee_id/reset", to: "kiosk_pins#reset"
+        get :statements, to: "statements#index"
+        get "statements/workers/:employee_id", to: "statements#worker"
+        post "statements/workers/:employee_id/deliver", to: "statements#deliver"
+        post "statements/requests/:request_id/dismiss", to: "statements#dismiss"
       end if payroll_routes
 
       namespace :client do
@@ -793,6 +803,10 @@ Rails.application.routes.draw do
         get "timekeeping_kiosk_pins", to: "timekeeping_kiosk_pins#index"
         post "timekeeping_kiosk_pins/workers/:employee_id/unlock", to: "timekeeping_kiosk_pins#unlock"
         post "timekeeping_kiosk_pins/workers/:employee_id/reset", to: "timekeeping_kiosk_pins#reset"
+        get "timekeeping_statements", to: "timekeeping_statements#index"
+        get "timekeeping_statements/workers/:employee_id", to: "timekeeping_statements#worker"
+        post "timekeeping_statements/workers/:employee_id/deliver", to: "timekeeping_statements#deliver"
+        post "timekeeping_statements/requests/:request_id/dismiss", to: "timekeeping_statements#dismiss"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"

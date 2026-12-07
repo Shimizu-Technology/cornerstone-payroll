@@ -308,6 +308,10 @@ export interface KioskController {
   reportLeaving: () => void;
   back: () => void;
   page: (delta: 1 | -1) => void;
+  /** "Send me my pay stub" (#880): a request for the office; the answer is a notice. */
+  requestPayStub: () => void;
+  /** True while that request is on the wire. */
+  payStubBusy: boolean;
   /** Countdown (4.10). */
   cancelCountdown: () => void;
   commitNow: () => void;
@@ -724,6 +728,49 @@ export function useKioskController({
     send({ type: 'DROP_COUNTDOWN', slept, now: monotonicNow() });
     endServerSession(s.session);
   }, [endServerSession, queue, send]);
+
+  // ----- Pay stub request (#880) -----
+  // Additive to the punch flow: no countdown and no delivery queue, and the
+  // answer only fills the notice slot. A lapsed session ends like a time-out.
+  const [payStubBusy, setPayStubBusy] = useState(false);
+  const payStubInFlightRef = useRef(false);
+  const requestPayStub = useCallback(() => {
+    const token = tokenRef.current;
+    const s = modelRef.current.state;
+    if (!token || s.kind !== 'worker' || s.view !== 'actions' || payStubInFlightRef.current) return;
+    const epoch = epochRef.current;
+    payStubInFlightRef.current = true;
+    setPayStubBusy(true);
+    kioskApi.requestStatement(token, s.session.token)
+      .then((res) => {
+        if (epochRef.current !== epoch) return;
+        send({
+          type: 'NOTICE',
+          notice: res.status === 'already_requested'
+            ? { tone: 'info', titleKey: 'notice.payStubAlready.t', bodyKey: 'notice.payStubAlready.b' }
+            : { tone: 'ok', titleKey: 'notice.payStubSent.t', bodyKey: 'notice.payStubSent.b' },
+        });
+      })
+      .catch((err: unknown) => {
+        if (epochRef.current !== epoch || handleDeviceError(err)) return;
+        // Read the code directly: a 429 limit is final here, not a retry.
+        const code = err instanceof KioskApiError ? err.code : null;
+        if (code && isSessionInvalidCode(code)) {
+          timeOut(false);
+          return;
+        }
+        send({
+          type: 'NOTICE',
+          notice: code === 'statement_send_limited'
+            ? { tone: 'info', titleKey: 'notice.payStubLimited.t', bodyKey: 'notice.payStubLimited.b' }
+            : { tone: 'err', titleKey: 'notice.payStubFailed.t', bodyKey: 'notice.generic.b' },
+        });
+      })
+      .finally(() => {
+        payStubInFlightRef.current = false;
+        setPayStubBusy(false);
+      });
+  }, [handleDeviceError, send, timeOut]);
 
   // ----- Extend (4.13, 7.1, 8.5) -----
   const extendSession = useCallback((reason: 'stillHere' | 'background' | 'cover'): Promise<void> => {
@@ -1285,6 +1332,8 @@ export function useKioskController({
     reportLeaving,
     back,
     page,
+    requestPayStub,
+    payStubBusy,
     cancelCountdown,
     commitNow,
     retryNow,
