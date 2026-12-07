@@ -4,9 +4,12 @@ module Api
   module V1
     module Admin
       class InvoiceCreditNotesController < BaseController
+        include TaxPracticeInvoiceGuard
+
         before_action :require_admin!
         before_action :set_invoice
         before_action :set_credit_note, only: :void
+        around_action :audit_tax_practice_access
 
         def create
           credit = InvoiceCreditService.issue!(
@@ -42,8 +45,9 @@ module Api
         private
 
         def set_invoice
-          @invoice = Invoice.find_by(id: params[:invoice_id], finance_book_id: current_finance_book.id)
-          return if @invoice
+          # A Tax Practice invoice only for a Tax-cleared actor (#976).
+          @invoice = visible_invoices(Invoice).find_by(id: params[:invoice_id], finance_book_id: current_finance_book.id)
+          return tax_practice_record!(@invoice) if @invoice
 
           render json: { error: "Invoice not found" }, status: :not_found
         end

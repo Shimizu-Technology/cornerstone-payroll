@@ -24,6 +24,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
     "tax_outcome_updated" => %w[tax_outcome_status tax_outcome_amount_cents tax_outcome_notes],
     "payment_updated" => %w[
       base_fee_cents fee_line_items discount_amount_cents discount_reason amount_paid_cents payment_status paid_at payment_notes
+      linked_invoice_id
     ],
     "portal_updated" => %w[portal_visible documents_enabled],
     "notice_updated" => %w[notice_category notice_number notice_received_on payroll_notice_reference related_tax_return_id],

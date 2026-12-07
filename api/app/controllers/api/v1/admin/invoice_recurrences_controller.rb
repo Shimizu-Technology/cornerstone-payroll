@@ -3,18 +3,23 @@
 module Api
   module V1
     module Admin
+      # Never on a Tax Practice invoice or recipient (#976): a Payroll-only
+      # admin gets 404 for one, a Tax-cleared admin a logged 422, and
+      # refuse_tax_practice_invoice_automation refuses it in PostgreSQL.
       class InvoiceRecurrencesController < BaseController
+        include TaxPracticeInvoiceGuard
+
         before_action :require_admin!
 
         def index
-          rows = InvoiceRecurrence.where(finance_book_id: current_finance_book.id)
-                                  .includes(source_invoice: %i[invoice_billing_profile invoice_recipient]).order(:id)
+          rows = scoped.includes(source_invoice: %i[invoice_billing_profile invoice_recipient]).order(:id)
           render json: { invoice_recurrences: rows.map { |row| payload(row) } }
         end
 
         def create
-          source = Invoice.find_by(id: params.require(:source_invoice_id), finance_book_id: current_finance_book.id)
+          source = visible_invoices(Invoice).find_by(id: params.require(:source_invoice_id), finance_book_id: current_finance_book.id)
           return render json: { error: "Invoice not found" }, status: :not_found unless source
+          return refuse_tax_practice_automation!(source) if source.tax_practice_restricted?
           raise ArgumentError, "Issue a native invoice before making it recurring" unless source.origin == "native" && source.open?
           raise ArgumentError, "Issued invoice has no usable template" unless InvoiceRecurrenceGenerator.usable_source?(source)
 
@@ -61,7 +66,7 @@ module Api
         private
 
         def scoped
-          InvoiceRecurrence.where(finance_book_id: current_finance_book.id)
+          InvoiceRecurrence.where(finance_book_id: current_finance_book.id, source_invoice_id: Invoice.payroll_visible.select(:id))
         end
 
         def payload(row)

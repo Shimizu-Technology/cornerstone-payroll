@@ -3,9 +3,10 @@
 class InvoiceRecipient < ApplicationRecord
   # Customers that may carry firm hours, cost or fees: no payroll client, or
   # a live client in the organization. A stale demo or practice-copy link
-  # leaves the customer out of firm reports.
+  # leaves the customer out of firm reports, and so does a Tax Practice
+  # recipient (#976).
   scope :eligible_for_firm_reports, lambda { |organization|
-    where(organization_id: organization.id)
+    payroll_visible.where(organization_id: organization.id)
       .where("invoice_recipients.company_id IS NULL OR invoice_recipients.company_id IN (?)",
              Company.where(organization_id: organization.id).live_payroll.select(:id))
   }
@@ -25,11 +26,21 @@ class InvoiceRecipient < ApplicationRecord
   validates :template_type, inclusion: { in: %w[standard hourly project tuition] }
   validate :company_must_belong_to_organization
   validate :source_company_is_live
+  validate :tax_practice_recipient_has_no_company
 
+  # The §7216 visibility scope (#976): a recipient a Tax return created is
+  # hidden from every Payroll, AI and finance API surface. Invoice.payroll_visible
+  # applies it to invoices.
+  scope :payroll_visible, -> { where(tax_practice_origin: false) }
   scope :active, -> { where(active: true) }
   scope :alphabetical, -> { order(:name, :id) }
 
   private
+
+  # A taxpayer recipient never points at a Payroll company.
+  def tax_practice_recipient_has_no_company
+    errors.add(:company, "can't be set on a Tax Practice recipient") if tax_practice_origin? && company_id.present?
+  end
 
   def source_company_is_live
     if company&.demo?

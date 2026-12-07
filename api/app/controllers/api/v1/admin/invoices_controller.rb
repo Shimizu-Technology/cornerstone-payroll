@@ -3,15 +3,23 @@
 module Api
   module V1
     module Admin
+      # Lists and lookups leave out Tax Practice invoices and recipients
+      # (#976) unless the actor is Tax-cleared; TaxPracticeInvoiceGuard records
+      # a cleared actor's access in tax_audit_logs only.
       class InvoicesController < BaseController
-        before_action :require_admin!
-        before_action :set_invoice, only: %i[
+        include TaxPracticeInvoiceGuard
+
+        MEMBER_ACTIONS = %i[
           show update destroy update_status preview_pdf generate_pdf issue download_artifact record_delivery
           correct_delivery update_email
-        ]
+        ].freeze
+
+        before_action :require_admin!
+        before_action :set_invoice, only: MEMBER_ACTIONS
+        around_action :audit_tax_practice_access, only: MEMBER_ACTIONS
 
         def index
-          invoices = invoice_scope.recent
+          invoices = invoice_scope.payroll_visible.recent
           invoices = invoices.where(invoice_billing_profile_id: params[:billing_profile_id]) if params[:billing_profile_id].present?
           invoices = invoices.where(invoice_recipient_id: params[:recipient_id]) if params[:recipient_id].present?
           invoices = invoices.where(origin: params[:origin]) if params[:origin].present?
@@ -303,8 +311,8 @@ module Api
         end
 
         def set_invoice
-          @invoice = invoice_scope.find_by(id: params[:id])
-          return if @invoice
+          @invoice = visible_invoices(invoice_scope).find_by(id: params[:id])
+          return tax_practice_record!(@invoice) if @invoice
 
           render json: { error: "Invoice not found" }, status: :not_found
         end
@@ -335,8 +343,14 @@ module Api
           raw
         end
 
+        # A Tax Practice recipient is never offered here (a guessed ID reads
+        # as not found), and a Tax Practice invoice keeps its recipient.
         def validate_recipient!(id)
-          recipient = InvoiceRecipient.find_by(id: id, finance_book_id: current_finance_book.id)
+          recipient = InvoiceRecipient.payroll_visible.find_by(id: id, finance_book_id: current_finance_book.id)
+          if @invoice&.tax_practice_restricted? && id.to_s != @invoice.invoice_recipient_id.to_s
+            raise ArgumentError, "A Tax Practice invoice keeps its recipient"
+          end
+          recipient ||= @invoice.invoice_recipient if @invoice&.tax_practice_restricted?
           raise ArgumentError, "Invoice recipient not found" unless recipient
           raise ArgumentError, "Invoice recipient is archived" unless recipient.active? || @invoice&.invoice_recipient_id == recipient.id
 
