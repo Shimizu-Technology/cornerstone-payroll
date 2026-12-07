@@ -1161,6 +1161,58 @@ module Timekeeping
       snapshot.merge(decision_current: decision_current, policy_summary: policy_summary)
     end
 
+    # Public batch seam for workforce hours exports (#883): each shift's
+    # current review status by the same #914 material snapshot and decision
+    # freshness check as the review queue, with policy context loaded once
+    # per worker. Shifts must preload breaks, punches, recovery_events,
+    # shift_exceptions, corrections, review_decisions, work_choice_record and
+    # clock_subject. Context is complete worker evidence, used only to decide
+    # freshness and never returned.
+    def current_review_states_for(company:, shifts:, now:)
+      return {} if shifts.empty?
+
+      context_shifts_by_subject = load_effective_context_shifts_by_subject(company_id: company.id, shifts: shifts, now: now)
+      dated_waivers_by_subject = load_dated_meal_waivers_by_subject(company_id: company.id, shifts: shifts, now: now)
+
+      shifts.each_with_object({}) do |shift, states|
+        latest_correction = shift.corrections.max_by { |c| [ c.revision_number, c.id ] }
+        latest_decision = shift.review_decisions.max_by { |d| [ d.decision_number, d.id ] }
+        subject_shifts = filter_context_shifts_for_window(
+          context_shifts_by_subject[shift.clock_subject_id] || [ shift ],
+          shift: shift,
+          window: effective_policy_window_for(shift, now: now)
+        )
+        snapshot = build_material_snapshot(
+          company: company,
+          shift: shift,
+          latest_correction: latest_correction,
+          latest_decision: latest_decision,
+          subject_shifts: subject_shifts,
+          dated_meal_waivers: dated_waivers_by_subject[shift.clock_subject_id] || [],
+          breaks: shift.breaks.sort_by { |b| [ b.started_at, b.id ] },
+          punches: shift.punches.sort_by { |p| [ p.occurred_at, p.id ] },
+          recovery_events: shift.recovery_events.sort_by { |r| [ r.occurred_at, r.id ] },
+          exceptions: shift.shift_exceptions.sort_by { |e| [ e.recorded_at, e.id ] },
+          now: now
+        )
+        current = decision_covers_current_material?(
+          decision: latest_decision,
+          latest_correction: latest_correction,
+          current_material_fingerprint: snapshot[:material_evidence_fingerprint]
+        )
+        states[shift.id] = {
+          review_status: current ? latest_decision.review_status : "pending",
+          decision: current ? latest_decision : nil,
+          latest_correction: latest_correction
+        }
+      end
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      raise ValidationError.new(
+        "ambiguous_cross_date_unpaid_break",
+        Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+      )
+    end
+
     private
 
     def require_module_on!(company)

@@ -6,8 +6,9 @@ module Api
       # The company-scoped time supervisor workspace (#874). Supervisors have no
       # staff or client company access (User#accessible_company_ids is empty),
       # so this namespace resolves its company only from the supervisor's own
-      # fresh, unexpired assignments and serves nothing but team time review
-      # and the Roles & access guide. Support view-as never enters it.
+      # fresh, unexpired assignments and serves nothing but team time review,
+      # the Roles & access guide, and team hours exports and activity history
+      # (#883). Support view-as never enters it.
       class BaseController < ApplicationController
         # First, so every refusal below (401, 403, 404) is also no-store.
         prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }

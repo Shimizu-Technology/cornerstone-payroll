@@ -4,8 +4,11 @@ import { RolesAccessGuidePanel } from '@/components/timekeeping/RolesAccessGuide
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
+import TimekeepingActivityHistory from '@/pages/TimekeepingActivityHistory';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
+import TimekeepingWorkforceExports from '@/pages/TimekeepingWorkforceExports';
 import api from '@/services/api';
+import { supervisorActivityHistoryApi } from '@/services/timekeeping-activity-history';
 import {
   supervisorTimekeepingReviewsApi,
   timekeepingRolesAccessApi,
@@ -13,6 +16,7 @@ import {
   type RolesAccessGuide,
   type SupervisorContext,
 } from '@/services/timekeeping-roles-access';
+import { supervisorWorkforceExportsApi } from '@/services/timekeeping-workforce-exports';
 
 function SupervisorRolesAccess(): ReactElement {
   const [guide, setGuide] = useState<RolesAccessGuide | null>(null);
@@ -48,8 +52,9 @@ const navLinkClass = ({ isActive }: { isActive: boolean }): string =>
   `inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold ${isActive ? 'bg-primary-50 text-primary-800' : 'text-neutral-700 hover:bg-neutral-100'}`;
 
 /**
- * The company-scoped time supervisor workspace (#874): team time review and
- * the Roles & access guide, nothing else. The API decides every company,
+ * The company-scoped time supervisor workspace (#874): team time review,
+ * team hours exports and activity history (#883), and the Roles & access
+ * guide, nothing else. The API decides every company,
  * review group and self-review question; this shell only chooses a company.
  */
 export default function SupervisorWorkspace(): ReactElement {
@@ -128,6 +133,8 @@ export default function SupervisorWorkspace(): ReactElement {
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
             <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
               <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
+              <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
+              <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
               <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
             </nav>
             {context.companies.length > 1 && (
@@ -157,6 +164,14 @@ export default function SupervisorWorkspace(): ReactElement {
             <Route
               path="/supervisor"
               element={<TimekeepingShiftReview key={companyId} audience="supervisor" reviewsApi={supervisorTimekeepingReviewsApi} />}
+            />
+            <Route
+              path="/supervisor/hours"
+              element={<TimekeepingWorkforceExports key={companyId} audience="supervisor" exportsApi={supervisorWorkforceExportsApi} />}
+            />
+            <Route
+              path="/supervisor/activity"
+              element={<TimekeepingActivityHistory key={companyId} audience="supervisor" historyApi={supervisorActivityHistoryApi} />}
             />
             <Route path="/supervisor/roles-access" element={<SupervisorRolesAccess key={companyId} />} />
             <Route path="*" element={<Navigate to="/supervisor" replace />} />

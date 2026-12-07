@@ -1,0 +1,336 @@
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Download } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { saveBlob } from '@/lib/save-blob';
+import {
+  ACCESS_ERROR_CODES,
+  apiErrorCode,
+  apiErrorMessage,
+  quickRanges,
+  rangeError,
+  type DateRange,
+} from '@/lib/timekeeping-workforce';
+import { useGuamToday } from '@/lib/useGuamToday';
+import {
+  timekeepingWorkforceExportsApi,
+  type TimekeepingWorkforceExportsApi,
+  type WorkforceExportKind,
+  type WorkforceHoursPreview,
+  type WorkforceHoursScope,
+  type WorkforceHoursTotals,
+} from '@/services/timekeeping-workforce-exports';
+
+const MAX_RANGE_DAYS = 62;
+
+const DOWNLOADS: { key: WorkforceExportKind; label: string; note: string }[] = [
+  { key: 'hours_summary_pdf', label: 'Hours summary', note: 'PDF, totals by worker' },
+  { key: 'timesheet_pdf', label: 'Signable timesheets', note: 'PDF, one per worker with signature lines' },
+  { key: 'detailed_csv', label: 'Detailed shifts', note: 'CSV, one row per shift' },
+  { key: 'summary_csv', label: 'Summary by worker', note: 'CSV, one row per worker' },
+];
+
+type LoadState =
+  | { status: 'loading' }
+  | { status: 'ready'; preview: WorkforceHoursPreview }
+  | { status: 'switched_off' }
+  | { status: 'denied'; message: string }
+  | { status: 'error'; message: string };
+
+interface TimekeepingWorkforceExportsProps {
+  audience?: 'staff' | 'supervisor';
+  exportsApi?: TimekeepingWorkforceExportsApi;
+}
+
+function SummaryFigure({ label, value, note }: { label: string; value: string; note?: string }): ReactElement {
+  return (
+    <Card>
+      <CardContent className="pt-4">
+        <p className="text-xs text-neutral-600">{label}</p>
+        <p className="text-2xl font-semibold tabular-nums text-neutral-950">{value}</p>
+        {note && <p className="text-xs text-neutral-600">{note}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
+function figureCells(totals: WorkforceHoursTotals): string[] {
+  return [
+    String(totals.shift_count), totals.regular_hours, totals.overtime_hours, totals.worked_hours,
+    totals.approved_hours, totals.pending_hours, totals.needs_correction_hours,
+  ];
+}
+
+/**
+ * Workforce hours exports (#883): one scope (dates or a pay period, review
+ * group, worker) and four downloads the API builds from the same numbers.
+ * The API decides every company and review group question; a time
+ * supervisor's files never carry pay rates or pay basis.
+ */
+export default function TimekeepingWorkforceExports({
+  audience = 'staff',
+  exportsApi = timekeepingWorkforceExportsApi,
+}: TimekeepingWorkforceExportsProps = {}): ReactElement {
+  const today = useGuamToday();
+  const ranges = useMemo(() => quickRanges(today), [today]);
+  const [range, setRange] = useState<DateRange>(() => quickRanges(today)[2].range);
+  const [payPeriodId, setPayPeriodId] = useState('');
+  const [groupId, setGroupId] = useState('');
+  const [employeeId, setEmployeeId] = useState('');
+  const [state, setState] = useState<LoadState>({ status: 'loading' });
+  const [workerOptions, setWorkerOptions] = useState<{ id: number; name: string }[]>([]);
+  const [downloading, setDownloading] = useState<WorkforceExportKind | null>(null);
+  // Reserved line under the download buttons, so feedback never moves them (UI-07).
+  const [downloadStatus, setDownloadStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  const loadSeq = useRef(0);
+
+  const invalidRange = payPeriodId ? null : rangeError(range, MAX_RANGE_DAYS);
+  const scope = useMemo<WorkforceHoursScope>(() => ({
+    from_date: range.from,
+    to_date: range.to,
+    pay_period_id: payPeriodId ? Number(payPeriodId) : undefined,
+    review_group_id: groupId ? Number(groupId) : undefined,
+    employee_id: employeeId ? Number(employeeId) : undefined,
+  }), [range, payPeriodId, groupId, employeeId]);
+
+  useEffect(() => {
+    if (invalidRange) return;
+    const seq = ++loadSeq.current;
+    setState((current) => (current.status === 'ready' ? current : { status: 'loading' }));
+    exportsApi.preview(scope).then(
+      (preview) => {
+        if (seq !== loadSeq.current) return;
+        setState({ status: 'ready', preview });
+        if (!scope.employee_id) {
+          setWorkerOptions(preview.workers.flatMap((worker) => (worker.employee_id ? [{ id: worker.employee_id, name: worker.name }] : [])));
+        }
+      },
+      (error: unknown) => {
+        if (seq !== loadSeq.current) return;
+        const code = apiErrorCode(error);
+        if (code === 'module_switched_off') setState({ status: 'switched_off' });
+        else if (code && ACCESS_ERROR_CODES.has(code)) setState({ status: 'denied', message: apiErrorMessage(error, 'You cannot see hours for this company.') });
+        else setState({ status: 'error', message: apiErrorMessage(error, 'Hours did not load. Try again.') });
+      },
+    );
+  }, [exportsApi, scope, invalidRange]);
+
+  const download = async (kind: WorkforceExportKind, label: string): Promise<void> => {
+    setDownloading(kind);
+    setDownloadStatus(null);
+    try {
+      const file = await exportsApi.download(kind, scope);
+      saveBlob(file.blob, file.filename || `${kind}.${kind.endsWith('_pdf') ? 'pdf' : 'csv'}`);
+      setDownloadStatus({ tone: 'success', message: `${label} downloaded.` });
+    } catch (error) {
+      setDownloadStatus({ tone: 'error', message: apiErrorMessage(error, `${label} did not download. Try again.`) });
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  const title = audience === 'supervisor' ? 'Team hours' : 'Hours exports';
+  const heading = (
+    <div>
+      <h1 className="text-2xl font-semibold">{title}</h1>
+      <p className="text-sm text-neutral-600">
+        Hours for your review groups in Pacific/Guam time. All four downloads come from the same numbers, so their totals always agree.
+      </p>
+    </div>
+  );
+
+  if (state.status === 'switched_off') {
+    return (
+      <div className="space-y-4">
+        {heading}
+        <Alert tone="warning">
+          {audience === 'supervisor' ? 'Team time is not switched on for this company yet.' : 'The phone clock is switched off for this company.'}
+        </Alert>
+      </div>
+    );
+  }
+  if (state.status === 'denied') {
+    return (
+      <div className="space-y-4">
+        {heading}
+        <Alert tone="error">{state.message}</Alert>
+      </div>
+    );
+  }
+
+  const preview = state.status === 'ready' ? state.preview : null;
+  const totals = preview?.totals;
+
+  return (
+    <div className="space-y-6">
+      {heading}
+
+      <Card>
+        <CardContent className="space-y-4 pt-4">
+          <div data-scroll-row className="-mx-1 flex items-center gap-2 overflow-x-auto whitespace-nowrap px-1" aria-label="Quick date ranges">
+            {ranges.map((option) => {
+              const active = !payPeriodId && option.range.from === range.from && option.range.to === range.to;
+              return (
+                <Button
+                  key={option.key}
+                  type="button"
+                  variant={active ? 'primary' : 'outline'}
+                  size="sm"
+                  className="min-h-11 shrink-0"
+                  aria-pressed={active}
+                  onClick={() => { setPayPeriodId(''); setRange(option.range); }}
+                >
+                  {option.label}
+                </Button>
+              );
+            })}
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {audience === 'staff' && (preview?.pay_periods.length ?? 0) > 0 && (
+              <Select label="Pay period" value={payPeriodId} onChange={(event) => setPayPeriodId(event.target.value)}>
+                <option value="">Custom dates</option>
+                {preview?.pay_periods.map((period) => (
+                  <option key={period.id} value={period.id}>{period.start_date} to {period.end_date}</option>
+                ))}
+              </Select>
+            )}
+            <Input
+              label="From"
+              type="date"
+              value={payPeriodId && preview ? preview.scope.from_date : range.from}
+              disabled={!!payPeriodId}
+              onChange={(event) => setRange((current) => ({ ...current, from: event.target.value }))}
+            />
+            <Input
+              label="To"
+              type="date"
+              value={payPeriodId && preview ? preview.scope.to_date : range.to}
+              disabled={!!payPeriodId}
+              onChange={(event) => setRange((current) => ({ ...current, to: event.target.value }))}
+            />
+            <Select label="Review group" value={groupId} onChange={(event) => setGroupId(event.target.value)}>
+              <option value="">All my review groups</option>
+              {preview?.review_group_options.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+            </Select>
+            <Select label="Worker" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
+              <option value="">All workers</option>
+              {workerOptions.map((worker) => <option key={worker.id} value={worker.id}>{worker.name}</option>)}
+            </Select>
+          </div>
+          {invalidRange && <p role="alert" className="text-sm text-danger-700">{invalidRange}</p>}
+        </CardContent>
+      </Card>
+
+      {state.status === 'error' && <Alert tone="error">{state.message}</Alert>}
+      {state.status === 'loading' && <p role="status" className="text-sm text-neutral-600">Loading hours…</p>}
+
+      {preview && totals && (
+        <>
+          <section aria-label="Totals" className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <SummaryFigure label="Worked hours" value={totals.worked_hours} note={`${totals.shift_count} shifts counted`} />
+            <SummaryFigure label="Regular" value={totals.regular_hours} />
+            <SummaryFigure label="Overtime" value={totals.overtime_hours} />
+            <SummaryFigure label="Approved" value={totals.approved_hours} note={`Waiting ${totals.pending_hours} · Needs correction ${totals.needs_correction_hours}`} />
+          </section>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Downloads</CardTitle>
+              <p className="text-sm text-neutral-600">
+                {preview.scope.from_date} to {preview.scope.to_date} · {preview.scope.review_groups.map((group) => group.name).join(', ')}.
+                Every file shows reference <span className="font-mono">{preview.reference}</span>.
+              </p>
+            </CardHeader>
+            <CardContent>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {DOWNLOADS.map((item) => (
+                  <Button
+                    key={item.key}
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 justify-start whitespace-normal text-left"
+                    loading={downloading === item.key}
+                    disabled={downloading !== null}
+                    onClick={() => { void download(item.key, item.label); }}
+                  >
+                    <Download className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      <span className="block">{item.label}</span>
+                      <span className="block text-xs font-normal text-neutral-600">{item.note}</span>
+                    </span>
+                  </Button>
+                ))}
+              </div>
+              <p
+                aria-live="polite"
+                className={`mt-3 min-h-5 text-sm ${downloadStatus?.tone === 'error' ? 'text-danger-700' : 'text-success-700'}`}
+              >
+                {downloadStatus?.message ?? ''}
+              </p>
+            </CardContent>
+          </Card>
+
+          {preview.open_shifts.length > 0 && (
+            <Alert tone="info">
+              {preview.open_shifts.length === 1 ? '1 shift is' : `${preview.open_shifts.length} shifts are`} still open and not counted
+              until the worker clocks out.
+            </Alert>
+          )}
+
+          <Card>
+            <CardHeader>
+              <CardTitle>By worker</CardTitle>
+            </CardHeader>
+            <CardContent className="px-0 sm:px-0">
+              {preview.workers.length === 0 ? (
+                <p className="px-6 text-sm text-neutral-600">No completed shifts in this scope.</p>
+              ) : (
+                <Table stickyHeader containerClassName="max-h-[32rem]">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead stickyLeft>Worker</TableHead>
+                      {['Shifts', 'Regular', 'Overtime', 'Worked', 'Approved', 'Waiting', 'Needs correction'].map((label) => (
+                        <TableHead key={label} className="text-right">{label}</TableHead>
+                      ))}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {preview.workers.map((worker) => (
+                      <TableRow key={`${worker.employee_id ?? worker.name}`} className="bg-white">
+                        <TableCell stickyLeft className="font-medium">{worker.name}</TableCell>
+                        {figureCells(worker.totals).map((value, index) => (
+                          <TableCell key={index} className="text-right tabular-nums">{value}</TableCell>
+                        ))}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                  <TableFooter>
+                    <TableRow className="bg-neutral-50">
+                      <TableCell stickyLeft className="font-semibold">Total</TableCell>
+                      {figureCells(totals).map((value, index) => (
+                        <TableCell key={index} className="text-right font-semibold tabular-nums">{value}</TableCell>
+                      ))}
+                    </TableRow>
+                  </TableFooter>
+                </Table>
+              )}
+              {totals.denied_shift_count > 0 && (
+                <p className="px-6 pt-3 text-sm text-neutral-600">
+                  {totals.denied_shift_count} denied {totals.denied_shift_count === 1 ? 'shift is' : 'shifts are'} listed in the files but not counted ({totals.denied_hours} hours).
+                </p>
+              )}
+            </CardContent>
+          </Card>
+
+          <ul className="list-disc space-y-1 pl-5 text-xs text-neutral-600">
+            {preview.notes.map((note) => <li key={note}>{note}</li>)}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
