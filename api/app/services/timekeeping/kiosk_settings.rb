@@ -1,0 +1,86 @@
+# frozen_string_literal: true
+
+module Timekeeping
+  # A company's kiosk identification setting (spec 6.1, 8.1 M1). A company
+  # without a settings row reads the defaults: PIN only up to the PIN-only
+  # limit of active credentials, worker number + PIN above it.
+  module KioskSettings
+    PIN_ONLY_LIMIT = 100
+    # Payroll warns from here that the company is close to the limit (6.2).
+    PIN_ONLY_WARNING_AT = 90
+    WORKER_PIN_MIN = 4
+    WORKER_PIN_MAX = 8
+    WORKER_CODE_MAX = 24
+
+    Value = Data.define(:identification_mode, :pin_length, :break_types, :persisted) do
+      def pin_only?
+        identification_mode == "pin_only"
+      end
+
+      # What the tablet needs to draw its keypad steps (spec 8.2).
+      def identification_payload
+        if pin_only?
+          { "mode" => identification_mode, "pin_length" => pin_length }
+        else
+          {
+            "mode" => identification_mode,
+            "pin_min" => WORKER_PIN_MIN,
+            "pin_max" => WORKER_PIN_MAX,
+            "code_max" => WORKER_CODE_MAX,
+            "code_digits_only" => true
+          }
+        end
+      end
+    end
+
+    module_function
+
+    def for(company)
+      row = TimekeepingKioskSetting.find_by(company_id: company.id)
+      return value_of(row) if row
+
+      Value.new(
+        identification_mode: default_mode(company.id),
+        pin_length: TimekeepingKioskSetting::PIN_LENGTH,
+        break_types: TimekeepingKioskSetting::BREAK_TYPES.dup,
+        persisted: false
+      )
+    end
+
+    def value_of(row)
+      Value.new(identification_mode: row.identification_mode, pin_length: row.pin_length, break_types: row.break_types,
+        persisted: true)
+    end
+
+    def default_mode(company_id)
+      active_credential_count(company_id) <= PIN_ONLY_LIMIT ? "pin_only" : "worker_code_and_pin"
+    end
+
+    def active_credential_count(company_id)
+      TimekeepingKioskWorkerCredential.active.where(company_id: company_id).count
+    end
+
+    # Locks the company's settings row, creating it with the defaults first,
+    # so mode switches and PIN-only activations serialize on it (spec 6.2,
+    # "The limit holds under concurrency"). The caller holds the company's
+    # kiosk advisory lock, which orders this before any worker row.
+    def lock!(company)
+      now = Time.current
+      TimekeepingKioskSetting.connection.exec_insert(
+        <<~SQL.squish,
+          INSERT INTO timekeeping_kiosk_settings (company_id, identification_mode, created_at, updated_at)
+          VALUES ($1, $2, $3, $4)
+          ON CONFLICT (company_id) DO NOTHING
+        SQL
+        "EnsureTimekeepingKioskSetting",
+        [
+          ActiveRecord::Relation::QueryAttribute.new("company_id", company.id, ActiveRecord::Type::Integer.new(limit: 8)),
+          ActiveRecord::Relation::QueryAttribute.new("identification_mode", default_mode(company.id), ActiveRecord::Type::String.new),
+          ActiveRecord::Relation::QueryAttribute.new("created_at", now, ActiveRecord::Type::DateTime.new),
+          ActiveRecord::Relation::QueryAttribute.new("updated_at", now, ActiveRecord::Type::DateTime.new)
+        ]
+      )
+      TimekeepingKioskSetting.where(company_id: company.id).lock("FOR UPDATE").sole
+    end
+  end
+end

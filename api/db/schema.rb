@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_110200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6767,6 +6767,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'ended'::character varying, 'expired'::character varying, 'revoked'::character varying]::text[])", name: "tk_kiosk_sessions_status_check"
   end
 
+  create_table "timekeeping_kiosk_settings", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "identification_mode", default: "pin_only", null: false
+    t.integer "pin_length", default: 6, null: false
+    t.string "break_types", default: [ "paid_rest", "unpaid_meal" ], null: false, array: true
+    t.bigint "updated_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id" ], name: "idx_tk_kiosk_settings_company", unique: true
+    t.index [ "updated_by_user_id" ], name: "idx_tk_kiosk_settings_updated_by", where: "(updated_by_user_id IS NOT NULL)"
+    t.check_constraint "break_types <@ ARRAY['paid_rest'::character varying, 'unpaid_meal'::character varying]", name: "tk_kiosk_settings_break_types_check"
+    t.check_constraint "identification_mode::text = ANY (ARRAY['pin_only'::character varying, 'worker_code_and_pin'::character varying]::text[])", name: "tk_kiosk_settings_mode_check"
+    t.check_constraint "pin_length = 6", name: "tk_kiosk_settings_pin_length_check"
+  end
+
   create_table "timekeeping_kiosk_worker_credentials", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -6783,14 +6798,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.bigint "disabled_by_user_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "pin_lookup_digest"
+    t.integer "pin_lookup_key_version", limit: 2
     t.index "company_id, lower(btrim((worker_code)::text))", name: "idx_tk_kiosk_creds_company_code", unique: true
     t.index ["company_id", "clock_subject_id"], name: "idx_tk_kiosk_creds_company_subject", unique: true
     t.index ["company_id", "employee_id"], name: "idx_tk_kiosk_creds_company_employee", unique: true
+    t.index ["company_id", "pin_lookup_key_version", "pin_lookup_digest"], name: "idx_tk_kiosk_creds_pin_lookup", unique: true, where: "(((status)::text = 'active'::text) AND (pin_lookup_digest IS NOT NULL))"
     t.index ["configured_by_user_id"], name: "idx_on_configured_by_user_id_6c186d6996"
     t.index ["disabled_by_user_id"], name: "idx_on_disabled_by_user_id_38286c2834"
     t.index ["id", "company_id"], name: "idx_tk_kiosk_creds_tenant_key", unique: true
     t.check_constraint "char_length(pin_verifier::text) >= 32 AND char_length(pin_verifier::text) <= 255", name: "tk_kiosk_creds_verifier_check"
     t.check_constraint "failed_attempts >= 0", name: "tk_kiosk_creds_failed_attempts_check"
+    t.check_constraint "pin_lookup_digest IS NULL AND pin_lookup_key_version IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_key_version IS NOT NULL", name: "tk_kiosk_creds_lookup_version_check"
+    t.check_constraint "pin_lookup_digest IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_creds_lookup_digest_check"
+    t.check_constraint "pin_lookup_key_version IS NULL OR pin_lookup_key_version IS NOT NULL AND pin_lookup_key_version >= 1", name: "tk_kiosk_creds_lookup_version_min_check"
     t.check_constraint "status::text = 'active'::text AND disabled_at IS NULL AND disabled_by_user_id IS NULL OR status::text = 'disabled'::text AND disabled_at IS NOT NULL AND disabled_by_user_id IS NOT NULL", name: "tk_kiosk_creds_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'disabled'::character varying]::text[])", name: "tk_kiosk_creds_status_check"
     t.check_constraint "worker_code::text ~ '^[A-Z0-9][A-Z0-9-]{1,23}$'::text", name: "tk_kiosk_creds_worker_code_check"
@@ -8660,6 +8681,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
   add_foreign_key "timekeeping_kiosk_sessions", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_sessions_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_sessions", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_sessions_subject", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_sessions", "timekeeping_kiosk_devices", column: ["kiosk_device_id", "company_id", "site_id"], primary_key: ["id", "company_id", "site_id"], name: "fk_tk_kiosk_sessions_device", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_settings", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_settings", "users", column: "updated_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_creds_subject", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "configured_by_user_id", on_delete: :restrict
