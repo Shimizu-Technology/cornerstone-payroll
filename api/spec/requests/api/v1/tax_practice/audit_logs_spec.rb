@@ -130,6 +130,17 @@ RSpec.describe "Api::V1::TaxPractice::AuditLogs", type: :request do
     expect(refusal.metadata).to eq("invalid_filter" => "cursor")
   end
 
+  it "refuses a cursor whose time is out of range with a logged 422 instead of a database error" do
+    seed_entries!
+    get path, headers: tax_sign_in(tax_admin), params: { cursor: "99999999999999999999.1" }
+    expect(response).to have_http_status(:unprocessable_content), response.body
+    expect(response.parsed_body).to eq("error" => "Invalid cursor filter", "code" => "invalid_filter")
+    refusal = entries_for("index").sole
+    expect(refusal).to have_attributes(event_category: "read", outcome: "error", http_status: 422, resource_type: "TaxAuditLog",
+      actor_user_id: tax_admin.id)
+    expect(refusal.metadata).to eq("invalid_filter" => "cursor")
+  end
+
   it "exports CSV as a private attachment with formula cells escaped, and records the export with its filters" do
     seed(organization, "api/v1/tax_practice/clients#show", reason: "=HYPERLINK(\"http://example.test\")", actor_user_id: preparer.id)
     seed(organization, "api/v1/tax_practice/clients#index", reason: "+1 refused", actor_user_id: preparer.id)
@@ -153,6 +164,9 @@ RSpec.describe "Api::V1::TaxPractice::AuditLogs", type: :request do
     # can't reach a cell through it; the escaping still covers them.
     escape = ->(value) { Api::V1::TaxPractice::AuditLogsController.new.send(:csv_cell, value) }
     expect([ "\tTabbed", "\rReturned", "Plain", nil, 42 ].map(&escape)).to eq([ "'\tTabbed", "'\rReturned", "Plain", nil, "42" ])
+    expect([ " =1+1", "\n=1+1", "\u00A0=1+1", "\u200B@x", "\vX", "a=b" ].map(&escape)).to eq(
+      [ "' =1+1", "'\n=1+1", "'\u00A0=1+1", "'\u200B@x", "'\vX", "a=b" ]
+    )
     expect(rows.find { |row| row["actor_user_id"] == preparer.id.to_s }["actor_name"]).to eq(preparer.name)
 
     export = entries_for("export").sole
@@ -160,6 +174,25 @@ RSpec.describe "Api::V1::TaxPractice::AuditLogs", type: :request do
       actor_user_id: tax_admin.id)
     expect(export.metadata).to eq("format" => "csv", "row_count" => 5, "filters" => { "action_prefix" => "api/v1/tax_practice/clients" })
     expect(payroll_audit_actions.grep(/tax_practice/)).to be_empty
+  end
+
+  it "escapes formula cells hidden behind leading whitespace, line breaks or a no-break space in the CSV export" do
+    # The audit sink strips ASCII whitespace from stored text, so the spaced
+    # and line-break cases reach the file through staff names instead.
+    spaced = create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_tal_spaced")
+    broken = create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_tal_broken")
+    spaced.update_column(:name, " =HYPERLINK(\"http://example.test\")")
+    broken.update_column(:name, "\n=1+1")
+    seed(organization, "api/v1/tax_practice/clients#index", actor_user_id: spaced.id, reason: "Spaced name")
+    seed(organization, "api/v1/tax_practice/clients#index", actor_user_id: broken.id, reason: "Broken name")
+    seed(organization, "api/v1/tax_practice/clients#index", reason: "\u00A0=cmd|' /C calc'!A0")
+
+    get "#{path}/export", headers: tax_sign_in(tax_admin), params: { export_format: "csv" }
+    expect(response).to have_http_status(:ok), response.body
+    rows = CSV.parse(response.body, headers: true)
+    expect(rows.find { |row| row["reason"] == "Spaced name" }["actor_name"]).to eq("' =HYPERLINK(\"http://example.test\")")
+    expect(rows.find { |row| row["reason"] == "Broken name" }["actor_name"]).to eq("'\n=1+1")
+    expect(rows.map { |row| row["reason"] }).to include("'\u00A0=cmd|' /C calc'!A0")
   end
 
   it "exports JSON with the same entries and refuses an export larger than the limit without cutting it short" do
@@ -180,6 +213,9 @@ RSpec.describe "Api::V1::TaxPractice::AuditLogs", type: :request do
 
     get "#{path}/export", headers: tax_sign_in(tax_admin), params: { export_format: "xlsx" }
     expect(response.parsed_body.fetch("code")).to eq("invalid_filter")
+    refusal = entries_for("export").last
+    expect(refusal).to have_attributes(event_category: "export", outcome: "error", http_status: 422)
+    expect(refusal.metadata).to eq("invalid_filter" => "export_format")
   end
 
   it "withholds the export with a 503 when its audit entry can't be written" do

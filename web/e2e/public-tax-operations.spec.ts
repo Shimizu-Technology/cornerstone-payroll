@@ -482,6 +482,10 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole('button', { name: /Export/ })).toHaveCount(0);
       expect(state.requests.filter((entry) => entry.includes('/audit_logs'))).toEqual([]);
       expect(await horizontalOverflow(page)).toBe(0);
+
+      await page.goto('/tax/settings');
+      await expect(page.getByRole('heading', { name: 'This page is for Tax admins' })).toBeVisible();
+      expect(state.requests.filter((entry) => entry.includes('/settings'))).toEqual([]);
     });
 
     test('J3: Payroll-only staff can’t open Tax transmittals and no Tax request is sent', async ({ page }) => {

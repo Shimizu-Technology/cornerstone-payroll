@@ -19,10 +19,18 @@ import {
   taxWorkApi, type OperationAssignment, type OperationCycle, type OperationCycleStatus, type OperationTemplate,
 } from '@/services/tax-practice-work';
 import type { Paged } from '@/services/tax-practice';
+import { ApiError } from '@/services/api';
 import { OperationTaskItem } from './OperationTaskItem';
 import { operationsProblem } from './operationsCopy';
+import { ASSIGNMENTS_PER_PAGE, useAssignmentPages } from './useAssignmentPages';
 
 const PER_PAGE = 50;
+
+/** A record id from the URL: a positive whole number, or undefined. */
+function positiveId(value: string | null): number | undefined {
+  const id = Number(value);
+  return value !== null && value !== '' && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
 const CYCLE_STATUSES: OperationCycleStatus[] = ['active', 'completed', 'cancelled'];
 
 function CycleBadges({ cycle }: { cycle: OperationCycle }): ReactElement {
@@ -45,7 +53,8 @@ interface GenerateDialogProps {
 
 /** Generates one client's checklist for the period containing a Guam date. */
 function GenerateDialog({ open, onClose, onGenerated }: GenerateDialogProps): ReactElement {
-  const [assignments, setAssignments] = useState<OperationAssignment[]>();
+  const pages = useAssignmentPages({ active: true });
+  const { reset } = pages;
   const [templates, setTemplates] = useState<Map<number, OperationTemplate>>(new Map());
   const [assignmentId, setAssignmentId] = useState('');
   const [date, setDate] = useState(guamToday());
@@ -57,19 +66,22 @@ function GenerateDialog({ open, onClose, onGenerated }: GenerateDialogProps): Re
     const controller = new AbortController();
     setFailure(undefined);
     setDate(guamToday());
+    reset();
     Promise.all([
-      taxWorkApi.listOperationAssignments({ active: true, per_page: 200 }, controller.signal),
+      taxWorkApi.listOperationAssignments({ active: true, page: 1, per_page: ASSIGNMENTS_PER_PAGE }, controller.signal),
       taxWorkApi.listOperationTemplates({}, controller.signal),
     ])
       .then(([page, response]) => {
         if (controller.signal.aborted) return;
-        const byId = new Map(response.operation_templates.map((template) => [template.id, template]));
-        setTemplates(byId);
-        setAssignments(page.items.filter((item) => !item.legacy_readonly && byId.get(item.practice_operation_template_id)?.category !== 'payroll'));
+        setTemplates(new Map(response.operation_templates.map((template) => [template.id, template])));
+        reset(page);
       })
       .catch((error: unknown) => { if (!controller.signal.aborted) setFailure(operationsProblem(error, 'Client assignments couldn’t be loaded.')); });
     return () => controller.abort();
-  }, [open]);
+  }, [open, reset]);
+
+  const assignments: OperationAssignment[] | undefined = pages.assignments?.filter((item) =>
+    !item.legacy_readonly && templates.get(item.practice_operation_template_id)?.category !== 'payroll');
 
   function submit(event: FormEvent): void {
     event.preventDefault();
@@ -109,9 +121,10 @@ function GenerateDialog({ open, onClose, onGenerated }: GenerateDialogProps): Re
         {failure && <Alert tone="error">{failure}</Alert>}
         {!assignments ? (
           <WorkspaceLoader label="Loading client assignments" />
-        ) : assignments.length === 0 ? (
+        ) : assignments.length === 0 && !pages.hasMore ? (
           <Alert tone="info">No client is assigned a template yet. A Tax admin assigns templates under Client assignments.</Alert>
         ) : (
+          <>
           <Select label="Client and template" value={assignmentId} onChange={(event) => setAssignmentId(event.target.value)}>
             <option value="">Choose…</option>
             {assignments.map((item) => (
@@ -120,6 +133,13 @@ function GenerateDialog({ open, onClose, onGenerated }: GenerateDialogProps): Re
               </option>
             ))}
           </Select>
+          {pages.hasMore && (
+            <div className="flex flex-col gap-2 text-sm text-neutral-600 sm:flex-row sm:items-center sm:justify-between">
+              <span>Not every client is listed yet.</span>
+              <Button type="button" variant="outline" loading={pages.loadingMore} onClick={() => pages.loadMore((error) => setFailure(operationsProblem(error, 'More client assignments couldn’t be loaded.')))}>Load more clients</Button>
+            </div>
+          )}
+          </>
         )}
         <Input label="A date in the period (Guam, ChST)" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
       </form>
@@ -127,24 +147,35 @@ function GenerateDialog({ open, onClose, onGenerated }: GenerateDialogProps): Re
   );
 }
 
-function CycleDetail({ cycleId, notice, onBack, onUnavailable }: { cycleId: number; notice?: string; onBack: () => void; onUnavailable: () => void }): ReactElement {
+/**
+ * One checklist. A missing, deleted or other-organization checklist (404) is
+ * "not found" here, with the way back to the list; the rest of Operations
+ * stays usable.
+ */
+function CycleDetail({ cycleId, notice, onBack }: { cycleId: number | undefined; notice?: string; onBack: () => void }): ReactElement {
   const [cycle, setCycle] = useState<OperationCycle>();
   const [failure, setFailure] = useState<string>();
+  const [notFound, setNotFound] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    const controller = new AbortController();
     setCycle(undefined);
     setFailure(undefined);
+    setNotFound(false);
+    if (cycleId === undefined) {
+      setNotFound(true);
+      return;
+    }
+    const controller = new AbortController();
     taxWorkApi.getOperationCycle(cycleId, controller.signal)
       .then((next) => { if (!controller.signal.aborted) setCycle(next); })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        if (featureUnavailable(error) && attempt === 0) return onUnavailable();
+        if (error instanceof ApiError && error.status === 404) return setNotFound(true);
         setFailure(operationsProblem(error, 'The checklist couldn’t be loaded.'));
       });
     return () => controller.abort();
-  }, [cycleId, attempt, onUnavailable]);
+  }, [cycleId, attempt]);
 
   const tasks = cycle?.tasks ?? [];
   const done = tasks.filter((task) => task.status === 'done').length;
@@ -155,7 +186,12 @@ function CycleDetail({ cycleId, notice, onBack, onUnavailable }: { cycleId: numb
         <ArrowLeft aria-hidden="true" className="h-4 w-4" />All checklists
       </button>
       <div aria-live="polite">{notice && <Alert tone="success">{notice}</Alert>}</div>
-      {failure ? (
+      {notFound ? (
+        <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
+          <h2 id="operation-cycle-title" className="text-base font-bold text-neutral-950">Checklist not found</h2>
+          <p className="mt-1 text-sm text-neutral-600">It may have been deleted, or the link is wrong. Use All checklists above to find the one you need.</p>
+        </div>
+      ) : failure ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>{failure}</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
@@ -212,7 +248,8 @@ function CycleDetail({ cycleId, notice, onBack, onUnavailable }: { cycleId: numb
 /** Generated checklists (cycles), newest period first, migrated history included and marked read-only. */
 export function OperationCyclesView({ onUnavailable }: { onUnavailable: () => void }): ReactElement {
   const [params, setParams] = useSearchParams();
-  const cycleId = Number(params.get('cycle')) || null;
+  const cycleParam = params.get('cycle') || null;
+  const cycleId = positiveId(cycleParam);
   const status = CYCLE_STATUSES.includes(params.get('cstatus') as OperationCycleStatus) ? params.get('cstatus') as OperationCycleStatus : undefined;
   const hideHistory = params.get('history') === 'hide';
   const page = Math.max(1, Number(params.get('page')) || 1);
@@ -229,7 +266,7 @@ export function OperationCyclesView({ onUnavailable }: { onUnavailable: () => vo
   }, { replace });
 
   useEffect(() => {
-    if (cycleId) return;
+    if (cycleParam) return;
     const controller = new AbortController();
     setLoadError(undefined);
     taxWorkApi.listOperationCycles({ status, include_legacy: hideHistory ? false : undefined, page, per_page: PER_PAGE }, controller.signal)
@@ -240,9 +277,9 @@ export function OperationCyclesView({ onUnavailable }: { onUnavailable: () => vo
         setLoadError(operationsProblem(error, 'Checklists couldn’t be loaded.'));
       });
     return () => controller.abort();
-  }, [cycleId, status, hideHistory, page, attempt, onUnavailable]);
+  }, [cycleParam, status, hideHistory, page, attempt, onUnavailable]);
 
-  if (cycleId) return <CycleDetail cycleId={cycleId} notice={notice} onBack={() => { setNotice(undefined); setParam({ cycle: null }, false); }} onUnavailable={onUnavailable} />;
+  if (cycleParam) return <CycleDetail cycleId={cycleId} notice={notice} onBack={() => { setNotice(undefined); setParam({ cycle: null }, false); }} />;
 
   const pageCount = result ? Math.max(1, Math.ceil(result.total / PER_PAGE)) : 1;
 

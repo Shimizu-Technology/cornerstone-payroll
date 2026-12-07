@@ -81,6 +81,42 @@ describe('Daily Task Board', () => {
     expect(screen.getByTestId('where').textContent).toContain('date=2026-12-09');
   });
 
+  it('keeps a reorder answered after the date changed off the new date, and locks row actions while the date loads', async () => {
+    let finishReorder: (value: DailyTask[]) => void = () => undefined;
+    let finishNextDay: (value: DailyTaskBoard) => void = () => undefined;
+    mocks.api.reorderDailyTasks.mockImplementationOnce(() => new Promise((resolve) => { finishReorder = resolve; }));
+    renderBoard('/tax/daily-tasks?date=2026-12-08&scope=firm&status=all');
+    const list = await screen.findByRole('list', { name: 'Daily tasks' });
+    await userEvent.click(within(list).getByRole('button', { name: 'Move Review sample return up' }));
+    expect(mocks.api.reorderDailyTasks).toHaveBeenCalledWith('2026-12-08', [2, 1]);
+
+    mocks.api.listDailyTasks.mockImplementationOnce(() => new Promise((resolve) => { finishNextDay = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next day' }));
+    await waitFor(() => expect(mocks.api.listDailyTasks).toHaveBeenLastCalledWith(expect.objectContaining({ date: '2026-12-09' }), expect.anything()));
+    // The previous date's rows stay visible while the next one loads, but can't be acted on.
+    for (const name of ['Move Call example client about W-2 down', 'Edit Review sample return', 'Delete Review sample return']) {
+      expect((within(list).getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect((within(list).getByLabelText('Status of Review sample return') as HTMLSelectElement).disabled).toBe(true);
+
+    finishNextDay(board([task({ id: 9, title: 'Next-day task', task_date: '2026-12-09' })], '2026-12-09'));
+    expect(await screen.findAllByText('Next-day task')).toBeTruthy();
+    finishReorder([task({ id: 2, title: 'Review sample return' }), task({})]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(screen.queryAllByText('Review sample return')).toHaveLength(0);
+    expect(screen.getAllByText('Next-day task').length).toBeGreaterThan(0);
+  });
+
+  it('restores the saved filters on arrival without loading or saving over them with the default board first', async () => {
+    sessionStorage.setItem('tax-practice:3:1:daily-board-search', '?scope=firm&status=done');
+    renderBoard('/tax/daily-tasks');
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('?scope=firm&status=done'));
+    await waitFor(() => expect(mocks.api.listDailyTasks).toHaveBeenCalled());
+    expect(mocks.api.listDailyTasks).toHaveBeenCalledTimes(1);
+    expect(mocks.api.listDailyTasks).toHaveBeenCalledWith(expect.objectContaining({ scope: 'firm', status: 'done' }), expect.anything());
+    expect(sessionStorage.getItem('tax-practice:3:1:daily-board-search')).toBe('?scope=firm&status=done');
+  });
+
   it('copies selected tasks to the next day and says how many were already there', async () => {
     mocks.api.copyDailyTasks.mockResolvedValue({ daily_tasks: [], created_count: 1, skipped_ids: [2] });
     renderBoard();

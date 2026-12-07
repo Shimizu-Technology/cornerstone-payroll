@@ -57,17 +57,23 @@ function CompleteDialog({ task, onClose, onDone }: CompleteDialogProps): ReactEl
     });
   }
 
+  // Closing never leaves an old error waiting for the next time it opens.
+  function cancel(): void {
+    setFailure(undefined);
+    onClose();
+  }
+
   return (
     <TaxDialog
       open={task !== null}
-      onOpenChange={(next) => { if (!next) { setFailure(undefined); onClose(); } }}
+      onOpenChange={(next) => { if (!next) cancel(); }}
       busy={busy}
       title={task ? `Complete ${task.title}` : 'Complete task'}
       description={task?.evidence_required
         ? 'This task needs proof. Say where the proof is, link to it, or both.'
         : 'Add a note or a link to the proof if it helps the next person.'}
       footer={<>
-        <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button type="button" variant="ghost" onClick={cancel} disabled={busy}>Cancel</Button>
         <Button type="submit" form="operation-complete-form" loading={busy}>Mark complete</Button>
       </>}
     >
@@ -106,6 +112,8 @@ export function OperationTaskItem({ task, siblings, readOnly = false, context, o
   const legacy = task.legacy_readonly || readOnly;
   const waitingOn = siblings ? openPrerequisites(task, siblings) : [];
   const waitsOn = siblings ? waitsOnLabel(task.dependency_task_ids, siblings) : null;
+  // Only an https proof link is ever a clickable link.
+  const proofLinkSafe = Boolean(task.proof_url && /^https:\/\//i.test(task.proof_url));
 
   function apply(change: OperationTaskChange): void {
     setFailure(undefined);
@@ -150,7 +158,8 @@ export function OperationTaskItem({ task, siblings, readOnly = false, context, o
           {task.status === 'done' && (task.evidence_note || task.proof_url) && (
             <div className="text-sm text-neutral-700">
               {task.evidence_note && <p className="break-words">Proof: {task.evidence_note}</p>}
-              {task.proof_url && (
+              {task.proof_url && !proofLinkSafe && <p className="break-all">Proof link (not opened, it isn’t https): {task.proof_url}</p>}
+              {task.proof_url && proofLinkSafe && (
                 <a href={task.proof_url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-1 font-semibold text-primary-800 underline underline-offset-4 sm:min-h-0">
                   <Link2 aria-hidden="true" className="h-3.5 w-3.5" />Open proof link
                 </a>

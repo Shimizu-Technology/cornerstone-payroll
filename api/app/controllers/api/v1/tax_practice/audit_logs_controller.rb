@@ -32,8 +32,11 @@ module Api
         ACTION_FORMAT = %r{\A[a-z0-9_/#:.-]{1,200}\z}
         RESOURCE_TYPE_FORMAT = /\A[A-Z][A-Za-z0-9:]{0,99}\z/
         CURSOR_FORMAT = /\A(\d{1,20})\.(\d{1,19})\z/
-        # Spreadsheet formula triggers (CWE-1236); such a cell is written with a leading apostrophe.
-        FORMULA_PREFIX = /\A[=+\-@\t\r]/
+        # Spreadsheet formula triggers (CWE-1236): a leading control character,
+        # or =, +, - or @ after any whitespace (no-break space included),
+        # control or invisible format characters. Such a cell is written with
+        # a leading apostrophe.
+        FORMULA_PREFIX = /\A(?:[\x00-\x1f]|[\p{Space}\p{Cc}\p{Cf}]*[=+\-@])/
         CSV_COLUMNS = %w[
           id occurred_at occurred_at_chst event_category action outcome http_status actor_type actor_user_id actor_name
           resource_type resource_id tax_client_id tax_client_name reason request_id ip_address metadata
@@ -150,7 +153,7 @@ module Api
         end
 
         def refuse_filter(key)
-          tax_audit("read", resource_type: "TaxAuditLog", metadata: { invalid_filter: key.to_s })
+          tax_audit(action_name == "export" ? "export" : "read", resource_type: "TaxAuditLog", metadata: { invalid_filter: key.to_s })
           render json: { error: "Invalid #{key} filter", code: "invalid_filter" }, status: :unprocessable_content
           nil
         end
@@ -179,11 +182,15 @@ module Api
           "#{(entry.occurred_at.to_r * 1_000_000).to_i}.#{entry.id}"
         end
 
+        # nil unless the id is a positive bigint and the time falls in the
+        # years the date filters accept, so PostgreSQL never sees an
+        # out-of-range timestamp.
         def parse_cursor(value)
           match = value.to_s.match(CURSOR_FORMAT)
           return nil unless match && match[2].to_i.positive? && match[2].to_i <= 2**63 - 1
 
-          [ Time.at(Rational(match[1].to_i, 1_000_000)).utc, match[2].to_i ]
+          time = Time.at(Rational(match[1].to_i, 1_000_000)).utc
+          [ time, match[2].to_i ] if time.year.between?(2000, 2100)
         end
 
         # Staff names for this organization's users (a legacy entry keeps its

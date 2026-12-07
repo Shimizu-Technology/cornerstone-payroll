@@ -81,7 +81,10 @@ export function TaxTransmittals(): ReactElement {
   const filtered = Boolean(query || status || clientId || returnId);
   const pageCount = result ? Math.max(1, Math.ceil(result.total / PER_PAGE)) : 1;
   const clientName = clientId ? result?.items.find((item) => item.tax_client_id === clientId)?.client_display_name : undefined;
-  const startClient = useMemo(() => (clientId && clientName ? { id: clientId, name: clientName } : null), [clientId, clientName]);
+  // Always the filtered client, even before its name is known (it has no
+  // transmittals yet), so a new transmittal never picks up another client's
+  // saved draft.
+  const startClient = useMemo(() => (clientId ? { id: clientId, name: clientName ?? '' } : null), [clientId, clientName]);
   const clearFilters = () => { setSearchText(''); setParams(new URLSearchParams(), { replace: true }); };
 
   if (unavailable) {

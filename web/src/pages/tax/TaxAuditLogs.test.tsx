@@ -72,9 +72,35 @@ describe('Tax audit log', () => {
 
     mocks.api.listAuditLogs.mockResolvedValueOnce({ entries: [entry({ id: 3, action: 'api/v1/tax_practice/clients#index' })], nextCursor: null, hasMore: false });
     await userEvent.click(await screen.findByRole('button', { name: 'Load more' }));
-    await waitFor(() => expect(mocks.api.listAuditLogs).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'denied' }), 'c1'));
+    await waitFor(() => expect(mocks.api.listAuditLogs).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'denied' }), 'c1', expect.any(AbortSignal)));
     expect(await screen.findByText('3 entries shown, newest first.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+
+  it('drops a "Load more" page still in flight when the filters change, keeping the new list and its cursor', async () => {
+    renderPage('admin');
+    await screen.findByRole('table', { name: 'Audit entries' });
+
+    let finishMore: (page: unknown) => void = () => undefined;
+    mocks.api.listAuditLogs
+      .mockImplementationOnce(() => new Promise((resolve) => { finishMore = resolve; }))
+      .mockResolvedValueOnce({ entries: [entry({ id: 7, action: 'api/v1/tax_practice/returns#show', outcome: 'denied' })], nextCursor: 'c2', hasMore: true });
+    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(mocks.api.listAuditLogs).toHaveBeenLastCalledWith(expect.anything(), 'c1', expect.any(AbortSignal)));
+    const staleSignal = mocks.api.listAuditLogs.mock.lastCall?.[2] as AbortSignal;
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Refused attempts' }));
+    expect(staleSignal.aborted).toBe(true);
+    expect(await screen.findByText('1 entry shown, newest first.')).toBeTruthy();
+
+    finishMore({ entries: [entry({ id: 99, action: 'api/v1/tax_practice/stale_rows#index' })], nextCursor: 'stale', hasMore: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryAllByText('Stale rows · index')).toHaveLength(0);
+    expect(screen.getByText('1 entry shown, newest first.')).toBeTruthy();
+
+    mocks.api.listAuditLogs.mockResolvedValueOnce({ entries: [], nextCursor: null, hasMore: false });
+    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(mocks.api.listAuditLogs).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'denied' }), 'c2', expect.any(AbortSignal)));
   });
 
   it('opens an entry’s details, including what was recorded', async () => {

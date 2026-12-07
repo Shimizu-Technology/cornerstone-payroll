@@ -44,6 +44,15 @@ export function TaxTransmittalDetail(): ReactElement {
   const [busy, run] = useSingleFlight();
   const [downloading, download] = useSingleFlight();
 
+  // Another transmittal opened: drop the one on screen (and its dialogs) so
+  // none of its actions run while the next one loads.
+  useEffect(() => {
+    setTransmittal(undefined);
+    setEditing(false);
+    setConfirm(null);
+    setProblem(undefined);
+  }, [id]);
+
   useEffect(() => {
     const controller = new AbortController();
     setLoadError(undefined);
@@ -117,7 +126,12 @@ export function TaxTransmittalDetail(): ReactElement {
             </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
               <Button type="button" variant="outline" loading={downloading} onClick={downloadPdf}><Download aria-hidden="true" className="mr-2 h-4 w-4" />Download PDF</Button>
-              {transmittal.status === 'draft' && <Button type="button" onClick={() => { setConfirmError(undefined); setConfirm('sent'); }}><Send aria-hidden="true" className="mr-2 h-4 w-4" />Mark as sent</Button>}
+              {transmittal.status === 'draft' && (
+                <span className="flex flex-col gap-1 sm:items-end">
+                  <Button type="button" disabled={transmittal.items.length === 0} aria-describedby={transmittal.items.length === 0 ? 'transmittal-send-hint' : undefined} onClick={() => { setConfirmError(undefined); setConfirm('sent'); }}><Send aria-hidden="true" className="mr-2 h-4 w-4" />Mark as sent</Button>
+                  {transmittal.items.length === 0 && <span id="transmittal-send-hint" className="text-xs text-neutral-600">Add at least one item first.</span>}
+                </span>
+              )}
               {transmittal.status === 'sent' && <Button type="button" onClick={() => { setConfirmError(undefined); setConfirm('acknowledged'); }}><CheckCheck aria-hidden="true" className="mr-2 h-4 w-4" />Mark as acknowledged</Button>}
             </div>
           </div>

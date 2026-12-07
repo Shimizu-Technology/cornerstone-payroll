@@ -17,11 +17,18 @@ import {
   taxWorkApi, type ActiveOperationCategory, type DueOffsetFrom, type DueOffsetUnit, type OperationRecurrence, type OperationTemplate,
   type OperationTemplateInput, type OperationTemplateTask, type OperationTemplateTaskInput,
 } from '@/services/tax-practice-work';
+import { ApiError } from '@/services/api';
 import { dueOffsetLabel, operationsProblem, recurrenceLabel, waitsOnLabel } from './operationsCopy';
 
 const CATEGORIES: ActiveOperationCategory[] = ['bookkeeping', 'compliance', 'general', 'custom'];
 const RECURRENCES: OperationRecurrence[] = ['weekly', 'biweekly', 'monthly', 'quarterly', 'annually', 'custom'];
 const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded-full text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:pointer-events-none disabled:opacity-40 sm:h-10 sm:w-10 sm:pointer-coarse:h-11 sm:pointer-coarse:w-11';
+
+/** A record id from the URL: a positive whole number, or undefined. */
+function positiveId(value: string | null): number | undefined {
+  const id = Number(value);
+  return value !== null && value !== '' && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
 
 function TemplateBadges({ template }: { template: OperationTemplate }): ReactElement {
   return (
@@ -242,10 +249,16 @@ function TemplateTaskDialog({ template, task, onClose, onSaved }: {
   );
 }
 
-function TemplateDetail({ templateId, onBack, onUnavailable }: { templateId: number; onBack: () => void; onUnavailable: () => void }): ReactElement {
+/**
+ * One template. A missing, deleted or other-organization template (404) is
+ * "not found" here, with the way back to the list; the rest of Operations
+ * stays usable.
+ */
+function TemplateDetail({ templateId, onBack }: { templateId: number | undefined; onBack: () => void }): ReactElement {
   const isAdmin = useIsTaxAdmin();
   const [template, setTemplate] = useState<OperationTemplate>();
   const [failure, setFailure] = useState<string>();
+  const [notFound, setNotFound] = useState(false);
   const [problem, setProblem] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [editingTemplate, setEditingTemplate] = useState<OperationTemplate | null>(null);
@@ -255,18 +268,34 @@ function TemplateDetail({ templateId, onBack, onUnavailable }: { templateId: num
   const [attempt, setAttempt] = useState(0);
   const [busy, run] = useSingleFlight();
 
+  // Another template opened: drop the one on screen (and its dialogs and
+  // messages) so none of its actions run while the next one loads.
   useEffect(() => {
-    const controller = new AbortController();
+    setTemplate(undefined);
+    setProblem(undefined);
+    setNotice(undefined);
+    setEditingTemplate(null);
+    setEditingTask(null);
+    setDeleting(null);
+  }, [templateId]);
+
+  useEffect(() => {
     setFailure(undefined);
+    setNotFound(false);
+    if (templateId === undefined) {
+      setNotFound(true);
+      return;
+    }
+    const controller = new AbortController();
     taxWorkApi.getOperationTemplate(templateId, controller.signal)
       .then((next) => { if (!controller.signal.aborted) setTemplate(next); })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        if (featureUnavailable(error) && attempt === 0) return onUnavailable();
+        if (error instanceof ApiError && error.status === 404) return setNotFound(true);
         setFailure(operationsProblem(error, 'The template couldn’t be loaded.'));
       });
     return () => controller.abort();
-  }, [templateId, attempt, onUnavailable]);
+  }, [templateId, attempt]);
 
   const tasks = template?.tasks ?? [];
   const canEdit = isAdmin && template && !template.legacy_readonly;
@@ -310,7 +339,12 @@ function TemplateDetail({ templateId, onBack, onUnavailable }: { templateId: num
       <button type="button" onClick={onBack} className="inline-flex min-h-11 items-center gap-1.5 rounded-full pr-3 text-sm font-semibold text-neutral-700 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
         <ArrowLeft aria-hidden="true" className="h-4 w-4" />All templates
       </button>
-      {failure ? (
+      {notFound ? (
+        <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
+          <h2 id="operation-template-title" className="text-base font-bold text-neutral-950">Template not found</h2>
+          <p className="mt-1 text-sm text-neutral-600">It may have been deleted, or the link is wrong. Use All templates above to find the one you need.</p>
+        </div>
+      ) : failure ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>{failure}</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
@@ -430,7 +464,8 @@ function TemplateDetail({ templateId, onBack, onUnavailable }: { templateId: num
 export function OperationTemplatesView({ onUnavailable }: { onUnavailable: () => void }): ReactElement {
   const isAdmin = useIsTaxAdmin();
   const [params, setParams] = useSearchParams();
-  const templateId = Number(params.get('template')) || null;
+  const templateParam = params.get('template') || null;
+  const templateId = positiveId(templateParam);
   const [templates, setTemplates] = useState<OperationTemplate[]>();
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -444,7 +479,7 @@ export function OperationTemplatesView({ onUnavailable }: { onUnavailable: () =>
   });
 
   useEffect(() => {
-    if (templateId) return;
+    if (templateParam) return;
     const controller = new AbortController();
     setLoadError(undefined);
     taxWorkApi.listOperationTemplates({}, controller.signal)
@@ -455,9 +490,9 @@ export function OperationTemplatesView({ onUnavailable }: { onUnavailable: () =>
         setLoadError(operationsProblem(error, 'Templates couldn’t be loaded.'));
       });
     return () => controller.abort();
-  }, [templateId, attempt, onUnavailable]);
+  }, [templateParam, attempt, onUnavailable]);
 
-  if (templateId) return <TemplateDetail templateId={templateId} onBack={() => open(null)} onUnavailable={onUnavailable} />;
+  if (templateParam) return <TemplateDetail templateId={templateId} onBack={() => open(null)} />;
 
   return (
     <section aria-labelledby="operation-templates-title" className="space-y-4">

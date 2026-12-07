@@ -139,6 +139,72 @@ describe('Operations Boards', () => {
     expect(await screen.findByText(/Payroll runs stay on the Payroll Run Board, so a payroll checklist can’t be created, assigned or generated here/)).toBeTruthy();
   });
 
+  it('shows a missing checklist or template as not found, with the way back, instead of closing Operations', async () => {
+    mocks.api.getOperationCycle.mockRejectedValue(new ApiError('Not Found', 404, undefined, {}));
+    renderPage('/tax/operations?view=checklists&cycle=999');
+    expect(await screen.findByRole('heading', { name: 'Checklist not found' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Operations Boards aren’t available yet' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'All checklists' }));
+    expect((await screen.findAllByText('December 2026 close')).length).toBeGreaterThan(0);
+    cleanup();
+
+    mocks.api.getOperationTemplate.mockRejectedValue(new ApiError('Not Found', 404, undefined, {}));
+    renderPage('/tax/operations?view=templates&template=777');
+    expect(await screen.findByRole('heading', { name: 'Template not found' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Operations Boards aren’t available yet' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'All templates' }));
+    expect(await screen.findByText('Monthly GRT and bookkeeping')).toBeTruthy();
+  });
+
+  it('treats a checklist or template id that isn’t a positive whole number as not found, without asking the server', async () => {
+    renderPage('/tax/operations?view=checklists&cycle=1.5');
+    expect(await screen.findByRole('heading', { name: 'Checklist not found' })).toBeTruthy();
+    cleanup();
+    renderPage('/tax/operations?view=templates&template=-4');
+    expect(await screen.findByRole('heading', { name: 'Template not found' })).toBeTruthy();
+    expect(mocks.api.getOperationCycle).not.toHaveBeenCalled();
+    expect(mocks.api.getOperationTemplate).not.toHaveBeenCalled();
+  });
+
+  it('reaches client assignments past the first page with Load more', async () => {
+    const assignment = (id: number) => ({
+      id, tax_client_id: 100 + id, tax_client_name: `Example Client ${id}`, practice_operation_template_id: 5, cadence_type: null, cadence_interval: null,
+      cadence_anchor: null, excluded_template_task_ids: [], active_from: '2026-12-01', active_until: null, is_active: true, auto_generate: false,
+      legacy_readonly: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    });
+    mocks.api.listOperationAssignments
+      .mockResolvedValueOnce({ items: [assignment(1), assignment(2)], page: 1, perPage: 200, total: 3 })
+      .mockResolvedValueOnce({ items: [assignment(3)], page: 2, perPage: 200, total: 3 });
+    renderPage('/tax/operations?view=assignments');
+    expect(await screen.findByText('Showing 2 of 3 assignments.')).toBeTruthy();
+    expect(mocks.api.listOperationAssignments).toHaveBeenCalledWith(expect.objectContaining({ page: 1, per_page: 200 }), expect.anything());
+    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByRole('link', { name: 'Example Client 3' })).toBeTruthy();
+    expect(mocks.api.listOperationAssignments).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, per_page: 200 }), expect.anything());
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    expect(screen.getAllByRole('link', { name: /Example Client \d/ })).toHaveLength(3);
+  });
+
+  it('opens only an https proof link, and forgets a refused completion once the dialog is cancelled', async () => {
+    const proofTask = task({ id: 2, evidence_required: true });
+    mocks.api.getOperationCycle.mockResolvedValue(cycle({ tasks: [
+      task({ status: 'done', proof_url: 'javascript:alert(1)' }), proofTask,
+    ] }));
+    renderPage('/tax/operations?view=checklists&cycle=21');
+    expect(await screen.findByText('Proof link (not opened, it isn’t https): javascript:alert(1)')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Open proof link' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Complete' }));
+    let dialog = screen.getByRole('dialog', { name: 'Complete Reconcile bank accounts' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark complete' }));
+    expect(within(dialog).getByText('Add a note about the proof, or a link to it.')).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await userEvent.click(screen.getByRole('button', { name: 'Complete' }));
+    dialog = screen.getByRole('dialog', { name: 'Complete Reconcile bank accounts' });
+    expect(within(dialog).queryByText('Add a note about the proof, or a link to it.')).toBeNull();
+  });
+
   it('lets Tax employees read templates without any way to change them', async () => {
     renderPage('/tax/operations?view=templates');
     expect(await screen.findByText('Monthly GRT and bookkeeping')).toBeTruthy();

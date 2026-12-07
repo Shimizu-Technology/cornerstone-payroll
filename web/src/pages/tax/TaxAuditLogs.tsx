@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { useSearchParams } from 'react-router';
 import { Download, FileJson, Search, ShieldAlert, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -77,7 +77,10 @@ export function TaxAuditLogs(): ReactElement {
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<TaxAuditEntry | null>(null);
   const [exportNotice, setExportNotice] = useState<{ tone: 'success' | 'error'; text: string }>();
-  const [loadingMore, loadMore] = useSingleFlight();
+  const [loadingMore, setLoadingMore] = useState(false);
+  // The "Load more" request in flight; a filter change or retry aborts it so
+  // a page for the old filters never lands on the new list.
+  const moreRequest = useRef<AbortController | null>(null);
   const [exporting, runExport] = useSingleFlight();
 
   const filters: TaxAuditFilters = {
@@ -103,6 +106,11 @@ export function TaxAuditLogs(): ReactElement {
 
   useEffect(() => {
     const controller = new AbortController();
+    moreRequest.current?.abort();
+    moreRequest.current = null;
+    setLoadingMore(false);
+    setCursor(null);
+    setHasMore(false);
     setLoading(true);
     setLoadError(undefined);
     taxWorkApi.listAuditLogs(JSON.parse(filterKey) as TaxAuditFilters, null, controller.signal)
@@ -126,21 +134,32 @@ export function TaxAuditLogs(): ReactElement {
             : 'The audit log couldn’t be loaded. Check your connection and try again.');
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      moreRequest.current?.abort();
+    };
   }, [filterKey, attempt]);
 
   function more(): void {
-    if (!cursor) return;
-    void loadMore(async () => {
-      try {
-        const page = await taxWorkApi.listAuditLogs(filters, cursor);
+    if (!cursor || loading || moreRequest.current) return;
+    const controller = new AbortController();
+    moreRequest.current = controller;
+    setLoadingMore(true);
+    taxWorkApi.listAuditLogs(filters, cursor, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted) return;
         setEntries((current) => [...(current ?? []), ...page.entries]);
         setCursor(page.nextCursor);
         setHasMore(page.hasMore);
-      } catch {
-        setLoadError('More entries couldn’t be loaded. Try again.');
-      }
-    });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadError('More entries couldn’t be loaded. Try again.');
+      })
+      .finally(() => {
+        if (moreRequest.current !== controller) return;
+        moreRequest.current = null;
+        setLoadingMore(false);
+      });
   }
 
   function exportAs(format: 'csv' | 'json'): void {
@@ -299,7 +318,7 @@ export function TaxAuditLogs(): ReactElement {
           </div>
           <div className="mt-3 flex items-center justify-between gap-3 text-sm text-neutral-600">
             <span>{entries.length} entr{entries.length === 1 ? 'y' : 'ies'} shown, newest first.</span>
-            {hasMore && <Button type="button" variant="outline" loading={loadingMore} onClick={more}>Load more</Button>}
+            {hasMore && <Button type="button" variant="outline" loading={loadingMore} disabled={loading} onClick={more}>Load more</Button>}
           </div>
         </div>
       ) : null}

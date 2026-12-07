@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
   ArrowDown, ArrowUp, CalendarDays, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, ListPlus, Pencil, Plus, Trash2, X,
@@ -76,6 +76,12 @@ export function TaxDailyTasks(): ReactElement {
   const [problem, setProblem] = useState<string>();
   const [notice, setNotice] = useState<{ text: string; date?: string }>();
   const [busy, run] = useSingleFlight();
+  // Bumped on every board load, so a reorder answered after the date or
+  // filters changed never replaces the board now on screen.
+  const boardGeneration = useRef(0);
+  // Coming back from a client or return: the saved filters to restore before
+  // the first load, so the default board is never fetched or saved over them.
+  const [restoreTo, setRestoreTo] = useState<string | null>(() => (location.search ? null : readTaxSession(dailyBoardReturnKey(context))));
 
   const setParam = useCallback((updates: Record<string, string | null>, replace = true) => {
     setParams((current) => {
@@ -87,21 +93,22 @@ export function TaxDailyTasks(): ReactElement {
 
   // Coming back from a client or return: the same filters, on today's date unless one was chosen.
   useEffect(() => {
-    if (location.search) return;
-    const saved = readTaxSession(dailyBoardReturnKey(context));
-    if (saved) navigate(`${TAX_DAILY_TASKS_PATH}${saved}`, { replace: true });
-    // Only on first arrival.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!restoreTo) return;
+    if (location.search) setRestoreTo(null);
+    else navigate(`${TAX_DAILY_TASKS_PATH}${restoreTo}`, { replace: true });
+  }, [restoreTo, location.search, navigate]);
 
   useEffect(() => {
+    if (restoreTo) return;
     const search = new URLSearchParams(location.search);
     const kept = new URLSearchParams();
     FILTER_KEYS.forEach((key) => { const value = search.get(key); if (value) kept.set(key, value); });
     writeTaxSession(dailyBoardReturnKey(context), kept.toString() ? `?${kept.toString()}` : null);
-  }, [location.search, context]);
+  }, [location.search, context, restoreTo]);
 
   useEffect(() => {
+    if (restoreTo) return;
+    boardGeneration.current += 1;
     const controller = new AbortController();
     setLoading(true);
     setLoadError(undefined);
@@ -122,7 +129,7 @@ export function TaxDailyTasks(): ReactElement {
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [day, scope, status, priority, clientId, returnId, attempt]);
+  }, [day, scope, status, priority, clientId, returnId, attempt, restoreTo]);
 
   const tasks = useMemo(() => board?.daily_tasks ?? [], [board]);
   const filtered = status !== 'open' || Boolean(priority || clientId || returnId);
@@ -154,9 +161,10 @@ export function TaxDailyTasks(): ReactElement {
     const next = [...tasks];
     const [item] = next.splice(index, 1);
     next.splice(index + offset, 0, item);
+    const generation = boardGeneration.current;
     act(async () => {
       const saved = await taxWorkApi.reorderDailyTasks(day, next.map((task) => task.id));
-      setBoard((current) => current && { ...current, daily_tasks: saved });
+      if (generation === boardGeneration.current) setBoard((current) => current && { ...current, daily_tasks: saved });
       return `${item.title} moved ${offset < 0 ? 'up' : 'down'}.`;
     });
   }
@@ -175,17 +183,17 @@ export function TaxDailyTasks(): ReactElement {
     <span className="flex items-center gap-1">
       {canReorder && (
         <>
-          <button type="button" className={iconButton} disabled={busy || index === 0} aria-label={`Move ${task.title} up`} onClick={() => move(index, -1)}><ArrowUp aria-hidden="true" className="h-4 w-4" /></button>
-          <button type="button" className={iconButton} disabled={busy || index === tasks.length - 1} aria-label={`Move ${task.title} down`} onClick={() => move(index, 1)}><ArrowDown aria-hidden="true" className="h-4 w-4" /></button>
+          <button type="button" className={iconButton} disabled={busy || loading || index === 0} aria-label={`Move ${task.title} up`} onClick={() => move(index, -1)}><ArrowUp aria-hidden="true" className="h-4 w-4" /></button>
+          <button type="button" className={iconButton} disabled={busy || loading || index === tasks.length - 1} aria-label={`Move ${task.title} down`} onClick={() => move(index, 1)}><ArrowDown aria-hidden="true" className="h-4 w-4" /></button>
         </>
       )}
-      <button type="button" className={iconButton} disabled={busy} aria-label={`Edit ${task.title}`} onClick={() => setEditing(task)}><Pencil aria-hidden="true" className="h-4 w-4" /></button>
-      <button type="button" className={iconButton} disabled={busy} aria-label={`Delete ${task.title}`} onClick={() => { setDeleteError(undefined); setDeleting(task); }}><Trash2 aria-hidden="true" className="h-4 w-4" /></button>
+      <button type="button" className={iconButton} disabled={busy || loading} aria-label={`Edit ${task.title}`} onClick={() => setEditing(task)}><Pencil aria-hidden="true" className="h-4 w-4" /></button>
+      <button type="button" className={iconButton} disabled={busy || loading} aria-label={`Delete ${task.title}`} onClick={() => { setDeleteError(undefined); setDeleting(task); }}><Trash2 aria-hidden="true" className="h-4 w-4" /></button>
     </span>
   );
 
   const statusSelect = (task: DailyTask) => (
-    <Select aria-label={`Status of ${task.title}`} value={task.status} disabled={busy} onChange={(event) => changeStatus(task, event.target.value as DailyTaskStatus)}>
+    <Select aria-label={`Status of ${task.title}`} value={task.status} disabled={busy || loading} onChange={(event) => changeStatus(task, event.target.value as DailyTaskStatus)}>
       {STATUSES.map((value) => <option key={value} value={value}>{DAILY_STATUS_LABELS[value]}</option>)}
     </Select>
   );

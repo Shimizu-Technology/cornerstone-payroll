@@ -21,6 +21,8 @@ export function operationsProblem(error: unknown, fallback = 'The change couldn�
       return 'Those dependencies would make tasks wait on each other in a loop. Pick earlier tasks only.';
     case 'template_task_in_use':
       return 'This task is already on generated checklists, so it can’t be deleted. Turn it off instead; past checklists keep it.';
+    case 'template_task_in_legacy_assignment':
+      return 'A client assignment moved from the old system leaves this task out, and that record stays read-only. Turn the task off instead of deleting it.';
     case 'template_task_has_dependents':
       return 'Other tasks depend on this one. Remove it from their “Waits on” list first, then delete it.';
     case 'template_task_order_invalid':

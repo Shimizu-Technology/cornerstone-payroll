@@ -17,6 +17,7 @@ import {
   taxWorkApi, type OperationAssignment, type OperationAssignmentInput, type OperationRecurrence, type OperationTemplate,
 } from '@/services/tax-practice-work';
 import { operationsProblem, recurrenceLabel } from './operationsCopy';
+import { ASSIGNMENTS_PER_PAGE, useAssignmentPages } from './useAssignmentPages';
 
 const RECURRENCES: OperationRecurrence[] = ['weekly', 'biweekly', 'monthly', 'quarterly', 'annually', 'custom'];
 const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded-full text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:pointer-events-none disabled:opacity-40 sm:h-10 sm:w-10 sm:pointer-coarse:h-11 sm:pointer-coarse:w-11';
@@ -157,7 +158,7 @@ function AssignmentDialog({ assignment, templates, onClose, onSaved }: {
 /** Which clients get which recurring checklists. Every Tax staff member can see them; Tax admins change them. */
 export function OperationAssignmentsView({ onUnavailable, cyclePath }: { onUnavailable: () => void; cyclePath: (cycleId: number) => string }): ReactElement {
   const isAdmin = useIsTaxAdmin();
-  const [assignments, setAssignments] = useState<OperationAssignment[]>();
+  const { assignments, total, hasMore, loadingMore, reset, loadMore, update } = useAssignmentPages();
   const [templates, setTemplates] = useState<OperationTemplate[]>([]);
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -172,13 +173,14 @@ export function OperationAssignmentsView({ onUnavailable, cyclePath }: { onUnava
   useEffect(() => {
     const controller = new AbortController();
     setLoadError(undefined);
+    reset();
     Promise.all([
-      taxWorkApi.listOperationAssignments({ per_page: 200 }, controller.signal),
+      taxWorkApi.listOperationAssignments({ page: 1, per_page: ASSIGNMENTS_PER_PAGE }, controller.signal),
       taxWorkApi.listOperationTemplates({}, controller.signal),
     ])
       .then(([page, response]) => {
         if (controller.signal.aborted) return;
-        setAssignments(page.items);
+        reset(page);
         setTemplates(response.operation_templates);
       })
       .catch((error: unknown) => {
@@ -187,7 +189,7 @@ export function OperationAssignmentsView({ onUnavailable, cyclePath }: { onUnava
         setLoadError(operationsProblem(error, 'Client assignments couldn’t be loaded.'));
       });
     return () => controller.abort();
-  }, [attempt, onUnavailable]);
+  }, [attempt, onUnavailable, reset]);
 
   const templateFor = (id: number) => templates.find((template) => template.id === id);
 
@@ -279,6 +281,12 @@ export function OperationAssignmentsView({ onUnavailable, cyclePath }: { onUnava
           })}
         </ul>
       )}
+      {assignments && hasMore && (
+        <div className="flex flex-col gap-2 text-sm text-neutral-600 sm:flex-row sm:items-center sm:justify-between">
+          <span>Showing {assignments.length} of {total} assignments.</span>
+          <Button type="button" variant="outline" loading={loadingMore} onClick={() => loadMore((error) => setProblem(operationsProblem(error, 'More client assignments couldn’t be loaded.')))}>Load more</Button>
+        </div>
+      )}
       {isAdmin && (
         <>
           <AssignmentDialog
@@ -286,7 +294,7 @@ export function OperationAssignmentsView({ onUnavailable, cyclePath }: { onUnava
             templates={templates}
             onClose={() => setEditing(null)}
             onSaved={(saved) => {
-              setAssignments((current) => [...(current ?? []).filter((item) => item.id !== saved.id), saved].sort((a, b) => a.id - b.id));
+              update((current) => [...current.filter((item) => item.id !== saved.id), saved].sort((a, b) => a.id - b.id), editing === 'new' ? 1 : 0);
               setNotice(editing === 'new' ? `${saved.tax_client_name ?? 'The client'} now gets this checklist.` : 'Assignment saved.');
               setGenerated(undefined);
               setEditing(null);
@@ -306,7 +314,7 @@ export function OperationAssignmentsView({ onUnavailable, cyclePath }: { onUnava
               void run(async () => {
                 try {
                   await taxWorkApi.deleteOperationAssignment(deleting.id);
-                  setAssignments((current) => current?.filter((item) => item.id !== deleting.id));
+                  update((current) => current.filter((item) => item.id !== deleting.id), -1);
                   setNotice('Assignment removed.');
                   setGenerated(undefined);
                   setDeleting(null);

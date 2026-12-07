@@ -2,7 +2,7 @@
 
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { Link, MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
 import { ApiError } from '@/services/api';
@@ -38,6 +38,10 @@ const transmittal = (overrides: Partial<TransmittalDetail> = {}): TransmittalDet
   editable: true, created_at: '2026-12-08T00:00:00Z', updated_at: '2026-12-08T00:00:00Z',
   items: [{ kind: 'tax_form', title: '2026 Form 1120 (signed copy)', quantity: 1 }], notes: null, recipient_email: null, ...overrides,
 });
+
+function NextLink() {
+  return <Link to="/tax/transmittals/10">Open TR-2026-0002</Link>;
+}
 
 function renderAt(path: string) {
   return render(
@@ -105,6 +109,53 @@ describe('Tax transmittals', () => {
     const dialog = screen.getByRole('dialog', { name: 'Mark TR-2026-0001 as sent?' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Mark as sent' }));
     expect(await within(dialog).findByText(/Add at least one item before marking it sent/)).toBeTruthy();
+  });
+
+  it('keeps Mark as sent off a draft with no items and says to add one', async () => {
+    mocks.api.getTransmittal.mockResolvedValue(transmittal({ items: [], item_count: 0 }));
+    renderAt('/tax/transmittals/9');
+    const send = await screen.findByRole('button', { name: 'Mark as sent' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    expect(send.getAttribute('aria-describedby')).toBe('transmittal-send-hint');
+    expect(screen.getByText('Add at least one item first.')).toBeTruthy();
+    expect(screen.getByText('No items yet. Add at least one before marking it sent.')).toBeTruthy();
+  });
+
+  it('never restores another client’s saved draft when starting one for a client with no transmittals yet', async () => {
+    sessionStorage.setItem('tax-practice:3:1:new-transmittal-draft', JSON.stringify({ tax_client_id: 12, client_name: 'Example Trading LLC', recipient_name: 'Other client recipient' }));
+    mocks.api.listTransmittals.mockResolvedValue({ items: [], page: 1, perPage: 50, total: 0 });
+    renderAt('/tax/transmittals?client=44');
+    await screen.findByText(/No transmittals/i);
+    await userEvent.click(screen.getByRole('button', { name: 'New transmittal' }));
+    const dialog = screen.getByRole('dialog', { name: 'New transmittal' });
+    expect(within(dialog).queryByText('Example Trading LLC')).toBeNull();
+    expect(within(dialog).getByText('Chosen client')).toBeTruthy();
+    expect((within(dialog).getByLabelText('Recipient (optional)') as HTMLInputElement).value).toBe('');
+    await waitFor(() => expect(mocks.practice.listClientReturns).toHaveBeenCalledWith(44, expect.anything()));
+  });
+
+  it('clears the transmittal on screen while the next one loads', async () => {
+    let finishNext: (value: TransmittalDetail) => void = () => undefined;
+    mocks.api.getTransmittal
+      .mockResolvedValueOnce(transmittal())
+      .mockImplementationOnce(() => new Promise((resolve) => { finishNext = resolve; }));
+    const view = render(
+      <MemoryRouter initialEntries={['/tax/transmittals/9', '/tax/transmittals/10']} initialIndex={0}>
+        <TaxPracticeContextProvider value={context}>
+          <Routes>
+            <Route path="/tax/transmittals/:transmittalId" element={<><TaxTransmittalDetail /><NextLink /></>} />
+          </Routes>
+        </TaxPracticeContextProvider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('heading', { name: 'TR-2026-0001' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('link', { name: 'Open TR-2026-0002' }));
+    await waitFor(() => expect(mocks.api.getTransmittal).toHaveBeenLastCalledWith(10, expect.anything()));
+    expect(screen.queryByRole('heading', { name: 'TR-2026-0001' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark as sent' })).toBeNull();
+    finishNext(transmittal({ id: 10, transmittal_number: 'TR-2026-0002' }));
+    expect(await screen.findByRole('heading', { name: 'TR-2026-0002' })).toBeTruthy();
+    view.unmount();
   });
 
   it('says transmittals aren’t available yet when the server doesn’t have them', async () => {
