@@ -25,7 +25,11 @@ export interface WorkSession {
   workedMinutes: number;
   splittable: boolean;
   /** What the session was started under, if anything. */
-  startedUnder: { clientId: string; clientName: string; categoryId: string | null; categoryName: string | null; taskId: string | null; taskName: string | null } | null;
+  startedUnder: {
+    clientId: string; clientName: string; clientStatus: string | null;
+    categoryId: string | null; categoryName: string | null; categoryStatus: string | null;
+    taskId: string | null; taskName: string | null; taskStatus: string | null;
+  } | null;
   workLog: SavedWorkLog | null;
 }
 
@@ -83,10 +87,13 @@ function parseSession(value: unknown): WorkSession | null {
     startedUnder: choice && typeof choice.client_id === 'string' && typeof choice.client_name === 'string' ? {
       clientId: choice.client_id,
       clientName: choice.client_name,
+      clientStatus: typeof choice.client_status === 'string' ? choice.client_status : null,
       categoryId: typeof choice.category_id === 'string' ? choice.category_id : null,
       categoryName: typeof choice.category_name === 'string' ? choice.category_name : null,
+      categoryStatus: typeof choice.category_status === 'string' ? choice.category_status : null,
       taskId: typeof choice.task_id === 'string' ? choice.task_id : null,
       taskName: typeof choice.task_name === 'string' ? choice.task_name : null,
+      taskStatus: typeof choice.task_status === 'string' ? choice.task_status : null,
     } : null,
     workLog: parseWorkLog(row.work_log),
   };

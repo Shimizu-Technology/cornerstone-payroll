@@ -47,7 +47,7 @@ module Timekeeping
         subject = TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: employee.id)
         base.merge(
           "rules" => WorkLines.serialize_settings(setting).except("version"),
-          "choices" => choices_payload(with_tasks),
+          "choices" => WorkLines.choices_payload(company, with_tasks),
           "suggestions" => suggestions_payload(today),
           "sessions" => subject ? sessions_payload(subject, today, setting, with_tasks, now) : [],
           "day_logs" => day_logs_payload(today, setting, with_tasks)
@@ -59,7 +59,6 @@ module Timekeeping
         date = parse_day_log_date!(work_date)
         parsed = WorkLines.parse_lines!(lines, work_date: date)
         total = parsed.sum(&:minutes)
-        raise ValidationError.new("invalid_minutes", "A day log can hold up to 24 hours.") if total > MAX_MINUTES
 
         fingerprint = WorkLines.fingerprint(
           version: 1, kind: "day_log", company_id: company.id, employee_id: employee.id, work_date: date.iso8601,
@@ -67,10 +66,15 @@ module Timekeeping
         )
 
         clock.with_worker_write_locks(create_subject: true) do |locked_company, _activation, fresh_employee, _link, fresh_user, subject|
+          # A retry of a lost response replays whatever the date window or the
+          # rules have become since, so nothing below runs before this.
           if (replayed = replay(locked_company, fresh_user, key, fingerprint))
             next replayed
           end
           require_enabled!(locked_company)
+          require_day_log_window!(date)
+          raise ValidationError.new("invalid_minutes", "A day log can hold up to 24 hours.") if total > MAX_MINUTES
+          require_review_group!(locked_company, subject, date)
 
           setting = WorkLines.settings_for(locked_company, lock: "FOR SHARE")
           resolved = WorkLines.resolve_lines!(company: locked_company, lines: parsed, work_date: date, setting: setting)
@@ -175,35 +179,39 @@ module Timekeeping
         raise ConflictError.new("shift_already_split", "This session was already split. Ask your manager if a line needs to change.")
       end
 
+      # The date as sent, so a retry can replay before the window is checked.
       def parse_day_log_date!(raw)
-        date = raw.is_a?(String) && raw.match?(/\A\d{4}-\d{2}-\d{2}\z/) ? Date.iso8601(raw) : nil
-        today = PayrollBusinessClock.today
-        return date if date && date <= today && date >= today - MAX_PAST_DAYS
+        return Date.iso8601(raw) if raw.is_a?(String) && raw.match?(/\A\d{4}-\d{2}-\d{2}\z/)
 
-        raise ValidationError.new("invalid_work_date", "Choose a work date from the last #{MAX_PAST_DAYS} days, up to today.")
+        raise ValidationError.new("invalid_work_date", window_message)
       rescue Date::Error
-        raise ValidationError.new("invalid_work_date", "Choose a work date from the last #{MAX_PAST_DAYS} days, up to today.")
+        raise ValidationError.new("invalid_work_date", window_message)
+      end
+
+      def require_day_log_window!(date)
+        today = PayrollBusinessClock.today
+        return if date <= today && date >= today - MAX_PAST_DAYS
+
+        raise ValidationError.new("invalid_work_date", window_message)
+      end
+
+      def window_message
+        "Choose a work date from the last #{MAX_PAST_DAYS} days, up to today."
+      end
+
+      # Reviewers are found through the worker's review group, so a day log
+      # for someone with no group (then or now) could never be reviewed.
+      def require_review_group!(locked_company, subject, date)
+        return if WorkLines.review_group_for_day(company_id: locked_company.id, subject_id: subject.id, work_date: date, lock: "FOR SHARE")
+
+        raise ValidationError.new("review_group_required",
+          "You aren't in a review group yet, so a manager can't review a day log from you. Ask your manager to assign you.")
       end
 
       def log_payload(locked_company, log)
         setting = WorkLines.settings_for(locked_company)
         revision = WorkLines.current_lines_by_log([ log ])[log.id]
         { "work_log" => WorkLines.serialize_log(log, revision, setting: setting, categories_with_tasks: WorkLines.categories_with_active_tasks(locked_company)) }
-      end
-
-      # The practice choices, with whether each category has active tasks, so
-      # the editor can apply the task rule the way the server does.
-      def choices_payload(with_tasks)
-        choices = Timekeeping::PracticeChoices.staff_payload(company: company)
-        return nil unless choices
-
-        source_by_id = TimekeepingPracticeChoice.where(company_id: company.id, kind: "category")
-          .where(id: choices["categories"].map { |row| row["id"].to_i }).pluck(:id, :source_id).to_h
-        choices.merge(
-          "categories" => choices["categories"].map do |row|
-            row.merge("has_active_tasks" => with_tasks.include?(source_by_id[row["id"].to_i]))
-          end
-        )
       end
 
       # The worker's clients and comments from the last 90 days, most recent

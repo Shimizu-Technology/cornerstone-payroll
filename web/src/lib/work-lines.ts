@@ -128,6 +128,37 @@ export function tasksForCategory(catalog: WorkChoiceCatalog | null, categoryId: 
   return catalog?.tasks.filter((row) => row.categoryId === categoryId) ?? [];
 }
 
+/**
+ * An edit to one line. A client that takes other categories (or none) clears
+ * the category, and a category that doesn't hold the task (or none) clears the
+ * task, so clearing a parent never leaves its children behind.
+ */
+export function applyLinePatch(catalog: WorkChoiceCatalog | null, line: WorkLineDraft, patch: Partial<WorkLineDraft>): WorkLineDraft {
+  const next = { ...line, ...patch };
+  if (patch.clientId !== undefined && (!next.clientId || !categoriesForClient(catalog, next.clientId).some((row) => row.id === next.categoryId))) {
+    next.categoryId = '';
+  }
+  if ((patch.clientId !== undefined || patch.categoryId !== undefined)
+    && (!next.categoryId || !tasksForCategory(catalog, next.categoryId).some((row) => row.id === next.taskId))) {
+    next.taskId = '';
+  }
+  return next;
+}
+
+/** The line with only the picks the catalog still offers (it holds active choices only), and what hung off a dropped one cleared too. */
+export function usableLine(catalog: WorkChoiceCatalog, line: WorkLineDraft): WorkLineDraft {
+  const clientId = catalog.clients.some((row) => row.id === line.clientId) ? line.clientId : '';
+  const categoryId = clientId && categoriesForClient(catalog, clientId).some((row) => row.id === line.categoryId) ? line.categoryId : '';
+  const taskId = categoryId && tasksForCategory(catalog, categoryId).some((row) => row.id === line.taskId) ? line.taskId : '';
+  return clientId === line.clientId && categoryId === line.categoryId && taskId === line.taskId ? line : { ...line, clientId, categoryId, taskId };
+}
+
+/** usableLine for each line; the same array back when nothing changed, so a screen's keys and memos hold. */
+export function usableLines(catalog: WorkChoiceCatalog, lines: WorkLineDraft[]): WorkLineDraft[] {
+  const next = lines.map((line) => usableLine(catalog, line));
+  return next.every((line, index) => line === lines[index]) ? lines : next;
+}
+
 export interface LineCheck {
   /** Per line key: what's wrong, in plain words, already joined. */
   problems: Record<string, string>;
@@ -300,13 +331,22 @@ export function parseSavedLine(value: unknown): SavedWorkLine | null {
   };
 }
 
-/** A saved line back into the editor, for a correction that starts from it. */
-export function draftFromSaved(line: SavedWorkLine): WorkLineDraft {
+/**
+ * A saved line back into the editor, for a correction that starts from it.
+ * A choice Tax archived or merged since is dropped (the person must choose
+ * again), unless keepRetired: a reviewer fixing one line keeps what the other
+ * lines already hold. Whatever hangs off a dropped parent is dropped with it.
+ */
+export function draftFromSaved(line: SavedWorkLine, { keepRetired = false }: { keepRetired?: boolean } = {}): WorkLineDraft {
+  const keep = (choice: { id: string; status: string | null } | null): string => (choice && (keepRetired || choice.status === 'active') ? choice.id : '');
+  const clientId = keep(line.client);
+  const categoryId = clientId ? keep(line.category) : '';
+  const taskId = categoryId ? keep(line.task) : '';
   return newDraftLine({
     ...minutesToFields(line.minutes),
-    clientId: line.client?.status === 'active' ? line.client.id : '',
-    categoryId: line.category?.status === 'active' ? line.category.id : '',
-    taskId: line.task?.status === 'active' ? line.task.id : '',
+    clientId,
+    categoryId,
+    taskId,
     period: line.periodType && line.periodStart ? `${line.periodType}:${line.periodStart}` : '',
     description: line.description ?? '',
   });

@@ -308,7 +308,10 @@ describe('Split a session', () => {
   const session = {
     shiftId: '501', workDate: '2026-12-07', clockedInAt: '2026-12-07T08:00:00+10:00', clockedOutAt: '2026-12-07T12:00:00+10:00',
     workedMinutes: 240, splittable: true, workLog: null,
-    startedUnder: { clientId: '2', clientName: 'Alpha Co', categoryId: '10', categoryName: 'Bookkeeping', taskId: null, taskName: null },
+    startedUnder: {
+      clientId: '2', clientName: 'Alpha Co', clientStatus: 'active', categoryId: '10', categoryName: 'Bookkeeping', categoryStatus: 'active',
+      taskId: null, taskName: null, taskStatus: null,
+    },
   };
 
   it('starts from the clock-in choice, makes the lines add up to the session, and saves the split', async () => {
@@ -367,5 +370,133 @@ describe('Split a session', () => {
     await screen.findByTestId('split-501-editor');
     expect(lineFields(0).hours).toHaveProperty('value', '2');
     expect(screen.getByText("We kept the split you hadn't saved yet.")).toBeTruthy();
+  });
+});
+
+describe('choices that are no longer on offer', () => {
+  const startedUnder = {
+    clientId: '2', clientName: 'Alpha Co', clientStatus: 'archived', categoryId: '10', categoryName: 'Bookkeeping', categoryStatus: 'active',
+    taskId: '20', taskName: 'Bank reconciliation', taskStatus: 'active',
+  };
+  const archivedSession = {
+    shiftId: '502', workDate: '2026-12-07', clockedInAt: '2026-12-07T08:00:00+10:00', clockedOutAt: '2026-12-07T12:00:00+10:00',
+    workedMinutes: 240, splittable: true, workLog: null, startedUnder,
+  };
+
+  function draftOf(lines: Array<Record<string, string>>) {
+    return JSON.stringify({ day: { workDate: '2026-12-07', actionKey: null, lines }, splits: {} });
+  }
+
+  it('starts a split without a clock-in client Tax has archived, and the category and task that hung off it', async () => {
+    renderScreen(makeApi(makeState({ sessions: [archivedSession] })), '/clock/work?tab=split&shift=502');
+    await screen.findByTestId('split-502-editor');
+
+    const first = lineFields(0);
+    expect(first.hours).toHaveProperty('value', '4');
+    expect(first.client).toHaveProperty('value', '');
+    expect(first.category).toHaveProperty('value', '');
+    expect(first.task).toHaveProperty('value', '');
+  });
+
+  it('drops restored picks the catalog no longer offers, with whatever hung off them', async () => {
+    sessionStorage.setItem('emp-work-lines-draft:1', draftOf([
+      { key: 'gone', hours: '1', minutes: '', clientId: '99', categoryId: '10', taskId: '20', period: '', description: 'Kept text' },
+      { key: 'kept', hours: '', minutes: '30', clientId: '2', categoryId: '10', taskId: '20', period: '', description: '' },
+    ]));
+    renderScreen(makeApi(makeState()));
+    await screen.findByRole('form', { name: 'Log my day' });
+
+    expect(lineFields(0).client).toHaveProperty('value', '');
+    expect(lineFields(0).category).toHaveProperty('value', '');
+    expect(lineFields(0).task).toHaveProperty('value', '');
+    expect(lineFields(0).comments).toHaveProperty('value', 'Kept text');
+    expect(lineFields(1).client).toHaveProperty('value', '2');
+    expect(lineFields(1).task).toHaveProperty('value', '20');
+  });
+
+  it('clears the category and task when the client is cleared', async () => {
+    const user = userEvent.setup();
+    renderScreen(makeApi(makeState()));
+    await screen.findByRole('form', { name: 'Log my day' });
+    const fields = lineFields(0);
+    await user.selectOptions(fields.client, '2');
+    await user.selectOptions(fields.category, '10');
+    await user.selectOptions(fields.task, '20');
+
+    await user.selectOptions(fields.client, '');
+    expect(lineFields(0).category).toHaveProperty('value', '');
+    expect(lineFields(0).task).toHaveProperty('value', '');
+  });
+
+  it('keeps a saved service period outside the usual range chosen', async () => {
+    sessionStorage.setItem('emp-work-lines-draft:1', draftOf([
+      { key: 'old', hours: '1', minutes: '', clientId: '', categoryId: '', taskId: '', period: 'month:2024-12-01', description: '' },
+    ]));
+    renderScreen(makeApi(makeState()));
+    await screen.findByRole('form', { name: 'Log my day' });
+
+    const period = lineFields(0).period as HTMLSelectElement;
+    expect(period.value).toBe('month:2024-12-01');
+    expect(within(period).getByRole('option', { name: 'December 2024' })).toBeTruthy();
+  });
+});
+
+describe('a screen that holds still (UI-07)', () => {
+  it('keeps Line 1 and the Submit button in place when Submit is tapped on an untouched form', async () => {
+    const user = userEvent.setup();
+    renderScreen(makeApi(makeState()));
+    const form = await screen.findByRole('form', { name: 'Log my day' });
+    const firstLine = screen.getAllByTestId('work-line')[0];
+    const submit = screen.getByRole('button', { name: 'Submit for review' });
+    const position = Array.from(form.querySelectorAll('*')).indexOf(submit);
+
+    await user.click(submit);
+
+    // Same DOM node: the line wasn't remounted under a new key, so focus and typing survive.
+    expect(screen.getAllByTestId('work-line')[0]).toBe(firstLine);
+    expect(Array.from(form.querySelectorAll('*')).indexOf(submit)).toBe(position);
+  });
+
+  it('reserves the Work date problem, so a blank or out-of-range date moves nothing', async () => {
+    const user = userEvent.setup();
+    renderScreen(makeApi(makeState()));
+    const form = await screen.findByRole('form', { name: 'Log my day' });
+    const slot = screen.getByTestId('day-date-problem');
+    const submit = screen.getByRole('button', { name: 'Submit for review' });
+    const position = Array.from(form.querySelectorAll('*')).indexOf(submit);
+    expect(slot.className).toContain('emp-work-line-problem');
+    expect(slot.textContent).toBe('');
+
+    const date = screen.getByLabelText('Work date');
+    await user.clear(date);
+    await user.type(date, '2026-10-01');
+    await user.click(submit);
+
+    expect(screen.getByTestId('day-date-problem')).toBe(slot);
+    expect(slot.textContent).toBe('Choose a date from Fri, Nov 6 to Mon, Dec 7.');
+    expect(date.getAttribute('aria-describedby')).toBe(slot.id);
+    expect(Array.from(form.querySelectorAll('*')).indexOf(submit)).toBe(position);
+  });
+
+  it('keeps the restored-draft notice in a reserved slot, so its going away moves nothing', async () => {
+    const user = userEvent.setup();
+    sessionStorage.setItem('emp-work-lines-draft:1', JSON.stringify({
+      day: { workDate: '2026-12-07', actionKey: null, lines: [{ key: 'a', hours: '1', minutes: '', clientId: '', categoryId: '', taskId: '', period: '', description: '' }] },
+      splits: {},
+    }));
+    const api = makeApi(makeState());
+    renderScreen(api);
+    const form = await screen.findByRole('form', { name: 'Log my day' });
+    const slot = screen.getByTestId('day-restored-slot');
+    expect(form.contains(slot)).toBe(true);
+    // The slot, not the notice, holds the height (CSS min-height), so the notice leaving moves nothing.
+    expect(slot.className).toContain('emp-work-message-slot');
+    expect(within(slot).getByText("We kept the lines you hadn't submitted yet.")).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    await waitFor(() => expect(api.submitDayLog).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(within(screen.getByTestId('day-restored-slot')).queryByText(/We kept the lines/)).toBeNull());
+    expect(screen.getByTestId('day-restored-slot')).toBe(slot);
+    expect(form.contains(slot)).toBe(true);
   });
 });

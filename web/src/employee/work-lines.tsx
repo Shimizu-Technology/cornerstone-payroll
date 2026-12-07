@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { Link, useSearchParams } from 'react-router';
 import { ArrowLeft, CalendarDays, ClipboardList, Plus, Scissors, Send, Trash2 } from 'lucide-react';
 import {
-  categoriesForClient, checkLines, durationLabel, MAX_COMMENT_LENGTH, minutesToFields, missingSentence, newDraftLine,
-  periodLabel, periodOptionGroups, tasksForCategory, toApiLine,
+  applyLinePatch, categoriesForClient, checkLines, durationLabel, MAX_COMMENT_LENGTH, minutesToFields, missingSentence, newDraftLine,
+  periodLabel, periodOptionGroups, tasksForCategory, toApiLine, usableLine, usableLines,
   type MissingDetail, type WorkChoiceCatalog, type WorkLineDraft, type WorkRules,
 } from '@/lib/work-lines';
 import { cn } from '@/lib/utils';
@@ -102,7 +102,6 @@ export function WorkLinesEditor({
 }: EditorProps): ReactElement {
   const check = checkLines(lines, { catalog, rules, workDate, targetMinutes });
   const recent = recentClientIds.map((id) => catalog.clients.find((client) => client.id === id)).filter((client) => client !== undefined);
-  const periodGroups = useMemo(() => periodOptionGroups(workDate), [workDate]);
   const required = Boolean(rules?.requiredFrom && workDate >= rules.requiredFrom);
   const descriptionsId = `${idPrefix}-recent-descriptions`;
   const pendingFocus = useRef<string | null>(null);
@@ -113,15 +112,9 @@ export function WorkLinesEditor({
     pendingFocus.current = null;
   });
 
+  // A client that takes other categories (or none) clears the category, and a new category (or none) clears the task.
   const update = (key: string, patch: Partial<WorkLineDraft>): void => {
-    onChange(lines.map((line) => {
-      if (line.key !== key) return line;
-      const next = { ...line, ...patch };
-      // A client that takes other categories clears the category, and a new category clears the task.
-      if (patch.clientId !== undefined && !categoriesForClient(catalog, next.clientId).some((row) => row.id === next.categoryId)) next.categoryId = '';
-      if ((patch.clientId !== undefined || patch.categoryId !== undefined) && !tasksForCategory(catalog, next.categoryId).some((row) => row.id === next.taskId)) next.taskId = '';
-      return next;
-    }));
+    onChange(lines.map((line) => (line.key === key ? applyLinePatch(catalog, line, patch) : line)));
   };
 
   const addLine = (): void => {
@@ -161,6 +154,8 @@ export function WorkLinesEditor({
           const tasks = tasksForCategory(catalog, line.categoryId);
           const problem = problems[line.key] ?? '';
           const base = `${idPrefix}-${line.key}`;
+          // A saved period outside the usual range stays chosen, at the top of its group.
+          const periodGroups = periodOptionGroups(workDate, line.period);
           return (
             <li key={line.key} className="emp-work-line" data-testid="work-line">
               <div className="flex items-center justify-between gap-2">
@@ -287,8 +282,13 @@ interface FormContext {
 function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWorkLog) => void }): ReactElement {
   const { api } = useReadySession();
   const { data, catalog, drafts, saveDrafts, linkId, disabled } = ctx;
-  const restored = useRef(Boolean(drafts.day));
-  const day = drafts.day ?? { workDate: data.latestWorkDate, lines: [newDraftLine()], actionKey: null };
+  const [restored, setRestored] = useState(Boolean(drafts.day));
+  // The slot for the restored notice is kept once there is one, so it going away moves nothing.
+  const [noticeSlot] = useState(Boolean(drafts.day));
+  // Built once, so a render before the first edit doesn't mint a new line key and remount Line 1.
+  const fresh = useMemo(() => ({ workDate: data.latestWorkDate, lines: [newDraftLine()], actionKey: null as string | null }), [data.latestWorkDate]);
+  const saved = drafts.day;
+  const day = saved ? { ...saved, lines: usableLines(catalog, saved.lines) } : fresh;
   const [showProblems, setShowProblems] = useState(false);
   const [serverLineProblems, setServerLineProblems] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ tone: 'bad' | 'good'; text: string } | null>(null);
@@ -319,7 +319,7 @@ function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWo
     setSaving(true);
     try {
       const result = await api.submitDayLog(linkId, actionKey, { workDate: day.workDate, lines: day.lines.map(toApiLine) });
-      restored.current = false;
+      setRestored(false);
       setShowProblems(false);
       saveDrafts({ ...drafts, day: null });
       setMessage({ tone: 'good', text: `Submitted ${durationLabel(result.workLog.totalMinutes)} for ${dateLabel(result.workLog.workDate)}. It's waiting for review.` });
@@ -335,10 +335,20 @@ function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWo
 
   return (
     <form className="space-y-4" onSubmit={(event) => { void submit(event); }} noValidate aria-label="Log my day">
-      {restored.current && <FormMessage tone="info">We kept the lines you hadn&apos;t submitted yet.</FormMessage>}
-      <Field label="Work date" id="emp-day-log-date" type="date" required min={data.earliestWorkDate} max={data.latestWorkDate}
-        value={day.workDate} disabled={disabled} error={showProblems ? dateError : null}
-        onChange={(event) => change({ workDate: event.target.value })} />
+      {noticeSlot && (
+        <div className="emp-work-message-slot" data-testid="day-restored-slot">
+          {restored && <FormMessage tone="info">We kept the lines you hadn&apos;t submitted yet.</FormMessage>}
+        </div>
+      )}
+      <div>
+        <Field label="Work date" id="emp-day-log-date" type="date" required min={data.earliestWorkDate} max={data.latestWorkDate}
+          value={day.workDate} disabled={disabled} aria-invalid={showProblems && dateError ? true : undefined}
+          aria-describedby="emp-day-log-date-problem" onChange={(event) => change({ workDate: event.target.value })} />
+        {/* Always present, so a date problem never moves the lines or the submit button (UI-07). */}
+        <p id="emp-day-log-date-problem" className="emp-field-error emp-work-line-problem" aria-live="polite" data-testid="day-date-problem">
+          {showProblems ? dateError : null}
+        </p>
+      </div>
       <WorkLinesEditor idPrefix="day" lines={day.lines} onChange={(lines) => change({ lines })} catalog={catalog} rules={data.rules}
         workDate={day.workDate} targetMinutes={null} recentClientIds={data.recentClientIds} recentDescriptions={data.recentDescriptions}
         problems={problems} maxLines={data.maxLines} disabled={disabled || saving} />
@@ -351,21 +361,27 @@ function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWo
   );
 }
 
-function initialSplitLines(session: WorkSession): WorkLineDraft[] {
+/** One line of the session's worked time under the choice it started with, if that choice is still on offer. */
+function initialSplitLines(session: WorkSession, catalog: WorkChoiceCatalog): WorkLineDraft[] {
   const choice = session.startedUnder;
-  return [newDraftLine({
+  const live = (status: string | null | undefined): boolean => status === undefined || status === null || status === 'active';
+  return [usableLine(catalog, newDraftLine({
     ...minutesToFields(session.workedMinutes),
-    clientId: choice?.clientId ?? '',
-    categoryId: choice?.categoryId ?? '',
-    taskId: choice?.taskId ?? '',
-  })];
+    clientId: choice && live(choice.clientStatus) ? choice.clientId : '',
+    categoryId: choice && live(choice.categoryStatus) ? choice.categoryId ?? '' : '',
+    taskId: choice && live(choice.taskStatus) ? choice.taskId ?? '' : '',
+  }))];
 }
 
 function SplitForm({ ctx, session, onSaved }: { ctx: FormContext; session: WorkSession; onSaved: (log: SavedWorkLog) => void }): ReactElement {
   const { api } = useReadySession();
   const { data, catalog, drafts, saveDrafts, linkId, disabled } = ctx;
-  const draft = drafts.splits[session.shiftId] ?? { lines: initialSplitLines(session), actionKey: null };
-  const restored = useRef(Boolean(drafts.splits[session.shiftId]));
+  const [restored, setRestored] = useState(Boolean(drafts.splits[session.shiftId]));
+  const [noticeSlot] = useState(Boolean(drafts.splits[session.shiftId]));
+  // Built once, so a render before the first edit doesn't mint a new line key and remount Line 1.
+  const fresh = useMemo(() => ({ lines: initialSplitLines(session, catalog), actionKey: null as string | null }), [session, catalog]);
+  const saved = drafts.splits[session.shiftId];
+  const draft = saved ? { ...saved, lines: usableLines(catalog, saved.lines) } : fresh;
   const [showProblems, setShowProblems] = useState(false);
   const [serverLineProblems, setServerLineProblems] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ tone: 'bad' | 'good'; text: string } | null>(null);
@@ -394,7 +410,7 @@ function SplitForm({ ctx, session, onSaved }: { ctx: FormContext; session: WorkS
       const result = await api.splitSession(linkId, actionKey, { shiftId: session.shiftId, lines: draft.lines.map(toApiLine) });
       const rest = { ...drafts.splits };
       delete rest[session.shiftId];
-      restored.current = false;
+      setRestored(false);
       saveDrafts({ ...drafts, splits: rest });
       onSaved(result.workLog);
     } catch (error) {
@@ -410,7 +426,11 @@ function SplitForm({ ctx, session, onSaved }: { ctx: FormContext; session: WorkS
 
   return (
     <form className="space-y-4" onSubmit={(event) => { void submit(event); }} noValidate aria-label={`Split the session on ${dateLabel(session.workDate)}`}>
-      {restored.current && <FormMessage tone="info">We kept the split you hadn&apos;t saved yet.</FormMessage>}
+      {noticeSlot && (
+        <div className="emp-work-message-slot" data-testid="split-restored-slot">
+          {restored && <FormMessage tone="info">We kept the split you hadn&apos;t saved yet.</FormMessage>}
+        </div>
+      )}
       <WorkLinesEditor idPrefix={`split-${session.shiftId}`} lines={draft.lines} onChange={change} catalog={catalog} rules={data.rules}
         workDate={session.workDate} targetMinutes={session.workedMinutes} recentClientIds={data.recentClientIds}
         recentDescriptions={data.recentDescriptions} problems={problems} maxLines={data.maxLines} disabled={disabled || saving} />
@@ -543,7 +563,7 @@ export function WorkLinesScreen(): ReactElement {
         <>
           <Card title="Log my day">
             <p className="mb-4 text-neutral-600">Add a line for each client and task you worked on. Lines are saved on this device until you submit them.</p>
-            <DayLogForm ctx={ctx} onSaved={onDaySaved} />
+            <DayLogForm key={linkId} ctx={ctx} onSaved={onDaySaved} />
           </Card>
           <Card title="Submitted days">
             {data.dayLogs.length === 0 ? <p className="text-neutral-600">Nothing submitted in the last 31 days.</p> : (

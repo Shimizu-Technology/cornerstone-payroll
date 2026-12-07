@@ -16,17 +16,22 @@ module Timekeeping
       Result = Data.define(:payload, :status_code, :replayed)
 
       CONTROLLER_PATH = "api/v1/admin/timekeeping_work_details"
+      # With a required-from date the window starts there (at most a year
+      # back), so time that misses details is never silently out of view;
+      # without one it is the last DEFAULT_WINDOW_DAYS.
       DEFAULT_WINDOW_DAYS = 62
+      DEFAULT_REQUIRED_WINDOW_DAYS = 365
       MAX_WINDOW_DAYS = 366
       SHIFT_SCAN_LIMIT = 1000
       ITEM_LIMIT = 200
+      KEY_INDEX = "idx_tk_work_log_revisions_scoped_key"
 
       def workspace_payload(company:, actor:, filters: {})
         require_module_on!(company)
         ensure_reviewer!(company, actor, "GET", "index")
         setting = WorkLines.settings_for(company)
         today = PayrollBusinessClock.today
-        from, to = parse_window!(filters, today)
+        from, to = parse_window!(filters, today, setting)
         enabled = WorkLines.enabled?(company)
         group_ids = ShiftReview.assigned_review_group_ids_for(company: company, actor: actor)
         payload = {
@@ -36,15 +41,23 @@ module Timekeeping
           "reviewer_scope" => group_ids.any?,
           "choices" => nil,
           "unassigned" => [],
-          "pending_day_logs" => []
+          "unassigned_truncated" => false,
+          "pending_day_logs" => [],
+          "pending_truncated" => false
         }
         return payload unless enabled && group_ids.any?
 
         with_tasks = WorkLines.categories_with_active_tasks(company)
+        self_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
+        unassigned, unassigned_cut = unassigned_items(company, setting, with_tasks, group_ids, self_ids, from, to)
+        # A waiting day log stays listed however old it is, unless the reviewer narrowed the range.
+        pending, pending_cut = pending_day_logs(company, setting, with_tasks, group_ids, self_ids, filters[:from].present? ? from : nil, to)
         payload.merge(
-          "choices" => choices_payload(company, with_tasks),
-          "unassigned" => unassigned_items(company, setting, with_tasks, group_ids, from, to),
-          "pending_day_logs" => pending_day_logs(company, setting, with_tasks, group_ids, from, to)
+          "choices" => WorkLines.choices_payload(company, with_tasks),
+          "unassigned" => unassigned,
+          "unassigned_truncated" => unassigned_cut || (setting.required_from.present? && setting.required_from < from),
+          "pending_day_logs" => pending,
+          "pending_truncated" => pending_cut
         )
       end
 
@@ -54,29 +67,35 @@ module Timekeeping
         expected = WorkLines.parse_expected_version!(expected_version)
 
         TimekeepingWorkDetailSetting.transaction do
-          locked_company = lock_company!(company)
-          fresh_actor = lock_actor!(locked_company, actor)
-          ensure_reviewer!(locked_company, fresh_actor, "PUT", "update_settings")
-          require_enabled!(locked_company)
+          ActiveRecord::Base.uncached do
+            CompanyFeatures.without_cache do
+              locked_company = lock_company!(company)
+              ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do
+                fresh_actor = lock_actor!(locked_company, actor)
+                ensure_reviewer!(locked_company, fresh_actor, "PUT", "update_settings")
+                require_enabled!(locked_company)
 
-          row = TimekeepingWorkDetailSetting.lock("FOR UPDATE").find_by(company_id: locked_company.id)
-          current_version = row&.version || 0
-          raise settings_changed unless current_version == expected
+                row = TimekeepingWorkDetailSetting.lock("FOR UPDATE").find_by(company_id: locked_company.id)
+                current_version = row&.version || 0
+                raise settings_changed unless current_version == expected
 
-          before = row ? WorkLines.serialize_settings(row) : nil
-          if row
-            row.update!(required_from: date, task_required: flag, version: row.version + 1, updated_by_user: fresh_actor)
-          else
-            row = TimekeepingWorkDetailSetting.create!(company: locked_company, required_from: date, task_required: flag, version: 1,
-              updated_by_user: fresh_actor)
+                before = row ? WorkLines.serialize_settings(row) : nil
+                if row
+                  row.update!(required_from: date, task_required: flag, version: row.version + 1, updated_by_user: fresh_actor)
+                else
+                  row = TimekeepingWorkDetailSetting.create!(company: locked_company, required_from: date, task_required: flag, version: 1,
+                    updated_by_user: fresh_actor)
+                end
+                after = WorkLines.serialize_settings(row)
+                AuditLog.record!(
+                  user: fresh_actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
+                  action: "timekeeping_work_detail_settings_updated", record_type: "TimekeepingWorkDetailSetting", record_id: row.id,
+                  event_category: "configuration", metadata: { before: before, after: after }
+                )
+                { "rules" => after }
+              end
+            end
           end
-          after = WorkLines.serialize_settings(row)
-          AuditLog.record!(
-            user: fresh_actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
-            action: "timekeeping_work_detail_settings_updated", record_type: "TimekeepingWorkDetailSetting", record_id: row.id,
-            event_category: "configuration", metadata: { before: before, after: after }
-          )
-          { "rules" => after }
         end
       rescue ActiveRecord::RecordNotUnique => error
         raise unless error.message.include?("idx_tk_work_detail_settings_company")
@@ -119,7 +138,8 @@ module Timekeeping
           end
 
           setting = WorkLines.settings_for(locked_company, lock: "FOR SHARE")
-          resolved = WorkLines.resolve_lines!(company: locked_company, lines: parsed, work_date: session[:work_date], setting: setting)
+          resolved = WorkLines.resolve_lines!(company: locked_company, lines: parsed, work_date: session[:work_date], setting: setting,
+            unchanged_choice_ids: unchanged_choice_ids(log, shift))
           # A session closed without a split gets its first lines here.
           log ||= TimekeepingWorkLog.new(
             company: locked_company, clock_subject: context.fetch(:subject), employee_id: context.fetch(:subject).employee_id,
@@ -129,6 +149,10 @@ module Timekeeping
           apply_correction!(locked_company, fresh_actor, log, resolved, session[:work_date], key, fingerprint, text, now,
             metadata: { shift_id: shift.id, entry_source: shift.entry_source })
         end
+      rescue ActiveRecord::RecordNotUnique => error
+        raise unless error.message.include?(KEY_INDEX)
+
+        raise key_reused
       end
 
       def correct_day_log!(company:, actor:, work_log_id:, lines:, reason:, action_key:, expected_version:)
@@ -156,9 +180,14 @@ module Timekeeping
           end
 
           setting = WorkLines.settings_for(locked_company, lock: "FOR SHARE")
-          resolved = WorkLines.resolve_lines!(company: locked_company, lines: parsed, work_date: log.work_date, setting: setting)
+          resolved = WorkLines.resolve_lines!(company: locked_company, lines: parsed, work_date: log.work_date, setting: setting,
+            unchanged_choice_ids: unchanged_choice_ids(log, nil))
           apply_correction!(locked_company, fresh_actor, log, resolved, log.work_date, key, fingerprint, text, now, metadata: {})
         end
+      rescue ActiveRecord::RecordNotUnique => error
+        raise unless error.message.include?(KEY_INDEX)
+
+        raise key_reused
       end
 
       def approve_day_log!(company:, actor:, work_log_id:, expected_version:)
@@ -167,8 +196,12 @@ module Timekeeping
         with_day_log_locks(company: company, actor: actor, work_log_id: work_log_id, action_name: "approve_day_log") do |locked_company, fresh_actor, log, now|
           raise ConflictError.new("already_approved", "This day log was already approved.") if log.review_status == "approved"
 
+          require_enabled!(locked_company)
           require_version!(log, expected)
           setting = WorkLines.settings_for(locked_company, lock: "FOR SHARE")
+          # The task rule reads the choices, so hold the refresh ledger the way a correction does.
+          TimekeepingPracticeChoiceSync.where(company_id: locked_company.id, source_instance: Timekeeping::PracticeChoices::SOURCE)
+            .lock("FOR SHARE").load
           revision = WorkLines.current_lines_by_log([ log ])[log.id]
           with_tasks = WorkLines.categories_with_active_tasks(locked_company)
           if revision.lines.any? { |line| WorkLines.missing_for_line(line, setting: setting, categories_with_tasks: with_tasks).any? }
@@ -219,7 +252,7 @@ module Timekeeping
         return nil unless existing
 
         unless existing.author_kind == "reviewer" && ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
-          raise ConflictError.new("work_log_key_reused", "This action key was already used for other work.")
+          raise key_reused
         end
 
         log = TimekeepingWorkLog.find_by!(company_id: locked_company.id, id: existing.work_log_id)
@@ -229,6 +262,24 @@ module Timekeeping
       def item_payload(company, log, setting)
         revision = WorkLines.current_lines_by_log([ log ])[log.id]
         { "work_log" => WorkLines.serialize_log(log, revision, setting: setting, categories_with_tasks: WorkLines.categories_with_active_tasks(company)) }
+      end
+
+      def key_reused
+        ConflictError.new("work_log_key_reused", "This action key was already used for other work.")
+      end
+
+      # The choices already on the work, which a correction may keep even once
+      # Tax archived or merged them. A session never split has only the ones
+      # it was clocked in under.
+      def unchanged_choice_ids(log, shift)
+        if log&.persisted?
+          revision = WorkLines.current_lines_by_log([ log ])[log.id]
+          revision.lines.flat_map { |line| [ line.client_choice_id, line.category_choice_id, line.task_choice_id ] }.compact.uniq
+        elsif (attribution = shift&.work_attribution)
+          [ attribution.client_choice_id, attribution.category_choice_id, attribution.task_choice_id ].compact
+        else
+          []
+        end
       end
 
       def require_version!(log, expected)
@@ -279,24 +330,25 @@ module Timekeeping
       # Organization -> Company -> Phone clock switch -> Employee -> actor
       # User -> reviewer assignments -> clock subject FOR UPDATE -> work log
       # FOR UPDATE, the order shift review and the worker's own writes take.
+      # Who may act is settled before anything says whether the work exists, so
+      # a caller outside the review groups can't tell a real id from a made-up one.
       def with_day_log_locks(company:, actor:, work_log_id:, action_name:)
         id = Integer(work_log_id.to_s, 10, exception: false)
-        raise NotFoundError unless id&.positive? && id <= 2**63 - 1
+        id = nil unless id&.positive? && id <= 2**63 - 1
 
         TimekeepingWorkLog.transaction do
           ActiveRecord::Base.uncached do
             CompanyFeatures.without_cache do
               locked_company = lock_company!(company)
               ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do
-                employee_id, subject_id = TimekeepingWorkLog.where(company_id: locked_company.id, id: id, kind: "day_log")
+                employee_id, subject_id = id && TimekeepingWorkLog.where(company_id: locked_company.id, id: id, kind: "day_log")
                   .pick(:employee_id, :clock_subject_id)
-                raise NotFoundError unless subject_id
-
-                Employee.lock("FOR SHARE").find_by(id: employee_id, company_id: locked_company.id)
+                locked_employee = Employee.lock("FOR SHARE").find_by(id: employee_id, company_id: locked_company.id) if employee_id
                 fresh_actor = lock_actor!(locked_company, actor)
                 ensure_reviewer!(locked_company, fresh_actor, "POST", action_name)
                 group_ids = ShiftReview.assigned_review_group_ids_for(company: locked_company, actor: fresh_actor, lock: "FOR SHARE")
                 raise ForbiddenError.new("reviewer_scope_required", "You are not assigned to any timekeeping review group for this company.") if group_ids.empty?
+                raise NotFoundError unless subject_id && locked_employee
 
                 subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by!(id: subject_id, company_id: locked_company.id)
                 if EmployeeAccountLink.where(company_id: locked_company.id, employee_id: subject.employee_id, user_id: fresh_actor.id).exists?
@@ -304,7 +356,8 @@ module Timekeeping
                 end
 
                 log = TimekeepingWorkLog.lock("FOR UPDATE").find_by!(id: id, company_id: locked_company.id)
-                unless group_ids.include?(group_for_day(locked_company, subject.id, log.work_date, lock: "FOR SHARE"))
+                group = WorkLines.review_group_for_day(company_id: locked_company.id, subject_id: subject.id, work_date: log.work_date, lock: "FOR SHARE")
+                unless group_ids.include?(group)
                   raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to the review group for this worker.")
                 end
 
@@ -315,49 +368,32 @@ module Timekeeping
         end
       end
 
-      # The review group of the worker's assignment in effect at the end of
-      # the work date, as a shift uses the one in effect when it began.
-      def group_for_day(company, subject_id, work_date, lock: nil, assignments: nil)
-        at = end_of_work_date(work_date)
-        rows = assignments || begin
-          scope = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: subject_id)
-          scope = scope.order(:id).lock(lock) if lock
-          scope.to_a
-        end
-        rows.select { |row| row.assigned_at <= at && (row.superseded_at.nil? || row.superseded_at > at) }
-          .max_by { |row| [ row.version, row.assigned_at, row.id ] }&.review_group_id
+      # Returns the items, oldest first so the longest-waiting are never the
+      # ones cut, and whether any were cut (a scan or item limit reached).
+      def unassigned_items(company, setting, with_tasks, group_ids, self_ids, from, to)
+        shifts, shifts_cut = shift_items(company, setting, with_tasks, group_ids, self_ids, from, to)
+        logs, logs_cut = day_log_items(company, setting, with_tasks, group_ids, self_ids, setting.required_from ? [ from, setting.required_from ].max : nil, to)
+        items = (shifts + logs).sort_by { |item| [ item["work_date"], item["key"] ] }
+        [ items.first(ITEM_LIMIT), shifts_cut || logs_cut || items.size > ITEM_LIMIT ]
       end
 
-      def end_of_work_date(work_date)
-        Time.find_zone!(PayrollBusinessClock::TIME_ZONE).local(work_date.year, work_date.month, work_date.day).end_of_day
-      end
-
-      def unassigned_items(company, setting, with_tasks, group_ids, from, to)
-        return [] unless setting.required_from
-
-        start = [ from, setting.required_from ].max
-        return [] if start > to
-
-        items = shift_items(company, setting, with_tasks, group_ids, start, to) +
-          day_log_items(company, setting, with_tasks, group_ids, start, to)
-        items.sort_by { |item| [ item["work_date"], item["key"] ] }.reverse.first(ITEM_LIMIT)
-      end
-
-      # Completed sessions on or after the required date with a line that
-      # misses a detail. A session that was never split counts as one line
-      # under its clock-in choice (or none), whatever closed it.
-      def shift_items(company, setting, with_tasks, group_ids, start, to)
-        shifts = TimekeepingShift.where(company_id: company.id, status: "completed", clock_in_work_date: (start - 1)..(to + 1))
-          .order(clock_in_work_date: :desc, id: :desc).limit(SHIFT_SCAN_LIMIT)
-          .preload(:corrections, :work_choice_record, clock_subject: :employee,
-            work_attribution: %i[client_choice category_choice task_choice]).to_a
-        return [] if shifts.empty?
+      # Completed sessions in the window with a line that misses a detail, or
+      # a split whose total no longer matches the session. A session that was
+      # never split counts as one line under its clock-in choice (or none),
+      # whatever closed it. Only the reviewer's groups are read, in SQL, before
+      # any row limit, so another group's time never crowds theirs out.
+      def shift_items(company, setting, with_tasks, group_ids, self_ids, start, to)
+        shifts = reviewer_shifts_scope(company, setting, group_ids, start, to)
+          .preload(:corrections, :work_choice_record, clock_subject: :employee, work_attribution: %i[client_choice category_choice task_choice]).to_a
+        cut = shifts.size > SHIFT_SCAN_LIMIT
+        shifts = shifts.first(SHIFT_SCAN_LIMIT)
+        return [ [], cut ] if shifts.empty?
 
         assignments = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: shifts.map(&:clock_subject_id).uniq)
           .to_a.group_by(&:clock_subject_id)
         logs = TimekeepingWorkLog.where(company_id: company.id, shift_id: shifts.map(&:id)).to_a.index_by(&:shift_id)
         revisions = WorkLines.current_lines_by_log(logs.values)
-        shifts.filter_map do |shift|
+        items = shifts.filter_map do |shift|
           employee = shift.clock_subject&.employee
           next unless employee
 
@@ -380,10 +416,36 @@ module Timekeeping
           {
             "key" => "shift:#{shift.id}", "kind" => "shift", "shift_id" => shift.id.to_s, "work_log_id" => log&.id&.to_s,
             "work_date" => session[:work_date].iso8601, "employee" => employee_summary(employee), "entry_source" => shift.entry_source,
+            "self_review_blocked" => self_ids.include?(employee.id),
             "worked_minutes" => session[:minutes], "total_minutes" => session[:minutes], "version" => log&.version || 0,
             "review_status" => log&.review_status, "issues" => issues, "lines" => lines
           }
         end
+        [ items, cut ]
+      end
+
+      # The shift's review group is the one recorded at clock-in, else the
+      # assignment in effect when it began (never a later one), the way shift
+      # review resolves it. A session with no split can only matter from the
+      # required date, so older ones without a split aren't read at all.
+      def reviewer_shifts_scope(company, setting, group_ids, start, to)
+        logged = "EXISTS (SELECT 1 FROM timekeeping_work_logs wl WHERE wl.company_id = timekeeping_shifts.company_id AND wl.shift_id = timekeeping_shifts.id)"
+        scope = TimekeepingShift.where(company_id: company.id, status: "completed", clock_in_work_date: (start - 1)..(to + 1))
+          .joins("LEFT JOIN timekeeping_work_choice_records wcr ON wcr.shift_id = timekeeping_shifts.id AND wcr.company_id = timekeeping_shifts.company_id")
+          .joins(
+            "LEFT JOIN LATERAL (SELECT wa.review_group_id FROM timekeeping_worker_assignments wa " \
+            "WHERE wa.company_id = timekeeping_shifts.company_id AND wa.clock_subject_id = timekeeping_shifts.clock_subject_id " \
+            "AND wa.assigned_at <= timekeeping_shifts.clocked_in_at " \
+            "AND (wa.superseded_at IS NULL OR wa.superseded_at > timekeeping_shifts.clocked_in_at) " \
+            "ORDER BY wa.version DESC, wa.assigned_at DESC, wa.id DESC LIMIT 1) hist_wa ON TRUE"
+          )
+          .where("(CASE WHEN wcr.id IS NOT NULL THEN wcr.review_group_id ELSE hist_wa.review_group_id END) IN (?)", group_ids)
+        scope = if setting.required_from
+          scope.where("#{logged} OR timekeeping_shifts.clock_in_work_date >= ?", setting.required_from - 1)
+        else
+          scope.where(logged)
+        end
+        scope.order(clock_in_work_date: :asc, id: :asc).limit(SHIFT_SCAN_LIMIT + 1)
       end
 
       def implicit_line(attribution, session, setting, with_tasks)
@@ -404,17 +466,23 @@ module Timekeeping
         }
       end
 
-      def day_log_items(company, setting, with_tasks, group_ids, start, to, pending_only: false)
-        scope = TimekeepingWorkLog.where(company_id: company.id, kind: "day_log", work_date: start..to)
-        scope = scope.where(review_status: "pending") if pending_only
-        logs = scope.order(work_date: :desc, id: :desc).limit(SHIFT_SCAN_LIMIT).preload(:employee).to_a
-        return [] if logs.empty?
+      # Day logs with missing details, or (pending_only) every one waiting for
+      # review. Like shifts, only the reviewer's groups are read, in SQL, and
+      # oldest first. start nil means no lower bound.
+      def day_log_items(company, setting, with_tasks, group_ids, self_ids, start, to, pending_only: false)
+        return [ [], false ] if !pending_only && start.nil?
+
+        logs = reviewer_day_logs_scope(company, group_ids, start, to, pending_only).preload(:employee).to_a
+        cut = logs.size > SHIFT_SCAN_LIMIT
+        logs = logs.first(SHIFT_SCAN_LIMIT)
+        return [ [], cut ] if logs.empty?
 
         assignments = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: logs.map(&:clock_subject_id).uniq)
           .to_a.group_by(&:clock_subject_id)
         revisions = WorkLines.current_lines_by_log(logs)
-        logs.filter_map do |log|
-          group = group_for_day(company, log.clock_subject_id, log.work_date, assignments: assignments[log.clock_subject_id] || [])
+        items = logs.filter_map do |log|
+          group = WorkLines.review_group_for_day(company_id: company.id, subject_id: log.clock_subject_id, work_date: log.work_date,
+            assignments: assignments[log.clock_subject_id] || [])
           next unless group && group_ids.include?(group)
 
           lines = revisions[log.id].lines.map { |line| WorkLines.serialize_line(line, setting: setting, categories_with_tasks: with_tasks) }
@@ -424,32 +492,54 @@ module Timekeeping
           {
             "key" => "day_log:#{log.id}", "kind" => "day_log", "shift_id" => nil, "work_log_id" => log.id.to_s,
             "work_date" => log.work_date.iso8601, "employee" => employee_summary(log.employee), "entry_source" => "day_log",
+            "self_review_blocked" => self_ids.include?(log.employee_id),
             "worked_minutes" => nil, "total_minutes" => log.total_minutes, "version" => log.version, "review_status" => log.review_status,
             "issues" => missing ? [ "missing_details" ] : [], "submitted_at" => log.created_at.iso8601, "lines" => lines
           }
         end
+        [ items, cut ]
       end
 
-      def pending_day_logs(company, setting, with_tasks, group_ids, from, to)
-        day_log_items(company, setting, with_tasks, group_ids, from, to, pending_only: true).first(ITEM_LIMIT)
+      # The review group is the worker's assignment at the end of the work date,
+      # else their current one (WorkLines.review_group_for_day), in SQL.
+      def reviewer_day_logs_scope(company, group_ids, start, to, pending_only)
+        zone = ActiveRecord::Base.connection.quote(PayrollBusinessClock::TIME_ZONE)
+        day_end = "(((timekeeping_work_logs.work_date + 1)::timestamp AT TIME ZONE #{zone}) AT TIME ZONE 'UTC')"
+        scope = TimekeepingWorkLog.where(company_id: company.id, kind: "day_log").where("timekeeping_work_logs.work_date <= ?", to)
+          .joins(
+            "LEFT JOIN LATERAL (SELECT wa.review_group_id FROM timekeeping_worker_assignments wa " \
+            "WHERE wa.company_id = timekeeping_work_logs.company_id AND wa.clock_subject_id = timekeeping_work_logs.clock_subject_id " \
+            "AND wa.assigned_at < #{day_end} AND (wa.superseded_at IS NULL OR wa.superseded_at >= #{day_end}) " \
+            "ORDER BY wa.version DESC, wa.assigned_at DESC, wa.id DESC LIMIT 1) hist_wa ON TRUE"
+          )
+          .joins(
+            "LEFT JOIN LATERAL (SELECT wa.review_group_id FROM timekeeping_worker_assignments wa " \
+            "WHERE wa.company_id = timekeeping_work_logs.company_id AND wa.clock_subject_id = timekeeping_work_logs.clock_subject_id " \
+            "AND wa.superseded_at IS NULL ORDER BY wa.version DESC, wa.assigned_at DESC, wa.id DESC LIMIT 1) cur_wa ON TRUE"
+          )
+          .where("COALESCE(hist_wa.review_group_id, cur_wa.review_group_id) IN (?)", group_ids)
+        scope = scope.where("timekeeping_work_logs.work_date >= ?", start) if start
+        scope = scope.where(review_status: "pending") if pending_only
+        scope.order(work_date: :asc, id: :asc).limit(SHIFT_SCAN_LIMIT + 1)
+      end
+
+      def pending_day_logs(company, setting, with_tasks, group_ids, self_ids, from, to)
+        items, cut = day_log_items(company, setting, with_tasks, group_ids, self_ids, from, to, pending_only: true)
+        [ items.first(ITEM_LIMIT), cut || items.size > ITEM_LIMIT ]
       end
 
       def employee_summary(employee)
         { "id" => employee.id.to_s, "name" => [ employee.first_name, employee.last_name ].compact_blank.join(" ") }
       end
 
-      def choices_payload(company, with_tasks)
-        choices = Timekeeping::PracticeChoices.staff_payload(company: company)
-        return nil unless choices
-
-        source_by_id = TimekeepingPracticeChoice.where(company_id: company.id, kind: "category")
-          .where(id: choices["categories"].map { |row| row["id"].to_i }).pluck(:id, :source_id).to_h
-        choices.merge("categories" => choices["categories"].map { |row| row.merge("has_active_tasks" => with_tasks.include?(source_by_id[row["id"].to_i])) })
-      end
-
-      def parse_window!(filters, today)
-        from = parse_optional_date!(filters[:from], "from") || today - DEFAULT_WINDOW_DAYS
+      def parse_window!(filters, today, setting)
+        default_from = if setting.required_from
+          [ setting.required_from, today - DEFAULT_REQUIRED_WINDOW_DAYS ].max
+        else
+          today - DEFAULT_WINDOW_DAYS
+        end
         to = parse_optional_date!(filters[:to], "to") || today
+        from = parse_optional_date!(filters[:from], "from") || [ default_from, to ].min
         if from > to || (to - from) > MAX_WINDOW_DAYS
           raise ValidationError.new("invalid_window", "Choose a date range of up to #{MAX_WINDOW_DAYS} days, oldest first.")
         end

@@ -59,6 +59,7 @@ RSpec.describe "Timekeeping work lines RLS isolation", :rls, type: :model do
       refresh_practice_choices!(company_a)
       client = TimekeepingPracticeChoice.find_by!(company_id: company_a.id, kind: "client", source_id: 2)
       setting = TimekeepingWorkDetailSetting.create!(company: company_a, required_from: nil, task_required: false, version: 1, updated_by_user: admin_a)
+      assign_review_group!(company_a, employee_a, admin_a)
 
       result = Timekeeping::WorkLines::Worker.new(link: link_a, user: worker_a).submit_day_log!(
         action_key: "lines-rls-1", work_date: PayrollBusinessClock.today.iso8601,

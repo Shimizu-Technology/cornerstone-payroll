@@ -165,11 +165,17 @@ module Timekeeping
       # Checks every line's picks against the stored choices (Tax's current
       # list) and the required-details rule. Raises for the first line that
       # can't be saved; the error names it.
-      def resolve_lines!(company:, lines:, work_date:, setting:)
+      #
+      # A reviewer's correction passes the choices already on the work as
+      # unchanged_choice_ids: those may stay even once Tax archived or merged
+      # them, so fixing one line doesn't force rewriting another. Any choice
+      # picked anew must still be current.
+      def resolve_lines!(company:, lines:, work_date:, setting:, unchanged_choice_ids: [])
         resolved = lines.map do |line|
           selection = begin
             Timekeeping::PracticeChoices.validate_selection!(
-              company: company, client_id: line.client_id, category_id: line.category_id, task_id: line.task_id
+              company: company, client_id: line.client_id, category_id: line.category_id, task_id: line.task_id,
+              retired_ok_ids: unchanged_choice_ids
             )
           rescue Timekeeping::PracticeChoices::ConflictError => error
             raise ConflictError.new(error.code, "Line #{line.position}: #{error.message}", details: error.details.merge("line" => line.position))
@@ -203,6 +209,38 @@ module Timekeeping
           "From #{setting.required_from.strftime('%b %-d, %Y')}, every line needs a client and a category.",
           details: { "lines" => problems, "required_from" => setting.required_from.iso8601 }
         )
+      end
+
+      # The review group a day log is reviewed under: the worker's assignment
+      # in effect at the end of the work date, as a shift uses the one in
+      # effect when it began. Staff assigned later can still review recent
+      # days, so with none then it falls back to the current assignment.
+      # Nil when the worker has neither, which no day log may be submitted for.
+      def review_group_for_day(company_id:, subject_id:, work_date:, lock: nil, assignments: nil)
+        rows = assignments || begin
+          scope = TimekeepingWorkerAssignment.where(company_id: company_id, clock_subject_id: subject_id)
+          scope = scope.order(:id).lock(lock) if lock
+          scope.to_a
+        end
+        at = end_of_work_date(work_date)
+        ranked = ->(list) { list.max_by { |row| [ row.version, row.assigned_at, row.id ] }&.review_group_id }
+        ranked.call(rows.select { |row| row.assigned_at <= at && (row.superseded_at.nil? || row.superseded_at > at) }) ||
+          ranked.call(rows.select { |row| row.superseded_at.nil? })
+      end
+
+      def end_of_work_date(work_date)
+        Time.find_zone!(PayrollBusinessClock::TIME_ZONE).local(work_date.year, work_date.month, work_date.day).end_of_day
+      end
+
+      # The practice choices, with whether each category has active tasks, so
+      # the editor can apply the task rule the way the server does.
+      def choices_payload(company, with_tasks)
+        choices = Timekeeping::PracticeChoices.staff_payload(company: company)
+        return nil unless choices
+
+        source_by_id = TimekeepingPracticeChoice.where(company_id: company.id, kind: "category")
+          .where(id: choices["categories"].map { |row| row["id"].to_i }).pluck(:id, :source_id).to_h
+        choices.merge("categories" => choices["categories"].map { |row| row.merge("has_active_tasks" => with_tasks.include?(source_by_id[row["id"].to_i])) })
       end
 
       def fingerprint(payload)
@@ -307,20 +345,28 @@ module Timekeeping
           .where("timekeeping_work_log_revisions.revision_number = timekeeping_work_logs.current_revision_number")
       end
 
+      # Each row says how far the work is from settled, so reporting can tell
+      # approved from pending from unresolved without a second lookup:
+      # review_status is the day log's own (pending or approved) and, for a
+      # split session, the shift review's latest decision (pending until one).
       def profitability_rows(company:, from:, to:)
-        current_lines_scope(company: company, from: from, to: to)
+        rows = current_lines_scope(company: company, from: from, to: to)
           .order("timekeeping_work_lines.work_date", "timekeeping_work_lines.work_log_id", "timekeeping_work_lines.position")
           .pluck("timekeeping_work_logs.employee_id", "timekeeping_work_logs.kind", "timekeeping_work_lines.work_date",
             "timekeeping_work_lines.minutes", "timekeeping_work_lines.client_source_id", "timekeeping_work_lines.client_name_snapshot",
             "timekeeping_work_lines.internal_client", "timekeeping_work_lines.category_source_id", "timekeeping_work_lines.task_source_id",
-            "timekeeping_work_lines.period_type", "timekeeping_work_lines.period_start")
-          .map do |employee_id, kind, work_date, minutes, client_source_id, client_name, internal, category_source_id, task_source_id, period_type, period_start|
-            {
-              employee_id: employee_id, source: kind, work_date: work_date, minutes: minutes, client_source_id: client_source_id,
-              client_name: client_name, internal_client: internal, category_source_id: category_source_id, task_source_id: task_source_id,
-              period_type: period_type, period_start: period_start
-            }
-          end
+            "timekeeping_work_lines.period_type", "timekeeping_work_lines.period_start", "timekeeping_work_logs.id",
+            "timekeeping_work_logs.shift_id", "timekeeping_work_logs.current_revision_number", "timekeeping_work_logs.review_status")
+        shift_status = shift_review_statuses(company, rows.filter_map { |row| row[12] })
+        rows.map do |employee_id, kind, work_date, minutes, client_source_id, client_name, internal, category_source_id, task_source_id,
+                     period_type, period_start, work_log_id, shift_id, revision_number, log_status|
+          {
+            employee_id: employee_id, source: kind, work_date: work_date, minutes: minutes, client_source_id: client_source_id,
+            client_name: client_name, internal_client: internal, category_source_id: category_source_id, task_source_id: task_source_id,
+            period_type: period_type, period_start: period_start, work_log_id: work_log_id, shift_id: shift_id,
+            revision_number: revision_number, review_status: kind == "shift_split" ? shift_status.fetch(shift_id, "pending") : log_status
+          }
+        end
       end
 
       def audit!(user:, company:, action:, work_log:, metadata:, event_category:)
@@ -332,6 +378,13 @@ module Timekeeping
       end
 
       private
+
+      def shift_review_statuses(company, shift_ids)
+        return {} if shift_ids.empty?
+
+        TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift_ids.uniq).chronological
+          .pluck(:shift_id, :review_status).to_h
+      end
 
       def parse_line!(entry, position, work_date)
         minutes = entry["minutes"]

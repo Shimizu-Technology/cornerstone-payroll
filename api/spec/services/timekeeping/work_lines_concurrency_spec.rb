@@ -44,6 +44,7 @@ RSpec.describe "Work lines concurrency", :postgres_concurrency do
     end
     refresh_practice_choices!(@company)
     @client_id = practice_choice(@company, "client", 2).id
+    assign_review_group!(@company, @employee, @admin)
   end
 
   after do

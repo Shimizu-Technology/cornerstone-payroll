@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  categoriesForClient, checkLines, draftMinutes, missingDetails, newDraftLine, periodLabel, periodOptionGroups, toApiLine,
+  applyLinePatch, categoriesForClient, checkLines, draftFromSaved, draftMinutes, missingDetails, newDraftLine, parseSavedLine, periodLabel,
+  periodOptionGroups, toApiLine, usableLine, usableLines,
   type WorkChoiceCatalog, type WorkRules,
 } from './work-lines';
 
@@ -86,5 +87,39 @@ describe('service periods', () => {
       minutes: 60, client_id: '2', category_id: '10', task_id: null, period_type: 'quarter', period_start: '2026-10-01', description: 'Q4 review',
     });
     expect(toApiLine(newDraftLine({ minutes: '5' }))).toMatchObject({ client_id: null, period_type: null, period_start: null, description: null });
+  });
+});
+
+describe('choices that hang off a parent', () => {
+  const full = newDraftLine({ minutes: '30', clientId: '2', categoryId: '10', taskId: '20' });
+
+  it('clears the category and task when the client is cleared, and the task when the category is', () => {
+    expect(applyLinePatch(catalog, full, { clientId: '' })).toMatchObject({ clientId: '', categoryId: '', taskId: '' });
+    expect(applyLinePatch(catalog, full, { categoryId: '' })).toMatchObject({ clientId: '2', categoryId: '', taskId: '' });
+    expect(applyLinePatch(catalog, full, { clientId: '1' })).toMatchObject({ clientId: '1', categoryId: '', taskId: '' });
+    expect(applyLinePatch(catalog, full, { minutes: '45' })).toMatchObject({ clientId: '2', categoryId: '10', taskId: '20', minutes: '45' });
+  });
+
+  it('keeps only picks the catalog still offers, and hands back the same lines when nothing changed', () => {
+    const lines = [full, newDraftLine({ clientId: '9', categoryId: '10', taskId: '20' })];
+    expect(usableLine(catalog, lines[1])).toMatchObject({ clientId: '', categoryId: '', taskId: '' });
+    expect(usableLine(catalog, full)).toBe(full);
+    expect(usableLines(catalog, [full])).toEqual([full]);
+    const same = [full];
+    expect(usableLines(catalog, same)).toBe(same);
+    expect(usableLines(catalog, lines)[1].key).toBe(lines[1].key);
+  });
+
+  it('starts a correction from a saved line without a choice that has since been archived, unless a reviewer keeps it', () => {
+    const saved = parseSavedLine({
+      position: 1, minutes: 60, client: { id: '2', name: 'Alpha Co', status: 'archived', internal: false },
+      category: { id: '10', name: 'Bookkeeping', status: 'active' }, task: { id: '20', name: 'Bank reconciliation', status: 'active' },
+      period_type: null, period_start: null, description: null, missing: [],
+    });
+    expect(saved).not.toBeNull();
+    expect(draftFromSaved(saved!)).toMatchObject({ clientId: '', categoryId: '', taskId: '' });
+    expect(draftFromSaved(saved!, { keepRetired: true })).toMatchObject({ clientId: '2', categoryId: '10', taskId: '20' });
+    const retiredCategory = { ...saved!, client: { ...saved!.client!, status: 'active' }, category: { ...saved!.category!, status: 'merged' } };
+    expect(draftFromSaved(retiredCategory)).toMatchObject({ clientId: '2', categoryId: '', taskId: '' });
   });
 });

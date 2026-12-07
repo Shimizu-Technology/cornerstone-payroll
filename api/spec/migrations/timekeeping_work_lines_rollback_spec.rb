@@ -25,6 +25,7 @@ RSpec.describe "Timekeeping work lines rollback" do
         forced = connection.select_rows(<<~SQL).to_h
           SELECT relname, relforcerowsecurity FROM pg_class
           WHERE relname IN (#{CreateTimekeepingWorkLines::TABLES.map { |table| connection.quote(table) }.join(', ')})
+            AND relnamespace = current_schema()::regnamespace
         SQL
         rls_enforced = connection.select_value("SELECT relrowsecurity FROM pg_class WHERE oid = 'non_employee_checks'::regclass")
         expect(forced.values.uniq).to eq([ rls_enforced ])

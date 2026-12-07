@@ -30,6 +30,8 @@ export interface WorkDetailItem {
   employee: { id: string; name: string };
   /** phone, manual_recovery (a manual record) or day_log. */
   entry_source: string;
+  /** The signed-in reviewer is this worker, so someone else has to act on it. */
+  self_review_blocked: boolean;
   worked_minutes: number | null;
   total_minutes: number;
   version: number;
@@ -47,7 +49,10 @@ export interface WorkDetailsWorkspace {
   reviewer_scope: boolean;
   choices: unknown;
   unassigned: WorkDetailItem[];
+  /** The oldest items are listed; more were cut by a limit, or the window starts after the required date. */
+  unassigned_truncated: boolean;
   pending_day_logs: WorkDetailItem[];
+  pending_truncated: boolean;
 }
 
 export interface WorkLogResult {

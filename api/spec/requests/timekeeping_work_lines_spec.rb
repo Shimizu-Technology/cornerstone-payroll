@@ -40,7 +40,7 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
     saved = env_keys.index_with { |k| ENV[k] }
     ENV["AUTH_ENABLED"] = "true"
     ENV["REQUIRE_MFA"] = "false"
-    ENV[DemoOutbound::ENV_KEY] = "ana@demo-lines.example"
+    ENV[DemoOutbound::ENV_KEY] = "ana@demo-lines.example,ben@demo-lines.example"
     travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 5, 7, 0))
     example.run
   ensure
@@ -198,6 +198,8 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
         { source: "day_log", minutes: 60, client_source_id: 2, period_type: "month", period_start: Date.new(2026, 11, 1) },
         { source: "day_log", minutes: 30, client_source_id: 2, period_type: "year", period_start: Date.new(2026, 1, 1) }
       ])
+      log_id = response.parsed_body.dig("work_log", "id").to_i
+      expect(rows).to all(include(work_log_id: log_id, shift_id: nil, revision_number: 1, review_status: "pending"))
     end
 
     it "refuses a service period that isn't the first day of a month, quarter or year" do
@@ -473,6 +475,332 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
                                                                       updated_by_user_id: reviewer.id)
         expect(AuditLog.where(action: "timekeeping_work_detail_settings_updated").count).to eq(1)
       end
+    end
+  end
+
+  describe "who reviews a day log" do
+    before { set_rules!(required_from: "2026-12-01", task_required: false) }
+
+    it "lets a worker assigned later back-fill a recent day, and a reviewer approves and corrects it" do
+      # The assignment began on 2026-12-05, after the work date.
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { submit_day_log("backfill", "2026-12-01", [ alpha_bookkeeping(60), internal_meeting(30) ]) }
+      expect(response).to have_http_status(:created), response.body
+      log_id = response.parsed_body.dig("work_log", "id")
+
+      travel_to(guam.local(2026, 12, 7, 10, 0)) do
+        get "/api/v1/admin/timekeeping_work_details", headers: staff_headers(reviewer)
+        expect(response.parsed_body["pending_day_logs"].map { |row| row["work_log_id"] }).to eq([ log_id ])
+
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{log_id}/lines",
+          params: { action_key: "backfill-fix", expected_version: 1, reason: "Moved the meeting", lines: [ alpha_bookkeeping(45), internal_meeting(45) ] }.to_json,
+          headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:created), response.body
+
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{log_id}/approve", params: { expected_version: 2 }.to_json, headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+      end
+    end
+
+    it "refuses a day log from a worker with no review group, then or now, so none can be left unreviewable" do
+      put "/api/v1/admin/timekeeping_assignments/workers/#{employee.id}",
+        params: { review_group_id: nil, site_ids: [ @site_id ], primary_site_id: @site_id, work_category_ids: [ @category_id ] }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { submit_day_log("no-group", "2026-12-07", [ alpha_bookkeeping(60) ]) }
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "review_group_required")
+      expect(response.parsed_body["error"]).to match(/review group/i)
+      expect(in_company { TimekeepingWorkLog.count }).to eq(0)
+    end
+
+    it "still replays a submission whose work date has since left the 31-day window" do
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { submit_day_log("late-retry", "2026-11-10", [ alpha_bookkeeping(60) ]) }
+      expect(response).to have_http_status(:created), response.body
+      log_id = response.parsed_body.dig("work_log", "id")
+
+      travel_to(guam.local(2026, 12, 12, 9, 0)) { submit_day_log("late-retry", "2026-11-10", [ alpha_bookkeeping(60) ]) }
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      expect(response.parsed_body.dig("work_log", "id")).to eq(log_id)
+
+      travel_to(guam.local(2026, 12, 12, 9, 1)) { submit_day_log("late-new", "2026-11-10", [ alpha_bookkeeping(60) ]) }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("invalid_work_date")
+    end
+
+    it "answers a reviewer outside every group with 403 whether or not the day log exists" do
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { submit_day_log("enumerate", "2026-12-07", [ alpha_bookkeeping(60) ]) }
+      real_id = response.parsed_body.dig("work_log", "id")
+
+      [ real_id, "999999999", "not-an-id" ].each do |id|
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{id}/approve", params: { expected_version: 1 }.to_json, headers: staff_headers(outsider)
+        expect(response).to have_http_status(:forbidden), "approve #{id}: #{response.body}"
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{id}/lines",
+          params: { action_key: "enum-#{id}", expected_version: 1, reason: "x", lines: [ alpha_bookkeeping(60) ] }.to_json, headers: staff_headers(outsider)
+        expect(response).to have_http_status(:forbidden), "correct #{id}: #{response.body}"
+      end
+
+      post "/api/v1/admin/timekeeping_work_details/day_logs/999999999/approve", params: { expected_version: 1 }.to_json, headers: staff_headers(reviewer)
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "won't approve while work lines are unavailable, as a correction won't either" do
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { submit_day_log("unavailable", "2026-12-07", [ alpha_bookkeeping(60) ]) }
+      log_id = response.parsed_body.dig("work_log", "id")
+      in_company { TimekeepingPracticeChoiceSync.where(company_id: company.id).delete_all }
+
+      travel_to(guam.local(2026, 12, 7, 10, 0)) do
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{log_id}/approve", params: { expected_version: 1 }.to_json, headers: staff_headers(reviewer)
+      end
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("work_lines_unavailable")
+      expect(in_company { TimekeepingWorkLog.find(log_id).review_status }).to eq("pending")
+    end
+
+    it "marks a dual-role reviewer's own items as blocked, and refuses to act on them" do
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { submit_day_log("own", "2026-12-07", [ alpha_bookkeeping(60) ]) }
+      log_id = response.parsed_body.dig("work_log", "id")
+      in_company { link.update_columns(user_id: reviewer.id) }
+
+      travel_to(guam.local(2026, 12, 7, 10, 0)) { get "/api/v1/admin/timekeeping_work_details", headers: staff_headers(reviewer) }
+      expect(response.parsed_body["pending_day_logs"].sole).to include("work_log_id" => log_id, "self_review_blocked" => true)
+
+      post "/api/v1/admin/timekeeping_work_details/day_logs/#{log_id}/approve", params: { expected_version: 1 }.to_json, headers: staff_headers(reviewer)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("self_review_forbidden")
+    end
+  end
+
+  describe "the review window and what it can drop" do
+    def work_details(as: reviewer, **params)
+      get "/api/v1/admin/timekeeping_work_details", params: params, headers: staff_headers(as)
+      response.parsed_body
+    end
+
+    it "starts at the required date (at most a year back), else the last 62 days, and honors from and to" do
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        expect(work_details["window"]).to eq("from" => "2026-10-06", "to" => "2026-12-07")
+        set_rules!(required_from: "2026-11-20", task_required: false)
+        expect(work_details["window"]).to eq("from" => "2026-11-20", "to" => "2026-12-07")
+        expect(work_details["unassigned_truncated"]).to be(false)
+        set_rules!(required_from: "2024-01-01", task_required: false)
+        expect(work_details["window"]).to eq("from" => "2025-12-07", "to" => "2026-12-07")
+        expect(work_details["unassigned_truncated"]).to be(true)
+        expect(work_details(from: "2026-12-01", to: "2026-12-05")["window"]).to eq("from" => "2026-12-01", "to" => "2026-12-05")
+        set_rules!(required_from: "2027-03-01", task_required: false)
+        expect(work_details["window"]).to eq("from" => "2026-12-07", "to" => "2026-12-07")
+        expect(work_details(from: "2026-12-07", to: "2026-12-01")).to include("code" => "invalid_window")
+      end
+    end
+
+    it "lists the oldest overdue time first, and says when the item limit cut the list" do
+      stub_const("Timekeeping::WorkLines::Review::ITEM_LIMIT", 2)
+      set_rules!(required_from: "2026-12-05", task_required: false)
+      oldest = clock_session!("old", guam.local(2026, 12, 5, 8, 0), guam.local(2026, 12, 5, 9, 0))
+      middle = clock_session!("mid", guam.local(2026, 12, 6, 8, 0), guam.local(2026, 12, 6, 9, 0))
+      clock_session!("new", guam.local(2026, 12, 7, 8, 0), guam.local(2026, 12, 7, 9, 0))
+
+      travel_to(guam.local(2026, 12, 7, 10, 0)) do
+        body = work_details
+        expect(body["unassigned"].map { |item| item["shift_id"] }).to eq([ oldest, middle ])
+        expect(body["unassigned_truncated"]).to be(true)
+
+        narrow = work_details(from: "2026-12-07", to: "2026-12-07")
+        expect(narrow["unassigned"].size).to eq(1)
+        expect(narrow["unassigned_truncated"]).to be(true), "required from 12-05 predates the window"
+      end
+    end
+
+    it "reads only the reviewer's own groups before any limit, so another group's time never crowds theirs out" do
+      stub_const("Timekeeping::WorkLines::Review::SHIFT_SCAN_LIMIT", 1)
+      set_rules!(required_from: "2026-12-05", task_required: false)
+      other = in_company { create(:employee, company: company, first_name: "Omar", last_name: "Other") }
+      post "/api/v1/admin/timekeeping_assignments/review_groups", params: { name: "Other Team", code: "OTH" }.to_json, headers: staff_headers(org_admin)
+      other_group_id = response.parsed_body.dig("review_group", "id")
+      put "/api/v1/admin/timekeeping_assignments/workers/#{other.id}",
+        params: { review_group_id: other_group_id, site_ids: [ @site_id ], primary_site_id: @site_id, work_category_ids: [ @category_id ] }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok)
+      in_company do
+        subject_row = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: other.id)
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        TimekeepingShift.create!(
+          company: company, clock_subject: subject_row, module_switch: activation, status: "completed", entry_source: "phone",
+          clock_in_work_date: Date.new(2026, 12, 5), clock_out_work_date: Date.new(2026, 12, 5), workweek_started_on: Date.new(2026, 11, 29),
+          clocked_in_at: guam.local(2026, 12, 5, 7, 30).utc, clocked_out_at: guam.local(2026, 12, 5, 8, 30).utc, timezone: "Pacific/Guam",
+          worked_seconds: 3600, paid_break_seconds: 0, unpaid_break_seconds: 0
+        )
+      end
+      mine = clock_session!("mine", guam.local(2026, 12, 6, 8, 0), guam.local(2026, 12, 6, 9, 0))
+
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        body = work_details
+        expect(body["unassigned"].map { |item| item["shift_id"] }).to eq([ mine ])
+        expect(body["unassigned_truncated"]).to be(false)
+      end
+    end
+
+    it "keeps a split whose session time changed listed with no required date, or one after the work date" do
+      shift_id = clock_session!("changed", guam.local(2026, 12, 5, 8, 0), guam.local(2026, 12, 5, 10, 0))
+      travel_to(guam.local(2026, 12, 5, 10, 5)) do
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: shift_id, action_key: "changed-split", lines: [ alpha_bookkeeping(120) ] }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:created), response.body
+      end
+      in_company do
+        shift = TimekeepingShift.find(shift_id)
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        TimekeepingShiftCorrection.create!(
+          company: company, clock_subject: shift.clock_subject, employee: employee, shift: shift, module_switch: activation,
+          review_group_id: @group_id, actor_user: reviewer, revision_number: 1,
+          corrected_clocked_in_at: shift.clocked_in_at, corrected_clocked_out_at: shift.clocked_in_at + 90.minutes,
+          corrected_clock_in_work_date: shift.clock_in_work_date, corrected_clock_out_work_date: shift.clock_in_work_date,
+          corrected_workweek_started_on: shift.workweek_started_on, timezone: "Pacific/Guam", corrected_paid_break_seconds: 0,
+          corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 5400, reason: "Left early", action_key: "left-early",
+          request_fingerprint: "d" * 64, recorded_at: Time.current
+        )
+      end
+
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        expect(work_details["rules"]["required_from"]).to be_nil
+        item = work_details["unassigned"].sole
+        expect(item).to include("shift_id" => shift_id, "issues" => [ "split_total_changed" ], "worked_minutes" => 90, "total_minutes" => 90)
+
+        set_rules!(required_from: "2026-12-06", task_required: false)
+        expect(work_details(from: "2026-12-01")["unassigned"].sole).to include("shift_id" => shift_id, "issues" => [ "split_total_changed" ])
+      end
+    end
+  end
+
+  describe "retired choices on a correction" do
+    it "lets a reviewer keep an archived choice already on the work while fixing another line" do
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        submit_day_log("retired", "2026-12-07", [ alpha_bookkeeping(60), { minutes: 30, description: "No details yet" } ])
+        expect(response).to have_http_status(:created), response.body
+      end
+      log_id = response.parsed_body.dig("work_log", "id")
+      set_rules!(required_from: "2026-12-01", task_required: false)
+
+      feed = work_choices_feed(revision: "rev-retired")
+      feed["clients"].find { |row| row["id"] == 2 }["status"] = "archived"
+      travel_to(guam.local(2026, 12, 7, 10, 0)) do
+        refresh_practice_choices!(company, feed)
+        get "/api/v1/admin/timekeeping_work_details", headers: staff_headers(reviewer)
+        expect(response.parsed_body["unassigned"].sole["lines"].first.dig("client", "status")).to eq("archived")
+
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{log_id}/lines",
+          params: { action_key: "retired-fix", expected_version: 1, reason: "Fix line 2", lines: [ alpha_bookkeeping(60), internal_meeting(30) ] }.to_json,
+          headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("work_log", "lines").map { |line| line.dig("client", "name") }).to eq([ "Alpha Co", "Internal – Cornerstone" ])
+      end
+    end
+
+    it "refuses a retired client picked fresh on a correction" do
+      set_rules!(required_from: "2026-12-01", task_required: false)
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { submit_day_log("fresh", "2026-12-07", [ internal_meeting(60) ]) }
+      log_id = response.parsed_body.dig("work_log", "id")
+      feed = work_choices_feed(revision: "rev-fresh")
+      feed["clients"].find { |row| row["id"] == 2 }["status"] = "archived"
+
+      travel_to(guam.local(2026, 12, 7, 10, 0)) do
+        refresh_practice_choices!(company, feed)
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{log_id}/lines",
+          params: { action_key: "fresh-1", expected_version: 1, reason: "Wrong client", lines: [ alpha_bookkeeping(60) ] }.to_json,
+          headers: staff_headers(reviewer)
+      end
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("work_choice_retired")
+    end
+  end
+
+  describe "reviewer action keys" do
+    let!(:second_employee) { in_company { create(:employee, company: company, first_name: "Ben", last_name: "Reyes", email: "ben@demo-lines.example") } }
+    let!(:second_worker) { create(:user, role: :portal_employee, organization: organization, company: company, clerk_id: "user_wl_worker_2", email: "ben@demo-lines.example") }
+    let!(:second_link) do
+      in_company { EmployeeAccountLink.create!(company: company, employee: second_employee, user: second_worker, status: "active", activated_at: 2.days.ago) }
+    end
+
+    before do
+      put "/api/v1/admin/timekeeping_assignments/workers/#{second_employee.id}",
+        params: { review_group_id: @group_id, site_ids: [ @site_id ], primary_site_id: @site_id, work_category_ids: [ @category_id ] }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    def second_worker_headers
+      bearer(second_worker.clerk_id, azp: origin, fva: [ 0, 0 ], two_factor_enabled: true)
+        .merge("X-Employee-Link-Id" => second_link.id.to_s, "Origin" => origin, "CONTENT_TYPE" => "application/json")
+    end
+
+    def log_ids
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        submit_day_log("first-worker", "2026-12-07", [ alpha_bookkeeping(60) ])
+        first = response.parsed_body.dig("work_log", "id")
+        post "/api/v1/employee/work_lines/day_logs", params: { action_key: "second-worker", work_date: "2026-12-07", lines: [ alpha_bookkeeping(60) ] }.to_json,
+          headers: second_worker_headers
+        expect(response).to have_http_status(:created), response.body
+        [ first, response.parsed_body.dig("work_log", "id") ]
+      end
+    end
+
+    def correct(log_id, key)
+      travel_to(guam.local(2026, 12, 7, 10, 0)) do
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{log_id}/lines",
+          params: { action_key: key, expected_version: 1, reason: "Re-checked", lines: [ internal_meeting(60) ] }.to_json, headers: staff_headers(reviewer)
+      end
+    end
+
+    it "refuses a key the reviewer already used for another worker's time" do
+      first, second = log_ids
+      correct(first, "shared-key")
+      expect(response).to have_http_status(:created), response.body
+
+      correct(second, "shared-key")
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("work_log_key_reused")
+    end
+
+    it "answers the unique-index race on that key with the same conflict, not a 500" do
+      first, second = log_ids
+      correct(first, "raced-key")
+      expect(response).to have_http_status(:created), response.body
+      # The second request doesn't see the first's revision (as when both start together), so the database index decides.
+      allow_any_instance_of(Timekeeping::WorkLines::Review).to receive(:replay).and_return(nil) # rubocop:disable RSpec/AnyInstance
+
+      correct(second, "raced-key")
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("work_log_key_reused")
+      expect(in_company { TimekeepingWorkLog.find(second).current_revision_number }).to eq(1)
+    end
+  end
+
+  describe "profitability rows" do
+    it "tell approved from pending day logs and carry the log, shift and revision" do
+      set_rules!(required_from: "2026-12-01", task_required: false)
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        submit_day_log("prof-a", "2026-12-06", [ internal_meeting(60) ])
+        @approved_id = response.parsed_body.dig("work_log", "id")
+        submit_day_log("prof-b", "2026-12-07", [ internal_meeting(30) ])
+        @pending_id = response.parsed_body.dig("work_log", "id")
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{@approved_id}/approve", params: { expected_version: 1 }.to_json, headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+      end
+      shift_id = clock_session!("prof-shift", guam.local(2026, 12, 7, 12, 0), guam.local(2026, 12, 7, 13, 0))
+      travel_to(guam.local(2026, 12, 7, 13, 5)) do
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: shift_id, action_key: "prof-split", lines: [ alpha_bookkeeping(60) ] }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:created), response.body
+      end
+      split_id = response.parsed_body.dig("work_log", "id")
+
+      rows = in_company { Timekeeping::WorkLines.profitability_rows(company: company, from: Date.new(2026, 12, 1), to: Date.new(2026, 12, 31)) }
+      by_log = rows.index_by { |row| row[:work_log_id] }
+      expect(by_log[@approved_id.to_i]).to include(source: "day_log", review_status: "approved", shift_id: nil, revision_number: 1)
+      expect(by_log[@pending_id.to_i]).to include(source: "day_log", review_status: "pending", shift_id: nil, revision_number: 1)
+      expect(by_log[split_id.to_i]).to include(source: "shift_split", review_status: "pending", shift_id: shift_id.to_i, revision_number: 1)
     end
   end
 end

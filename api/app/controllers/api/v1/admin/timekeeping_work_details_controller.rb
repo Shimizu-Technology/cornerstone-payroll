@@ -7,6 +7,8 @@ module Api
       # date and task setting, Unassigned time and its authorized correction,
       # and review of Log my day submissions.
       class TimekeepingWorkDetailsController < BaseController
+        include WorkLinesActionKey
+
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::WorkLines::Error, with: :render_error
         rescue_from Timekeeping::ShiftReview::Error, with: :render_error
@@ -74,18 +76,6 @@ module Api
           return unless Current.view_as_grant.present?
 
           render json: { code: "review_unauthorized", error: "Support view sessions cannot change work details." }, status: :forbidden
-        end
-
-        def extract_action_key!
-          header_key = request.headers["Idempotency-Key"]
-          body_key = request.request_parameters["action_key"]
-          header_value = header_key.is_a?(String) ? header_key.strip : ""
-          body_value = body_key.is_a?(String) ? body_key.strip : ""
-          if header_value.present? && body_value.present? && header_value != body_value
-            raise Timekeeping::WorkLines::ValidationError.new("invalid_action_key", "Idempotency-Key header and action_key body must match.")
-          end
-
-          body_value.presence || header_value
         end
 
         def render_module_switched_off

@@ -545,6 +545,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         evidence_summary: "Mutual waiver"
       }
     when "/api/v1/employee/work_lines/day_logs"
+      # A day log needs a review group to be reviewed under.
+      assign_review_group!(clock_demo_alpha, clock_emp_a, staff)
       { action_key: "wl-iso-day-#{SecureRandom.hex(6)}", work_date: PayrollBusinessClock.today.iso8601, lines: [ { minutes: 30, description: "Isolation" } ] }
     when "/api/v1/employee/work_lines/splits"
       # Worker A's latest completed session (the outage recovery), split as one line of its full worked time.
