@@ -7004,6 +7004,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.datetime "recorded_at", null: false
     t.jsonb "metadata", default: {}, null: false
     t.datetime "created_at", null: false
+    t.jsonb "corrected_unpaid_meal_intervals", default: [], null: false
     t.index [ "actor_user_id" ], name: "index_timekeeping_shift_corrections_on_actor_user_id"
     t.index [ "company_id", "clock_subject_id", "action_key" ], name: "idx_tk_shift_corrections_action_key", unique: true
     t.index [ "company_id", "clock_subject_id", "corrected_workweek_started_on" ], name: "idx_tk_shift_corrections_subject_workweek"
@@ -7021,6 +7022,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "corrected_paid_break_seconds >= 0 AND corrected_unpaid_break_seconds >= 0 AND corrected_worked_seconds >= 0", name: "tk_shift_corrections_non_negative_seconds_check"
     t.check_constraint "corrected_worked_seconds::numeric <= round(EXTRACT(epoch FROM corrected_clocked_out_at - corrected_clocked_in_at))", name: "tk_shift_corrections_worked_bound_check"
     t.check_constraint "corrected_workweek_started_on <= corrected_clock_in_work_date", name: "tk_shift_corrections_workweek_check"
+    t.check_constraint "jsonb_typeof(corrected_unpaid_meal_intervals) = 'array'::text", name: "tk_shift_corrections_meal_intervals_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_corrections_fingerprint_check"
     t.check_constraint "revision_number = 1 AND supersedes_correction_id IS NULL OR revision_number > 1 AND supersedes_correction_id IS NOT NULL", name: "tk_shift_corrections_supersedes_check"
     t.check_constraint "revision_number >= 1", name: "tk_shift_corrections_revision_check"
