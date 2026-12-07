@@ -2578,8 +2578,8 @@ it('ignores a completed client override after navigating to another run', async 
 });
 
 describe('B-06 saved worksheet draft in the pay run', () => {
-  const employee = { id: 30, company_id: 7, first_name: 'Ana', last_name: 'Cruz', employment_type: 'hourly', pay_rate: 16, pay_frequency: 'biweekly', status: 'active' } as Employee;
-  const item = { id: 1, employee_id: 30, employee_name: 'Ana Cruz', employment_type: 'hourly', pay_rate: 16, hours_worked: 4, overtime_hours: 0, gross_pay: 64, net_pay: 60 };
+  const employee = { id: 30, company_id: 7, first_name: 'Ana', last_name: 'Sample', employment_type: 'hourly', pay_rate: 16, pay_frequency: 'biweekly', status: 'active' } as Employee;
+  const item = { id: 1, employee_id: 30, employee_name: 'Ana Sample', employment_type: 'hourly', pay_rate: 16, hours_worked: 4, overtime_hours: 0, gross_pay: 64, net_pay: 60 };
   const draftRun = (extra: Record<string, unknown> = {}) => ({ ...initialPayPeriod, status: 'draft', cycle: 'regular', run_purpose: 'adjustment',
     payroll_items: [item], ...extra } as unknown as PayPeriod);
 
@@ -2591,7 +2591,7 @@ describe('B-06 saved worksheet draft in the pay run', () => {
     render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
   }
 
-  const bonusInput = async () => within(await screen.findByRole('region', { name: 'Payroll entry for Ana Cruz' })).getByLabelText('Bonus this payroll for Ana Cruz') as HTMLInputElement;
+  const bonusInput = async () => within(await screen.findByRole('region', { name: 'Payroll entry for Ana Sample' })).getByLabelText('Bonus this payroll for Ana Sample') as HTMLInputElement;
 
   it('restores the saved draft, autosaves edits, and calculates with the versions it saw when payroll.firm_ops is on', async () => {
     vi.clearAllMocks();
@@ -2616,6 +2616,32 @@ describe('B-06 saved worksheet draft in the pay run', () => {
     await user.click(payRunButton('Calculate Payroll'));
     await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalled());
     expect(apiMocks.runPayroll.mock.calls[0][1]).toMatchObject({ expected_draft_lock_version: 3, expected_worksheet_revision: 3, bonuses: { '30': 40 } });
+  });
+
+  it('keeps a failed row’s saved tips after a partial calculation instead of autosaving them away', async () => {
+    vi.clearAllMocks();
+    const user = userEvent.setup();
+    const retained = { payload: { employees: { '30': { tips: { amount: 12, pool: '' }, loan_deduction: 7 } }, additional_employee_ids: [] },
+      lock_version: 2, pending: true, updated_by_name: 'Worksheet Admin', updated_at: '2026-12-07T03:00:00Z', base_calculation_fingerprint: 'fingerprint' };
+    const period = draftRun({ worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: retained });
+    renderRun(period);
+    apiMocks.runPayroll.mockResolvedValue({
+      pay_period: { ...period, worksheet_revision: 4, worksheet_draft: { ...retained, lock_version: 3 } },
+      results: { success: [], skipped: [], errors: [ { employee_id: 30, name: 'Ana Sample', error: 'Needs review' } ] },
+    });
+
+    const tips = async () => within(await screen.findByRole('region', { name: 'Payroll entry for Ana Sample' })).getByLabelText('Reported tips') as HTMLInputElement;
+    expect((await tips()).value).toMatch(/^12/);
+    await user.click(payRunButton('Calculate Payroll'));
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalled());
+    expect(apiMocks.runPayroll.mock.calls[0][1]).toMatchObject({ expected_draft_lock_version: 2, expected_worksheet_revision: 3,
+      tips: { '30': { amount: 12, pool: '' } }, loan_deductions: { '30': 7 } });
+    await screen.findByText(/1 employee needs attention/);
+
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    expect((await tips()).value).toMatch(/^12/);
+    const stripped = apiMocks.saveWorksheetDraft.mock.calls.filter(([, body]) => !body.payload.employees['30']?.tips);
+    expect(stripped).toEqual([]);
   });
 
   it('changes nothing when payroll.firm_ops is off', async () => {

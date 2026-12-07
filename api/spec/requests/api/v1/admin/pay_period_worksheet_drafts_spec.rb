@@ -186,6 +186,40 @@ RSpec.describe "B-06 pay run worksheet drafts", type: :request do
       expect(draft_for).to be_nil
     end
 
+    describe "payload limits" do
+      it "keeps per-job hours but drops read-only source lines" do
+        rate = { employee_wage_rate_id: 4, label: "Kitchen", rate: 15, regular_hours: 6, overtime_hours: 0,
+          source_lines: [ { line_key: "a", regular_hours: 6 } ] }
+        save_draft(employees_payload(employee.id => { hours: { regular: 6, overtime: 0, wage_rates: [ rate ] } }), lock: nil, revision: 0)
+        expect(response).to have_http_status(:ok), response.body
+        saved = draft_for.payload.dig("employees", employee.id.to_s, "hours", "wage_rates")
+        expect(saved).to eq([ rate.except(:source_lines).deep_stringify_keys ])
+      end
+
+      it "rejects nesting deeper than six levels, malformed numbers, too many added employees and oversized drafts" do
+        nested = { "a" => { "b" => { "c" => { "d" => { "e" => { "f" => { "g" => 1 } } } } } } }
+        cases = [
+          employees_payload(employee.id => { hours: nested }),
+          *[ "", "-", ".", "-.", "1.2.3", "12abc" ].map { |value| employees_payload(employee.id => { bonus: value }) },
+          { employees: {}, additional_employee_ids: Array.new(PayPeriodWorksheetDrafts::MAX_EMPLOYEES + 1) { |index| index + 1 } },
+          employees_payload([ employee, second, third ].to_h do |worker|
+            [ worker.id, { hours: { regular: 1, wage_rates: Array.new(200) { { label: "x" * 490, regular_hours: 1 } } } } ]
+          end)
+        ]
+        cases.each do |payload|
+          save_draft(payload, lock: nil, revision: 0)
+          expect(response).to have_http_status(:unprocessable_entity), payload.to_json[0, 120]
+          expect(body["code"]).to eq("invalid_worksheet_draft")
+        end
+        expect(draft_for).to be_nil
+
+        [ "-12.5", ".75", "40" ].each_with_index do |value, index|
+          save_draft(employees_payload(employee.id => { bonus: value }), lock: index.zero? ? nil : index, revision: 0)
+          expect(response).to have_http_status(:ok), value
+        end
+      end
+    end
+
     describe "Calculate" do
       it "refuses stale tabs and callers that cannot see pending draft edits" do
         post path(pay_period, "run_payroll"), params: { hours: { employee.id.to_s => { regular: 80 } },
@@ -335,6 +369,16 @@ RSpec.describe "B-06 pay run worksheet drafts", type: :request do
         expect(pay_period.reload.worksheet_revision).to eq(2)
       end
 
+      it "never names an employee the import skips in its overlap prompt" do
+        PayPeriodExcludedEmployee.create!(pay_period: pay_period, employee: second, excluded_by: admin_user, reason: "Removed from pay period")
+        save_draft(employees_payload(second.id => { hours: { regular: 12 } }), lock: nil, revision: 0)
+
+        apply_timecards([ { employee_id: second.id, regular_hours: 30, overtime_hours: 0 }, { employee_id: third.id, regular_hours: 20, overtime_hours: 0 } ])
+        expect(response).to have_http_status(:ok), response.body
+        expect(body["skipped"].map { |row| row["employee_id"] }).to eq([ second.id ])
+        expect(draft_for.payload["employees"]).to eq(second.id.to_s => { "hours" => { "regular" => 12 } })
+      end
+
       it "still applies hours source ownership checks to imports" do
         create(:payroll_item, pay_period: pay_period, company: company, employee: employee, hours_worked: 12, overtime_hours: 0)
         save_draft(employees_payload(second.id => { bonus: 40 }), lock: nil, revision: 0)
@@ -368,6 +412,21 @@ RSpec.describe "B-06 pay run worksheet drafts", type: :request do
         expect(item.reload.hours_worked).to eq(30)
         expect(draft_for.payload["employees"]).to eq(second.id.to_s => { "tips" => { "amount" => 9, "pool" => "" } })
         expect(pay_period.reload.worksheet_revision).to eq(2)
+      end
+
+      it "treats an added employee as overlapping when their row is removed, and drops them on confirmation" do
+        item = create(:payroll_item, pay_period: pay_period, company: company, employee: employee, hours_worked: 10)
+        save_draft({ employees: { second.id.to_s => { bonus: 4 } }, additional_employee_ids: [ employee.id ] }, lock: nil, revision: 0)
+
+        delete "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items/#{item.id}", as: :json
+        expect(response).to have_http_status(:conflict)
+        expect(body["overlapping"]).to eq([ { "employee_id" => employee.id, "fields" => [ "added_to_run" ], "employee_name" => employee.full_name } ])
+        expect(PayrollItem.exists?(item.id)).to be(true)
+
+        delete "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items/#{item.id}",
+          params: { confirm_worksheet_draft_overlap: true, expected_draft_lock_version: 1, expected_worksheet_revision: 0 }, as: :json
+        expect(response).to have_http_status(:no_content), response.body
+        expect(draft_for.payload).to eq("employees" => { second.id.to_s => { "bonus" => 4 } }, "additional_employee_ids" => [])
       end
 
       it "keeps saved draft edits through unapprove" do

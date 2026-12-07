@@ -71,6 +71,8 @@ export function useWorksheetDraft({ payPeriod, editable, paused, payload, onServ
   payPeriodIdRef.current = payPeriod?.id;
   const conflictRef = useRef(conflict);
   conflictRef.current = conflict;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   const cancelTimer = () => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -103,6 +105,9 @@ export function useWorksheetDraft({ payPeriod, editable, paused, payload, onServ
       setStatus(payPeriod.worksheet_draft ? 'saved' : 'idle');
       return;
     }
+    // While this tab's own calculation is in flight the new revision is its
+    // own; the controller marks the reload once the worksheet is rebuilt.
+    if (changed && pausedRef.current) return;
     if (changed && ownKeyRef.current !== key && lastSavedJsonRef.current !== null && lastSavedJsonRef.current !== payloadJson && enabled) {
       // Someone else changed the worksheet while this tab had unsaved edits.
       setConflict({
@@ -197,11 +202,14 @@ export function useWorksheetDraft({ payPeriod, editable, paused, payload, onServ
         expected_lock_version: versionsRef.current.lock,
         expected_worksheet_revision: versionsRef.current.revision,
       });
+      // The user left this run while the request was out.
+      if (payPeriodIdRef.current !== periodId) return false;
       versionsRef.current = { lock: null, revision: state.worksheet_revision };
       ownKeyRef.current = stateKey(periodId, state);
       onServerState(state);
       return true;
     } catch (error) {
+      if (payPeriodIdRef.current !== periodId) return false;
       const draftConflict = worksheetDraftConflict(error);
       if (draftConflict) {
         setConflict(draftConflict);

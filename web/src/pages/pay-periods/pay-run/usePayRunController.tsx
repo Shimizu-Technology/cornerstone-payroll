@@ -213,6 +213,11 @@ export function usePayRunController({
   const { markReloaded: markWorksheetReloaded } = worksheetDraft;
   const restoreWorksheetDraft = useCallback((period: PayPeriod) => {
     if (period.worksheet_draft_enabled) {
+      const entries = Object.values(period.worksheet_draft?.payload.employees || {});
+      if (tipsLoansVisibilityModeRef.current !== 'manual'
+        && entries.some((fields) => fields.tips || fields.tips_paid_out !== undefined || fields.loan_deduction !== undefined)) {
+        setShowTipsLoans(true);
+      }
       // The saved draft is the source of added employees after a reload.
       setAdditionalEmployeeIds(new Set());
       applyWorksheetDraftPayload(period.worksheet_draft?.payload, {
@@ -884,7 +889,6 @@ export function usePayRunController({
         named_loan_payments,
       });
       setPayPeriod(response.pay_period);
-      markWorksheetReloaded(response.pay_period.worksheet_draft_enabled ? response.pay_period.worksheet_draft?.payload ?? null : undefined);
       invalidateAireSource();
       setPayrollItems(response.pay_period.payroll_items || []);
       setHoursMap(buildHoursMap(response.pay_period.payroll_items || [], employees));
@@ -909,7 +913,9 @@ export function usePayRunController({
           setWorksheetRefreshWarning('The calculation returned, but payroll fields could not refresh. Reload the page before reviewing or editing the worksheet.');
         });
 
-      markWorksheetReloaded(response.pay_period.worksheet_draft_enabled ? response.pay_period.worksheet_draft?.payload ?? null : undefined);
+      // After the rebuilt worksheet and payroll fields: failed rows' saved
+      // tips, loans and payroll fields come back from the retained draft.
+      restoreWorksheetDraft(response.pay_period);
       setCalculationFailures(response.results.errors);
       if (response.results.errors.length > 0) {
         setError(`Calculated ${response.results.success.length} employees. ${response.results.errors.length} ${response.results.errors.length === 1 ? 'employee needs' : 'employees need'} attention before approval.`);

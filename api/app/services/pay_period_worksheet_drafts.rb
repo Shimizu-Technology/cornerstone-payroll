@@ -16,6 +16,9 @@ class PayPeriodWorksheetDrafts
   HOURS_FIELDS = %w[hours].freeze
   # A client payroll file can carry pay, tips and loans beside hours.
   INTAKE_IMPORT_FIELDS = %w[hours salary_override bonus tips tips_paid_out loan_deduction].freeze
+  # Removing a row also ends the "added to this run" draft entry.
+  ADDED_TO_RUN = "added_to_run"
+  NUMERIC_STRING = /\A-?(?:\d{1,12}(?:\.\d{1,6})?|\.\d{1,6})\z/
   ALL_FIELDS = :all
   MAX_PAYLOAD_BYTES = 256.kilobytes
   MAX_EMPLOYEES = 2_000
@@ -73,6 +76,12 @@ class PayPeriodWorksheetDrafts
       revision: parse_version(params[:expected_worksheet_revision]),
       confirm_overlap: ActiveModel::Type::Boolean.new.cast(params[:confirm_worksheet_draft_overlap]) == true
     )
+  end
+
+  # Fields an imported payroll file row writes; rows carrying payroll
+  # components also write payroll fields.
+  def self.intake_fields(payroll_components)
+    Array(payroll_components).any? ? INTAKE_IMPORT_FIELDS + %w[payroll_field_inputs] : INTAKE_IMPORT_FIELDS
   end
 
   def self.parse_version(value)
@@ -217,7 +226,8 @@ class PayPeriodWorksheetDrafts
         remaining = fields.except(*cleared)
         kept[employee_id] = remaining if remaining.any?
       end
-      write_payload!(employees, draft.additional_employee_ids)
+      removed = overlapping.select { |entry| entry[:fields].include?(ADDED_TO_RUN) }.map { |entry| entry[:employee_id] }
+      write_payload!(employees, draft.additional_employee_ids.map(&:to_i) - removed)
     end
     pay_period.bump_worksheet_revision!
   end
@@ -310,11 +320,11 @@ class PayPeriodWorksheetDrafts
   def overlap(touched)
     return [] unless pending?
 
+    added = draft.additional_employee_ids.map(&:to_i).to_set
     touched.to_h.filter_map do |employee_id, fields|
-      saved = draft.employees[employee_id.to_s]
-      next unless saved.present?
-
+      saved = draft.employees[employee_id.to_s].to_h
       matching = fields == ALL_FIELDS ? saved.keys : saved.keys & Array(fields).map(&:to_s)
+      matching += [ ADDED_TO_RUN ] if fields == ALL_FIELDS && added.include?(employee_id.to_i)
       { employee_id: employee_id.to_i, fields: matching.sort } if matching.any?
     end.sort_by { |entry| entry[:employee_id] }
   end
@@ -347,7 +357,11 @@ class PayPeriodWorksheetDrafts
     raise Invalid, "The worksheet draft employees must be an object." unless employees.is_a?(Hash)
     raise Invalid, "The worksheet draft has too many employees." if employees.size > MAX_EMPLOYEES
 
-    additional = Array(raw.fetch("additional_employee_ids", [])).map { |id| employee_id!(id) }.uniq.sort
+    additional = raw.fetch("additional_employee_ids", [])
+    raise Invalid, "The worksheet draft added employees must be a list." unless additional.is_a?(Array)
+    raise Invalid, "The worksheet draft has too many employees." if additional.size > MAX_EMPLOYEES
+
+    additional = additional.map { |id| employee_id!(id) }.uniq.sort
     normalized = employees.each_with_object({}) do |(employee_id, fields), result|
       key = employee_id!(employee_id).to_s
       raise Invalid, "Each worksheet draft employee must be an object." unless fields.is_a?(Hash)
@@ -356,10 +370,12 @@ class PayPeriodWorksheetDrafts
       raise Invalid, "The worksheet draft has unknown fields: #{unknown_fields.sort.join(', ')}." if unknown_fields.any?
 
       fields.each { |field, value| validate_field!(field, value) }
-      result[key] = fields.slice(*FIELDS) if fields.any?
+      result[key] = without_source_lines(fields.slice(*FIELDS)) if fields.any?
     end
 
     ids = (normalized.keys.map(&:to_i) + additional).uniq
+    raise Invalid, "The worksheet draft has too many employees." if ids.size > MAX_EMPLOYEES
+
     known = Employee.where(company_id: pay_period.company_id, id: ids).pluck(:id)
     raise Invalid, "The worksheet draft names employees outside this company." unless (ids - known).empty?
 
@@ -367,6 +383,15 @@ class PayPeriodWorksheetDrafts
     raise Invalid, "The worksheet draft is too large to save." if payload.to_json.bytesize > MAX_PAYLOAD_BYTES
 
     payload
+  end
+
+  # Source lines on job hours are read-only evidence the saved run already
+  # holds; the worksheet restores them from the run, so drafts never store them.
+  def without_source_lines(fields)
+    rates = fields.dig("hours", "wage_rates")
+    return fields unless rates.is_a?(Array)
+
+    fields.merge("hours" => fields["hours"].merge("wage_rates" => rates.map { |rate| rate.is_a?(Hash) ? rate.except("source_lines") : rate }))
   end
 
   def employee_id!(value)
@@ -380,7 +405,7 @@ class PayPeriodWorksheetDrafts
     valid = if OBJECT_FIELDS.include?(field)
       value.is_a?(Hash) && json_scalars?(value)
     else
-      value.nil? || value.is_a?(Numeric) || (value.is_a?(String) && value.match?(/\A-?\d{0,12}(\.\d{0,6})?\z/))
+      value.nil? || value.is_a?(Numeric) || (value.is_a?(String) && value.match?(NUMERIC_STRING))
     end
     raise Invalid, "The worksheet draft value for #{field.humanize(capitalize: false)} is not valid." unless valid
   end

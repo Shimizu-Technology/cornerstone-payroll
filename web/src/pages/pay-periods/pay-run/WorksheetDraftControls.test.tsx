@@ -179,11 +179,11 @@ describe('pending-draft guard and draft prompts', () => {
     let answer: Promise<boolean> | undefined;
     act(() => {
       answer = requestWorksheetDraftConfirmation({ kind: 'overlap', error: 'Replaces', current_lock_version: 2, current_worksheet_revision: 5,
-        updated_by_name: 'Second Operator', updated_at: null, overlapping: [ { employee_id: 30, employee_name: 'Ana Cruz', fields: [ 'hours', 'tips' ] } ] });
+        updated_by_name: 'Second Operator', updated_at: null, overlapping: [ { employee_id: 30, employee_name: 'Ana Sample', fields: [ 'hours', 'tips' ] } ] });
     });
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('Replace saved worksheet edits?');
-    expect(dialog.textContent).toContain('Ana Cruz · hours, tips');
+    expect(dialog.textContent).toContain('Ana Sample · hours, tips');
     expect(dialog.textContent).toContain('Second Operator saved them');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Replace those edits' }));
     await expect(answer).resolves.toBe(true);

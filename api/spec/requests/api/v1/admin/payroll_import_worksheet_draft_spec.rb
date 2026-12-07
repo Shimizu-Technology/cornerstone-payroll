@@ -16,7 +16,7 @@ RSpec.describe "B-06 worksheet drafts on a primary payroll file import", type: :
     create(:payroll_item, pay_period: pay_period, company: company, employee: imported)
   end
 
-  def preview!
+  def preview!(payroll_components: nil)
     session = create(:payroll_intake_session, company: company, pay_period: pay_period, source_type: "mosa_revel",
       source_label: PayrollIntake::Adapters::MosaRevel::SOURCE_LABEL, parser_version: PayrollIntake::Adapters::MosaRevel::PARSER_VERSION)
     row = create(:payroll_intake_row, payroll_intake_session: session, employee: imported, position: 0,
@@ -24,7 +24,8 @@ RSpec.describe "B-06 worksheet drafts on a primary payroll file import", type: :
       source_payload: { "row_kind" => "matched" })
     record = PayrollImportRecord.create!(pay_period: pay_period, payroll_intake_session: session, status: "previewed",
       raw_data: { tips_paid_out_from_tips: false, unmatched_excel_names: [], duplicate_employee_matches: [], low_confidence_matches: [] },
-      unmatched_pdf_names: [], matched_data: [ { source_row_id: row.id, employee_id: imported.id, regular_hours: 40.0, total_tips: 25.0 } ])
+      unmatched_pdf_names: [], matched_data: [ { source_row_id: row.id, employee_id: imported.id, regular_hours: 40.0, total_tips: 25.0,
+        payroll_components: payroll_components }.compact ])
     [ record, row ]
   end
 
@@ -57,6 +58,18 @@ RSpec.describe "B-06 worksheet drafts on a primary payroll file import", type: :
     )
     expect(draft.lock_version).to eq(3)
     expect(pay_period.reload.worksheet_revision).to eq(1)
+  end
+
+  it "also treats payroll fields as overlapping when the imported row carries payroll components" do
+    CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FIRM_OPS_KEY, turned_on_at: Time.current, turned_on_by: admin_user)
+    PayPeriodWorksheetDraft.create!(pay_period: pay_period, company: company, lock_version: 2, payload: {
+      "employees" => { imported.id.to_s => { "payroll_field_inputs" => { "7" => { "mode" => "default" } } } }, "additional_employee_ids" => []
+    })
+    record, row = preview!(payroll_components: [ { label: "Uniform", kind: "deduction", tax_treatment: "post_tax_deduction", category: "other", amount: 5 } ])
+
+    apply(record, row)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["overlapping"]).to eq([ { "employee_id" => imported.id, "fields" => [ "payroll_field_inputs" ], "employee_name" => imported.full_name } ])
   end
 
   it "clears a stale draft without prompting while payroll.firm_ops is off" do

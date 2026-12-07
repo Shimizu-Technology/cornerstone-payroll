@@ -75,4 +75,24 @@ describe('worksheet draft payload', () => {
     expect(state.fields).toEqual({ '31:9': { mode: 'override', amount: 18 } });
     expect([...(state.added as Set<number>)]).toEqual([ 31 ]);
   });
+
+  it('leaves read-only source lines out of the draft and puts them back from the reloaded run', () => {
+    const line = { source_time_entry_id: 1, line_key: 'a', regular_hours: 4 };
+    const loadedRate = { employee_wage_rate_id: 5, source_bucket_key: 'b', label: 'Kitchen', rate: 15, regular_hours: 4, overtime_hours: 0, source_lines: [ line ] };
+    const editedRate = { ...loadedRate, regular_hours: 6 };
+    const payload = buildWorksheetDraftPayload(inputs({
+      hoursMap: { '30': { regular: 6, overtime: 0, wage_rates: [ editedRate ] as never } },
+      savedHoursMap: { '30': { regular: 4, overtime: 0, wage_rates: [ loadedRate ] as never } },
+    }));
+    expect(JSON.stringify(payload)).not.toContain('source_lines');
+
+    let hours: Record<string, unknown> = { '30': { regular: 4, overtime: 0, wage_rates: [ loadedRate ] } };
+    const noop = () => undefined;
+    applyWorksheetDraftPayload(payload, {
+      setHoursMap: ((update: (previous: typeof hours) => typeof hours) => { hours = update(hours); }) as never,
+      setSalaryOverrideMap: noop, setBonusEdits: noop, setBonusMap: noop, setTipsMap: noop, setLoansMap: noop,
+      setNamedLoanDrafts: noop, setPayrollFieldDrafts: noop, setAdditionalEmployeeIds: noop, setTipsPaidOut: noop,
+    });
+    expect(hours['30']).toEqual({ regular: 6, overtime: 0, wage_rates: [ { ...editedRate, source_lines: [ line ] } ] });
+  });
 });

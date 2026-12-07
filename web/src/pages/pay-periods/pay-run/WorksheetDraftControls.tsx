@@ -131,7 +131,7 @@ export function WorksheetDraftGuardDialog({ action, canCalculate, busy, onCalcul
       </DialogHeader>
       <DialogFooter>
         <Button type="button" variant="outline" className="min-h-11" disabled={discarding} onClick={onClose}>Cancel</Button>
-        <Button type="button" variant="outline" className="min-h-11" loading={discarding} loadingLabel="Discarding" disabled={busy} onClick={() => void discard()}>Discard draft</Button>
+        <Button type="button" variant="destructive" className="min-h-11" loading={discarding} loadingLabel="Discarding" disabled={busy} onClick={() => void discard()}>Discard draft</Button>
         {canCalculate && <Button type="button" className="min-h-11" disabled={busy || discarding} onClick={onCalculate}>Calculate payroll</Button>}
       </DialogFooter>
     </DialogContent>

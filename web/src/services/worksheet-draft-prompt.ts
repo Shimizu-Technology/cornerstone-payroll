@@ -44,6 +44,7 @@ export const WORKSHEET_DRAFT_FIELD_LABELS: Record<string, string> = {
   loan_deduction: 'loan deduction',
   named_loan_payments: 'loan repayments',
   payroll_field_inputs: 'payroll fields',
+  added_to_run: 'added to this run',
 };
 
 export function worksheetDraftSavedBy(state: Pick<WorksheetDraftState, 'updated_by_name' | 'updated_at'>): string {

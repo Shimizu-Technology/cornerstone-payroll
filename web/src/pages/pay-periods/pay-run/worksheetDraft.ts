@@ -25,6 +25,11 @@ export interface WorksheetDraftInputs {
 }
 
 const differs = (left: unknown, right: unknown) => Math.abs(toNumber(left) - toNumber(right)) >= 0.005;
+const withoutSourceLines = (rate: NonNullable<HoursEntry['wage_rates']>[number]) => {
+  const copy = { ...rate };
+  delete copy.source_lines;
+  return copy;
+};
 const hoursEntered = (hours: HoursEntry) => [hours.regular, hours.overtime, ...(hours.wage_rates || []).flatMap((rate) => [
   rate.regular_hours, rate.overtime_hours, rate.holiday_hours, rate.pto_hours,
 ])].some((value) => toNumber(value) !== 0);
@@ -39,7 +44,8 @@ export function buildWorksheetDraftPayload(inputs: WorksheetDraftInputs): PayRun
     entry(employeeId).hours = {
       regular: toNumber(hours.regular),
       overtime: toNumber(hours.overtime),
-      ...(hours.wage_rates?.length ? { wage_rates: hours.wage_rates } : {}),
+      // Source lines are read-only evidence the saved run already holds.
+      ...(hours.wage_rates?.length ? { wage_rates: hours.wage_rates.map(withoutSourceLines) } : {}),
     };
   });
   Object.entries(inputs.salaryOverrideMap).forEach(([employeeId, amount]) => {
@@ -107,6 +113,15 @@ export interface WorksheetDraftSetters {
   setAdditionalEmployeeIds: Dispatch<SetStateAction<Set<number>>>;
 }
 
+// Drafts omit source lines; put back the ones the reloaded run has for the
+// same job bucket.
+function withSourceLines(entry: HoursEntry, loaded?: HoursEntry): HoursEntry {
+  if (!entry.wage_rates?.length || !loaded?.wage_rates?.length) return entry;
+  const key = (rate: { employee_wage_rate_id?: number | null; source_bucket_key?: string | null }) => `${rate.employee_wage_rate_id ?? ''}:${rate.source_bucket_key ?? ''}`;
+  const lines = new Map(loaded.wage_rates.filter((rate) => rate.source_lines?.length).map((rate) => [key(rate), rate.source_lines]));
+  return { ...entry, wage_rates: entry.wage_rates.map((rate) => (lines.has(key(rate)) && !rate.source_lines ? { ...rate, source_lines: lines.get(key(rate)) } : rate)) };
+}
+
 // Puts a saved draft back on top of the freshly loaded worksheet.
 export function applyWorksheetDraftPayload(payload: PayRunWorksheetDraftPayload | null | undefined, setters: WorksheetDraftSetters) {
   if (!worksheetDraftHasEdits(payload)) return;
@@ -123,7 +138,10 @@ export function applyWorksheetDraftPayload(payload: PayRunWorksheetDraftPayload 
     ...(fields.hours.wage_rates?.length ? { wage_rates: fields.hours.wage_rates } : {}),
   } satisfies HoursEntry));
   const bonuses = pick((fields) => fields.bonus);
-  setters.setHoursMap((previous) => ({ ...previous, ...hours }));
+  setters.setHoursMap((previous) => ({
+    ...previous,
+    ...Object.fromEntries(Object.entries(hours).map(([employeeId, entry]) => [employeeId, withSourceLines(entry, previous[employeeId])])),
+  }));
   setters.setSalaryOverrideMap((previous) => ({ ...previous, ...pick((fields) => fields.salary_override) }));
   setters.setBonusEdits((previous) => ({ ...previous, ...bonuses }));
   setters.setBonusMap((previous) => ({ ...previous, ...bonuses }));

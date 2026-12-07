@@ -420,7 +420,7 @@ module Api
             # staff confirmed.
             overwrite_employee_ids = Array(params.permit(overwrite_employee_ids: [])[:overwrite_employee_ids]).map(&:to_i)
             # Check before applying: a refused import changes nothing.
-            worksheet_touched = matched_data.to_h { |row| [ row[:employee_id].to_i, PayPeriodWorksheetDrafts::INTAKE_IMPORT_FIELDS ] }
+            worksheet_touched = matched_data.to_h { |row| [ row[:employee_id].to_i, PayPeriodWorksheetDrafts.intake_fields(row[:payroll_components]) ] }
             worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
             @worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
             tips_paid_out_from_tips = tip_treatment_for!(source_package, import_record)
@@ -728,12 +728,11 @@ module Api
           extra_rows = Array(prefill[:rows]).select { |row| row[:kind] == "extra_hours" }
           return if extra_rows.empty?
 
-          # Lock in the same order as with_import_lock and write only the baseline
-          # key via jsonb_set so concurrent raw_data updates (such as confirmed
-          # tip treatment) can never be clobbered by a stale in-memory record.
-          ApplicationRecord.transaction do
-            Company.lock.find(@pay_period.company_id)
-            @pay_period.lock!
+          # Take with_import_lock's chain (Organization -> Company -> payroll.firm_ops
+          # switch -> pay run; already held when called from inside it) and write
+          # only the baseline key via jsonb_set so concurrent raw_data updates (such
+          # as confirmed tip treatment) can never be clobbered by a stale record.
+          PayPeriodWorksheetDrafts.with_lock(@pay_period) do
             locked = PayrollImportRecord.lock.find_by(id: import_record.id)
             return unless locked&.status == "previewed"
 
