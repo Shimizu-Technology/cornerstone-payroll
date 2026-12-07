@@ -37,6 +37,14 @@ body {
   overflow-x: clip;
 }
 
+/* The time clock is its own full-screen frame (.kiosk, 100dvh, overflow hidden) and
+   keeps the overflow it was built and tested with; the document-scroll shell is not
+   its layout. */
+html:has(.kiosk),
+html:has(.kiosk) body {
+  overflow-x: hidden;
+}
+
 body {
   margin: 0;
   color: #0f172a;
