@@ -214,6 +214,113 @@ describe('TimekeepingSchedule weekly board', () => {
     expect(await screen.findByText('Archived Day shift.')).toBeTruthy();
   });
 
+  it('adds the suggested Morning, Mid and Closing presets that are missing', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture({
+      suggested_presets: [
+        { name: 'Morning', start_time_minutes: 360, end_time_minutes: 840, crosses_midnight: false },
+        { name: 'Mid', start_time_minutes: 600, end_time_minutes: 1080, crosses_midnight: false },
+        { name: 'Closing', start_time_minutes: 840, end_time_minutes: 1320, crosses_midnight: false },
+      ],
+    }));
+    const addSuggested = vi.spyOn(timekeepingScheduleApi, 'addSuggestedPresets').mockResolvedValue({ presets: [], skipped_names: [] });
+
+    render(<TimekeepingSchedule />);
+    await user.click(await screen.findByRole('button', { name: 'Add Morning, Mid, Closing' }));
+    await waitFor(() => expect(addSuggested).toHaveBeenCalledTimes(1));
+  });
+
+  it('shows approved and requested leave on the board', async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture({
+      workers: [{
+        ...boardFixture().workers[0],
+        leave: [
+          { id: 7, status: 'approved', leave_type: 'vacation', leave_type_label: 'Vacation', start_date: '2026-12-10', end_date: '2026-12-11', partial_day: false, starts_at: '2026-12-10T00:00:00+10:00', ends_at: '2026-12-12T00:00:00+10:00' },
+          { id: 8, status: 'pending', leave_type: 'sick', leave_type_label: 'Sick', start_date: '2026-12-12', end_date: '2026-12-12', partial_day: false, starts_at: '2026-12-12T00:00:00+10:00', ends_at: '2026-12-13T00:00:00+10:00' },
+        ],
+      }],
+    }));
+
+    render(<TimekeepingSchedule />);
+    const table = await screen.findByRole('table', { name: 'Scheduled shifts by worker and day' });
+    expect(within(table).getAllByText('On leave · Vacation')).toHaveLength(2);
+    expect(within(table).getByText('Leave requested · Sick')).toBeTruthy();
+  });
+
+  it('copies a week, and on conflicts offers to skip exactly the listed shifts', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture());
+    const copyWeek = vi.spyOn(timekeepingScheduleApi, 'copyWeek')
+      .mockRejectedValueOnce(new ApiError('Some shifts cannot be copied. Skip them, or clear the conflicts first.', 409, undefined, {
+        code: 'copy_week_conflicts',
+        copyable_count: 1,
+        conflicts: [{ source_scheduled_shift_id: 902, employee_id: 55, full_name: 'Ana Cruz', work_date: '2026-12-15', reason: 'approved_leave' }],
+      }))
+      .mockResolvedValueOnce({ target_week_start: '2026-12-13', created_count: 1, skipped: [{ source_scheduled_shift_id: 902, employee_id: 55, full_name: 'Ana Cruz', work_date: '2026-12-15', reason: 'approved_leave' }], scheduled_shifts: [] });
+
+    render(<TimekeepingSchedule />);
+    await user.click(await screen.findByRole('button', { name: 'Copy week' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Copy 2 shifts' }));
+    expect(copyWeek).toHaveBeenLastCalledWith({ source_week_start: '2026-12-06', target_week_start: '2026-12-13', expected_count: 2 });
+    expect(await within(dialog).findByText('Ana Cruz, Tue, Dec 15: has approved leave')).toBeTruthy();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Copy 1, skip 1' }));
+    await waitFor(() => expect(copyWeek).toHaveBeenLastCalledWith({
+      source_week_start: '2026-12-06', target_week_start: '2026-12-13', expected_count: 2, skip_conflicts: true,
+    }));
+    expect(await screen.findByText('Copied 1 shift into the week of Sun, Dec 13. Skipped 1 that conflicted.')).toBeTruthy();
+  });
+
+  it('changes one shift to a preset with a reason', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture());
+    const shift = boardFixture().workers[0].shifts[1];
+    const replaceShift = vi.spyOn(timekeepingScheduleApi, 'replaceShift').mockResolvedValue({ cleared_scheduled_shift: shift, scheduled_shift: shift });
+
+    render(<TimekeepingSchedule />);
+    await user.click(await screen.findByRole('button', { name: "Change Ana Cruz's shift on Tue, Dec 8" }));
+    const dialog = await screen.findByRole('dialog');
+    const save = within(dialog).getByRole('button', { name: 'Save change' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await user.type(within(dialog).getByLabelText('Reason'), 'Swapped with closing');
+    await user.click(save);
+    await waitFor(() => expect(replaceShift).toHaveBeenCalledWith(902, { preset_id: 3, reason: 'Swapped with closing' }));
+  });
+
+  it('clears one day of the week', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture());
+    const clearWeek = vi.spyOn(timekeepingScheduleApi, 'clearWeek').mockResolvedValue({ cleared_count: 1, kept_worked_count: 0 });
+
+    render(<TimekeepingSchedule />);
+    await user.click(await screen.findByRole('button', { name: 'Clear week' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.selectOptions(within(dialog).getByLabelText('Days'), '2026-12-08');
+    expect(within(dialog).getByText('Clear Tue, Dec 8?')).toBeTruthy();
+    await user.type(within(dialog).getByLabelText('Reason'), 'Store closed');
+    await user.click(within(dialog).getByRole('button', { name: 'Clear 1 shift' }));
+    await waitFor(() => expect(clearWeek).toHaveBeenCalledWith({ week_start: '2026-12-06', reason: 'Store closed', expected_count: 1, work_date: '2026-12-08' }));
+  });
+
+  it('lists an approved-leave conflict next to the Schedule button', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture());
+    vi.spyOn(timekeepingScheduleApi, 'createShifts').mockRejectedValue(new ApiError(
+      'Some workers have approved leave at that time. Change the leave decision or choose other days.', 409, undefined,
+      { code: 'approved_leave_conflict', conflicts: [{ employee_id: 66, full_name: 'Ben Santos', work_date: '2026-12-09', leave_request_id: 4 }] },
+    ));
+
+    render(<TimekeepingSchedule />);
+    await screen.findByText('Shift presets');
+    await user.selectOptions(screen.getByLabelText('Preset'), '3');
+    await user.click(screen.getByRole('checkbox', { name: 'Wed, Dec 9' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Ben Santos' }));
+    await user.click(screen.getByRole('button', { name: 'Schedule 1 shift' }));
+    expect(await screen.findByText(/Some workers have approved leave at that time/)).toBeTruthy();
+    expect(screen.getByText('Ben Santos, Wed, Dec 9')).toBeTruthy();
+  });
+
   it('explains a switched-off Phone clock', async () => {
     vi.spyOn(timekeepingScheduleApi, 'getBoard').mockRejectedValue(new ApiError('Not found', 404));
     render(<TimekeepingSchedule />);

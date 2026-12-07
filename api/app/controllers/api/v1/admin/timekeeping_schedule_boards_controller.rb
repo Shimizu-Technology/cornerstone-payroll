@@ -56,12 +56,48 @@ module Api
             params: {
               week_start: input["week_start"],
               employee_id: input["employee_id"],
+              work_date: input["work_date"],
               reason: input["reason"],
               expected_count: input["expected_count"]
             },
             authorize: write_authorizer
           )
           render json: result
+        end
+
+        def copy_week
+          skip_default_audit_log!
+          input = request.request_parameters
+          result = service.copy_week!(
+            company: current_company,
+            params: {
+              source_week_start: input["source_week_start"],
+              target_week_start: input["target_week_start"],
+              employee_id: input["employee_id"],
+              expected_count: input["expected_count"],
+              skip_conflicts: input["skip_conflicts"]
+            },
+            authorize: write_authorizer
+          )
+          render json: result, status: :created
+        end
+
+        def replace_shift
+          skip_default_audit_log!
+          input = request.request_parameters
+          result = service.replace_shift!(
+            company: current_company,
+            id: params[:id],
+            params: shift_params.except(:employee_ids, :work_dates).merge(reason: input["reason"]),
+            authorize: write_authorizer
+          )
+          render json: result
+        end
+
+        def add_suggested_presets
+          skip_default_audit_log!
+          result = service.add_suggested_presets!(company: current_company, authorize: write_authorizer)
+          render json: result, status: :created
         end
 
         private

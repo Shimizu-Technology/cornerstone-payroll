@@ -94,6 +94,9 @@ describe('Accountant personal connection navigation', () => {
     expect(weekly.getAttribute('href')).toContain('/companies/7/timekeeping-schedule');
     expect(team.getAttribute('href')).toContain('/companies/7/timekeeping-team');
     const iconOf = (link: HTMLElement) => link.querySelector('svg')?.getAttribute('class') ?? '';
+    const leave = screen.getByRole('link', { name: 'Leave requests' });
+    expect(leave.getAttribute('href')).toContain('/companies/7/timekeeping-leave');
+    expect(iconOf(leave)).not.toBe(iconOf(weekly));
     // Each item has its own icon, distinct from its neighbours.
     expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Schedules & work choices' })));
     expect(iconOf(team)).not.toBe(iconOf(screen.getByRole('link', { name: 'Shift review & corrections' })));

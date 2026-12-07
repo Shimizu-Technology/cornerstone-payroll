@@ -1,5 +1,5 @@
 import { useCallback, useState, type ReactElement } from 'react';
-import { ArrowLeft, Briefcase, CalendarClock, Clock, History, MapPin, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Briefcase, CalendarClock, CalendarOff, Clock, History, MapPin, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router';
 import type { EmployeeApi } from './api';
 import type { WorkerScheduleState } from './schedule-contracts';
@@ -49,12 +49,17 @@ export function ScheduleHomeCard(): ReactElement {
           <CalendarClock aria-hidden="true" className="mt-0.5 size-6 shrink-0 text-[var(--action)]" />
           <div className="min-w-0">
             <p className="font-semibold">View your schedule, sites, and work categories</p>
-            <p className="emp-muted text-sm">Check your assigned shift window and review recorded work choices.</p>
+            <p className="emp-muted text-sm">Check your shifts, ask for time off, and review recorded work choices.</p>
           </div>
         </div>
-        <Link to="/schedule" className="emp-btn emp-btn-primary" onClick={focusHeadingOnNextScreen}>
-          Open schedule
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link to="/schedule" className="emp-btn emp-btn-primary" onClick={focusHeadingOnNextScreen}>
+            Open schedule
+          </Link>
+          <Link to="/leave" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
+            Time off
+          </Link>
+        </div>
       </div>
     </Card>
   );
@@ -109,6 +114,10 @@ export function ScheduleScreen(): ReactElement {
           <Link to="/clock" className="emp-btn emp-btn-primary" onClick={focusHeadingOnNextScreen}>
             <Clock aria-hidden="true" className="size-4" />
             <span>Time clock</span>
+          </Link>
+          <Link to="/leave" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
+            <CalendarOff aria-hidden="true" className="size-4" />
+            <span>Time off</span>
           </Link>
           <EmpButton variant="quiet" onClick={retry}>
             <RefreshCw aria-hidden="true" className="size-4" />

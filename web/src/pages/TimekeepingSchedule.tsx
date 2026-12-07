@@ -8,12 +8,15 @@ import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
 import { parseTimeToMinutes } from '@/services/timekeeping-assignments';
 import {
+  COPY_ISSUE_LABELS,
   formatBoardDay,
   formatHours,
   formatMinutesOfDay,
   formatShiftRange,
   timekeepingScheduleApi,
+  type BoardLeave,
   type BoardShift,
+  type CopyIssue,
   type ScheduleBoard,
   type ScheduleConflict,
   type SchedulePreset,
@@ -33,9 +36,28 @@ function errorMessage(err: unknown, fallback: string): string {
 }
 
 function scheduleConflicts(err: unknown): ScheduleConflict[] {
-  if (errorCode(err) !== 'scheduled_shift_overlap' || !(err instanceof ApiError)) return [];
+  const code = errorCode(err);
+  if ((code !== 'scheduled_shift_overlap' && code !== 'approved_leave_conflict') || !(err instanceof ApiError)) return [];
   const raw = (err.data as Record<string, unknown>).conflicts;
   return Array.isArray(raw) ? raw.filter((row): row is ScheduleConflict => !!row && typeof row === 'object' && 'full_name' in row && 'work_date' in row) : [];
+}
+
+function copyIssues(err: unknown): { issues: CopyIssue[]; copyable: number } {
+  if (errorCode(err) !== 'copy_week_conflicts' || !(err instanceof ApiError)) return { issues: [], copyable: 0 };
+  const data = err.data as Record<string, unknown>;
+  const raw = Array.isArray(data.conflicts) ? data.conflicts : [];
+  const issues = raw.filter((row): row is CopyIssue => !!row && typeof row === 'object' && 'reason' in row && 'work_date' in row);
+  return { issues, copyable: typeof data.copyable_count === 'number' ? data.copyable_count : 0 };
+}
+
+function leaveOnDay(leave: BoardLeave[], day: string): BoardLeave[] {
+  return leave.filter((item) => item.start_date <= day && item.end_date >= day);
+}
+
+function addDays(date: string, days: number): string {
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
 }
 
 function minutesToTime(minutes: number): string {
@@ -46,6 +68,8 @@ interface ClearShiftTarget {
   shift: BoardShift;
   workerName: string;
 }
+
+type CopyTarget = 'next' | 'after_next';
 
 type ActionResult = { ok: true } | { ok: false; error: unknown };
 
@@ -80,6 +104,21 @@ export default function TimekeepingSchedule() {
   const [clearWeekOpen, setClearWeekOpen] = useState(false);
   const [clearWeekReason, setClearWeekReason] = useState('');
   const [clearWeekError, setClearWeekError] = useState('');
+  const [clearWeekDay, setClearWeekDay] = useState('');
+  const [suggestError, setSuggestError] = useState('');
+
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [copyTarget, setCopyTarget] = useState<CopyTarget>('next');
+  const [copyError, setCopyError] = useState('');
+  const [copyConflicts, setCopyConflicts] = useState<{ issues: CopyIssue[]; copyable: number } | null>(null);
+
+  const [editTarget, setEditTarget] = useState<ClearShiftTarget | null>(null);
+  const [editPresetId, setEditPresetId] = useState('');
+  const [editStart, setEditStart] = useState('09:00');
+  const [editEnd, setEditEnd] = useState('17:00');
+  const [editCrossesMidnight, setEditCrossesMidnight] = useState(false);
+  const [editReason, setEditReason] = useState('');
+  const [editError, setEditError] = useState('');
   const requestSeqRef = useRef(0);
   // Where focus goes when a dialog closes: the opener, or the status banner
   // after a save removes or disables the opener.
@@ -124,7 +163,7 @@ export default function TimekeepingSchedule() {
       await loadBoard(weekStart);
       return { ok: true };
     } catch (err) {
-      if (errorCode(err) === 'clear_week_changed') {
+      if (errorCode(err) === 'clear_week_changed' || errorCode(err) === 'copy_week_changed') {
         await loadBoard(weekStart);
       }
       return { ok: false, error: err };
@@ -200,8 +239,28 @@ export default function TimekeepingSchedule() {
     ? 'Add a preset first.'
     : bulkPresetId === '' ? 'Choose a preset.' : bulkDays.length === 0 ? 'Choose at least one day.' : bulkWorkers.length === 0 ? 'Choose at least one worker.' : '';
   const allShifts = board.workers.flatMap((worker) => worker.shifts);
-  const clearableCount = allShifts.filter((shift) => !shift.worked).length;
-  const keptCount = allShifts.length - clearableCount;
+  const clearScope = clearWeekDay === '' ? allShifts : allShifts.filter((shift) => shift.work_date === clearWeekDay);
+  const clearableCount = clearScope.filter((shift) => !shift.worked).length;
+  const keptCount = clearScope.length - clearableCount;
+  const activeNames = new Set(activePresets.map((preset) => preset.name.trim().toLowerCase()));
+  const missingSuggested = (board.suggested_presets ?? []).filter((preset) => !activeNames.has(preset.name.toLowerCase()));
+  const copyTargetStart = copyTarget === 'next' ? board.next_week_start : addDays(board.next_week_start, 7);
+  const editStartMinutes = parseTimeToMinutes(editStart);
+  const editEndMinutes = parseTimeToMinutes(editEnd);
+  const editTimesValid = editStartMinutes !== null && editEndMinutes !== null
+    && (editCrossesMidnight ? editEndMinutes < editStartMinutes : editEndMinutes > editStartMinutes);
+  const editValid = editReason.trim() !== '' && (editPresetId !== '' || editTimesValid);
+
+  function openEdit(shift: BoardShift, workerName: string) {
+    rememberOpener();
+    setEditTarget({ shift, workerName });
+    setEditPresetId(shift.preset_id && activePresets.some((preset) => preset.id === shift.preset_id) ? String(shift.preset_id) : '');
+    setEditStart('09:00');
+    setEditEnd('17:00');
+    setEditCrossesMidnight(false);
+    setEditReason('');
+    setEditError('');
+  }
 
   function toggle<T>(list: T[], value: T): T[] {
     return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
@@ -284,6 +343,35 @@ export default function TimekeepingSchedule() {
                 {presetHint && <p className="text-xs text-neutral-600">{presetHint}</p>}
               </div>
             </form>
+            {missingSuggested.length > 0 && (
+              <div className="space-y-2 rounded border border-dashed p-3 text-sm">
+                <p className="text-neutral-700">
+                  Quick start: add {missingSuggested.map((preset) => `${preset.name} (${formatMinutesOfDay(preset.start_time_minutes)} – ${formatMinutesOfDay(preset.end_time_minutes)})`).join(', ')}.
+                  You can edit or archive them later.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={SMALL_BUTTON}
+                  disabled={saving}
+                  onClick={() => {
+                    setSuggestError('');
+                    void runAction(async () => {
+                      const result = await timekeepingScheduleApi.addSuggestedPresets();
+                      return result.presets.length === 0
+                        ? 'Those presets already exist.'
+                        : `Added ${result.presets.map((preset) => preset.name).join(', ')}.`;
+                    }).then((result) => {
+                      if (!result.ok) setSuggestError(errorMessage(result.error, 'Could not add the suggested presets.'));
+                    });
+                  }}
+                >
+                  Add {missingSuggested.map((preset) => preset.name).join(', ')}
+                </Button>
+                {suggestError && <Alert tone="error">{suggestError}</Alert>}
+              </div>
+            )}
             <ul className="divide-y text-sm">
               {board.presets.length === 0 && <li className="py-2 text-neutral-600">No presets yet. Add one above to start scheduling.</li>}
               {board.presets.map((preset) => (
@@ -439,8 +527,24 @@ export default function TimekeepingSchedule() {
                 disabled={allShifts.length === 0 || saving}
                 onClick={() => {
                   rememberOpener();
+                  setCopyTarget('next');
+                  setCopyError('');
+                  setCopyConflicts(null);
+                  setCopyOpen(true);
+                }}
+              >
+                Copy week
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className={SMALL_BUTTON}
+                disabled={allShifts.length === 0 || saving}
+                onClick={() => {
+                  rememberOpener();
                   setClearWeekReason('');
                   setClearWeekError('');
+                  setClearWeekDay('');
                   setClearWeekOpen(true);
                 }}
               >
@@ -475,9 +579,19 @@ export default function TimekeepingSchedule() {
                     </th>
                     {board.days.map((day) => {
                       const shifts = worker.shifts.filter((shift) => shift.work_date === day);
+                      const leave = leaveOnDay(worker.leave ?? [], day);
                       return (
                         <td key={day} className="py-2 pr-3">
-                          {shifts.length === 0 && <span className="text-neutral-400" aria-label="No shift">—</span>}
+                          {leave.map((item) => (
+                            <span
+                              key={item.id}
+                              className={`mb-1 block rounded px-2 py-1 text-xs font-medium ${item.status === 'approved' ? 'bg-amber-100 text-amber-900' : 'border border-dashed border-neutral-400 text-neutral-700'}`}
+                            >
+                              {item.status === 'approved' ? 'On leave' : 'Leave requested'} · {item.leave_type_label}
+                              {item.partial_day && ` · ${formatShiftRange(item.starts_at, item.ends_at)}`}
+                            </span>
+                          ))}
+                          {shifts.length === 0 && leave.length === 0 && <span className="text-neutral-400" aria-label="No shift">—</span>}
                           <ul className="space-y-2">
                             {shifts.map((shift) => (
                               <li key={shift.id} className="rounded border p-2">
@@ -486,18 +600,28 @@ export default function TimekeepingSchedule() {
                                 {shift.worked ? (
                                   <Badge variant="success">Worked</Badge>
                                 ) : (
-                                  <button
-                                    type="button"
-                                    className="mt-1 min-h-11 text-xs font-medium text-red-700 underline underline-offset-2"
-                                    onClick={() => {
-                                      rememberOpener();
-                                      setClearShiftReason('');
-                                      setClearShiftError('');
-                                      setClearShiftTarget({ shift, workerName: worker.full_name });
-                                    }}
-                                  >
-                                    Clear shift
-                                  </button>
+                                  <span className="mt-1 flex gap-3">
+                                    <button
+                                      type="button"
+                                      className="min-h-11 text-xs font-medium text-primary-700 underline underline-offset-2"
+                                      aria-label={`Change ${worker.full_name}'s shift on ${formatBoardDay(shift.work_date)}`}
+                                      onClick={() => openEdit(shift, worker.full_name)}
+                                    >
+                                      Change
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="min-h-11 text-xs font-medium text-red-700 underline underline-offset-2"
+                                      onClick={() => {
+                                        rememberOpener();
+                                        setClearShiftReason('');
+                                        setClearShiftError('');
+                                        setClearShiftTarget({ shift, workerName: worker.full_name });
+                                      }}
+                                    >
+                                      Clear shift
+                                    </button>
+                                  </span>
                                 )}
                               </li>
                             ))}
@@ -557,13 +681,20 @@ export default function TimekeepingSchedule() {
       <Dialog open={clearWeekOpen} onOpenChange={(open) => { if (!saving) setClearWeekOpen(open); }} returnFocusRef={returnFocusRef}>
         <DialogContent className="w-full max-w-lg">
           <DialogHeader>
-            <DialogTitle>Clear the week of {formatBoardDay(board.week_start)}?</DialogTitle>
+            <DialogTitle>{clearWeekDay === '' ? `Clear the week of ${formatBoardDay(board.week_start)}?` : `Clear ${formatBoardDay(clearWeekDay)}?`}</DialogTitle>
             <DialogDescription>
               {clearableCount} {clearableCount === 1 ? 'shift' : 'shifts'} without recorded work will be cleared.
               {keptCount > 0 && ` ${keptCount} ${keptCount === 1 ? 'shift has' : 'shifts have'} recorded work and will stay.`}
               {' '}Cleared shifts stay in the history with your reason.
             </DialogDescription>
           </DialogHeader>
+          <label className="block text-sm">
+            <span className="mb-1 block font-medium">Days</span>
+            <select className={SELECT_CLASS} value={clearWeekDay} onChange={(e) => setClearWeekDay(e.target.value)}>
+              <option value="">The whole week</option>
+              {board.days.map((day) => <option key={day} value={day}>{formatBoardDay(day)} only</option>)}
+            </select>
+          </label>
           <label className="block text-sm">
             <span className="mb-1 block font-medium">Reason</span>
             <Input value={clearWeekReason} onChange={(e) => setClearWeekReason(e.target.value)} placeholder="Test week" maxLength={500} />
@@ -580,6 +711,7 @@ export default function TimekeepingSchedule() {
                     week_start: board.week_start,
                     reason: clearWeekReason.trim(),
                     expected_count: clearableCount,
+                    ...(clearWeekDay ? { work_date: clearWeekDay } : {}),
                   });
                   const kept = result.kept_worked_count > 0 ? ` Kept ${result.kept_worked_count} with recorded work.` : '';
                   return `Cleared ${result.cleared_count} ${result.cleared_count === 1 ? 'shift' : 'shifts'}.${kept}`;
@@ -595,6 +727,150 @@ export default function TimekeepingSchedule() {
               }}
             >
               Clear {clearableCount} {clearableCount === 1 ? 'shift' : 'shifts'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={copyOpen} onOpenChange={(open) => { if (!saving) setCopyOpen(open); }} returnFocusRef={returnFocusRef}>
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Copy the week of {formatBoardDay(board.week_start)}</DialogTitle>
+            <DialogDescription>
+              {allShifts.length} {allShifts.length === 1 ? 'shift' : 'shifts'} will be copied to the same weekdays and times. Nothing already scheduled changes.
+            </DialogDescription>
+          </DialogHeader>
+          <fieldset className="space-y-1 text-sm">
+            <legend className="mb-1 font-medium">Copy into</legend>
+            {(['next', 'after_next'] as const).map((option) => (
+              <label key={option} className="flex min-h-11 items-center gap-2">
+                <input
+                  type="radio"
+                  name="copy-target"
+                  className="h-4 w-4"
+                  checked={copyTarget === option}
+                  onChange={() => { setCopyTarget(option); setCopyConflicts(null); setCopyError(''); }}
+                />
+                Week of {formatBoardDay(option === 'next' ? board.next_week_start : addDays(board.next_week_start, 7))}
+              </label>
+            ))}
+          </fieldset>
+          {copyError && (
+            <Alert tone="error">
+              {copyError}
+              {copyConflicts && copyConflicts.issues.length > 0 && (
+                <ul className="mt-1 list-disc pl-5">
+                  {copyConflicts.issues.map((issue) => (
+                    <li key={issue.source_scheduled_shift_id}>
+                      {issue.full_name}, {formatBoardDay(issue.work_date)}: {COPY_ISSUE_LABELS[issue.reason] ?? issue.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Alert>
+          )}
+          <DialogFooter>
+            <Button variant="outline" disabled={saving} onClick={() => setCopyOpen(false)}>Cancel</Button>
+            <Button
+              disabled={saving || allShifts.length === 0 || (copyConflicts !== null && copyConflicts.copyable === 0)}
+              onClick={() => {
+                const skip = copyConflicts !== null && copyConflicts.issues.length > 0;
+                setCopyError('');
+                void runAction(async () => {
+                  const result = await timekeepingScheduleApi.copyWeek({
+                    source_week_start: board.week_start,
+                    target_week_start: copyTargetStart,
+                    expected_count: allShifts.length,
+                    ...(skip ? { skip_conflicts: true } : {}),
+                  });
+                  const skipped = result.skipped.length > 0 ? ` Skipped ${result.skipped.length} that conflicted.` : '';
+                  return `Copied ${result.created_count} ${result.created_count === 1 ? 'shift' : 'shifts'} into the week of ${formatBoardDay(result.target_week_start)}.${skipped}`;
+                }).then((result) => {
+                  if (result.ok) {
+                    returnFocusRef.current = statusRef.current;
+                    setCopyOpen(false);
+                    setCopyConflicts(null);
+                  } else {
+                    setCopyError(errorMessage(result.error, 'Could not copy the week.'));
+                    const found = copyIssues(result.error);
+                    setCopyConflicts(found.issues.length > 0 ? found : null);
+                  }
+                });
+              }}
+            >
+              {copyConflicts && copyConflicts.issues.length > 0
+                ? `Copy ${copyConflicts.copyable}, skip ${copyConflicts.issues.length}`
+                : `Copy ${allShifts.length} ${allShifts.length === 1 ? 'shift' : 'shifts'}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={editTarget !== null} onOpenChange={(open) => { if (!open && !saving) setEditTarget(null); }} returnFocusRef={returnFocusRef}>
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Change this shift</DialogTitle>
+            <DialogDescription>
+              {editTarget && `${editTarget.workerName}, ${formatBoardDay(editTarget.shift.work_date)}, now ${formatShiftRange(editTarget.shift.starts_at, editTarget.shift.ends_at)}. The old shift is cleared with your reason and a new one is scheduled.`}
+            </DialogDescription>
+          </DialogHeader>
+          <label className="block text-sm">
+            <span className="mb-1 block font-medium">New times</span>
+            <select className={SELECT_CLASS} value={editPresetId} onChange={(e) => setEditPresetId(e.target.value)}>
+              <option value="">Custom times</option>
+              {activePresets.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.name} ({formatMinutesOfDay(preset.start_time_minutes)} – {formatMinutesOfDay(preset.end_time_minutes)})
+                </option>
+              ))}
+            </select>
+          </label>
+          {editPresetId === '' && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium">Starts</span>
+                <Input type="time" value={editStart} onChange={(e) => setEditStart(e.target.value)} />
+              </label>
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium">Ends</span>
+                <Input type="time" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} />
+              </label>
+              <label className="flex min-h-11 items-center gap-2 text-sm sm:col-span-2">
+                <input type="checkbox" className="h-4 w-4" checked={editCrossesMidnight} onChange={(e) => setEditCrossesMidnight(e.target.checked)} />
+                Ends after midnight
+              </label>
+            </div>
+          )}
+          <label className="block text-sm">
+            <span className="mb-1 block font-medium">Reason</span>
+            <Input value={editReason} onChange={(e) => setEditReason(e.target.value)} placeholder="Swapped with closing" maxLength={500} />
+          </label>
+          {editError && <Alert tone="error">{editError}</Alert>}
+          <DialogFooter>
+            <Button variant="outline" disabled={saving} onClick={() => setEditTarget(null)}>Keep shift</Button>
+            <Button
+              disabled={saving || !editValid || editTarget === null}
+              onClick={() => {
+                const target = editTarget;
+                if (!target) return;
+                const template = editPresetId !== ''
+                  ? { preset_id: Number(editPresetId) }
+                  : { start_time_minutes: editStartMinutes ?? 0, end_time_minutes: editEndMinutes ?? 0, crosses_midnight: editCrossesMidnight };
+                setEditError('');
+                void runAction(async () => {
+                  await timekeepingScheduleApi.replaceShift(target.shift.id, { ...template, reason: editReason.trim() });
+                  return `Changed ${target.workerName}'s shift on ${formatBoardDay(target.shift.work_date)}.`;
+                }).then((result) => {
+                  if (result.ok) {
+                    returnFocusRef.current = statusRef.current;
+                    setEditTarget(null);
+                  } else {
+                    setEditError(errorMessage(result.error, 'Could not change the shift.'));
+                  }
+                });
+              }}
+            >
+              Save change
             </Button>
           </DialogFooter>
         </DialogContent>

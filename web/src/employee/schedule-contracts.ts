@@ -85,9 +85,19 @@ export interface WorkerScheduledShift {
   attendanceStatus: ShiftAttendanceStatus | null;
 }
 
+/** Approved leave covering a day (#878). Availability only, no balance. */
+export interface ScheduleDayLeave {
+  id: string;
+  leaveTypeLabel: string;
+  partialDay: boolean;
+  startsAt: string;
+  endsAt: string;
+}
+
 export interface MyScheduleDay {
   date: string;
   shifts: WorkerScheduledShift[];
+  approvedLeave: ScheduleDayLeave[];
 }
 
 export interface MyScheduleWeek {
@@ -322,6 +332,18 @@ function parseShiftList(raw: unknown): WorkerScheduledShift[] {
   return Array.isArray(raw) ? raw.map(parseScheduledShift).filter((s): s is WorkerScheduledShift => s !== null) : [];
 }
 
+function parseDayLeave(raw: unknown): ScheduleDayLeave[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item): ScheduleDayLeave[] => {
+    const row = asRecord(item);
+    const id = asId(row?.id);
+    const startsAt = asText(row?.starts_at);
+    const endsAt = asText(row?.ends_at);
+    if (!row || !id || !startsAt || !endsAt) return [];
+    return [{ id, leaveTypeLabel: asText(row.leave_type_label) ?? 'Leave', partialDay: row.partial_day === true, startsAt, endsAt }];
+  });
+}
+
 function parseMySchedule(raw: unknown): MyScheduleWeek | null {
   const row = asRecord(raw);
   if (!row) return null;
@@ -334,7 +356,7 @@ function parseMySchedule(raw: unknown): MyScheduleWeek | null {
   const days = row.days.flatMap((item): MyScheduleDay[] => {
     const day = asRecord(item);
     const date = asDate(day?.date);
-    return day && date ? [{ date, shifts: parseShiftList(day.shifts) }] : [];
+    return day && date ? [{ date, shifts: parseShiftList(day.shifts), approvedLeave: parseDayLeave(day.approved_leave) }] : [];
   });
   return { weekStart, weekEnd, previousWeekStart, nextWeekStart, today, days };
 }

@@ -141,6 +141,7 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_schedule_boards" => :manage_client_administration,
     "api/v1/admin/timekeeping_team_views" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_leave_requests" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
     "api/v1/admin/payroll_submission_periods" => :payroll_operations,
     "api/v1/admin/record_activities" => :view_record_activity,

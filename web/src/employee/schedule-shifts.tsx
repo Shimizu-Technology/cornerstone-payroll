@@ -133,12 +133,20 @@ export function MyScheduleCard({
               {dayLabel(day.date)}
               {day.date === week.today && <span className="emp-muted font-normal"> · Today</span>}
             </p>
+            {day.approvedLeave.map((leave) => (
+              <p key={leave.id} className="mt-1">
+                <Chip tone="warn">
+                  Approved leave · {leave.leaveTypeLabel}
+                  {leave.partialDay ? ` · ${clockTime(leave.startsAt)} – ${clockTime(leave.endsAt)}` : ''}
+                </Chip>
+              </p>
+            ))}
             {day.shifts.length > 0 ? (
               <ul>
                 {day.shifts.map((shift) => <ShiftLine key={shift.id} shift={shift} showDay={false} />)}
               </ul>
             ) : (
-              <p className="emp-muted text-sm">Off</p>
+              day.approvedLeave.length === 0 && <p className="emp-muted text-sm">Off</p>
             )}
           </li>
         ))}

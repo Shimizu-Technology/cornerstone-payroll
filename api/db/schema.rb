@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6849,6 +6849,75 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "worker_code::text ~ '^[A-Z0-9][A-Z0-9-]{1,23}$'::text", name: "tk_kiosk_creds_worker_code_check"
   end
 
+  create_table "timekeeping_leave_request_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "leave_request_id", null: false
+    t.integer "version", null: false
+    t.string "event_type", null: false
+    t.string "from_status"
+    t.string "to_status", null: false
+    t.bigint "actor_user_id", null: false
+    t.string "actor_role", null: false
+    t.text "reason"
+    t.bigint "cleared_scheduled_shift_ids", default: [], null: false, array: true
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "index_timekeeping_leave_request_events_on_actor_user_id"
+    t.index [ "company_id", "created_at" ], name: "idx_tk_leave_request_events_company_time"
+    t.index [ "leave_request_id", "version" ], name: "idx_tk_leave_request_events_version", unique: true
+    t.check_constraint "actor_role::text = ANY (ARRAY['worker'::character varying, 'reviewer'::character varying]::text[])", name: "tk_leave_request_events_role_check"
+    t.check_constraint "cardinality(cleared_scheduled_shift_ids) = 0 OR to_status::text = 'approved'::text", name: "tk_leave_request_events_cleared_check"
+    t.check_constraint "event_type::text = 'submitted'::text AND from_status IS NULL AND to_status::text = 'pending'::text AND version = 0 AND actor_role::text = 'worker'::text OR event_type::text = 'cancelled'::text AND from_status::text = 'pending'::text AND to_status::text = 'cancelled'::text AND actor_role::text = 'worker'::text OR event_type::text = 'cancellation_undone'::text AND from_status::text = 'cancelled'::text AND to_status::text = 'pending'::text AND actor_role::text = 'worker'::text OR event_type::text = 'approved'::text AND from_status::text = 'pending'::text AND to_status::text = 'approved'::text AND actor_role::text = 'reviewer'::text OR event_type::text = 'declined'::text AND from_status::text = 'pending'::text AND to_status::text = 'declined'::text AND actor_role::text = 'reviewer'::text AND reason IS NOT NULL OR event_type::text = 'decision_undone'::text AND (from_status::text = ANY (ARRAY['approved'::character varying, 'declined'::character varying]::text[])) AND to_status::text = 'pending'::text AND actor_role::text = 'reviewer'::text OR event_type::text = 'decision_changed'::text AND (from_status::text = ANY (ARRAY['approved'::character varying, 'declined'::character varying]::text[])) AND (to_status::text = ANY (ARRAY['approved'::character varying, 'declined'::character varying, 'pending'::character varying]::text[])) AND to_status::text <> from_status::text AND actor_role::text = 'reviewer'::text AND reason IS NOT NULL", name: "tk_leave_request_events_transition_check"
+    t.check_constraint "reason IS NULL OR char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_leave_request_events_reason_check"
+    t.check_constraint "version >= 0", name: "tk_leave_request_events_version_check"
+  end
+
+  create_table "timekeeping_leave_requests", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "requested_by_user_id", null: false
+    t.string "leave_type", null: false
+    t.string "other_description"
+    t.text "note"
+    t.date "start_date", null: false
+    t.date "end_date", null: false
+    t.boolean "partial_day", default: false, null: false
+    t.integer "start_time_minutes"
+    t.integer "end_time_minutes"
+    t.string "timezone", default: "Pacific/Guam", null: false
+    t.datetime "starts_at", null: false
+    t.datetime "ends_at", null: false
+    t.string "status", default: "pending", null: false
+    t.integer "version", default: 0, null: false
+    t.datetime "decided_at"
+    t.bigint "decided_by_user_id"
+    t.text "decision_reason"
+    t.datetime "cancelled_at"
+    t.bigint "cancelled_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "cancelled_by_user_id" ], name: "index_timekeeping_leave_requests_on_cancelled_by_user_id"
+    t.index [ "company_id", "clock_subject_id", "starts_at" ], name: "idx_tk_leave_requests_subject_start"
+    t.index [ "company_id", "status", "starts_at" ], name: "idx_tk_leave_requests_company_status"
+    t.index [ "decided_by_user_id" ], name: "index_timekeeping_leave_requests_on_decided_by_user_id"
+    t.index [ "id", "company_id" ], name: "idx_tk_leave_requests_tenant_key", unique: true
+    t.index [ "requested_by_user_id" ], name: "index_timekeeping_leave_requests_on_requested_by_user_id"
+    t.check_constraint "cancelled_by_user_id IS NULL OR cancelled_by_user_id = requested_by_user_id", name: "tk_leave_requests_cancel_actor_check"
+    t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "tk_leave_requests_timezone_check"
+    t.check_constraint "decided_by_user_id IS NULL OR decided_by_user_id <> requested_by_user_id", name: "tk_leave_requests_self_decision_check"
+    t.check_constraint "decision_reason IS NULL OR char_length(btrim(decision_reason)) >= 1 AND char_length(btrim(decision_reason)) <= 500", name: "tk_leave_requests_reason_check"
+    t.check_constraint "end_date >= start_date AND (end_date - start_date) <= 30", name: "tk_leave_requests_dates_check"
+    t.check_constraint "ends_at > starts_at AND ends_at <= (starts_at + 'P32D'::interval)", name: "tk_leave_requests_window_check"
+    t.check_constraint "leave_type::text = 'other'::text AND other_description IS NOT NULL AND char_length(btrim(other_description::text)) >= 1 AND char_length(btrim(other_description::text)) <= 120 OR leave_type::text <> 'other'::text AND other_description IS NULL", name: "tk_leave_requests_other_check"
+    t.check_constraint "leave_type::text = ANY (ARRAY['vacation'::character varying, 'sick'::character varying, 'personal'::character varying, 'unpaid'::character varying, 'bereavement'::character varying, 'other'::character varying]::text[])", name: "tk_leave_requests_type_check"
+    t.check_constraint "note IS NULL OR char_length(btrim(note)) >= 1 AND char_length(btrim(note)) <= 500", name: "tk_leave_requests_note_check"
+    t.check_constraint "partial_day = false AND start_time_minutes IS NULL AND end_time_minutes IS NULL OR partial_day = true AND start_date = end_date AND start_time_minutes >= 0 AND start_time_minutes <= 1439 AND end_time_minutes >= 1 AND end_time_minutes <= 1440 AND end_time_minutes > start_time_minutes", name: "tk_leave_requests_partial_check"
+    t.check_constraint "status::text = 'pending'::text AND decided_at IS NULL AND decided_by_user_id IS NULL AND decision_reason IS NULL AND cancelled_at IS NULL AND cancelled_by_user_id IS NULL OR status::text = 'approved'::text AND decided_at IS NOT NULL AND decided_by_user_id IS NOT NULL AND cancelled_at IS NULL AND cancelled_by_user_id IS NULL OR status::text = 'declined'::text AND decided_at IS NOT NULL AND decided_by_user_id IS NOT NULL AND decision_reason IS NOT NULL AND cancelled_at IS NULL AND cancelled_by_user_id IS NULL OR status::text = 'cancelled'::text AND cancelled_at IS NOT NULL AND cancelled_by_user_id IS NOT NULL AND decided_at IS NULL AND decided_by_user_id IS NULL AND decision_reason IS NULL", name: "tk_leave_requests_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'declined'::character varying, 'cancelled'::character varying]::text[])", name: "tk_leave_requests_status_check"
+    t.check_constraint "version >= 0", name: "tk_leave_requests_version_check"
+    t.exclusion_constraint "company_id WITH =, clock_subject_id WITH =, tsrange(starts_at, ends_at, '[)'::text) WITH &&", where: "(status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying])::text[])", using: :gist, name: "tk_leave_requests_no_overlap"
+  end
+
   create_table "timekeeping_punches", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -8808,6 +8877,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   add_foreign_key "timekeeping_kiosk_worker_credentials", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_creds_subject", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "configured_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "disabled_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_request_events", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_request_events", "timekeeping_leave_requests", column: ["leave_request_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_leave_request_events_request", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_request_events", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_leave_requests_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "users", column: "cancelled_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "users", column: "decided_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_leave_requests", "users", column: "requested_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_punches_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_timekeeping_punches_employee_account_link", on_delete: :restrict

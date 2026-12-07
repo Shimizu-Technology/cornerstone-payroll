@@ -1147,6 +1147,13 @@ module Timekeeping
       end
     end
 
+    # Leave requests (#878) take the same fenced worker write path as a punch:
+    # impersonation refused, worker, link and session fence rechecked under
+    # lock, and the worker's clock subject locked FOR UPDATE.
+    def with_worker_write_locks(&block)
+      with_fenced_write_locks(create_subject: true, &block)
+    end
+
     private
 
     attr_reader :context, :company, :employee, :actor, :link, :azp, :origin, :impersonated, :verified_session,
