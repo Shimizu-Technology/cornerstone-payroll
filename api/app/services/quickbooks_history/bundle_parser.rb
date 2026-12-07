@@ -168,11 +168,15 @@ module QuickbooksHistory
 
     def ensure_files_allowed!
       files.each do |file|
-        record = file.scan_record || HistoricalImportSourceFile.new(
-          original_filename: file.original_filename,
-          scan_status: ClientDocumentScanner.enforcing? ? "not_scanned" : ClientDocumentScanner.adapter.initial_status
-        )
-        ClientDocumentScanner.ensure_allowed!(record, purpose: :intake)
+        if file.scan_record
+          ClientDocumentScanner.ensure_allowed!(file.scan_record, purpose: :intake)
+        else
+          candidate = HistoricalImportSourceFile.new(
+            original_filename: file.original_filename,
+            scan_status: "not_scanned"
+          )
+          ClientDocumentScanner.ensure_synchronous_upload_allowed!(candidate, purpose: :intake)
+        end
       end
     end
 

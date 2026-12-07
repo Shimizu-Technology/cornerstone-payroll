@@ -78,13 +78,6 @@ module Api
           end
 
           image_urls = upload_message_attachments
-          if image_urls.any?
-            candidate = InvoiceChatMessage.new(
-              image_urls: image_urls,
-              scan_status: ClientDocumentScanner.adapter.initial_status
-            )
-            ClientDocumentScanner.ensure_allowed!(candidate, purpose: :intake)
-          end
           preview = InvoiceAiPreviewService.new(
             company: @session.company || current_company,
             user: current_user,

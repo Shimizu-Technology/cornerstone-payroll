@@ -227,6 +227,10 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
 
         expect(card.reload.scan_status).to eq(outcome)
         expect(card.ocr_status).to eq("failed")
+        expect(card.raw_ocr_response.fetch("error")).to include("safety check")
+        expect(card.raw_ocr_response.fetch("error")).to include("Delete")
+        expect(card.raw_ocr_response.fetch("error")).not_to include("try again later")
+        expect(card.raw_ocr_response.fetch("error")).not_to include("not available yet")
         expect(enqueued_jobs.map { |job| job[:job] }).not_to include(OcrProcessJob)
 
         expect { OcrProcessJob.perform_now(card.id) }.not_to raise_error
@@ -248,6 +252,89 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
       expect { TimecardOcr::OcrService.process(unscanned) }.to raise_error(ClientDocumentScanner::Blocked)
       expect { OcrProcessJob.perform_now(unscanned.id) }.not_to raise_error
       expect(unscanned.reload.ocr_status).to eq("failed")
+      expect(unscanned.raw_ocr_response.fetch("error")).to include("not scanned")
+      expect(unscanned.raw_ocr_response.fetch("error")).to include("Delete")
+      expect(unscanned.raw_ocr_response.fetch("error")).not_to include("try again later")
+    end
+
+    it "marks the timecard failed if OcrProcessJob enqueue raises after a clean scan, and recovers clean pending cards on retry without double-enqueueing active ones" do
+      scanner = enforce_upload_scans!
+      scanner.result = "clean"
+
+      card = Timecard.create!(
+        company: company,
+        image_url: "#{company.id}/#{SecureRandom.uuid}/original.jpg",
+        image_hash: SecureRandom.hex(32),
+        ocr_status: "pending",
+        scan_status: "pending"
+      )
+      allow(OcrProcessJob).to receive(:perform_later).with(card.id).and_raise(SolidQueue::Job::EnqueueError, "queue unavailable")
+
+      expect { ScanUploadJob.perform_now("Timecard", card.id) }.not_to raise_error
+      expect(card.reload.scan_status).to eq("clean")
+      expect(card.ocr_status).to eq("failed")
+      expect(card.raw_ocr_response).to eq("error" => ScanUploadJob::OCR_ENQUEUE_ERROR_MESSAGE)
+
+      # Worker crash after scan DB commit to clean before enqueue: retry still enqueues OCR for pending cards.
+      allow(OcrProcessJob).to receive(:perform_later).and_call_original
+      clear_enqueued_jobs
+      recovered = Timecard.create!(
+        company: company,
+        image_url: "#{company.id}/#{SecureRandom.uuid}/original.jpg",
+        image_hash: SecureRandom.hex(32),
+        ocr_status: "pending",
+        scan_status: "clean"
+      )
+      ScanUploadJob.perform_now("Timecard", recovered.id)
+      expect(enqueued_jobs).to include(hash_including(job: OcrProcessJob, args: [ recovered.id ]))
+
+      # Already-processing/complete/reviewed clean cards are not double-enqueued on retry.
+      %w[processing complete reviewed].each do |ocr_state|
+        clear_enqueued_jobs
+        active_card = Timecard.create!(
+          company: company,
+          image_url: "#{company.id}/#{SecureRandom.uuid}/original.jpg",
+          image_hash: SecureRandom.hex(32),
+          ocr_status: ocr_state,
+          scan_status: "clean"
+        )
+        ScanUploadJob.perform_now("Timecard", active_card.id)
+        expect(enqueued_jobs).to be_empty
+      end
+    end
+
+    it "returns early from OcrProcessJob without marking failed when the scan finishes clean during the race" do
+      enforce_upload_scans!
+      stub_ocr_success!
+
+      card = Timecard.create!(
+        company: company,
+        image_url: "#{company.id}/#{SecureRandom.uuid}/original.jpg",
+        image_hash: SecureRandom.hex(32),
+        ocr_status: "pending",
+        scan_status: "pending"
+      )
+
+      race_triggered = false
+      allow(ClientDocumentScanner).to receive(:ensure_allowed!).and_wrap_original do |original, document, **kwargs|
+        if !race_triggered && document.is_a?(Timecard) && document.id == card.id
+          race_triggered = true
+          Timecard.where(id: card.id).update_all(scan_status: "clean")
+          raise ClientDocumentScanner::Blocked, "This file is not available yet."
+        end
+        original.call(document, **kwargs)
+      end
+
+      expect { OcrProcessJob.perform_now(card.id) }.not_to raise_error
+      expect(race_triggered).to be(true)
+      expect(card.reload.ocr_status).to eq("pending")
+      expect(card.raw_ocr_response).to be_nil
+      expect(TimecardOcr::OcrService).not_to have_received(:process)
+
+      # The OcrProcessJob queued by ScanUploadJob can now claim and complete it cleanly.
+      OcrProcessJob.perform_now(card.id)
+      expect(TimecardOcr::OcrService).to have_received(:process).once
+      expect(card.reload.ocr_status).to eq("complete")
     end
   end
 
@@ -325,8 +412,12 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
       end
 
       # 3. Re-attaching the already-attached pending document to a second message is refused.
-      post "/api/v1/client/portal_threads/#{thread.id}/messages", params: { body: "Reuse pending", document_ids: [ doc.id ] }
+      expect do
+        post "/api/v1/client/portal_threads/#{thread.id}/messages", params: { body: "Reuse pending", document_ids: [ doc.id ] }
+      end.to change(ClientPortalMessage, :count).by(0)
+        .and change(PortalMessageAttachment, :count).by(0)
       expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.dig("details", "client_document").join).to include("safety check")
 
       # 4. Once ScanClientDocumentJob marks it clean, downloads and previews work.
       scanner.result = "clean"
@@ -338,20 +429,27 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
       get "/api/v1/admin/client_documents/#{doc.id}/download"
       expect(response).to have_http_status(:ok)
 
-      # 5. Arbitrary pre-existing pending/infected/error/not_scanned/stale/other-author documents stay refused.
+      # 5. Arbitrary pre-existing pending/infected/error/not_scanned/stale/other-author/other-company documents stay refused.
+      other_company = create(:company, organization: organization)
       refused_docs = {
-        library_pending: create(:client_document, company: company, uploaded_by: client, uploaded_for_message: false, scan_status: "pending"),
-        other_author_pending: create(:client_document, company: company, uploaded_by: other_client, uploaded_for_message: true, scan_status: "pending"),
-        stale_composer_pending: create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "pending", created_at: 20.minutes.ago),
-        composer_infected: create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "infected"),
-        composer_error: create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "error"),
-        composer_not_scanned: create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "not_scanned"),
-        composer_archived: create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "pending", archived_at: Time.current)
+        library_pending: [ create(:client_document, company: company, uploaded_by: client, uploaded_for_message: false, scan_status: "pending"), "safety check" ],
+        other_author_pending: [ create(:client_document, company: company, uploaded_by: other_client, uploaded_for_message: true, scan_status: "pending"), "safety check" ],
+        stale_composer_pending: [ create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "pending", created_at: 20.minutes.ago), "safety check" ],
+        composer_infected: [ create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "infected"), "safety check" ],
+        composer_error: [ create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "error"), "safety check" ],
+        composer_not_scanned: [ create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "not_scanned"), "safety check" ],
+        composer_archived: [ create(:client_document, company: company, uploaded_by: client, uploaded_for_message: true, scan_status: "pending", archived_at: Time.current), "archived" ],
+        other_company_pending: [ create(:client_document, company: other_company, uploaded_by: client, uploaded_for_message: true, scan_status: "pending"), "not found" ]
       }
 
-      refused_docs.each do |label, bad_doc|
-        post "/api/v1/client/portal_threads/#{thread.id}/messages", params: { body: "Bad #{label}", document_ids: [ bad_doc.id ] }
+      refused_docs.each do |label, (bad_doc, expected_reason)|
+        expect do
+          post "/api/v1/client/portal_threads/#{thread.id}/messages", params: { body: "Bad #{label}", document_ids: [ bad_doc.id ] }
+        end.to change(ClientPortalMessage, :count).by(0)
+          .and change(PortalMessageAttachment, :count).by(0)
         expect(response).to have_http_status(:unprocessable_content), "expected #{label} to be refused"
+        expect(response.parsed_body.dig("details", "client_document").join).to include(expected_reason),
+          "expected #{label} error to mention #{expected_reason}, got #{response.parsed_body.inspect}"
       end
     end
 
@@ -380,7 +478,16 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
       post "/api/v1/admin/portal_file_requests/#{request_record.id}/accept",
         params: { response_message_id: request_record.reload.last_response_message_id }
       expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("error")).to eq("The file that was sent is still being checked for safety. Try accepting again shortly.")
+      expect(request_record.reload.status).to eq("responded")
 
+      ClientDocument.where(id: doc.id).update_all(scan_status: "infected")
+      post "/api/v1/admin/portal_file_requests/#{request_record.id}/accept",
+        params: { response_message_id: request_record.reload.last_response_message_id }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("error")).to eq("The file that was sent did not pass the safety check. Ask the client again instead.")
+
+      ClientDocument.where(id: doc.id).update_all(scan_status: "pending")
       scanner.result = "clean"
       ScanClientDocumentJob.perform_now(doc.id)
 
@@ -412,14 +519,32 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
       allow(HTTParty).to receive(:post).and_return(double("HTTParty::Response", success?: true, dig: raw.to_json))
     end
 
-    it "keeps not_scanned invoice attachments working when enforcement is off, and withholds blocked statuses" do
+    it "keeps synchronous invoice attachments working when enforcement is off (even with a pending-first scanner) and withholds blocked persisted messages" do
       stub_openrouter!
       storage = instance_double(R2StorageService, download_with_limit: "fake-jpeg-bytes", delete: true)
       allow(R2StorageService).to receive(:new).and_return(storage)
+      allow(InvoiceAiAttachmentStorageService).to receive(:upload).and_return("invoice-assistant/org-1/session-1/rollout.jpg")
+
+      # Rollout phase: scanner adapter returns initial_status == "pending", enforcement is OFF.
+      allow(ClientDocumentScanner).to receive_messages(enforcement: false, adapter: UploadScanHelpers::FakeScanner.new)
+
+      Tempfile.create([ "invoice-chat-rollout", ".jpg" ]) do |file|
+        file.binmode
+        file.write("\xFF\xD8\xFF\xE0fakejpeg")
+        file.rewind
+        upload = Rack::Test::UploadedFile.new(file.path, "image/jpeg", original_filename: "receipt.jpg")
+
+        post "/api/v1/admin/invoice_chat_sessions/#{session.id}/message",
+          params: { content: "Invoice Pacific Corp", images: [ upload ] }
+
+        expect(response).to have_http_status(:ok), response.body
+        expect(HTTParty).to have_received(:post).once
+        expect(session.messages.where(role: "user").last.scan_status).to eq("pending")
+      end
 
       message = create(:invoice_chat_message, invoice_chat_session: session, image_urls: [ "invoice-assistant/a.jpg" ], scan_status: "not_scanned")
       expect do
-        InvoiceAiPreviewService.new(company: company, user: admin, session: session, message: "Draft invoice", chat_message: message).call
+        InvoiceAiPreviewService.new(company: company, user: admin, session: session, message: "Draft invoice", image_urls: message.image_urls).call
       end.not_to raise_error
 
       get "/api/v1/admin/invoice_chat_sessions/#{session.id}"
@@ -430,11 +555,6 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
 
       %w[pending infected error].each do |status|
         InvoiceChatMessage.where(id: message.id).update_all(scan_status: status)
-        message.reload
-        expect(HTTParty).not_to receive(:post)
-        expect do
-          InvoiceAiPreviewService.new(company: company, user: admin, session: session, message: "Draft invoice", chat_message: message).call
-        end.to raise_error(ClientDocumentScanner::Blocked)
 
         get "/api/v1/admin/invoice_chat_sessions/#{session.id}"
         payload = response.parsed_body.dig("invoice_chat_session", "messages").find { |m| m["id"] == message.id }
@@ -443,7 +563,7 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
       end
     end
 
-    it "refuses unscanned/pending/infected/error attachments in AI preview, message upload, and session show when enforcement is on, and allows clean" do
+    it "refuses synchronous invoice attachments with an accurate error when enforcement is on, and withholds non-clean persisted messages until clean" do
       enforce_upload_scans!
       stub_openrouter!
       storage = instance_double(R2StorageService, download_with_limit: "fake-jpeg-bytes", delete: true)
@@ -461,27 +581,28 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
           params: { content: "Invoice Pacific Corp", images: [ upload ] }
 
         expect(response).to have_http_status(:unprocessable_content)
-        expect(response.parsed_body.fetch("error")).to include("safety check")
+        expect(response.parsed_body.fetch("error")).to eq(ClientDocumentScanner::SYNCHRONOUS_UPLOAD_ENFORCEMENT_ERROR)
+        expect(response.parsed_body.fetch("error")).not_to include("try again later")
         expect(HTTParty).not_to have_received(:post)
         expect(storage).to have_received(:delete).with("invoice-assistant/org-1/session-1/pending.jpg")
         expect(session.messages.reload).to be_empty
       end
+
+      # Direct service call with attachment references also fails closed before downloading bytes.
+      expect do
+        InvoiceAiPreviewService.new(company: company, user: admin, session: session, message: "Use image", image_urls: [ "invoice-assistant/b.jpg" ]).call
+      end.to raise_error(ClientDocumentScanner::Blocked, ClientDocumentScanner::SYNCHRONOUS_UPLOAD_ENFORCEMENT_ERROR)
+      expect(storage).not_to have_received(:download_with_limit)
 
       # Text-only messages without attachments still work normally.
       post "/api/v1/admin/invoice_chat_sessions/#{session.id}/message", params: { content: "Invoice Pacific Corp $250" }
       expect(response).to have_http_status(:ok), response.body
       expect(HTTParty).to have_received(:post).once
 
-      # Persisted message attachments: refused for everything except clean.
+      # Persisted message attachments in session show: withheld for everything except clean.
       chat_message = create(:invoice_chat_message, invoice_chat_session: session, image_urls: [ "invoice-assistant/b.jpg" ], scan_status: "pending")
       (statuses - [ "clean" ]).each do |status|
         InvoiceChatMessage.where(id: chat_message.id).update_all(scan_status: status)
-        chat_message.reload
-
-        expect do
-          InvoiceAiPreviewService.new(company: company, user: admin, session: session, message: "Use image", chat_message: chat_message).call
-        end.to raise_error(ClientDocumentScanner::Blocked)
-        expect(storage).not_to have_received(:download_with_limit)
 
         get "/api/v1/admin/invoice_chat_sessions/#{session.id}"
         payload = response.parsed_body.dig("invoice_chat_session", "messages").find { |m| m["id"] == chat_message.id }
@@ -490,11 +611,6 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
       end
 
       InvoiceChatMessage.where(id: chat_message.id).update_all(scan_status: "clean")
-      chat_message.reload
-
-      preview = InvoiceAiPreviewService.new(company: company, user: admin, session: session, message: "Use image", chat_message: chat_message).call
-      expect(preview["status"]).to eq("preview")
-      expect(storage).to have_received(:download_with_limit).with("invoice-assistant/b.jpg", max_bytes: anything)
 
       get "/api/v1/admin/invoice_chat_sessions/#{session.id}"
       payload = response.parsed_body.dig("invoice_chat_session", "messages").find { |m| m["id"] == chat_message.id }
@@ -578,6 +694,32 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
         R2StorageService.new.delete(doc.storage_reference) if doc
       end
 
+      it "allows direct staff intake file preview when enforcement is off even with a pending-first scanner" do
+        allow(ClientDocumentScanner).to receive_messages(enforcement: false, adapter: UploadScanHelpers::FakeScanner.new)
+        extractor = instance_double(
+          PayrollIntake::AiExtractor,
+          call: {
+            rows: [
+              { "employee_name" => "Alice Barista", "week1_hours" => 38, "week2_hours" => 40, "week1_tips" => 50, "week2_tips" => 75 }
+            ],
+            detected_period: { "start_date" => "2026-06-14", "end_date" => "2026-06-27" },
+            warnings: []
+          }
+        )
+        allow(PayrollIntake::AiExtractor).to receive(:new).and_return(extractor)
+
+        upload = Rack::Test::UploadedFile.new(StringIO.new("%PDF-1.4\nrollout-intake"), "application/pdf", original_filename: "hours.pdf")
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_intake_imports/preview",
+          params: { source_type: "spike_email", files: [ upload ] }
+
+        expect(response).to have_http_status(:ok), response.body
+        created_session = PayrollIntakeSession.find(response.parsed_body.dig("import", "id"))
+        created_doc = created_session.documents.first
+        expect(created_doc.scan_status).to eq("pending")
+      ensure
+        R2StorageService.new.delete(created_doc.storage_reference) if created_doc&.storage_reference.present?
+      end
+
       it "refuses direct file preview and unscanned/pending/infected/error intake docs when enforcement is on, and allows clean and pasted text" do
         enforce_upload_scans!
 
@@ -587,7 +729,8 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
         post "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_intake_imports/preview",
           params: { source_type: "spike_email", files: [ upload ] }
         expect(response).to have_http_status(:unprocessable_content)
-        expect(response.parsed_body.fetch("error")).to include("safety check")
+        expect(response.parsed_body.fetch("error")).to eq(ClientDocumentScanner::SYNCHRONOUS_UPLOAD_ENFORCEMENT_ERROR)
+        expect(response.parsed_body.fetch("error")).not_to include("try again later")
 
         # Pasted-text-only intake (no file upload) still works with enforcement on.
         pasted = <<~TEXT
@@ -661,6 +804,16 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
         expect(result.passed).to be(true)
       end
 
+      it "keeps QuickBooks bundle preview working when enforcement is off even with a pending-first scanner" do
+        allow(ClientDocumentScanner).to receive_messages(enforcement: false, adapter: UploadScanHelpers::FakeScanner.new)
+
+        post "/api/v1/admin/historical_imports/preview", params: { files: quickbooks_history_uploads + quickbooks_tax_wage_uploads }
+        expect(response).to have_http_status(:ok), response.body
+
+        batch = HistoricalImportBatch.find(response.parsed_body.dig("data", "id"))
+        expect(batch.historical_import_source_files.pluck(:scan_status).uniq).to eq([ "pending" ])
+      end
+
       it "refuses QuickBooks bundle parsing before reading spreadsheets when enforcement is on, and gates cutover re-parsing until clean" do
         # Create an applied batch first (as if migrated/scanned before switch-on).
         post "/api/v1/admin/historical_imports/preview", params: { files: quickbooks_history_uploads + quickbooks_tax_wage_uploads }
@@ -677,7 +830,8 @@ RSpec.describe "Upload scan reader gates and portal message attach", type: :requ
         allow(QuickbooksHistory::SpreadsheetReader).to receive(:read).and_call_original
         post "/api/v1/admin/historical_imports/preview", params: { files: quickbooks_history_uploads }
         expect(response).to have_http_status(:unprocessable_content)
-        expect(response.parsed_body.fetch("error")).to include("safety check")
+        expect(response.parsed_body.fetch("error")).to eq(ClientDocumentScanner::SYNCHRONOUS_UPLOAD_ENFORCEMENT_ERROR)
+        expect(response.parsed_body.fetch("error")).not_to include("try again later")
         expect(QuickbooksHistory::SpreadsheetReader).not_to have_received(:read)
 
         # Cutover re-parsing of retained HistoricalImportSourceFiles refuses non-clean statuses before parsing.

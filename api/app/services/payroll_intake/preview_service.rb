@@ -193,9 +193,9 @@ module PayrollIntake
           filename = file.respond_to?(:original_filename) ? file.original_filename : nil
           candidate = PayrollIntakeDocument.new(
             filename: sanitize_filename(filename.to_s.presence || "upload"),
-            scan_status: ClientDocumentScanner.adapter.initial_status
+            scan_status: "not_scanned"
           )
-          ClientDocumentScanner.ensure_allowed!(candidate, purpose: :intake)
+          ClientDocumentScanner.ensure_synchronous_upload_allowed!(candidate, purpose: :intake)
         end
       end
     end

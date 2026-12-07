@@ -10,13 +10,12 @@ class InvoiceAiPreviewService
   RECIPIENT_CONTEXT_LIMIT = 50
   RECIPIENT_MATCH_LIMIT = 200
 
-  def initialize(company:, user:, session:, message:, image_urls: [], chat_message: nil)
+  def initialize(company:, user:, session:, message:, image_urls: [])
     @company = company
     @user = user
     @session = session
     @message = message.to_s.strip
-    @chat_message = chat_message
-    @image_urls = Array(image_urls.presence || chat_message&.image_urls).compact_blank
+    @image_urls = Array(image_urls).compact_blank
   end
 
   def call
@@ -168,7 +167,7 @@ class InvoiceAiPreviewService
   end
 
   def attachment_content_service
-    @attachment_content_service ||= InvoiceAiAttachmentContentService.new(references: image_urls, chat_message: @chat_message)
+    @attachment_content_service ||= InvoiceAiAttachmentContentService.new(references: image_urls)
   end
 
   def recipient_context

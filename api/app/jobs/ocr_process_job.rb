@@ -59,8 +59,8 @@ class OcrProcessJob < ApplicationJob
 
       timecard.update!(ocr_status: :complete)
     end
-  rescue ClientDocumentScanner::Blocked => e
-    handle_scan_blocked(timecard_id, timecard, claimed: claimed, message: e.message)
+  rescue ClientDocumentScanner::Blocked
+    handle_scan_blocked(timecard_id, timecard, claimed: claimed)
   rescue StandardError => e
     if executions >= 3
       Rails.logger.error("OCR permanently failed for timecard #{timecard_id}: #{e.class}: #{e.message}")
@@ -81,10 +81,13 @@ class OcrProcessJob < ApplicationJob
 
   private
 
-  def handle_scan_blocked(timecard_id, timecard, claimed:, message:)
-    status = timecard&.reload&.upload_scan_status
-    if status == "pending"
-      # ScanUploadJob enqueues OCR once the scan settles clean; never retry-loop.
+  def handle_scan_blocked(timecard_id, timecard, claimed:)
+    reloaded = timecard&.reload
+    return unless reloaded
+
+    if reloaded.upload_scan_status == "pending" || reloaded.upload_scan_usable?
+      # ScanUploadJob enqueues OCR once the scan settles clean; never retry-loop
+      # or mark a timecard failed if the scan became usable during a race.
       if claimed
         Timecard.where(id: timecard_id, ocr_status: Timecard.ocr_statuses[:processing])
                 .update_all(ocr_status: Timecard.ocr_statuses[:pending])
@@ -94,7 +97,9 @@ class OcrProcessJob < ApplicationJob
 
     Timecard.where(id: timecard_id, ocr_status: [ :pending, :processing ]).update_all(
       ocr_status: Timecard.ocr_statuses[:failed],
-      raw_ocr_response: { "error" => message }
+      raw_ocr_response: { "error" => ClientDocumentScanner.terminal_block_message(reloaded.upload_scan_status) }
     )
+  rescue ActiveRecord::RecordNotFound
+    nil
   end
 end

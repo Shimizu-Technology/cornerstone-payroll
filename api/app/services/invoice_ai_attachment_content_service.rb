@@ -13,20 +13,19 @@ class InvoiceAiAttachmentContentService
   MAX_ATTACHMENT_BYTES = Integer(ENV.fetch("INVOICE_AI_ATTACHMENT_MAX_BYTES", (8 * 1024 * 1024).to_s))
   PDF_RENDER_LIMIT = Integer(ENV.fetch("INVOICE_AI_PDF_RENDER_LIMIT", "4"))
 
-  def initialize(references:, storage: R2StorageService.new, chat_message: nil)
+  def initialize(references:, storage: R2StorageService.new)
     @references = Array(references).compact_blank
     @storage = storage
-    @chat_message = chat_message
   end
 
   def ensure_attachments_allowed!
     return if references.empty?
 
-    target = chat_message || InvoiceChatMessage.new(
+    candidate = InvoiceChatMessage.new(
       image_urls: references,
-      scan_status: ClientDocumentScanner.enforcing? ? "not_scanned" : ClientDocumentScanner.adapter.initial_status
+      scan_status: "not_scanned"
     )
-    ClientDocumentScanner.ensure_allowed!(target, purpose: :intake)
+    ClientDocumentScanner.ensure_synchronous_upload_allowed!(candidate, purpose: :intake)
   end
 
   def content_parts
@@ -38,7 +37,7 @@ class InvoiceAiAttachmentContentService
 
   private
 
-  attr_reader :references, :storage, :chat_message
+  attr_reader :references, :storage
 
   def image_content_part(reference)
     content_type = image_content_type(reference)
