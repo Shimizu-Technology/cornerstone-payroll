@@ -8,7 +8,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import { canWriteCompany } from '@/lib/company-write-access';
+import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { formatDate } from '@/lib/display-date';
 import { companyCloseoutChecklistPath } from '@/lib/routes';
 import { formatGuamDateTime } from '@/lib/utils';
@@ -45,8 +46,11 @@ export function PayRunCloseoutChecklist({ companyId, payPeriodId, voided }: { co
   const [list, setList] = useState<RunChecklist>();
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
-  const canOperate = auth?.hasCapability('payroll_operations') === true && !viewAs
-    && (activeCompany?.id !== companyId || canWriteCompany(activeCompany));
+  // A read-only, expired or sealed test workspace keeps its checklist for review only.
+  const workspaceReadOnly = activeCompany?.id === companyId && !canWriteCompany(activeCompany);
+  const canOperate = auth?.hasCapability('payroll_operations') === true && !viewAs && !workspaceReadOnly;
+  // The client's own grants, so delegated Client management staff get the link too.
+  const canConfigure = useOptionalSelectedCompanyCapability('manage_client_configuration', companyId);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -84,7 +88,9 @@ export function PayRunCloseoutChecklist({ companyId, payPeriodId, voided }: { co
         ) : !list.editable ? (
           <Alert tone="info">This pay run was reopened, so items that were still open were cancelled. Completed items stay as a record, and committing it again adds a new checklist.</Alert>
         ) : !canOperate ? (
-          <Alert tone="info">{viewAs ? 'This is a support view, so the checklist is read only.' : 'You can review this checklist. Checking items off needs Payroll operations access.'}</Alert>
+          <Alert tone="info">{viewAs ? 'This is a support view, so the checklist is read only.'
+            : workspaceReadOnly ? companyReadOnlyMessage(activeCompany)
+              : 'You can review this checklist. Checking items off needs Payroll operations access.'}</Alert>
         ) : null}
         <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
           {list.items.map((item) => (
@@ -93,7 +99,7 @@ export function PayRunCloseoutChecklist({ companyId, payPeriodId, voided }: { co
         </ul>
         <p className="text-sm text-neutral-600">
           Status hints only show what the records say; they never check an item off. Times are Guam time (ChST).
-          {auth?.hasCapability('manage_client_configuration') && <> <Link className="font-medium text-primary-800 underline underline-offset-4" to={companyCloseoutChecklistPath(companyId)}>Change this client’s checklist</Link> for future pay runs.</>}
+          {canConfigure && <> <Link className="font-medium text-primary-800 underline underline-offset-4" to={companyCloseoutChecklistPath(companyId)}>Change this client’s checklist</Link> for future pay runs.</>}
         </p>
       </CardContent>
     </Card>
@@ -175,7 +181,7 @@ function ChecklistRow({ item, canOperate, companyId, payPeriodId, onSaved }: {
       {completing && actionable && item.status === 'pending' && (
         <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/60 p-3">
           <label htmlFor={notesId} className="text-sm font-semibold text-neutral-950">{item.proof_required ? 'Proof notes (required)' : 'Proof notes (optional)'}</label>
-          <Textarea id={notesId} value={notes} disabled={saving} className="text-base" placeholder="For example, the EFTPS confirmation number"
+          <Textarea id={notesId} value={notes} disabled={saving} maxLength={2000} className="text-base" placeholder="For example, the EFTPS confirmation number"
             onChange={(event) => setNotes(event.target.value)} />
           <Button type="button" size="sm" loading={saving} loadingLabel="Saving…" disabled={needsNotes} onClick={() => void send('completed')}>Confirm done</Button>
           {needsNotes && <p className="text-sm text-neutral-700">This item needs proof: describe the confirmation before marking it done.</p>}

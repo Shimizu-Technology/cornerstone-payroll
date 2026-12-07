@@ -16,6 +16,7 @@ import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapabili
 import { FIRM_CHECKLISTS_TAB, companyOperatingProfilePath, organizationPackagePath } from '@/lib/routes';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { readSessionDraft, writeSessionDraft } from '@/lib/session-draft';
+import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
@@ -44,6 +45,7 @@ interface Row {
 interface StoredDraft { base: string; rows: Row[] }
 
 const storageKey = (userId: number, companyId: number) => `${DRAFT_PREFIX}${userId}:${companyId}`;
+const dueOffsetLabel = (days: number) => (days === 0 ? 'Payday' : days > 0 ? `+${days}` : String(days));
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
 function rowFrom(item: CompanyChecklistItem): Row {
@@ -54,6 +56,14 @@ function rowFrom(item: CompanyChecklistItem): Row {
   };
 }
 const baseOf = (data: CompanyChecklist) => JSON.stringify(data.items);
+
+/** A firm item that matches the firm's values exactly is inherited again, not an override. */
+function matchesFirm(row: Row): boolean {
+  const template = row.template;
+  return Boolean(template) && row.label === template!.label && row.category === template!.category && row.enabled === template!.default_enabled
+    && row.auto_check_signal === template!.auto_check_signal && row.proof_required === template!.proof_required
+    && row.due_offset_days_from_payday === null && row.default_assignee_id === null;
+}
 
 /** A firm item back on the firm's values. */
 function inherited(row: Row): Row {
@@ -100,6 +110,9 @@ function failureMessage(problem: unknown, action: 'load' | 'save'): string {
     }
     if (problem.status === 409) return `${problem.message || 'This client changed since the page loaded.'} Nothing was saved.`;
     if (problem.status === 429) return 'Too many tries in a short time. Wait a minute, then try again.';
+    if (problem.status === 503) {
+      return `${problem.message || 'Payroll is briefly paused for maintenance.'}${action === 'save' ? ' Nothing was saved.' : ''} Try again in a few minutes.`;
+    }
     if (action === 'save' && problem.status === 422) return `${problem.message} Nothing was saved.`;
   }
   return action === 'load' ? 'The close-out checklist could not be loaded. Check your connection and try again.'
@@ -109,6 +122,11 @@ function failureMessage(problem: unknown, action: 'load' | 'save'): string {
 export function CompanyCloseoutChecklist() {
   const { companyId: param } = useParams();
   const companyId = parsePositiveRouteId(param) ?? 0;
+  // Keyed by client, so switching clients never shows the previous client's checklist, banner or error.
+  return <CompanyChecklistLoader key={companyId} companyId={companyId} />;
+}
+
+function CompanyChecklistLoader({ companyId }: { companyId: number }) {
   const { user, hasCapability } = useAuth();
   const { activeCompany, activeCompanyId, loading } = useCompany();
   // The client in the URL becomes the selected one first (CompanyScopedRoute), so access is read for the right client.
@@ -119,12 +137,14 @@ export function CompanyCloseoutChecklist() {
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const [saved, setSaved] = useState<string>();
+  // Each save remounts the editor, so a save that changed nothing still starts a fresh draft.
+  const [saves, setSaves] = useState(0);
 
   useEffect(() => {
     if (!companyId || companyLoading) return;
     const controller = new AbortController();
     closeoutChecklistsApi.getCompany(companyId, controller.signal).then(
-      (next) => { if (!controller.signal.aborted) setData(next); },
+      (next) => { if (!controller.signal.aborted) { setData(next); setLoadError(undefined); } },
       (problem: unknown) => { if (!controller.signal.aborted) setLoadError(failureMessage(problem, 'load')); },
     );
     return () => controller.abort();
@@ -148,7 +168,9 @@ export function CompanyCloseoutChecklist() {
     </div></>;
   }
 
-  const canEdit = canConfigure && !viewAs;
+  // A read-only, expired, sealed or archived test workspace can be reviewed but not changed.
+  const canWrite = activeCompany?.id !== companyId || canWriteCompany(activeCompany, 'manage_client_configuration');
+  const canEdit = canConfigure && !viewAs && canWrite;
   return (
     <>
       {header}
@@ -170,9 +192,15 @@ export function CompanyCloseoutChecklist() {
         )}
         {viewAs && <Alert tone="info">This is a support view, so the checklist is read only.</Alert>}
         {!viewAs && !canConfigure && <Alert tone="info">You can review this checklist. Changing it needs Client configuration access for this client.</Alert>}
+        {!viewAs && canConfigure && !canWrite && <Alert tone="info">{companyReadOnlyMessage(activeCompany)}</Alert>}
         {saved && <Alert tone="success" role="status">{saved}</Alert>}
-        <ChecklistEditor key={baseOf(data)} data={data} canEdit={canEdit} userId={user?.id ?? 0} companyId={companyId}
-          onSaved={(next) => { setData(next); setSaved('Close-out checklist saved. Pay runs committed from now on use it; pay runs that already have a checklist keep theirs.'); }} />
+        {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
+        <ChecklistEditor key={`${baseOf(data)}:${canEdit}:${saves}`} data={data} canEdit={canEdit} userId={user?.id ?? 0} companyId={companyId}
+          onSaved={(next) => {
+            setData(next);
+            setSaves((count) => count + 1);
+            setSaved('Close-out checklist saved. Pay runs committed from now on use it; pay runs that already have a checklist keep theirs.');
+          }} />
       </div>
     </>
   );
@@ -203,6 +231,8 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
   const valid = !labelErrors.some(Boolean);
   const editable = canEdit && !saving;
   const companyRows = rows.filter((row) => !row.firm);
+  const [minOffset, maxOffset] = data.catalog.due_offset_range;
+  const dueOffsets = Array.from({ length: maxOffset - minOffset + 1 }, (_, index) => minOffset + index);
 
   useEffect(() => {
     if (savedDraft.current || !canEdit) return;
@@ -210,7 +240,12 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
   }, [base, canEdit, edited, key, rows]);
 
   function change(index: number, next: Partial<Row>) {
-    setRows((current) => current.map((row, at) => (at === index ? { ...row, ...next, override: row.firm ? true : row.override } : row)));
+    setRows((current) => current.map((row, at) => {
+      if (at !== index) return row;
+      const updated = { ...row, ...next };
+      // Changing a firm item makes it an override; changing it back to the firm's values makes it inherited again.
+      return { ...updated, override: row.firm ? !matchesFirm(updated) : false };
+    }));
     setError(undefined);
   }
   function revertToFirm(index: number) {
@@ -278,7 +313,7 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <th scope="col" className={STICKY_CORNER_CELL}>Item</th>
-                  {['Source', 'On pay runs', 'Category', 'Status hint', 'Proof required', ...(canEdit ? ['Actions'] : [])].map((label) => (
+                  {['Source', 'On pay runs', 'Category', 'Status hint', 'Proof required', 'Due (days from payday)', ...(canEdit ? ['Actions'] : [])].map((label) => (
                     <th key={label} scope="col" className={STICKY_HEADER_CELL}>{label}</th>
                   ))}
                 </TableRow>
@@ -334,6 +369,16 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
                             onChange={(event) => change(index, { proof_required: event.target.checked })} />
                           : row.proof_required ? 'Yes' : 'No'}
                       </td>
+                      <td className={BODY_CELL}>
+                        {canEdit
+                          ? <select aria-label={`Due days from payday for ${name}`} disabled={!editable} className={cn(control, 'w-32')}
+                            value={row.due_offset_days_from_payday ?? ''}
+                            onChange={(event) => change(index, { due_offset_days_from_payday: event.target.value === '' ? null : Number(event.target.value) })}>
+                            <option value="">No due date</option>
+                            {dueOffsets.map((days) => <option key={days} value={days}>{dueOffsetLabel(days)}</option>)}
+                          </select>
+                          : row.due_offset_days_from_payday === null ? 'No due date' : dueOffsetLabel(row.due_offset_days_from_payday)}
+                      </td>
                       {canEdit && (
                         <td className={cn(BODY_CELL, 'whitespace-nowrap')}>
                           {row.firm ? (
@@ -362,7 +407,7 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
                 })}
               </TableBody>
             </Table>}
-          {canEdit && <AddClientItem disabled={!editable || rows.length >= MAX_ITEMS} categories={data.catalog.categories} signals={data.catalog.auto_check_signals} onAdd={add} />}
+          {canEdit && <AddClientItem disabled={!editable || rows.length >= MAX_ITEMS} full={rows.length >= MAX_ITEMS} categories={data.catalog.categories} signals={data.catalog.auto_check_signals} onAdd={add} />}
         </CardContent>
       </Card>
       {canEdit && (
@@ -378,8 +423,8 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
   );
 }
 
-function AddClientItem({ disabled, categories, signals, onAdd }: {
-  disabled: boolean; categories: string[]; signals: string[];
+function AddClientItem({ disabled, full, categories, signals, onAdd }: {
+  disabled: boolean; full: boolean; categories: string[]; signals: string[];
   onAdd: (item: Pick<Row, 'label' | 'category' | 'auto_check_signal' | 'proof_required'>) => void;
 }) {
   const [label, setLabel] = useState('');
@@ -405,6 +450,7 @@ function AddClientItem({ disabled, categories, signals, onAdd }: {
   return (
     <div role="group" aria-label="Add a client item" className="space-y-3 rounded-xl border border-neutral-200 bg-neutral-50/60 p-3">
       <h4 className="text-sm font-semibold text-neutral-900">Add an item for this client</h4>
+      {full && <p className="text-sm text-neutral-700">A client checklist holds up to {MAX_ITEMS} items. Remove one to add another.</p>}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="min-w-0 space-y-1.5 sm:col-span-2 lg:col-span-1">
           <label htmlFor={labelId} className="text-sm font-medium text-neutral-900">Item name</label>

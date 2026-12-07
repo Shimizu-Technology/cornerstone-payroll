@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { CalendarClock } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -32,18 +32,31 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
   const scheduledVersion = latest && latest.effective_on > today ? latest.effective_on : null;
   const drafts = profile.available_effective_dates;
   const todayAllowed = !scheduledVersion;
-  const [effectiveOn, setEffectiveOn] = useState(() => (todayAllowed && !pay ? today : drafts[0] ?? today));
+  // A pay change, or one after a scheduled version, has to start at a draft pay period; with none open there is no date to offer.
+  const needsDraft = !todayAllowed || pay;
+  const noDate = needsDraft && drafts.length === 0;
+  const pick = (on: string) => (needsDraft ? drafts.find((date) => date >= on) ?? '' : on);
+  const [effectiveOn, setEffectiveOn] = useState(() => pick(today));
+  const previousToday = useRef(today);
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ message: string; nextDraft?: string }>();
   const reasonId = useId();
   const dateId = useId();
   const dateHelpId = useId();
-  const dates = [...new Set([...(todayAllowed ? [today] : []), ...drafts, ...(error?.nextDraft ? [error.nextDraft] : [])])].sort();
+  const dates = [...new Set([...(todayAllowed ? [today] : []), ...drafts, ...(error?.nextDraft ? [error.nextDraft] : [])])].filter((date) => date >= today).sort();
+
+  // Left open past Guam midnight, a date that was today moves to the new today (or the next draft period).
+  useEffect(() => {
+    if (previousToday.current === today) return;
+    const advanced = today > previousToday.current;
+    previousToday.current = today;
+    if (advanced && effectiveOn && effectiveOn < today) setEffectiveOn(todayAllowed && !pay ? today : drafts.find((date) => date >= today) ?? '');
+  }, [drafts, effectiveOn, pay, today, todayAllowed]);
   const title = change.kind === 'adopt' ? `Adopt firm defaults for ${profile.client_name}?` : `Reset ${rows.length > 1 ? 'overtime and workweek alignment' : rows[0]?.label ?? 'this setting'} to inherited?`;
 
   async function confirm() {
-    if (saving || !reason.trim() || !effectiveOn) return;
+    if (saving || noDate || !reason.trim() || !effectiveOn) return;
     setSaving(true);
     setError(undefined);
     try {
@@ -62,14 +75,18 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
       }
       onDone(response, message);
     } catch (problem) {
-      const text = problem instanceof Error ? problem.message : 'The change could not be saved.';
-      const nextDraft = problem instanceof ApiError && problem.status === 422 ? NEXT_DRAFT.exec(text)?.[1] : undefined;
-      setError({
-        message: problem instanceof ApiError && problem.status === 409
-          ? 'This client’s settings changed since the page loaded, so nothing was saved. Close this, reload the page, and try again.'
-          : `${text} Nothing was saved.`,
-        nextDraft,
-      });
+      if (!(problem instanceof ApiError)) {
+        // The request may or may not have reached payroll, so don't claim either way.
+        setError({ message: 'Payroll couldn’t confirm whether this change saved. Close this and reload the page to see where it stands before trying again.' });
+      } else {
+        const nextDraft = problem.status === 422 ? NEXT_DRAFT.exec(problem.message)?.[1] : undefined;
+        setError({
+          message: problem.status === 409
+            ? 'This client’s settings changed since the page loaded, so nothing was saved. Close this, reload the page, and try again.'
+            : `${problem.message || 'The change could not be saved.'} Nothing was saved.`,
+          nextDraft,
+        });
+      }
       setSaving(false);
     }
   }
@@ -112,6 +129,14 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
               </tbody>
             </table>
           </div>
+          {noDate ? (
+            <Alert tone="warning" role="status">
+              <p className="font-semibold text-neutral-950">Create the next draft pay period first.</p>
+              <p>{scheduledVersion
+                ? `A change is already scheduled for ${formatDate(scheduledVersion)}, so this has to start at a draft pay period on or after it, and none is open yet.`
+                : 'This changes how pay is calculated, so it has to start at a draft pay period, and none is open yet.'} Create the next draft pay period from Pay Periods, then come back. Nothing has changed.</p>
+            </Alert>
+          ) : (
           <div className="space-y-1.5">
             <label htmlFor={dateId} className="text-sm font-semibold text-neutral-950">Effective date · Guam (ChST)</label>
             <select id={dateId} value={effectiveOn} disabled={saving} aria-describedby={dateHelpId} onChange={(event) => setEffectiveOn(event.target.value)}
@@ -127,6 +152,7 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
                   : 'No pay amounts change, so this can start today.'}</span>
             </p>
           </div>
+          )}
           <div className="space-y-1.5">
             <label htmlFor={reasonId} className="text-sm font-semibold text-neutral-950">Reason for this change</label>
             <Textarea id={reasonId} value={reason} disabled={saving} maxLength={2000} className="text-base" onChange={(event) => setReason(event.target.value)} />
@@ -144,7 +170,7 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
-          <Button type="button" loading={saving} loadingLabel="Saving…" disabled={!reason.trim() || !effectiveOn} onClick={() => void confirm()}>
+          <Button type="button" loading={saving} loadingLabel="Saving…" disabled={noDate || !reason.trim() || !effectiveOn} onClick={() => void confirm()}>
             {change.kind === 'adopt' ? 'Adopt firm defaults' : 'Reset to inherited'}
           </Button>
         </DialogFooter>

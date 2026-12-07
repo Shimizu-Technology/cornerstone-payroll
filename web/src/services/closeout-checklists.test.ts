@@ -8,6 +8,8 @@ describe('itemKeyFor', () => {
     expect(itemKeyFor('941 filing', [])).toBe('item_941_filing');
     expect(itemKeyFor('Company match', [])).toBe('firm_company_match');
     expect(itemKeyFor('!!!', [])).toBe('item');
+    // Accents fold into their letters instead of splitting the word.
+    expect(itemKeyFor('Résumé review', [])).toBe('resume_review');
   });
 
   it('prefixes company items and keeps keys unique and within 64 characters', () => {

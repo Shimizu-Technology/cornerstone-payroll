@@ -328,7 +328,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         });
       }
 
-      if (hasCapability('manage_client_configuration') && activeCompanyId) {
+      if (canManageClientConfiguration && activeCompanyId) {
         add({
           id: 'company-closeout-checklist',
           label: 'Close-out checklist',

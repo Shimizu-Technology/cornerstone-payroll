@@ -25,7 +25,8 @@ const CORE_KEYS: CoreStepKey[] = ['prep_tax_checks', 'drop_tax_checks', 'prep_pa
 
 type CoreDraft = Record<CoreStepKey, CoreStepSettings>;
 interface Draft { core: CoreDraft; templates: CustomItemTemplate[] }
-interface StoredDraft extends Draft { base: string | null }
+/** Pending archives ride along, so a reload keeps the Undo list until the save. */
+interface StoredDraft extends Draft { base: string | null; archived?: CustomItemTemplate[] }
 
 const storageKey = (userId: number, organizationId: number) => `${DRAFT_PREFIX}${userId}:${organizationId}`;
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
@@ -58,6 +59,9 @@ function failureMessage(problem: unknown, action: 'load' | 'save'): string {
     }
     if (problem.status === 403) return action === 'load' ? 'Close-out checklist defaults aren’t available to your login.' : `${problem.message || 'Your login can’t change these defaults.'} Nothing was saved.`;
     if (problem.status === 429) return 'Too many tries in a short time. Wait a minute, then try again.';
+    if (problem.status === 503) {
+      return `${problem.message || 'Payroll is briefly paused for maintenance.'}${action === 'save' ? ' Nothing was saved.' : ''} Try again in a few minutes.`;
+    }
     if (action === 'save' && problem.status === 422) return `${problem.message} Nothing was saved.`;
   }
   return action === 'load' ? 'Close-out checklist defaults could not be loaded. Check your connection and try again.'
@@ -71,6 +75,8 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const [saved, setSaved] = useState<string>();
+  // Each save remounts the editor, so a save that changed nothing still starts a fresh draft.
+  const [saves, setSaves] = useState(0);
   const liveCompany = activeCompany && activeCompany.organization_id === organizationId && !activeCompany.demo && !isTestWorkspaceCompany(activeCompany)
     ? activeCompany : null;
 
@@ -135,9 +141,10 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
         </Alert>
       ) : <p className="text-sm font-medium text-success-800">On: new committed pay runs get this checklist.</p>}
       {saved && <Alert tone="success" role="status">{saved}</Alert>}
-      <ChecklistDefaultsEditor key={data.updated_at ?? 'new'} data={data} canManage={access.canManageFirmDefaults} userId={access.userId}
+      {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
+      <ChecklistDefaultsEditor key={`${data.updated_at ?? 'new'}:${access.canManageFirmDefaults}:${saves}`} data={data} canManage={access.canManageFirmDefaults} userId={access.userId}
         organizationId={organizationId} lockedReason={access.lock?.kind === 'contained' ? 'To change these defaults, switch to a live client first.' : null}
-        onSaved={(next) => { setData(next); setSaved('Close-out checklist defaults saved. Pay runs committed from now on use them; pay runs that already have a checklist keep theirs.'); }} />
+        onSaved={(next) => { setData(next); setSaves((count) => count + 1); setSaved('Close-out checklist defaults saved. Pay runs committed from now on use them; pay runs that already have a checklist keep theirs.'); }} />
     </div>
   );
 }
@@ -150,7 +157,7 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
   const [initial] = useState<Draft>(() => ({ core: coreFrom(data), templates: data.custom_item_templates }));
   const [restored] = useState(() => (canManage ? readSessionDraft<StoredDraft>(key) : null));
   const [draft, setDraft] = useState<Draft>(() => (restored ? { core: restored.core, templates: restored.templates } : initial));
-  const [archived, setArchived] = useState<CustomItemTemplate[]>([]);
+  const [archived, setArchived] = useState<CustomItemTemplate[]>(restored?.archived ?? []);
   const [restoredNotice, setRestoredNotice] = useState(Boolean(restored));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -170,8 +177,8 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
 
   useEffect(() => {
     if (savedDraft.current || !canManage) return;
-    writeSessionDraft<StoredDraft>(key, edited ? { ...draft, base: data.updated_at } : null);
-  }, [canManage, data.updated_at, draft, edited, key]);
+    writeSessionDraft<StoredDraft>(key, edited ? { ...draft, archived, base: data.updated_at } : null);
+  }, [archived, canManage, data.updated_at, draft, edited, key]);
 
   function setCore(step: CoreStepKey, change: Partial<CoreStepSettings>) {
     setDraft((current) => ({ ...current, core: { ...current.core, [step]: { ...current.core[step], ...change } } }));
@@ -274,7 +281,8 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
                           {Array.from({ length: data.catalog.due_offset_range[1] - data.catalog.due_offset_range[0] + 1 }, (_, index) => data.catalog.due_offset_range[0] + index)
                             .map((days) => <option key={days} value={days}>{days === 0 ? 'Payday' : days > 0 ? `+${days}` : String(days)}</option>)}
                         </select>
-                        : settings.due_offset_days_from_payday === 0 ? 'Payday' : settings.due_offset_days_from_payday}
+                        : settings.due_offset_days_from_payday === 0 ? 'Payday'
+                          : settings.due_offset_days_from_payday > 0 ? `+${settings.due_offset_days_from_payday}` : settings.due_offset_days_from_payday}
                     </td>
                     <td className={BODY_CELL}>
                       {canManage
@@ -353,13 +361,13 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
                     {canManage && (
                       <td className={cn(BODY_CELL, 'whitespace-nowrap')}>
                         <div className="flex gap-1">
-                          <Button type="button" variant="ghost" size="sm" aria-label={`Move ${template.label} up`} disabled={!editable || index === 0} onClick={() => move(index, -1)}>
+                          <Button type="button" variant="ghost" size="sm" aria-label={`Move ${template.label || `item ${index + 1}`} up`} disabled={!editable || index === 0} onClick={() => move(index, -1)}>
                             <ArrowUp aria-hidden="true" className="h-4 w-4" />
                           </Button>
-                          <Button type="button" variant="ghost" size="sm" aria-label={`Move ${template.label} down`} disabled={!editable || index === draft.templates.length - 1} onClick={() => move(index, 1)}>
+                          <Button type="button" variant="ghost" size="sm" aria-label={`Move ${template.label || `item ${index + 1}`} down`} disabled={!editable || index === draft.templates.length - 1} onClick={() => move(index, 1)}>
                             <ArrowDown aria-hidden="true" className="h-4 w-4" />
                           </Button>
-                          <Button type="button" variant="ghost" size="sm" aria-label={`Archive ${template.label}`} disabled={!editable} onClick={() => archive(index)}>
+                          <Button type="button" variant="ghost" size="sm" aria-label={`Archive ${template.label || `item ${index + 1}`}`} disabled={!editable} onClick={() => archive(index)}>
                             <Archive aria-hidden="true" className="h-4 w-4" />
                           </Button>
                         </div>
@@ -376,7 +384,7 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
                 {archived.map((template) => (
                   <li key={template.item_key} className="flex flex-wrap items-center gap-2">
                     <span className="break-words font-medium">{template.label}</span>
-                    <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => restore(template)}>
+                    <Button type="button" variant="ghost" size="sm" disabled={saving} aria-label={`Undo archiving ${template.label || template.item_key}`} onClick={() => restore(template)}>
                       <Undo2 aria-hidden="true" className="mr-1 h-4 w-4" />Undo
                     </Button>
                   </li>

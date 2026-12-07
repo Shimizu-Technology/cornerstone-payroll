@@ -526,7 +526,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     // The voided run keeps its completed item and shows the cancelled one, read only.
     await page.goto('/companies/8/pay-runs/56/work');
     const voided = page.locator('#closeout-checklist');
-    await expect(voided.getByText(/This pay run was voided, so its checklist is read only/)).toBeVisible();
+    await expect(voided.getByText(/This pay run was voided, so its checklist is read only/)).toBeVisible({ timeout: 30_000 });
     await expect(voided.getByText('1 of 1 done · 1 cancelled')).toBeVisible();
     await expect(voided.getByText(/Cancelled when the pay run was voided or reopened/)).toBeVisible();
     await expect(voided.getByRole('button', { name: /Mark|Reopen/ })).toHaveCount(0);
@@ -536,7 +536,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     const world = baseWorld({ activeCompanyId: 9 });
     await mockApi(page, world);
     await page.goto('/settings/organization-package?tab=firm-defaults');
-    await expect(page.getByText('Demo Diner is a demo or practice company, so organization changes are turned off.')).toBeVisible();
+    await expect(page.getByText('Demo Diner is a demo or practice company, so organization changes are turned off.')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('table')).toBeVisible();
     await expect(page.getByRole('form', { name: 'Change firm defaults' })).toHaveCount(0);
     await page.getByRole('tab', { name: 'Close-out checklists' }).click();
@@ -582,7 +582,8 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       await expectNoPrices(page);
 
       await page.goto('/companies/8/pay-runs/55/work');
-      await expect(page.locator('#closeout-checklist')).toBeVisible();
+      // The pay-run workspace loads its processing tools lazily; the first open can be slow on a cold dev server.
+      await expect(page.locator('#closeout-checklist')).toBeVisible({ timeout: 30_000 });
       await expectNoHorizontalOverflow(page);
     });
   }

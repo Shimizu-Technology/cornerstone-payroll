@@ -28,7 +28,9 @@ import type { OrganizationPanelProps } from './access';
 const DRAFT_PREFIX = 'firm-defaults-draft:';
 const OVERTIME_OPTION = 'overtime.mode+workweek.alignment';
 
-interface Draft { options: FirmDefaultOptions; effectiveOn: string; reason: string }
+/** Only what the user changed, by setting (null: no firm default); applied over the version in effect on the chosen date. */
+type Edits = Record<string, FirmDefaultValue | null>;
+interface Draft { edits: Edits; effectiveOn: string; reason: string }
 interface StoredDraft extends Draft { base: number | null }
 
 type Failure =
@@ -42,6 +44,25 @@ const guamDate = (date: string) => `${formatDate(date)} · Guam (ChST)`;
 
 /** A setting's current firm value, or undefined when the firm doesn't set it. */
 const firmValue = (data: FirmConfigDefaults, key: string) => data.effective?.options[key];
+
+/**
+ * The firm's options in effect on a date: the latest current or scheduled version starting on or before it.
+ * A save replaces the timeline from its date, so it has to start from this, not today's version, or it
+ * would quietly undo a change already scheduled before that date.
+ */
+function optionsOn(data: FirmConfigDefaults, date: string): FirmDefaultOptions {
+  const on = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : data.as_of;
+  const versions = [data.effective, ...data.scheduled].filter((version): version is NonNullable<typeof version> => Boolean(version));
+  return versions.filter((version) => version.effective_on <= on).sort((left, right) => left.effective_on.localeCompare(right.effective_on)).at(-1)?.options ?? {};
+}
+
+function applyEdits(base: FirmDefaultOptions, edits: Edits): FirmDefaultOptions {
+  const next = { ...base };
+  for (const [key, value] of Object.entries(edits)) {
+    if (value === null) delete next[key]; else next[key] = value;
+  }
+  return next;
+}
 
 function settingError(setting: FirmDefaultSetting, value: FirmDefaultValue | undefined): string | null {
   if (setting.type !== 'integer' || value === undefined) return null;
@@ -226,33 +247,40 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
 }) {
   const today = useGuamToday();
   const key = storageKey(userId, organizationId);
-  const initialOptions = useMemo(() => data.effective?.options ?? {}, [data]);
-  const [restored] = useState(() => readSessionDraft<StoredDraft>(key));
-  const [draft, setDraft] = useState<Draft>(() => restored
-    ? { options: restored.options, effectiveOn: restored.effectiveOn, reason: restored.reason }
-    : { options: initialOptions, effectiveOn: today, reason: '' });
+  // A draft from before edits were tracked by setting can't be trusted, so it starts fresh.
+  const [restored] = useState(() => {
+    const stored = readSessionDraft<StoredDraft>(key);
+    return stored && stored.edits && typeof stored.edits === 'object' ? stored : null;
+  });
+  const [draft, setDraft] = useState<Draft>(() => (restored
+    ? { edits: restored.edits, effectiveOn: restored.effectiveOn < today ? today : restored.effectiveOn, reason: restored.reason }
+    : { edits: {}, effectiveOn: today, reason: '' }));
   const [restoredNotice, setRestoredNotice] = useState<'same' | 'changed' | null>(restored ? (restored.base === data.current_version ? 'same' : 'changed') : null);
-  const [movedDate, setMovedDate] = useState<string>();
+  // A restored draft dated before today moves to today once, and says so.
+  const [movedDate, setMovedDate] = useState<string | undefined>(() => (restored && restored.effectiveOn < today ? today : undefined));
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<Failure>();
   const savedDraft = useRef(false);
   const mounted = useRef(true);
+  const previousToday = useRef(today);
   const reasonId = useId();
   const dateId = useId();
   const dateHelpId = useId();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const options = data.catalog.options;
-  const optionsChanged = sorted(draft.options) !== sorted(initialOptions);
+  const baseOptions = useMemo(() => optionsOn(data, draft.effectiveOn), [data, draft.effectiveOn]);
+  const draftOptions = useMemo(() => applyEdits(baseOptions, draft.edits), [baseOptions, draft.edits]);
+  const optionsChanged = sorted(draftOptions) !== sorted(baseOptions);
   const supersedes = data.scheduled.filter((version) => version.effective_on >= draft.effectiveOn);
-  const edited = optionsChanged || draft.effectiveOn !== today;
+  const edited = Object.keys(draft.edits).length > 0 || draft.effectiveOn !== today;
   const changed = optionsChanged || supersedes.length > 0;
-  const pairBroken = incompatibleOvertimePair(draft.options['overtime.mode'], draft.options['workweek.alignment']);
-  const fieldErrors = options.flatMap((option) => option.settings.map((setting) => settingError(setting, draft.options[setting.key]))).filter(Boolean);
+  const pairBroken = incompatibleOvertimePair(draftOptions['overtime.mode'], draftOptions['workweek.alignment']);
+  const fieldErrors = options.flatMap((option) => option.settings.map((setting) => settingError(setting, draftOptions[setting.key]))).filter(Boolean);
   const dateError = !/^\d{4}-\d{2}-\d{2}$/.test(draft.effectiveOn) ? 'Choose an effective date.'
     : draft.effectiveOn < today ? `Choose today (${formatDate(today)}) or a later date.` : null;
   const valid = !pairBroken && fieldErrors.length === 0 && !dateError;
-  const payCalcChanged = options.some((option) => option.pay_calc && option.keys.some((settingKey) => draft.options[settingKey] !== initialOptions[settingKey]));
+  const payCalcChanged = options.some((option) => option.pay_calc && option.keys.some((settingKey) => draftOptions[settingKey] !== baseOptions[settingKey]));
 
   // Keep the draft across reload and Back until it is saved or discarded; it never follows another login or organization.
   useEffect(() => {
@@ -260,9 +288,13 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
     writeSessionDraft<StoredDraft>(key, edited || draft.reason.trim() ? { ...draft, base: data.current_version } : null);
   }, [data.current_version, draft, edited, key]);
 
-  // Past Guam midnight, a date that was today is now in the past: move it to the new today and say so.
+  // Only when Guam's date itself advances: a date that was valid yesterday moves to the new today, and the page says so.
+  // Typing in the date box never triggers this.
   useEffect(() => {
-    if (draft.effectiveOn && draft.effectiveOn < today) {
+    if (previousToday.current === today) return;
+    const advanced = today > previousToday.current;
+    previousToday.current = today;
+    if (advanced && /^\d{4}-\d{2}-\d{2}$/.test(draft.effectiveOn) && draft.effectiveOn < today) {
       setMovedDate(today);
       setDraft((current) => ({ ...current, effectiveOn: today }));
     }
@@ -274,21 +306,18 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
   }
 
   function setOption(option: FirmDefaultOption, on: boolean) {
-    const next = { ...draft.options };
-    for (const setting of option.settings) {
-      if (on) next[setting.key] = initialOptions[setting.key] ?? setting.platform_default;
-      else delete next[setting.key];
-    }
-    update({ options: next });
+    const edits = { ...draft.edits };
+    for (const setting of option.settings) edits[setting.key] = on ? baseOptions[setting.key] ?? setting.platform_default : null;
+    update({ edits });
   }
 
   function setValue(settingKey: string, value: FirmDefaultValue) {
-    update({ options: { ...draft.options, [settingKey]: value } });
+    update({ edits: { ...draft.edits, [settingKey]: value } });
   }
 
   function discard() {
     writeSessionDraft(key, null);
-    setDraft({ options: initialOptions, effectiveOn: today, reason: '' });
+    setDraft({ edits: {}, effectiveOn: today, reason: '' });
     setRestoredNotice(null);
     setMovedDate(undefined);
     setFailure(undefined);
@@ -301,7 +330,7 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
     setFailure(undefined);
     try {
       const next = await firmConfigDefaultsApi.update(organizationId, {
-        effective_on: draft.effectiveOn, options: draft.options, reason: draft.reason.trim(), expected_version: data.current_version,
+        effective_on: draft.effectiveOn, options: draftOptions, reason: draft.reason.trim(), expected_version: data.current_version,
       });
       if (!mounted.current) return;
       savedDraft.current = true;
@@ -317,8 +346,9 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
     }
   }
 
-  const changes = options.flatMap((option) => option.settings).filter((setting) => draft.options[setting.key] !== initialOptions[setting.key])
-    .map((setting) => `${setting.label}: ${initialOptions[setting.key] === undefined ? 'no firm default' : settingValueLabel(setting.key, initialOptions[setting.key])} → ${draft.options[setting.key] === undefined ? 'no firm default' : settingValueLabel(setting.key, draft.options[setting.key])}`);
+  const describe = (settingKey: string, value: FirmDefaultValue | undefined) => (value === undefined ? 'no firm default' : settingValueLabel(settingKey, value));
+  const changes = options.flatMap((option) => option.settings).filter((setting) => draftOptions[setting.key] !== baseOptions[setting.key])
+    .map((setting) => `${setting.label}: ${describe(setting.key, baseOptions[setting.key])} → ${describe(setting.key, draftOptions[setting.key])}`);
 
   return (
     <form className="space-y-5" aria-label="Change firm defaults" onSubmit={submit} noValidate>
@@ -337,7 +367,7 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
           <fieldset disabled={saving} className="min-w-0 space-y-5">
             <legend className="sr-only">Firm defaults</legend>
             {options.map((option) => (
-              <OptionEditor key={option.key} option={option} options={draft.options} onToggle={(on) => setOption(option, on)} onChange={setValue} />
+              <OptionEditor key={option.key} option={option} options={draftOptions} onToggle={(on) => setOption(option, on)} onChange={setValue} />
             ))}
 
             <div className="space-y-1.5">

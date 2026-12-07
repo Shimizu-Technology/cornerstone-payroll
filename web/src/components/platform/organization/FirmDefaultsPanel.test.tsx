@@ -178,6 +178,64 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     expect(screen.getByText('Guam’s date changed, so the effective date moved to today (Dec 8, 2026).')).toBeTruthy();
   });
 
+  it('starts a later save from the scheduled version in effect on its date, so a scheduled change is never undone', async () => {
+    const scheduled = version({ id: 42, version: 4, effective_on: '2027-01-01', options: { 'tips.default': 'already_paid_out' }, reason: 'New year tips' });
+    vi.mocked(firmConfigDefaultsApi.get).mockResolvedValue(defaults({ current_version: 4, scheduled: [scheduled], history: [scheduled, version()] }));
+    vi.mocked(firmConfigDefaultsApi.update).mockResolvedValue(defaults({ current_version: 5, scheduled: [scheduled], saved: version({ id: 43, version: 5, effective_on: '2027-02-01' }) }));
+    open();
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: 'Change firm defaults' });
+    fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2027-02-01' } });
+    // The tip default shown is the Jan 1 value the Feb 1 version would start from.
+    expect(within(form).getByRole('combobox', { name: 'Default tip treatment' })).toHaveProperty('value', 'already_paid_out');
+    const sensitive = within(form).getByRole('region', { name: 'Sensitive documents visible to client users' });
+    await user.click(within(sensitive).getByLabelText('Set a firm default'));
+    await user.selectOptions(within(sensitive).getByRole('combobox', { name: 'Sensitive documents visible to client users' }), 'true');
+    expect(within(form).getByText(/Sensitive documents visible to client users: no firm default → Visible to client users/)).toBeTruthy();
+    expect(within(form).queryByText(/Default tip treatment:/)).toBeNull();
+    await user.type(within(form).getByLabelText('Reason for this change'), 'Portal policy');
+    await user.click(within(form).getByRole('button', { name: 'Save firm defaults' }));
+    expect(firmConfigDefaultsApi.update).toHaveBeenCalledWith(1, {
+      effective_on: '2027-02-01', reason: 'Portal policy', expected_version: 4,
+      options: { 'tips.default': 'already_paid_out', 'client_portal.sensitive_documents_visible': true },
+    });
+  });
+
+  it('carries only the user’s own edits when the effective date moves across a scheduled version', async () => {
+    const scheduled = version({ id: 42, version: 4, effective_on: '2027-01-01', options: { 'tips.default': 'already_paid_out', 'employee_portal.former_access_years': 3 } });
+    vi.mocked(firmConfigDefaultsApi.get).mockResolvedValue(defaults({ current_version: 4, scheduled: [scheduled] }));
+    open();
+    const form = await screen.findByRole('form', { name: 'Change firm defaults' });
+    const years = within(form).getByRole('region', { name: 'Former employee portal access window (years)' });
+    await userEvent.setup().click(within(years).getByLabelText('Set a firm default'));
+    fireEvent.change(within(years).getByRole('spinbutton', { name: 'Former employee portal access window (years)' }), { target: { value: '7' } });
+    fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2027-03-01' } });
+    expect(within(form).getByRole('combobox', { name: 'Default tip treatment' })).toHaveProperty('value', 'already_paid_out');
+    expect(within(years).getByRole('spinbutton', { name: 'Former employee portal access window (years)' })).toHaveProperty('value', '7');
+    expect(within(form).getByText('Former employee portal access window (years): 3 years → 7 years')).toBeTruthy();
+  });
+
+  it('never treats typing in the date box as Guam’s date changing', async () => {
+    open();
+    const input = await screen.findByLabelText('Effective date · Guam (ChST)');
+    // A keyboard edit passes through partial years like 0002 on the way to a real date.
+    fireEvent.change(input, { target: { value: '0002-12-07' } });
+    expect(input).toHaveProperty('value', '0002-12-07');
+    expect(screen.queryByText(/Guam’s date changed/)).toBeNull();
+    expect(screen.getByText('Choose today (Dec 7, 2026) or a later date.')).toBeTruthy();
+    fireEvent.change(input, { target: { value: '2026-12-20' } });
+    expect(input).toHaveProperty('value', '2026-12-20');
+    expect(screen.queryByText(/Guam’s date changed/)).toBeNull();
+  });
+
+  it('moves a restored draft dated before today to today once, and says so', async () => {
+    window.sessionStorage.setItem('firm-defaults-draft:2:1', JSON.stringify({ base: 3, edits: { 'tips.default': 'already_paid_out' }, effectiveOn: '2026-12-05', reason: 'Left open' }));
+    open();
+    expect(await screen.findByLabelText('Effective date · Guam (ChST)')).toHaveProperty('value', '2026-12-07');
+    expect(screen.getByText('Guam’s date changed, so the effective date moved to today (Dec 7, 2026).')).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Default tip treatment' })).toHaveProperty('value', 'already_paid_out');
+  });
+
   it('rejects an out-of-range former access window before submit', async () => {
     open();
     const user = userEvent.setup();

@@ -42,10 +42,11 @@ const status = (overrides: Partial<OrganizationChecklistDefaults> = {}): Organiz
   ...overrides,
 });
 
-function open({ role = 'org_admin', lock = null }: { role?: OrganizationRole; lock?: OrganizationLock | null } = {}) {
+function panel({ role = 'org_admin', lock = null }: { role?: OrganizationRole; lock?: OrganizationLock | null } = {}) {
   const access = organizationAccess({ organizationId: 1, organizationName: 'Example Firm', role, userId: 2, lock });
-  return render(<MemoryRouter><ChecklistDefaultsPanel access={access} /></MemoryRouter>);
+  return <MemoryRouter><ChecklistDefaultsPanel access={access} /></MemoryRouter>;
 }
+const open = (options: Parameters<typeof panel>[0] = {}) => render(panel(options));
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -122,6 +123,59 @@ describe('Firm close-out checklist defaults', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Custom item templates item 1 has an unknown category Nothing was saved.');
     expect(within(items).getByRole('textbox', { name: 'Name of firm item 1' })).toHaveProperty('value', 'Confirm EFTPS');
     expect(window.sessionStorage.getItem('firm-checklist-draft:2:1')).toContain('Confirm EFTPS');
+  });
+
+  it('keeps pending archives, with their Undo buttons, across a reload of the draft', async () => {
+    const first = open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Archive Confirm EFTPS deposit' }));
+    first.unmount();
+    open();
+    expect(await screen.findByText('We kept your unsaved changes from before.')).toBeTruthy();
+    expect(screen.getByText(/Archived when you save/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Undo archiving Confirm EFTPS deposit' }));
+    expect(screen.queryByText(/Archived when you save/)).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Name of firm item 2' })).toHaveProperty('value', 'Confirm EFTPS deposit');
+  });
+
+  it('hides a saved draft while changes are locked and brings it back when they unlock', async () => {
+    const view = open();
+    const [, items] = await screen.findAllByRole('table');
+    fireEvent.change(within(items).getByRole('textbox', { name: 'Name of firm item 1' }), { target: { value: 'Confirm EFTPS and save receipt' } });
+    view.rerender(panel({ lock: { kind: 'contained', companyName: 'Demo Diner', liveCompany: null } }));
+    expect(await screen.findByText('Confirm EFTPS deposit')).toBeTruthy();
+    expect(screen.queryByText('Confirm EFTPS and save receipt')).toBeNull();
+    view.rerender(panel());
+    expect(await screen.findByRole('textbox', { name: 'Name of firm item 1' })).toHaveProperty('value', 'Confirm EFTPS and save receipt');
+  });
+
+  it('starts a fresh draft after a save that changed nothing on the server', async () => {
+    vi.mocked(closeoutChecklistsApi.updateOrganization).mockResolvedValue(status());
+    open();
+    const user = userEvent.setup();
+    const [core] = await screen.findAllByRole('table');
+    await user.click(within(core).getByRole('checkbox', { name: 'Include Prepare tax checks' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist defaults' }));
+    expect(await screen.findByText(/Close-out checklist defaults saved/)).toBeTruthy();
+    await user.click(within(screen.getAllByRole('table')[0]).getByRole('checkbox', { name: 'Include Prepare tax checks' }));
+    expect(window.sessionStorage.getItem('firm-checklist-draft:2:1')).not.toBeNull();
+  });
+
+  it('says payroll is paused for maintenance and nothing was saved on a 503', async () => {
+    vi.mocked(closeoutChecklistsApi.updateOrganization).mockRejectedValue(new ApiError('', 503));
+    open();
+    const user = userEvent.setup();
+    const [core] = await screen.findAllByRole('table');
+    await user.click(within(core).getByRole('checkbox', { name: 'Include Prepare tax checks' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist defaults' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Payroll is briefly paused for maintenance. Nothing was saved. Try again in a few minutes.');
+  });
+
+  it('shows positive read-only due offsets with a plus sign', async () => {
+    vi.mocked(closeoutChecklistsApi.getOrganization).mockResolvedValue(status());
+    open({ lock: { kind: 'contained', companyName: 'Demo Diner', liveCompany: null } });
+    const [core] = await screen.findAllByRole('table');
+    expect(within(within(core).getByRole('row', { name: /Drop off tax checks/ })).getByText('+1')).toBeTruthy();
   });
 
   it('shows read-only defaults to a contained workspace and explains plain admins', async () => {

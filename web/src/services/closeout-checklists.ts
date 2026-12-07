@@ -161,7 +161,7 @@ export const signalLabel = (value: string | null | undefined) => SIGNAL_LABELS[(
  */
 export function itemKeyFor(label: string, taken: Iterable<string>, prefix = ''): string {
   const used = new Set(taken);
-  const slug = label.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'item';
+  const slug = label.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'item';
   // The whole key starts with a letter; a prefix already does.
   let base = `${prefix}${prefix || /^[a-z]/.test(slug) ? slug : `item_${slug}`}`.slice(0, 56).replace(/_+$/, '');
   // A firm key may never look like a company one.

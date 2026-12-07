@@ -5,6 +5,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { LIFECYCLE_MODE_KEY } from '@/services/staff-employee-lifecycle';
 import { BlockedLifecycleActivation, LifecyclePreflightSummary } from './employees/LifecycleModePreflight';
 import { useOptionalAuth } from '@/contexts/AuthContext';
+import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { CompanyModules } from './CompanyModules';
 import { useCompany } from '@/contexts/CompanyContext';
 import { Header } from '@/components/layout/Header';
@@ -86,10 +87,12 @@ const DORMANT_PORTAL: Record<string, { flag: 'client_portal_enabled' | 'employee
 };
 
 /** Under a firm-defaultable setting: where its value comes from, Reset to inherited, and when a portal preference applies. */
-function LayeredSettingMeta({ setting, edited, canReset, portalOff, onReset }: {
-  setting: LayeredSetting; edited: boolean; canReset: boolean; portalOff: string | null; onReset: () => void;
+function LayeredSettingMeta({ setting, legacyPinned, edited, canReset, portalOff, onReset }: {
+  setting: LayeredSetting; legacyPinned: boolean; edited: boolean; canReset: boolean; portalOff: string | null; onReset: () => void;
 }) {
-  const resettable = setting.explicit_override || setting.provenance_key === 'legacy_pinned';
+  // A legacy-pinned client's pay settings can show the workbook or adapter layer they came from; those reset one at a time too.
+  const resettable = setting.explicit_override || setting.provenance_key === 'legacy_pinned'
+    || (legacyPinned && (setting.provenance_key === 'workbook' || setting.provenance_key === 'adapter'));
   const differs = JSON.stringify(setting.value) !== JSON.stringify(setting.inherited_value);
   return (
     <div data-setting-meta={setting.key} className="mt-1.5 space-y-1.5 text-sm">
@@ -118,6 +121,8 @@ function FirmDefaultsCard({ layered, companyId, canAdopt, onAdopt }: {
   layered: LayeredSettings; companyId: number; canAdopt: boolean; onAdopt: () => void;
 }) {
   const auth = useOptionalAuth();
+  // The client's own grants, so delegated Client management staff get the checklist link too.
+  const canConfigureChecklist = useOptionalSelectedCompanyCapability('manage_client_configuration', companyId);
   const overrides = layered.settings.filter((setting) => setting.explicit_override).length;
   return (
     <Card>
@@ -138,7 +143,7 @@ function FirmDefaultsCard({ layered, companyId, canAdopt, onAdopt }: {
           {auth?.hasCapability('manage_organization_modules')
             ? <Link className="font-medium text-primary-800 underline underline-offset-4" to={organizationPackagePath(FIRM_DEFAULTS_TAB)}>Firm configuration defaults</Link>
             : <span>An organization admin manages the firm defaults.</span>}
-          {auth?.hasCapability('manage_client_configuration') && (
+          {canConfigureChecklist && (
             <Link className="font-medium text-primary-800 underline underline-offset-4" to={companyCloseoutChecklistPath(companyId)}>Close-out checklist</Link>
           )}
         </p>
@@ -581,7 +586,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                         ) : <SettingControl field={field} value={field.id === rulesFormatKey ? rulesFormat(draft) : formValues[field.id]} editable={editable(field.id)}
                           locked={profile.locked_keys.includes(field.id)} onChange={(value) => changeSetting(field, value)} />}
                         {layeredByKey.has(field.id) && (
-                          <LayeredSettingMeta setting={layeredByKey.get(field.id)!} canReset={editable(field.id)}
+                          <LayeredSettingMeta setting={layeredByKey.get(field.id)!} legacyPinned={layered?.legacy_pinned === true} canReset={editable(field.id)}
                             edited={settingEdited(field, formValues[field.id], baseline[field.id])}
                             portalOff={DORMANT_PORTAL[field.id] && !formValues[DORMANT_PORTAL[field.id].flag] ? DORMANT_PORTAL[field.id].portal : null}
                             onReset={() => setProvenanceChange({ kind: 'reset', key: field.id })} />

@@ -14,7 +14,9 @@ vi.mock('@/services/operating-profile', () => ({
   operatingProfileApi: { get: vi.fn(), update: vi.fn(), updatePrimaryHoursSource: vi.fn() },
 }));
 vi.mock('@/lib/payrollBusinessDate', () => ({ guamBusinessDate: () => '2026-12-07' }));
-const actor = vi.hoisted(() => ({ orgAdmin: true }));
+const actor = vi.hoisted(() => ({ orgAdmin: true, clientConfiguration: true }));
+// The client's own grants (delegated Client management staff have them without a global capability).
+vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useOptionalSelectedCompanyCapability: () => actor.clientConfiguration }));
 vi.mock('@/contexts/AuthContext', () => {
   const auth = () => ({ isAdmin: false, hasCapability: (capability: string) => capability !== 'manage_organization_modules' || actor.orgAdmin });
   return { useAuth: auth, useOptionalAuth: auth };
@@ -77,6 +79,7 @@ const field = (label: string) => screen.getByLabelText(label, { selector: 'selec
 beforeEach(() => {
   vi.resetAllMocks();
   actor.orgAdmin = true;
+  actor.clientConfiguration = true;
   vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture());
 });
 afterEach(cleanup);
@@ -197,10 +200,28 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     expect(await screen.findByText(/Firm defaults adopted, in effect today\./)).toBeTruthy();
   });
 
-  it('tells staff who can’t manage firm defaults who does', async () => {
+  it('tells staff who can’t manage firm defaults who does, and links the checklist only with this client’s grant', async () => {
     actor.orgAdmin = false;
     open();
     expect(await screen.findByText('An organization admin manages the firm defaults.')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Firm configuration defaults' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Close-out checklist' })).toBeTruthy();
+    cleanup();
+    actor.clientConfiguration = false;
+    open();
+    await screen.findByText('An organization admin manages the firm defaults.');
+    expect(screen.queryByRole('link', { name: 'Close-out checklist' })).toBeNull();
+  });
+
+  it('offers Reset to inherited on a legacy-pinned pay setting that shows its workbook layer', async () => {
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture({ layered_settings: { ...fixture().layered_settings!, legacy_pinned: true, settings: [
+      layered('tips.default', 'paid_in_check', 'adapter', { explicit_override: false, inherits: false }),
+      layered('overtime.mode', 'source_reports', 'workbook', { explicit_override: false, inherits: false, inherited_value: 'weekly_split' }),
+      layered('workweek.alignment', 'warn_if_offset', 'workbook', { explicit_override: false, inherits: false, inherited_value: 'aligned' }),
+      ...settings.slice(3).map((setting) => ({ ...setting, provenance: 'Legacy pinned', provenance_key: 'legacy_pinned' as const, explicit_override: false, inherits: false })),
+    ] } }));
+    open();
+    expect(await screen.findByRole('button', { name: 'Reset Overtime calculation mode to inherited' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reset Default tip treatment to inherited' })).toBeTruthy();
   });
 });

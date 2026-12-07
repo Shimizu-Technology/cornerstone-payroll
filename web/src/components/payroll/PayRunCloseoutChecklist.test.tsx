@@ -11,12 +11,13 @@ vi.mock('@/services/closeout-checklists', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/services/closeout-checklists')>(),
   closeoutChecklistsApi: { getRun: vi.fn(), updateRunItem: vi.fn() },
 }));
-const actor = vi.hoisted(() => ({ operations: true, viewAs: false }));
+const actor = vi.hoisted(() => ({ operations: true, viewAs: false, clientConfiguration: true, company: { id: 7, name: 'Example Client', payroll_environment: 'live' } as Record<string, unknown> }));
+vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useOptionalSelectedCompanyCapability: () => actor.clientConfiguration }));
 vi.mock('@/support/grant', () => ({ get supportToken() { return actor.viewAs ? 'a'.repeat(43) : null; } }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({
   hasCapability: (capability: string) => (capability === 'payroll_operations' ? actor.operations : true),
 }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 7, name: 'Example Client', payroll_environment: 'live' } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: actor.company }) }));
 
 const item = (overrides: Partial<RunChecklistItem> = {}): RunChecklistItem => ({
   id: 1, item_key: 'confirm_eftps_deposit', label: 'Confirm EFTPS deposit', category: 'tax_remittance', status: 'pending', assignee: null,
@@ -32,7 +33,7 @@ function open(voided = false) {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  Object.assign(actor, { operations: true, viewAs: false });
+  Object.assign(actor, { operations: true, viewAs: false, clientConfiguration: true, company: { id: 7, name: 'Example Client', payroll_environment: 'live' } });
 });
 afterEach(cleanup);
 
@@ -112,6 +113,20 @@ describe('Pay-run close-out checklist', { timeout: 15_000 }, () => {
     await user.click(within(row).getByRole('button', { name: 'Confirm done' }));
     expect((await within(row).findByRole('alert')).textContent).toBe('This pay run was voided, so its checklist is read-only. Nothing was saved.');
     expect(within(row).getByText('Open')).toBeTruthy();
+  });
+
+  it('explains a read-only test workspace and links the client checklist only with this client’s grant', async () => {
+    actor.company = { id: 7, name: 'Example Practice', test_workspace: true, test_workspace_expired: true };
+    vi.mocked(closeoutChecklistsApi.getRun).mockResolvedValue(run([item()]));
+    open();
+    expect(await screen.findByText('This test workspace has expired. You can review its records; changes are unavailable.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Mark/ })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Change this client’s checklist' })).toBeTruthy();
+    cleanup();
+    actor.clientConfiguration = false;
+    open();
+    await screen.findByText(/test workspace has expired/);
+    expect(screen.queryByRole('link', { name: 'Change this client’s checklist' })).toBeNull();
   });
 
   it('renders nothing for a run without custom items', async () => {

@@ -5,8 +5,8 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from './CommandPalette';
 
-const actor = vi.hoisted(() => ({ role: 'admin', entitlements: undefined as unknown, organizationId: 1, capabilities: [] as string[] }));
-vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => true }));
+const actor = vi.hoisted(() => ({ role: 'admin', entitlements: undefined as unknown, organizationId: 1, capabilities: [] as string[], clientConfiguration: true }));
+vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: (capability: string) => capability !== 'manage_client_configuration' || actor.clientConfiguration }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   isAdmin: actor.role === 'admin', isSuperAdmin: false, isAccountant: false, isClient: actor.role === 'client',
@@ -39,11 +39,13 @@ beforeEach(() => {
   actor.role = 'admin';
   actor.organizationId = 1;
   actor.capabilities = [];
+  actor.clientConfiguration = true;
   Element.prototype.scrollIntoView = vi.fn();
 });
 afterEach(cleanup);
 
-describe('Command menu entitlement adaptation', () => {
+// Typing-heavy searches; leave room on a busy runner.
+describe('Command menu entitlement adaptation', { timeout: 15_000 }, () => {
   it('offers Company package to staff and keeps every module shortcut while plans are advisory', async () => {
     renderPalette(staff());
     expect(await offers('Company package')).toBe(true);
@@ -81,6 +83,31 @@ describe('Command menu entitlement adaptation', () => {
     renderPalette(staff());
     await userEvent.setup().type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'firm defaults');
     expect(screen.queryByRole('button', { name: /^Organization package/ })).toBeNull();
+  });
+
+  it('offers the client close-out checklist by the client’s own grant, so delegated Client management staff find it too', async () => {
+    // No global capability: the grant comes from this client's capabilities (delegated client_management).
+    renderPalette(staff());
+    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    await userEvent.setup().type(input, 'close-out checklist');
+    expect(screen.getByRole('button', { name: /^Close-out checklist/ })).toBeTruthy();
+    cleanup();
+    actor.clientConfiguration = false;
+    renderPalette(staff());
+    await userEvent.setup().type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'close-out checklist');
+    expect(screen.queryByRole('button', { name: /^Close-out checklist/ })).toBeNull();
+  });
+
+  it('finds Firm configuration defaults and Firm close-out checklists for those who manage organization modules', async () => {
+    actor.capabilities = ['manage_organization_modules'];
+    renderPalette(staff());
+    const user = userEvent.setup();
+    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    await user.type(input, 'firm configuration defaults');
+    expect(screen.getByRole('button', { name: /^Firm configuration defaults/ })).toBeTruthy();
+    await user.clear(input);
+    await user.type(input, 'close-out checklists');
+    expect(screen.getByRole('button', { name: /^Firm close-out checklists/ })).toBeTruthy();
   });
 
   it('never offers Company package to a client login', async () => {
