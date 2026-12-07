@@ -104,11 +104,11 @@ const verifyNoticeText: Record<Exclude<VerifyNotice, null>, string> = {
 };
 
 /**
- * "One more step": opens Clerk's verify prompt by itself once per screen view
- * (when `autoStart` turns true), then /auth/me again with a fresh token.
- * If the prompt is closed, it shows a single Verify now button to reopen it.
+ * "One more step": opens Clerk's verify prompt by itself once per screen view,
+ * then /auth/me again with a fresh token. If the prompt is closed, it shows a
+ * single Verify now button to reopen it.
  */
-function MfaVerifyStep({ autoStart = true, requireEnrollment = false }: { autoStart?: boolean; requireEnrollment?: boolean }) {
+function MfaVerifyStep({ requireEnrollment = false }: { requireEnrollment?: boolean }) {
   const { authProblem, refreshUser, signOut } = useAuth();
   const onVerified = useCallback(() => refreshUser({ skipTokenCache: true }), [refreshUser]);
   const verify = useVerifySecondFactor(onVerified, { requireEnrollment });
@@ -132,14 +132,14 @@ function MfaVerifyStep({ autoStart = true, requireEnrollment = false }: { autoSt
   }, [verify]);
 
   useEffect(() => {
-    if (autoStart && !started.current) void verifyNow();
-  }, [autoStart, verifyNow]);
+    if (!started.current) void verifyNow();
+  }, [verifyNow]);
 
   return (
     <div className="mb-6 space-y-4 rounded-2xl border border-neutral-200 bg-neutral-50/60 p-4 sm:p-5">
       <h2 className="text-xl font-semibold text-neutral-900">One more step to keep payroll secure.</h2>
       <p role="status" className="text-base leading-7 text-neutral-800">
-        {notice ? verifyNoticeText[notice] : 'Tap Verify now to finish signing in.'}
+        {notice ? verifyNoticeText[notice] : requireEnrollment ? 'Last step. Enter the new code we text you.' : 'Tap Verify now to finish signing in.'}
       </p>
 
       {authProblem?.signOutFailed && (
@@ -180,11 +180,13 @@ function TroubleLinks({ onSignOut, disabled = false }: { onSignOut: () => void; 
   );
 }
 
+const clerkModalShown = () => Boolean(document.querySelector('.cl-modalBackdrop'));
+
 /** Whether one of Clerk's modals (account settings, or its verify prompt) is on screen. */
 function useClerkModalOpen(): boolean {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(clerkModalShown);
   useEffect(() => {
-    const check = () => setOpen(Boolean(document.querySelector('.cl-modalBackdrop')));
+    const check = () => setOpen(clerkModalShown());
     check();
     const observer = new MutationObserver(check);
     observer.observe(document.body, { childList: true, subtree: true });
@@ -198,10 +200,15 @@ function MfaEnrollmentPrompt() {
   const { user } = useUser();
   const { authProblem, signOut } = useAuth();
   const modalOpen = useClerkModalOpen();
+  const [setUp, setSetUp] = useState(false);
 
-  // Once the phone is added, the last step opens by itself when account
-  // settings close (closing them early would hide the backup codes).
-  if (user?.twoFactorEnabled) return <MfaVerifyStep autoStart={!modalOpen} requireEnrollment />;
+  // Once the phone is added and account settings close (closing them early
+  // would hide the backup codes), move on to the last step for good: the
+  // verify prompt is a Clerk modal too, and must not bring these steps back.
+  useEffect(() => {
+    if (user?.twoFactorEnabled && !modalOpen) setSetUp(true);
+  }, [user?.twoFactorEnabled, modalOpen]);
+  if (setUp) return <MfaVerifyStep requireEnrollment />;
 
   return (
     <div className="mb-6 space-y-4 rounded-2xl border border-neutral-200 bg-neutral-50/60 p-4 sm:p-5">
@@ -211,21 +218,10 @@ function MfaEnrollmentPrompt() {
       </div>
 
       <ol className="list-decimal space-y-2 pl-5 text-base leading-7 text-neutral-800">
-        <li>Tap <span className="font-semibold text-neutral-900">Set up now</span>.</li>
-        <li>
-          Tap <span className="font-semibold text-neutral-900">Security</span>, then add your mobile number under{' '}
-          <span className="font-semibold text-neutral-900">Two-step verification</span>.
-        </li>
-        <li>Type the code we text you.</li>
-        <li>
-          <span className="font-semibold text-neutral-900">Save your backup codes</span> somewhere other than your phone.
-        </li>
-        <li>Close the window, and we&rsquo;ll take you to the last step.</li>
+        <li>Tap Set up now, then add your mobile number.</li>
+        <li>Save your backup codes somewhere other than your phone.</li>
+        <li>Close the window. We&rsquo;ll take you to the last step.</li>
       </ol>
-      <p className="text-sm leading-6 text-neutral-700">
-        Optional: add a <span className="font-semibold text-neutral-900">passkey</span> (Face ID or fingerprint) so next
-        time is one tap.
-      </p>
 
       {authProblem?.signOutFailed && (
         <p role="alert" className="rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-2.5 text-base text-danger-900">
@@ -238,7 +234,7 @@ function MfaEnrollmentPrompt() {
         variant="primary"
         size="lg"
         className="min-h-12 w-full sm:w-auto"
-        onClick={() => clerk.openUserProfile()}
+        onClick={() => clerk.openUserProfile({ __experimental_startPath: '/security' })}
       >
         Set up now
       </Button>

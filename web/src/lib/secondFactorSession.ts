@@ -56,6 +56,15 @@ export function tokenHasVerifiedSecondFactor(token: string | null | undefined): 
 }
 
 /**
+ * Whether a token can be read and shows the second step still unfinished.
+ * A token that can't be read (the local preview's) says nothing either way,
+ * so the API decides.
+ */
+export function tokenShowsUnfinishedSecondFactor(token: string | null | undefined): boolean {
+  return Boolean(token) && tokenClaims(token as string) !== null && !tokenHasVerifiedSecondFactor(token);
+}
+
+/**
  * Fetches fresh tokens until one shows the second step, trying a few times
  * because Clerk can hand back the old token just after the prompt closes.
  */

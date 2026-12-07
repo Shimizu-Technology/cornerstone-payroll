@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { CircleAlert, LoaderCircle, Lock, Power, RefreshCw, ShieldCheck, Timer, UserX, WifiOff, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { SECOND_FACTOR_REVERIFICATION_HINT } from '@/lib/secondFactorSession';
+import { SECOND_FACTOR_REVERIFICATION_HINT, tokenShowsUnfinishedSecondFactor } from '@/lib/secondFactorSession';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, StepUpCancelledError, StepUpRequiredError } from './api';
 import { askManager } from './brand';
 import { useBrand, useEmployeeAuth } from './contexts';
@@ -314,13 +314,16 @@ function VerifyTwoStepScreen({ onVerified, onSignOut, auto }: { onVerified: () =
     let asked = false;
     try {
       // The first attempt only asks for the prompt: this sign-in is known to
-      // lack the second step. After it, a fresh token carries the result.
+      // lack the second step. After it, a fresh token must show it before the
+      // API is asked again; stepUp retries a few times while Clerk catches up.
       await stepUp(async () => {
         if (!asked) {
           asked = true;
           throw new StepUpRequiredError(SECOND_FACTOR_REVERIFICATION_HINT);
         }
-        await getToken({ fresh: true });
+        if (tokenShowsUnfinishedSecondFactor(await getToken({ fresh: true }))) {
+          throw new StepUpRequiredError(SECOND_FACTOR_REVERIFICATION_HINT);
+        }
       });
     } catch (error) {
       setVerifying(false);
@@ -344,7 +347,7 @@ function VerifyTwoStepScreen({ onVerified, onSignOut, auto }: { onVerified: () =
       <TroubleLink onSignOut={onSignOut} disabled={verifying} />
     </>}>
       <p className="emp-lead" role="status">
-        {failed ? 'Something went wrong. Check your internet connection, then tap Verify now.' : 'Tap Verify now to finish signing in.'}
+        {failed ? 'That didn’t finish signing in. Check your internet connection, then tap Verify now.' : 'Tap Verify now to finish signing in.'}
       </p>
       <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
     </FullScreenState>

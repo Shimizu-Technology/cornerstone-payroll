@@ -102,7 +102,7 @@ it('opens the verify step by itself for an enrolled sign-in, then opens payroll 
   vi.stubGlobal('fetch', fetch);
   await renderLogin();
 
-  expect(await screen.findByRole('heading', { name: 'Payroll workspace' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Payroll workspace' }, { timeout: 5000 })).toBeTruthy();
   expect(clerk.reverify).toHaveBeenCalledExactlyOnceWith('second_factor');
   expect(clerk.sessionReload).toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(2);
@@ -119,7 +119,7 @@ it('leaves one Verify now button when the prompt is closed, and asks the API not
   vi.stubGlobal('fetch', fetch);
   await renderLogin();
 
-  expect(await screen.findByRole('heading', { name: verifyTitle })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: verifyTitle }, { timeout: 5000 })).toBeTruthy();
   await waitFor(() => expect((screen.getByRole('button', { name: 'Verify now' }) as HTMLButtonElement).disabled).toBe(false));
   expect(clerk.reverify).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('status').textContent).toBe('Tap Verify now to finish signing in.');
@@ -129,7 +129,7 @@ it('leaves one Verify now button when the prompt is closed, and asks the API not
 
   clerk.reverify.mockResolvedValueOnce(undefined);
   fireEvent.click(screen.getByRole('button', { name: 'Verify now' }));
-  expect(await screen.findByRole('heading', { name: 'Payroll workspace' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Payroll workspace' }, { timeout: 5000 })).toBeTruthy();
   expect(clerk.reverify).toHaveBeenCalledTimes(2);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
@@ -154,7 +154,7 @@ it('keeps sign-out as the fallback on the verify step', async () => {
   );
   await renderLogin();
 
-  expect(await screen.findByRole('heading', { name: verifyTitle })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: verifyTitle }, { timeout: 5000 })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Set up now' })).toBeNull();
   await waitFor(() => expect((screen.getByRole('button', { name: troubleLink }) as HTMLButtonElement).disabled).toBe(false));
   expect(clerk.signOut).not.toHaveBeenCalled();
@@ -163,7 +163,7 @@ it('keeps sign-out as the fallback on the verify step', async () => {
   expect(clerk.signOut).toHaveBeenCalledTimes(1);
 });
 
-it('shows the setup steps without opening the verify step, then verifies by itself once setup closes', async () => {
+it('shows short setup steps, keeps them while account settings are open, then verifies by itself once they close', async () => {
   clerk.getToken.mockImplementation(async (options) => options?.skipCache ? verifiedToken : unenrolledToken);
   clerk.reverify.mockResolvedValue(undefined);
   const fetch = vi.fn<typeof globalThis.fetch>()
@@ -173,29 +173,51 @@ it('shows the setup steps without opening the verify step, then verifies by itse
   const rerender = await renderLogin();
 
   expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
-  expect(screen.getByText(/Save your backup codes/i)).toBeTruthy();
-  expect(screen.getByText(/passkey/i)).toBeTruthy();
+  expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    'Tap Set up now, then add your mobile number.',
+    'Save your backup codes somewhere other than your phone.',
+    'Close the window. We’ll take you to the last step.',
+  ]);
   expect(screen.getByText(/ask your Cornerstone administrator/i)).toBeTruthy();
   expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Set up now', troubleLink]);
   expect(screen.queryByTestId('clerk-sign-in')).toBeNull();
 
-  // Account settings open over the page; the phone gets added inside them.
+  // Account settings open on Security, over the page; the phone gets added inside them.
   const modal = document.createElement('div');
   modal.className = 'cl-modalBackdrop';
   fireEvent.click(screen.getByRole('button', { name: 'Set up now' }));
-  expect(clerk.openUserProfile).toHaveBeenCalledTimes(1);
+  expect(clerk.openUserProfile).toHaveBeenCalledExactlyOnceWith({ __experimental_startPath: '/security' });
   await act(async () => { document.body.appendChild(modal); });
   clerk.user = { twoFactorEnabled: true };
   rerender();
 
-  expect(await screen.findByRole('heading', { name: verifyTitle })).toBeTruthy();
+  // Still the setup steps behind the open window, and no prompt over the backup codes.
+  expect(screen.getByRole('heading', { name: setupTitle })).toBeTruthy();
   expect(clerk.reverify).not.toHaveBeenCalled();
 
   await act(async () => { modal.remove(); });
-  expect(await screen.findByRole('heading', { name: 'Payroll workspace' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Payroll workspace' }, { timeout: 5000 })).toBeTruthy();
   expect(clerk.reverify).toHaveBeenCalledExactlyOnceWith('second_factor');
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(clerk.signOut).not.toHaveBeenCalled();
+});
+
+it('waits for account settings already open when the setup screen appears', async () => {
+  clerk.user = { twoFactorEnabled: true };
+  clerk.getToken.mockImplementation(async (options) => options?.skipCache ? verifiedToken : unenrolledToken);
+  const modal = document.createElement('div');
+  modal.className = 'cl-modalBackdrop';
+  document.body.appendChild(modal);
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(mfaSetup)));
+  await renderLogin();
+
+  expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
+  expect(clerk.reverify).not.toHaveBeenCalled();
+
+  await act(async () => { modal.remove(); });
+  expect(await screen.findByRole('heading', { name: verifyTitle }, { timeout: 5000 })).toBeTruthy();
+  await waitFor(() => expect(clerk.reverify).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole('status').textContent).toBe('Last step. Enter the new code we text you.');
 });
 
 it('does not open the verify step while the fresh token still shows no phone set up', async () => {

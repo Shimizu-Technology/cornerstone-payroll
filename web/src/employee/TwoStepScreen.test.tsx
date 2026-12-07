@@ -76,6 +76,29 @@ describe('TwoStepScreen', () => {
     expect(getToken).toHaveBeenCalledWith({ fresh: true });
   });
 
+  it('does not ask the API again while the fresh token still shows the second step unfinished', async () => {
+    const part = (value: unknown) => btoa(JSON.stringify(value)).replace(/=+$/, '');
+    const stale = `${part({ alg: 'RS256' })}.${part({ two_factor_enabled: true, fva: [5, -1] })}.sig`;
+    let attempts = 0;
+    const stepUp = vi.fn(async <T,>(attempt: () => Promise<T>): Promise<T> => {
+      // Like ClerkAuthBridge: prompt once, then retry the attempt up to three times.
+      for (;;) {
+        try {
+          return await attempt();
+        } catch (error) {
+          if (!(error instanceof StepUpRequiredError)) throw error;
+          attempts += 1;
+          if (attempts > 3) throw new Error('still refused');
+        }
+      }
+    }) as EmployeeAuthValue['stepUp'];
+    const { onRetry } = renderScreen('verify', auth({ stepUp, getToken: async () => stale }), { verify: false, setup: false });
+
+    expect(await screen.findByText(/didn.t finish signing in/)).toBeTruthy();
+    expect(attempts).toBe(4);
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
   it('opens the prompt by itself only once, and a failure shows one line with Verify now', async () => {
     const stepUp = vi.fn().mockRejectedValueOnce(new StepUpCancelledError()).mockRejectedValueOnce(new Error('offline'));
     const auto = { verify: false, setup: false };
@@ -86,7 +109,7 @@ describe('TwoStepScreen', () => {
     const { onRetry } = renderScreen('verify', auth({ stepUp }), auto);
     expect(stepUp).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole('button', { name: 'Verify now' }));
-    expect(await screen.findByText(/Something went wrong/)).toBeTruthy();
+    expect(await screen.findByText(/didn.t finish signing in/)).toBeTruthy();
     expect(onRetry).not.toHaveBeenCalled();
   });
 });

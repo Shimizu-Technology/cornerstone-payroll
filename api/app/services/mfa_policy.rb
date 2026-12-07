@@ -125,13 +125,13 @@ class MfaPolicy
   private_class_method :factor_ages
 
   # Records authentication#mfa_required_denied. Pass the Clerk token payload
-  # so repeats collapse: the same session refused for the same reason (code)
-  # on the same surface within DENIAL_AUDIT_WINDOW is one event, not one per
-  # request or automatic retry. Without a session id, or when the cache can't
+  # so repeats collapse: the same session from the same address, refused for
+  # the same reason (code) on the same surface within DENIAL_AUDIT_WINDOW, is
+  # one event, not one per request or automatic retry. Without a session id, or when the cache can't
   # answer, every denial is still recorded. The request is refused either way.
   def self.record_denial!(user:, source:, subject_name:, payload: nil, request_id: nil, ip_address: nil, user_agent: nil,
     cache: Rails.cache)
-    return unless first_denial_in_window?(user, source, payload, cache)
+    return unless first_denial_in_window?(user, source, payload, ip_address, cache)
 
     # Denial is an organization security event with no tenant context.
     TenantScope.as_system(reason: "Record organization MFA denial") do
@@ -154,13 +154,18 @@ class MfaPolicy
     Rails.logger.warn("[MFA] Could not audit authentication#mfa_required_denied for user=#{user.id} source=#{source}")
   end
 
-  def self.first_denial_in_window?(user, source, payload, cache)
+  # The same session from another address is a separate event (a replayed
+  # token shows up). A write that returns false only means "already recorded"
+  # when the key reads back: Solid Cache swallows transient database errors
+  # and returns false, and those denials must still be audited.
+  def self.first_denial_in_window?(user, source, payload, ip_address, cache)
     sid = payload["sid"] if payload.is_a?(Hash)
     return true unless sid.is_a?(String) && sid.present?
     return true if cache.nil? || cache.is_a?(ActiveSupport::Cache::NullStore)
 
-    key = [ "mfa_denial", user.id, source, denial_body(payload)[:code], Digest::SHA256.hexdigest(sid) ].join(":")
-    cache.write(key, true, unless_exist: true, expires_in: DENIAL_AUDIT_WINDOW) != false
+    key = [ "mfa_denial", user.id, source, denial_body(payload)[:code],
+      Digest::SHA256.hexdigest([ sid, ip_address.to_s ].join("|")) ].join(":")
+    cache.write(key, true, unless_exist: true, expires_in: DENIAL_AUDIT_WINDOW) != false || !cache.exist?(key)
   rescue StandardError
     true
   end

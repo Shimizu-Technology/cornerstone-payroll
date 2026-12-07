@@ -240,8 +240,9 @@ RSpec.describe MfaPolicy do
     let(:denials) { AuditLog.where(action: "authentication#mfa_required_denied", record_id: user.id) }
     let(:unverified) { { "sid" => "sess_one", "two_factor_enabled" => true, "fva" => [ 3, -1 ] } }
 
-    def deny(payload, source: "clerk_session", cache: self.cache)
-      described_class.record_denial!(user: user, source: source, subject_name: user.name, payload: payload, cache: cache)
+    def deny(payload, source: "clerk_session", ip: "192.0.2.10", cache: self.cache)
+      described_class.record_denial!(user: user, source: source, subject_name: user.name, payload: payload,
+        ip_address: ip, cache: cache)
     end
 
     it "audits a session's repeat denials once per window, per reason and surface" do
@@ -249,6 +250,7 @@ RSpec.describe MfaPolicy do
       expect(denials.sole.metadata).to eq("source" => "clerk_session")
 
       expect { deny(unverified, source: "cable_ticket") }.to change(denials, :count).by(1)
+      expect { deny(unverified, ip: "198.51.100.7") }.to change(denials, :count).by(1)
       expect { deny(unverified.merge("sid" => "sess_two")) }.to change(denials, :count).by(1)
       expect { deny(unverified.merge("two_factor_enabled" => false)) }.to change(denials, :count).by(1)
 
@@ -265,6 +267,14 @@ RSpec.describe MfaPolicy do
       broken = instance_double(ActiveSupport::Cache::MemoryStore)
       allow(broken).to receive(:write).and_raise(StandardError, "cache down")
       expect { 2.times { deny(unverified, cache: broken) } }.to change(denials, :count).by(2)
+    end
+
+    it "still audits when Solid Cache swallows a transient database error" do
+      solid = SolidCache::Store.new(error_handler: ->(**) {})
+      # Every cache read and write fails inside Solid Cache's own failsafe, as in an outage.
+      allow(solid).to receive(:with_connection_for).and_raise(ActiveRecord::ConnectionNotEstablished)
+
+      expect { 2.times { deny(unverified, cache: solid) } }.to change(denials, :count).by(2)
     end
   end
 end

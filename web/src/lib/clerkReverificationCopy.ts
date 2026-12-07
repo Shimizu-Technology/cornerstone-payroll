@@ -11,7 +11,7 @@ type Localization = NonNullable<ComponentProps<typeof ClerkProvider>['localizati
 export const reverificationCopy: Localization['reverification'] = {
   phoneCodeMfa: {
     title: 'Verify it’s you',
-    subtitle: 'Enter the code we texted to your phone.',
+    subtitle: 'Enter the newest code we texted to your phone.',
     formTitle: 'Code',
     resendButton: 'Didn’t get a text? Send it again',
   },
