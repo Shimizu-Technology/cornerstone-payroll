@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -9,6 +9,7 @@ import { centsToDollarsInput, formatCents, parseDollarsToCents, PAYMENT_STATUS_L
 import { formatGuamDate } from '@/lib/utils';
 import { taxPracticeApi, type TaxReturnDetail } from '@/services/tax-practice';
 import { CheckboxRow, FieldGroup } from './TaxFormParts';
+import { useReturnDraft } from './useReturnDraft';
 
 interface LineDraft { key: number; label: string; amount: string }
 
@@ -42,7 +43,8 @@ type FieldErrors = Record<string, string>;
  * balance due; a waived fee stays waived.
  */
 export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDetail; onSaved: (saved: TaxReturnDetail) => void }): ReactElement {
-  const [draft, setDraft] = useState<FeeDraft>(() => draftFrom(taxReturn));
+  // Unsaved fee edits survive a reload (an invoice payment sync); untouched fields, like the synced amount paid, follow it.
+  const { draft, edit, settle } = useReturnDraft(taxReturn, draftFrom);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<string>();
   const [saved, setSavedNote] = useState(false);
@@ -50,10 +52,8 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
   const running = useRef(false);
   const nextKey = useRef(1000);
 
-  useEffect(() => { setDraft(draftFrom(taxReturn)); }, [taxReturn]);
-
   const update = (changes: Partial<FeeDraft>) => {
-    setDraft((current) => ({ ...current, ...changes }));
+    edit(changes);
     setSavedNote(false);
   };
   const updateLine = (key: number, changes: Partial<LineDraft>) =>
@@ -85,12 +85,14 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
     setBusy(true);
     setFailure(undefined);
     try {
-      onSaved(await taxPracticeApi.updateReturn(taxReturn.id, {
+      const next = await taxPracticeApi.updateReturn(taxReturn.id, {
         base_fee_cents: base, fee_line_items: lines, discount_amount_cents: discount,
         discount_reason: discount > 0 ? draft.discountReason.trim() : null, amount_paid_cents: paid,
         // Without a waiver the server sets the status from the amounts.
         payment_status: draft.waived ? 'waived' : 'unpaid', payment_notes: draft.paymentNotes.trim() || null,
-      }));
+      });
+      settle();
+      onSaved(next);
       setSavedNote(true);
     } catch (error) {
       setFailure(`${validationMessage(error, 'The fees couldn’t be saved.')} Nothing was saved.`);

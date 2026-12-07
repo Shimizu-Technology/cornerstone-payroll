@@ -216,6 +216,19 @@ describe('ApiClient company identity', (): void => {
     for (const call of fetchMock.mock.calls.slice(1)) expect(new Headers(call[1]?.headers).get('X-Finance-Book-Id')).toBe('9');
   });
 
+  it('lets one request name its own financial book without changing the active one', async (): Promise<void> => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    apiClient.setActiveOrganizationId(2);
+    apiClient.setActiveFinanceBookId(9);
+    await apiClient.get('/admin/invoice_recipients', { active: true }, { financeBookId: 10 });
+    await apiClient.get('/admin/invoice_recipients', { active: true });
+
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Finance-Book-Id')).toBe('10');
+    expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-Finance-Book-Id')).toBe('9');
+  });
+
   it('sends the selected book on finance JSON, upload, and download requests', async (): Promise<void> => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));

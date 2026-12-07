@@ -18,6 +18,12 @@ import { useSingleFlight } from './useSingleFlight';
 
 const CATEGORIES = Object.keys(DOCUMENT_CATEGORY_LABELS) as TaxDocumentCategory[];
 
+/** Adds documents not already listed, so an upload followed by "Show more documents" never lists a file twice. */
+function mergeDocuments(current: TaxDocument[] | undefined, added: TaxDocument[]): TaxDocument[] {
+  const seen = new Set((current ?? []).map((document) => document.id));
+  return [...(current ?? []), ...added.filter((document) => !seen.has(document.id))];
+}
+
 /** A failed upload, in plain English, with what to do next. */
 function uploadProblem(error: unknown): string {
   const code = errorCode(error);
@@ -257,7 +263,7 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
     try {
       const page = await taxPracticeApi.listDocuments(returnId, { after_id: nextAfterId });
       if (generation.current !== started) return;
-      setDocuments((current) => [...(current ?? []), ...page.documents]);
+      setDocuments((current) => mergeDocuments(current, page.documents));
       setNextAfterId(page.nextAfterId);
     } catch {
       setNotice('More documents couldn’t be loaded. Try again.');
@@ -298,7 +304,7 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
         </p>
       </div>
       <UploadForm returnId={returnId} onUploaded={(document) => {
-        setDocuments((current) => [...(current ?? []), document]);
+        setDocuments((current) => mergeDocuments(current, [document]));
         setNotice(`${document.filename} was uploaded. It can be opened once the virus scan finds it clean.`);
       }} />
       <div aria-live="polite">{notice && <Alert tone="success">{notice}</Alert>}</div>

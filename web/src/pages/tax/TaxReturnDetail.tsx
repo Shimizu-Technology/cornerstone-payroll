@@ -38,6 +38,8 @@ export function TaxReturnDetail(): ReactElement {
   const [loadError, setLoadError] = useState<{ message: string; missing: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
+  const [stagesFailed, setStagesFailed] = useState(false);
+  const [stagesAttempt, setStagesAttempt] = useState(0);
   const [notice, setNotice] = useState<string>();
   const valid = Number.isSafeInteger(returnId) && returnId > 0;
 
@@ -63,11 +65,12 @@ export function TaxReturnDetail(): ReactElement {
 
   useEffect(() => {
     const controller = new AbortController();
+    setStagesFailed(false);
     taxPracticeApi.listWorkflowStages(controller.signal)
       .then((next) => { if (!controller.signal.aborted) setStages(next); })
-      .catch(() => undefined);
+      .catch(() => { if (!controller.signal.aborted) setStagesFailed(true); });
     return () => controller.abort();
-  }, []);
+  }, [stagesAttempt]);
 
   // A save answers with the whole return; one from a return the user has since left is dropped.
   const saved = useCallback((next: TaxReturnRecord) => {
@@ -132,7 +135,7 @@ export function TaxReturnDetail(): ReactElement {
         </Button>
       </div>
 
-      {isNotice && <TaxNoticeRoutingCue routing={taxReturn.notice_routing} />}
+      {isNotice && <TaxNoticeRoutingCue routing={taxReturn.notice_routing} where="page" />}
       {notice && <Alert tone="success" role="status">{notice}</Alert>}
       {loadError && <Alert tone="error">The latest changes couldn’t be loaded. What you see may be out of date.</Alert>}
 
@@ -143,7 +146,13 @@ export function TaxReturnDetail(): ReactElement {
       {/* Every panel is keyed by the return, so nothing from the last return carries over. */}
       {tab === 'overview' && (
         <div key={taxReturn.id} className="space-y-5">
-          <TaxReturnStagePanel taxReturn={taxReturn} stages={stages} onSaved={saved} />
+          <TaxReturnStagePanel
+            taxReturn={taxReturn}
+            stages={stages}
+            stagesFailed={stagesFailed}
+            onRetryStages={() => setStagesAttempt((value) => value + 1)}
+            onSaved={saved}
+          />
           <TaxReturnFilingPanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnOutcomePanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnFacts taxReturn={taxReturn} />

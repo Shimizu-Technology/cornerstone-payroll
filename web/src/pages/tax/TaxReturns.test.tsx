@@ -111,6 +111,30 @@ describe('Returns pipeline', () => {
     expect((within(restored).getByLabelText('Form (optional)') as HTMLInputElement).value).toBe('1040');
   });
 
+  it('never carries one client’s saved draft over to another client', async () => {
+    sessionStorage.setItem('tax-practice:3:1:new-return-draft', JSON.stringify({
+      tax_client_id: 4, client_name: 'Other Sample Client', tax_year: '2024', return_type: 'notice', form_type: '1120',
+      notes: 'Private note about client A', notice_number: 'CP-A-001', payroll_notice_reference: 'AGENCY-A-7',
+    }));
+    renderList('/tax/returns?client=5&new=return');
+    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
+    expect(within(dialog).queryByText(/We kept the return you were creating/)).toBeNull();
+    expect(await within(dialog).findByText('Sample Taxpayer')).toBeTruthy();
+    expect((within(dialog).getByLabelText('Form (optional)') as HTMLInputElement).value).toBe('');
+    expect((within(dialog).getByLabelText('Notes for your team (optional)') as HTMLTextAreaElement).value).toBe('');
+    expect((within(dialog).getByLabelText('Tax year') as HTMLInputElement).value).not.toBe('2024');
+    expect(within(dialog).queryByLabelText('Notice number (optional)')).toBeNull();
+    expect(sessionStorage.getItem('tax-practice:3:1:new-return-draft') ?? '').not.toContain('client A');
+  });
+
+  it('keeps a saved draft for the same client', async () => {
+    sessionStorage.setItem('tax-practice:3:1:new-return-draft', JSON.stringify({ tax_client_id: 5, client_name: 'Sample Taxpayer', form_type: '1040-SR' }));
+    renderList('/tax/returns?client=5&new=return');
+    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
+    expect(within(dialog).getByText(/We kept the return you were creating/)).toBeTruthy();
+    expect((within(dialog).getByLabelText('Form (optional)') as HTMLInputElement).value).toBe('1040-SR');
+  });
+
   it('asks for the client before creating, and explains a duplicate return plainly', async () => {
     mocks.api.listClients.mockResolvedValue({ items: [{ id: 5, display_name: 'Sample Taxpayer' }], page: 1, perPage: 8, total: 1 });
     mocks.api.createReturn.mockRejectedValue(new ApiError('Validation failed', 422, undefined, { code: 'tax_return_duplicate' }));

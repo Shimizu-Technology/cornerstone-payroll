@@ -129,6 +129,8 @@ export function resolveApiUrl(baseUrl: string, endpoint: string, origin = global
 
 interface RequestOptions extends RequestInit {
   authToken?: string | null;
+  /** This request's financial book, in place of the active one (for a screen that bills from a book it chose itself). */
+  financeBookId?: number;
   params?: Record<string, string | number | boolean | undefined>;
   companyId?: number | null;
   notifyMaintenance?: boolean;
@@ -249,7 +251,7 @@ class ApiClient {
     this.activeFinanceBookId = financeBookId;
   }
 
-  private financeHeaders(endpoint: string): Record<string, string> {
+  private financeHeaders(endpoint: string, financeBookId?: number): Record<string, string> {
     // Client profitability is organization-wide but keeps its own saved
     // financial book, so it gets the selected organization and nothing else.
     if (/^\/admin\/client_profitability(\/|$)/.test(endpoint)) {
@@ -258,7 +260,7 @@ class ApiClient {
     if (!/^\/admin\/(invoice|expense|finance_)/.test(endpoint)) return {};
     return {
       ...(this.activeOrganizationId ? { 'X-Organization-Id': String(this.activeOrganizationId) } : {}),
-      ...(this.activeFinanceBookId ? { 'X-Finance-Book-Id': String(this.activeFinanceBookId) } : {}),
+      ...((financeBookId ?? this.activeFinanceBookId) ? { 'X-Finance-Book-Id': String(financeBookId ?? this.activeFinanceBookId) } : {}),
     };
   }
 
@@ -297,10 +299,10 @@ class ApiClient {
   }
 
   private async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-    const { params, companyId, notifyMaintenance, authToken, ...fetchOptions } = options;
+    const { params, companyId, notifyMaintenance, authToken, financeBookId, ...fetchOptions } = options;
     const activeCompanyAtRequest = this.activeCompanyId;
     const initiatingCompanyId = companyId === undefined ? activeCompanyAtRequest : companyId;
-    const financeHeaders = this.financeHeaders(endpoint);
+    const financeHeaders = this.financeHeaders(endpoint, financeBookId);
     const url = this.buildUrl(endpoint, params);
 
     const headers: HeadersInit = {
@@ -362,7 +364,7 @@ class ApiClient {
   async get<T>(
     endpoint: string,
     params?: Record<string, string | number | boolean | undefined>,
-    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken'> = {},
+    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken' | 'financeBookId'> = {},
   ): Promise<T> {
     return this.request<T>(endpoint, { method: 'GET', params, ...options });
   }
@@ -6304,8 +6306,8 @@ export const financeBooksApi = {
 };
 
 export const invoiceRecipientsApi = {
-  list: (params?: { active?: boolean }) =>
-    api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params),
+  list: (params?: { active?: boolean }, options: { financeBookId?: number; signal?: AbortSignal } = {}) =>
+    api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params, options),
   get: (id: number) =>
     api.get<{ invoice_recipient: InvoiceRecipient }>(`/admin/invoice_recipients/${id}`),
   create: (data: InvoiceRecipientPayload) =>

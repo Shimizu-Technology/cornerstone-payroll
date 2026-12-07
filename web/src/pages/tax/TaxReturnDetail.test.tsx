@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   api: {
     getReturn: vi.fn(), updateReturn: vi.fn(), transitionReturn: vi.fn(), listWorkflowStages: vi.fn(), listReturnEvents: vi.fn(),
     createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(),
-    listConsents: vi.fn(), getInvoiceLink: vi.fn(), listClients: vi.fn(),
+    listConsents: vi.fn(), getInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), listClients: vi.fn(),
   },
   user: { id: 3, role: 'org_admin', organization_modules: [] as string[], capabilities: [] as string[] },
 }));
@@ -118,7 +118,9 @@ describe('Notice Responses', () => {
     renderDetail();
     const cue = await screen.findByRole('region', { name: 'Where this notice belongs' });
     expect(within(cue).getByText(/Log it in Payroll Agency Notices, not here/)).toBeTruthy();
-    expect(within(cue).getByText(/941, W-1, SSA, W-2 and Guam Department of Labor notices/)).toBeTruthy();
+    expect(within(cue).getByText(/Notices about Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters belong in Payroll Agency Notices/)).toBeTruthy();
+    // On the return's page the reference field is under Edit details, not "below".
+    expect(within(cue).getByText(/“Payroll notice reference” under Edit details/)).toBeTruthy();
     expect(within(cue).getByText(/Income-tax and Guam GRT notices stay here/)).toBeTruthy();
   });
 
@@ -174,6 +176,70 @@ describe('Return page', () => {
       discount_reason: 'Returning client', amount_paid_cents: 10000, payment_status: 'unpaid',
     })));
     expect(await screen.findByText('Saved.')).toBeTruthy();
+  });
+
+  it('keeps unsaved filing edits when another panel saves', async () => {
+    mocks.api.updateReturn.mockResolvedValue(record({ tax_outcome_status: 'no_balance', updated_at: '2026-12-08T00:00:00Z' }));
+    renderDetail();
+    await userEvent.type(await screen.findByLabelText('Guam DRT confirmation number'), 'DRT-UNSAVED-1');
+    await userEvent.selectOptions(screen.getByLabelText('Result'), 'no_balance');
+    await userEvent.click(screen.getByRole('button', { name: 'Save outcome' }));
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { tax_outcome_status: 'no_balance', tax_outcome_amount_cents: 0, tax_outcome_notes: null }));
+    expect(await screen.findByText('Saved.')).toBeTruthy();
+    expect((screen.getByLabelText('Guam DRT confirmation number') as HTMLInputElement).value).toBe('DRT-UNSAVED-1');
+  });
+
+  it('lets an untouched filing field follow a signature marked in the stage panel, keeping typed confirmations', async () => {
+    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('Refused', 422, undefined, { code: 'signature_required_before_filing' }));
+    mocks.api.updateReturn.mockResolvedValueOnce(record({ signature_status: 'signed', signed_at: '2026-12-08T00:00:00Z' }));
+    renderDetail();
+    await userEvent.type(await screen.findByLabelText('Guam DRT confirmation number'), 'DRT-TYPED-2');
+    const move = screen.getByLabelText('Move to');
+    await waitFor(() => expect(within(move).getByRole('option', { name: /Ready to File/ })).toBeTruthy());
+    await userEvent.selectOptions(move, '2');
+    await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark as signed' }));
+    await waitFor(() => expect((screen.getByLabelText('Taxpayer’s signature') as HTMLSelectElement).value).toBe('signed'));
+    expect((screen.getByLabelText('Guam DRT confirmation number') as HTMLInputElement).value).toBe('DRT-TYPED-2');
+
+    mocks.api.updateReturn.mockResolvedValueOnce(record({ signature_status: 'signed', drt_confirmation: 'DRT-TYPED-2' }));
+    await userEvent.click(screen.getByRole('button', { name: /Save filing details/ }));
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenLastCalledWith(71, expect.objectContaining({ signature_status: 'signed', drt_confirmation: 'DRT-TYPED-2' })));
+  });
+
+  it('keeps unsaved fee edits when a payment sync reloads the return, and follows the return again once saved', async () => {
+    mocks.user.organization_modules = ['org.tax_practice', 'org.firm_ops'];
+    mocks.user.capabilities = ['manage_organization'];
+    const linked = { tax_return_id: 71, linked: true, invoice_id: 401, invoice_number: 'INV-0042', status: 'sent', total: '250.0', amount_paid: '250.0', balance_due: '0.0', paid: true, invoice_recipient_id: 501, recipient_tax_practice_origin: true, finance_book_id: 9 };
+    mocks.api.getInvoiceLink.mockResolvedValue(linked);
+    mocks.api.syncInvoicePayment.mockResolvedValue({ return: { id: 71, amount_paid_cents: 25000, paid_at: null }, invoice_link: linked });
+    renderDetail('/tax/returns/71/fees');
+    const base = await screen.findByLabelText('Base fee ($)');
+    await userEvent.clear(base);
+    await userEvent.type(base, '300');
+    mocks.api.getReturn.mockResolvedValue(record({ amount_paid_cents: 25000, payment_status: 'paid', updated_at: '2026-12-08T00:00:00Z' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Sync payments now/ }));
+    await waitFor(() => expect(mocks.api.getReturn).toHaveBeenCalledTimes(2));
+    // The edited base fee is kept; the untouched amount paid follows the synced return.
+    await waitFor(() => expect((screen.getByLabelText('Amount paid so far ($)') as HTMLInputElement).value).toBe('250.00'));
+    expect((screen.getByLabelText('Base fee ($)') as HTMLInputElement).value).toBe('300');
+
+    mocks.api.updateReturn.mockResolvedValue(record({ base_fee_cents: 30000, amount_paid_cents: 25000, payment_status: 'paid' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save fees' }));
+    // The save never sends a stale copy of the synced payment.
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, expect.objectContaining({ base_fee_cents: 30000, amount_paid_cents: 25000 })));
+    expect(await screen.findByText('Saved.')).toBeTruthy();
+    expect((screen.getByLabelText('Base fee ($)') as HTMLInputElement).value).toBe('300.00');
+  });
+
+  it('says when stages couldn’t load instead of claiming there are none', async () => {
+    mocks.api.listWorkflowStages.mockRejectedValueOnce(new ApiError('Offline', 0));
+    renderDetail();
+    expect(await screen.findByText(/Stages couldn’t load, so the return can’t be moved right now/)).toBeTruthy();
+    expect(within(screen.getByLabelText('Move to')).getByRole('option', { name: 'Stages couldn’t load' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await within(screen.getByLabelText('Move to')).findByRole('option', { name: /Ready to File/ })).toBeTruthy();
+    expect(screen.queryByText(/Stages couldn’t load/)).toBeNull();
   });
 
   it('shows the append-only history on its tab', async () => {

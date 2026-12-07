@@ -63,6 +63,14 @@ function scopeLabel(consent: TaxConsent, returnId?: number): string {
   return 'All of the client’s returns';
 }
 
+/** Whether a consent's scope reaches the open return: the whole client, this return, its tax year, or every year. */
+function coversReturn(consent: TaxConsent, returnId: number, returnYear?: number): boolean {
+  if (CONSENT_PURPOSES[consent.purpose_key]?.clientWide) return true;
+  if (consent.tax_return_id) return consent.tax_return_id === returnId;
+  if (consent.tax_year) return consent.tax_year === returnYear;
+  return true;
+}
+
 interface ConsentForm {
   kind: TaxConsentKind;
   purpose: TaxConsentPurpose;
@@ -412,6 +420,7 @@ export function TaxConsentManager({ clientId, returnId, returnYear, purpose, tit
                         <FileSignature aria-hidden="true" className="h-4 w-4 shrink-0 text-neutral-500" />
                         <span className="font-semibold text-neutral-950">{CONSENT_PURPOSES[consent.purpose_key]?.label ?? 'Consent'}</span>
                         <Badge variant={STATUS[consent.status].variant}>{STATUS[consent.status].label}</Badge>
+                        {returnId && !coversReturn(consent, returnId, returnYear) && <Badge variant="outline">Does not cover this return</Badge>}
                       </span>
                       <span className="mt-1 block break-words">
                         Signed by <span className="font-semibold">{consent.signer_name}</span> on {formatGuamDate(consent.granted_at)}

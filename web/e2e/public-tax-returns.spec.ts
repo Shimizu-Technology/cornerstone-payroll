@@ -316,7 +316,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'New notice response' }).click();
       await expectFooterOnScreen(page, 'New notice response', 'Create notice response', viewport.height);
       const dialog = page.getByRole('dialog', { name: 'New notice response' });
-      await expect(dialog.getByRole('region', { name: 'Where this notice belongs' })).toContainText('941, W-1, SSA, W-2');
+      await expect(dialog.getByRole('region', { name: 'Where this notice belongs' })).toContainText('Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters');
       if (phone) expect(await smallTargets(page, '[role="dialog"] button')).toEqual([]);
       await dialog.getByRole('button', { name: 'Sample Taxpayer' }).click();
       await dialog.getByLabel('Tax year').fill('2026');

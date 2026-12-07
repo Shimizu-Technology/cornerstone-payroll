@@ -62,11 +62,15 @@ describe('Invoice Center link', () => {
 
   it('explains the §7216 consent needed to bill an existing customer', async () => {
     mocks.api.getInvoiceLink.mockResolvedValue({ tax_return_id: 71, linked: false });
+    mocks.books.mockResolvedValue({ finance_books: [{ id: 9, name: 'Firm book', active: true }], effective_finance_book_id: 9 });
     mocks.recipients.mockResolvedValue({ invoice_recipients: [{ id: 601, name: 'Example Holdings' }] });
     mocks.api.createInvoiceLink.mockRejectedValue(new ApiError('Refused', 403, undefined, { code: 'tax_consent_required' }));
     renderPanel();
     await userEvent.click(await screen.findByRole('radio', { name: 'An existing customer' }));
-    await userEvent.selectOptions(await screen.findByLabelText('Invoice Center customer'), '601');
+    await screen.findByRole('option', { name: 'Example Holdings' });
+    // With one open book, customers come from that book, named explicitly.
+    expect(mocks.recipients).toHaveBeenCalledWith({ active: true }, { financeBookId: 9, signal: expect.any(AbortSignal) });
+    await userEvent.selectOptions(screen.getByLabelText('Invoice Center customer'), '601');
     await userEvent.click(screen.getByRole('button', { name: /Create invoice/ }));
     expect(await screen.findByText(/needs their signed Use consent for other firm services covering this return/)).toBeTruthy();
     expect(mocks.api.createInvoiceLink).toHaveBeenCalledWith(71, expect.objectContaining({ invoice_recipient_id: 601 }));
@@ -112,5 +116,58 @@ describe('Invoice Center link', () => {
     renderPanel();
     expect(screen.queryByRole('heading', { name: 'Invoice Center' })).toBeNull();
     expect(mocks.api.getInvoiceLink).not.toHaveBeenCalled();
+  });
+
+  it('loads customers from the chosen book and reloads them when the book changes', async () => {
+    sessionStorage.setItem('tax-practice:3:1:invoice-finance-book', '10');
+    mocks.api.getInvoiceLink.mockImplementation(async (_id: number, bookId?: number) => {
+      if (!bookId) throw new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' });
+      return { tax_return_id: 71, linked: false };
+    });
+    mocks.books.mockResolvedValue({ finance_books: [{ id: 9, name: 'Firm book', active: true }, { id: 10, name: 'Second book', active: true }], effective_finance_book_id: 9 });
+    mocks.recipients.mockImplementation(async (_params: unknown, options: { financeBookId?: number }) => ({
+      invoice_recipients: options.financeBookId === 10 ? [{ id: 610, name: 'Second Book Customer' }] : [{ id: 690, name: 'Firm Book Customer' }],
+    }));
+    renderPanel();
+    await userEvent.click(await screen.findByRole('radio', { name: 'An existing customer' }));
+    expect(await screen.findByRole('option', { name: 'Second Book Customer' })).toBeTruthy();
+    expect(mocks.recipients).toHaveBeenCalledWith({ active: true }, { financeBookId: 10, signal: expect.any(AbortSignal) });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Choose another financial book' }));
+    await userEvent.selectOptions(await screen.findByLabelText('Financial book for tax invoices'), '9');
+    await userEvent.click(await screen.findByRole('radio', { name: 'An existing customer' }));
+    expect(await screen.findByRole('option', { name: 'Firm Book Customer' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Second Book Customer' })).toBeNull();
+    expect(mocks.recipients).toHaveBeenLastCalledWith({ active: true }, { financeBookId: 9, signal: expect.any(AbortSignal) });
+  });
+
+  it('forgets a remembered book the server refuses and asks for another', async () => {
+    sessionStorage.setItem('tax-practice:3:1:invoice-finance-book', '10');
+    mocks.api.getInvoiceLink.mockImplementation(async (_id: number, bookId?: number) => {
+      if (bookId !== 9) throw new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' });
+      return { tax_return_id: 71, linked: false };
+    });
+    mocks.books.mockResolvedValue({ finance_books: [{ id: 9, name: 'Firm book', active: true }, { id: 10, name: 'Second book', active: true }], effective_finance_book_id: 9 });
+    renderPanel();
+    expect(await screen.findByText(/The financial book chosen before can’t bill tax returns for you any more/)).toBeTruthy();
+    expect(sessionStorage.getItem('tax-practice:3:1:invoice-finance-book')).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText('Financial book for tax invoices'), '9');
+    expect(await screen.findByRole('button', { name: /Create invoice/ })).toBeTruthy();
+    expect(sessionStorage.getItem('tax-practice:3:1:invoice-finance-book')).toBe('9');
+  });
+
+  it('asks for another book when a create is refused for the remembered book', async () => {
+    sessionStorage.setItem('tax-practice:3:1:invoice-finance-book', '10');
+    mocks.api.getInvoiceLink.mockImplementation(async (_id: number, bookId?: number) => {
+      if (!bookId) throw new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' });
+      return { tax_return_id: 71, linked: false };
+    });
+    mocks.api.createInvoiceLink.mockRejectedValue(new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' }));
+    mocks.books.mockResolvedValue({ finance_books: [{ id: 9, name: 'Firm book', active: true }, { id: 10, name: 'Second book', active: true }], effective_finance_book_id: 9 });
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: /Create invoice/ }));
+    expect(await screen.findByLabelText('Financial book for tax invoices')).toBeTruthy();
+    expect(screen.getByText(/can’t bill tax returns for you any more/)).toBeTruthy();
+    expect(sessionStorage.getItem('tax-practice:3:1:invoice-finance-book')).toBeNull();
   });
 });

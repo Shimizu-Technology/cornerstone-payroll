@@ -341,7 +341,8 @@ export function TaxReturns(): ReactElement {
         open={creating}
         stages={stages}
         startAsNotice={params.get('new') === 'notice'}
-        client={clientId && clientName?.id === clientId ? clientName : null}
+        clientId={clientId ?? null}
+        clientName={clientId && clientName?.id === clientId ? clientName.name : undefined}
         onClose={() => setParam({ new: null })}
         onSaved={(saved) => navigate(taxReturnPath(saved.id), { replace: true })}
       />

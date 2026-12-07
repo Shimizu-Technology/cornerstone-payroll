@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { useState, type FormEvent, type ReactElement } from 'react';
 import { ArrowRightLeft, PenLine } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -17,6 +17,7 @@ import {
   type TaxWorkflowStage,
 } from '@/services/tax-practice';
 import { DetailItem } from './TaxFormParts';
+import { useReturnDraft } from './useReturnDraft';
 import { useSingleFlight } from './useSingleFlight';
 
 const SIGNATURE_REFUSAL = 'signature_required_before_filing';
@@ -44,7 +45,14 @@ function SignatureNeeded({ status, onMark, busy }: { status?: TaxSignatureStatus
 }
 
 /** Where the return is in the practice's workflow, and moving it on. */
-export function TaxReturnStagePanel({ taxReturn, stages, onSaved }: PanelProps & { stages: TaxWorkflowStage[] }): ReactElement {
+interface StagePanelProps extends PanelProps {
+  stages: TaxWorkflowStage[];
+  /** The stage list couldn't load: say so instead of claiming there's no other stage. */
+  stagesFailed?: boolean;
+  onRetryStages?: () => void;
+}
+
+export function TaxReturnStagePanel({ taxReturn, stages, stagesFailed = false, onRetryStages, onSaved }: StagePanelProps): ReactElement {
   const [target, setTarget] = useState('');
   const [busy, run] = useSingleFlight();
   const [failure, setFailure] = useState<string>();
@@ -103,10 +111,16 @@ export function TaxReturnStagePanel({ taxReturn, stages, onSaved }: PanelProps &
           </Badge>
         </div>
       </div>
+      {stagesFailed && (
+        <Alert tone="error" className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span>Stages couldn’t load, so the return can’t be moved right now.</span>
+          {onRetryStages && <Button type="button" variant="outline" onClick={onRetryStages}>Try again</Button>}
+        </Alert>
+      )}
       <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
         <div className="sm:w-80">
           <Select label="Move to" value={target} disabled={busy || choices.length === 0} onChange={(event) => { setTarget(event.target.value); setSignatureRefused(false); setFailure(undefined); }}>
-            <option value="">{choices.length === 0 ? 'No other active stage' : 'Choose a stage'}</option>
+            <option value="">{stagesFailed ? 'Stages couldn’t load' : choices.length === 0 ? 'No other active stage' : 'Choose a stage'}</option>
             {choices.map((stage) => (
               <option key={stage.id} value={stage.id}>{stage.name}{stage.requires_signature_before_entry ? ' (needs signature)' : ''}</option>
             ))}
@@ -130,26 +144,25 @@ export function TaxReturnStagePanel({ taxReturn, stages, onSaved }: PanelProps &
   );
 }
 
+interface FilingDraft { signature: TaxSignatureStatus; filing: TaxReturnFilingStatus; drt: string; irs: string }
+
+const filingDraft = (taxReturn: TaxReturnDetail): FilingDraft => ({
+  signature: taxReturn.signature_status ?? 'not_needed', filing: taxReturn.filing_status ?? 'not_filed',
+  drt: taxReturn.drt_confirmation ?? '', irs: taxReturn.irs_confirmation ?? '',
+});
+
 /** Signature, filing status and the agencies' confirmation numbers. */
 export function TaxReturnFilingPanel({ taxReturn, onSaved }: PanelProps): ReactElement {
-  const [signature, setSignature] = useState<TaxSignatureStatus>(taxReturn.signature_status ?? 'not_needed');
-  const [filing, setFiling] = useState<TaxReturnFilingStatus>(taxReturn.filing_status ?? 'not_filed');
-  const [drt, setDrt] = useState(taxReturn.drt_confirmation ?? '');
-  const [irs, setIrs] = useState(taxReturn.irs_confirmation ?? '');
+  // Unsaved edits here survive a save in another panel; untouched fields follow it.
+  const { draft, edit, settle } = useReturnDraft(taxReturn, filingDraft);
   const [busy, run] = useSingleFlight();
   const [failure, setFailure] = useState<string>();
   const [signatureRefused, setSignatureRefused] = useState(false);
   const [saved, setSavedNote] = useState(false);
+  const change = (changes: Partial<FilingDraft>) => { edit(changes); setSavedNote(false); };
 
-  useEffect(() => {
-    setSignature(taxReturn.signature_status ?? 'not_needed');
-    setFiling(taxReturn.filing_status ?? 'not_filed');
-    setDrt(taxReturn.drt_confirmation ?? '');
-    setIrs(taxReturn.irs_confirmation ?? '');
-  }, [taxReturn]);
-
-  const filedChoice = FILED_STATUSES.includes(filing);
-  const needsSignature = filedChoice && !signatureComplete(signature);
+  const filedChoice = FILED_STATUSES.includes(draft.filing);
+  const needsSignature = filedChoice && !signatureComplete(draft.signature);
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -158,9 +171,12 @@ export function TaxReturnFilingPanel({ taxReturn, onSaved }: PanelProps): ReactE
       setSignatureRefused(false);
       setSavedNote(false);
       try {
-        onSaved(await taxPracticeApi.updateReturn(taxReturn.id, {
-          signature_status: signature, filing_status: filing, drt_confirmation: drt.trim() || null, irs_confirmation: irs.trim() || null,
-        }));
+        const next = await taxPracticeApi.updateReturn(taxReturn.id, {
+          signature_status: draft.signature, filing_status: draft.filing, drt_confirmation: draft.drt.trim() || null,
+          irs_confirmation: draft.irs.trim() || null,
+        });
+        settle();
+        onSaved(next);
         setSavedNote(true);
       } catch (error) {
         if (errorCode(error) === SIGNATURE_REFUSAL) setSignatureRefused(true);
@@ -179,21 +195,21 @@ export function TaxReturnFilingPanel({ taxReturn, onSaved }: PanelProps): ReactE
       </p>
       <form noValidate onSubmit={(event) => { void submit(event); }} className="mt-4 space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
-          <Select label="Taxpayer’s signature" value={signature} onChange={(event) => { setSignature(event.target.value as TaxSignatureStatus); setSavedNote(false); }}>
+          <Select label="Taxpayer’s signature" value={draft.signature} onChange={(event) => change({ signature: event.target.value as TaxSignatureStatus })}>
             {(Object.keys(SIGNATURE_STATUS_LABELS) as TaxSignatureStatus[]).map((value) => <option key={value} value={value}>{SIGNATURE_STATUS_LABELS[value]}</option>)}
           </Select>
-          <Select label="Filing" value={filing} onChange={(event) => { setFiling(event.target.value as TaxReturnFilingStatus); setSavedNote(false); }}>
+          <Select label="Filing" value={draft.filing} onChange={(event) => change({ filing: event.target.value as TaxReturnFilingStatus })}>
             {(Object.keys(RETURN_FILING_STATUS_LABELS) as TaxReturnFilingStatus[]).map((value) => <option key={value} value={value}>{RETURN_FILING_STATUS_LABELS[value]}</option>)}
           </Select>
-          <Input label="Guam DRT confirmation number" autoComplete="off" value={drt} onChange={(event) => { setDrt(event.target.value); setSavedNote(false); }} />
-          <Input label="IRS confirmation number" autoComplete="off" value={irs} onChange={(event) => { setIrs(event.target.value); setSavedNote(false); }} />
+          <Input label="Guam DRT confirmation number" autoComplete="off" value={draft.drt} onChange={(event) => change({ drt: event.target.value })} />
+          <Input label="IRS confirmation number" autoComplete="off" value={draft.irs} onChange={(event) => change({ irs: event.target.value })} />
         </div>
         {needsSignature && !signatureRefused && (
           <p className="text-sm text-warning-900">To record it as filed, set the signature to Signed or Waived too.</p>
         )}
         <div className="space-y-3" aria-live="polite">
           {signatureRefused && (
-            <SignatureNeeded status={signature} busy={busy} onMark={(status) => { setSignature(status); setSignatureRefused(false); }} />
+            <SignatureNeeded status={draft.signature} busy={busy} onMark={(status) => { change({ signature: status }); setSignatureRefused(false); }} />
           )}
           {failure && <Alert tone="error">{failure}</Alert>}
         </div>
@@ -206,26 +222,26 @@ export function TaxReturnFilingPanel({ taxReturn, onSaved }: PanelProps): ReactE
   );
 }
 
+interface OutcomeDraft { status: TaxOutcomeStatus; amount: string; notes: string }
+
+const outcomeDraft = (taxReturn: TaxReturnDetail): OutcomeDraft => ({
+  status: taxReturn.tax_outcome_status ?? 'unknown', amount: centsToDollarsInput(taxReturn.tax_outcome_amount_cents),
+  notes: taxReturn.tax_outcome_notes ?? '',
+});
+
 /** Refund, tax due or no balance, with the amount. */
 export function TaxReturnOutcomePanel({ taxReturn, onSaved }: PanelProps): ReactElement {
-  const [status, setStatus] = useState<TaxOutcomeStatus>(taxReturn.tax_outcome_status ?? 'unknown');
-  const [amount, setAmount] = useState(centsToDollarsInput(taxReturn.tax_outcome_amount_cents));
-  const [notes, setNotes] = useState(taxReturn.tax_outcome_notes ?? '');
+  const { draft, edit, settle } = useReturnDraft(taxReturn, outcomeDraft);
   const [busy, run] = useSingleFlight();
   const [failure, setFailure] = useState<string>();
   const [amountError, setAmountError] = useState<string>();
   const [saved, setSavedNote] = useState(false);
-  const withAmount = status === 'refund' || status === 'tax_due';
-
-  useEffect(() => {
-    setStatus(taxReturn.tax_outcome_status ?? 'unknown');
-    setAmount(centsToDollarsInput(taxReturn.tax_outcome_amount_cents));
-    setNotes(taxReturn.tax_outcome_notes ?? '');
-  }, [taxReturn]);
+  const withAmount = draft.status === 'refund' || draft.status === 'tax_due';
+  const change = (changes: Partial<OutcomeDraft>) => { edit(changes); setSavedNote(false); };
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    const cents = withAmount ? parseDollarsToCents(amount) : 0;
+    const cents = withAmount ? parseDollarsToCents(draft.amount) : 0;
     if (cents === null) {
       setAmountError('Enter an amount like 1,250.00.');
       return;
@@ -235,9 +251,11 @@ export function TaxReturnOutcomePanel({ taxReturn, onSaved }: PanelProps): React
       setFailure(undefined);
       setSavedNote(false);
       try {
-        onSaved(await taxPracticeApi.updateReturn(taxReturn.id, {
-          tax_outcome_status: status, tax_outcome_amount_cents: cents, tax_outcome_notes: notes.trim() || null,
-        }));
+        const next = await taxPracticeApi.updateReturn(taxReturn.id, {
+          tax_outcome_status: draft.status, tax_outcome_amount_cents: cents, tax_outcome_notes: draft.notes.trim() || null,
+        });
+        settle();
+        onSaved(next);
         setSavedNote(true);
       } catch (error) {
         setFailure(`${validationMessage(error, 'The outcome couldn’t be saved.')} Nothing was saved.`);
@@ -250,16 +268,16 @@ export function TaxReturnOutcomePanel({ taxReturn, onSaved }: PanelProps): React
       <h2 id="tax-outcome-title" className="text-base font-bold text-neutral-950">Tax outcome</h2>
       <form noValidate onSubmit={(event) => { void submit(event); }} className="mt-4 space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
-          <Select label="Result" value={status} onChange={(event) => { setStatus(event.target.value as TaxOutcomeStatus); setSavedNote(false); }}>
+          <Select label="Result" value={draft.status} onChange={(event) => change({ status: event.target.value as TaxOutcomeStatus })}>
             {(Object.keys(OUTCOME_LABELS) as TaxOutcomeStatus[]).map((value) => <option key={value} value={value}>{OUTCOME_LABELS[value]}</option>)}
           </Select>
           {withAmount && (
-            <Input label={status === 'refund' ? 'Refund amount ($)' : 'Amount due ($)'} inputMode="decimal" value={amount} error={amountError} onChange={(event) => { setAmount(event.target.value); setSavedNote(false); }} />
+            <Input label={draft.status === 'refund' ? 'Refund amount ($)' : 'Amount due ($)'} inputMode="decimal" value={draft.amount} error={amountError} onChange={(event) => change({ amount: event.target.value })} />
           )}
         </div>
         <div className="space-y-1.5">
           <label htmlFor={`tax-outcome-notes-${taxReturn.id}`} className={FIELD_LABEL}>Notes (optional)</label>
-          <Textarea id={`tax-outcome-notes-${taxReturn.id}`} rows={2} value={notes} onChange={(event) => { setNotes(event.target.value); setSavedNote(false); }} />
+          <Textarea id={`tax-outcome-notes-${taxReturn.id}`} rows={2} value={draft.notes} onChange={(event) => change({ notes: event.target.value })} />
         </div>
         {failure && <Alert tone="error">{failure}</Alert>}
         <div className="flex items-center gap-3">

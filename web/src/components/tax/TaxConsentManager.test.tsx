@@ -43,7 +43,8 @@ async function openRecord() {
 async function fillCommon(dialog: HTMLElement) {
   await userEvent.type(within(dialog).getByLabelText('Taxpayer who signed'), 'Sample Taxpayer');
   await userEvent.type(within(dialog).getByLabelText('Form version'), '2026-1');
-  await userEvent.type(within(dialog).getByLabelText('Consent wording the taxpayer signed'), 'I consent to the use of my tax return information.');
+  await userEvent.click(within(dialog).getByLabelText('Consent wording the taxpayer signed'));
+  await userEvent.paste('I consent to the use of my tax return information.');
   await userEvent.selectOptions(await within(dialog).findByLabelText('Signed copy in the client’s documents'), '81');
 }
 
@@ -133,6 +134,18 @@ describe('§7216 consent manager', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Revoke this consent?' })).getByRole('button', { name: 'Revoke consent' }));
     expect(await screen.findByText('This consent was already revoked, so nothing changed.')).toBeTruthy();
+  });
+
+  it('on a return, marks consents for another tax year as not covering it', async () => {
+    mocks.api.listConsents.mockResolvedValue([
+      consent({ id: 70, purpose_key: 'advisory_cross_service', tax_year: 2025 }),
+      consent({ id: 71, purpose_key: 'advisory_cross_service', tax_year: 2026, signer_name: 'Current Year Signer' }),
+    ]);
+    render(<TaxConsentManager clientId={5} returnId={71} returnYear={2026} />);
+    const uses = await screen.findByRole('list', { name: 'Use consents' });
+    const items = within(uses).getAllByRole('listitem');
+    expect(within(items[0]).getByText('Does not cover this return')).toBeTruthy();
+    expect(within(items[1]).queryByText('Does not cover this return')).toBeNull();
   });
 
   it('on a return, offers “This return” as the scope', async () => {

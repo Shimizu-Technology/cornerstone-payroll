@@ -78,6 +78,9 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
   const hasFirmOps = user?.organization_modules?.includes(FIRM_OPS_MODULE) === true;
   const mayBill = user?.capabilities?.includes(BILLING_CAPABILITY) === true;
   const [bookId, setBookId] = useState<number | undefined>(() => Number(readTaxSession(bookKey)) || undefined);
+  // The organization's only open book, found when customers are needed without a chosen book.
+  const [soleBookId, setSoleBookId] = useState<number>();
+  const [bookRejected, setBookRejected] = useState(false);
   const [state, setState] = useState<PanelState>();
   const [attempt, setAttempt] = useState(0);
   const [billTo, setBillTo] = useState<'client' | 'customer'>('client');
@@ -98,7 +101,15 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
       .then((link) => { if (!controller.signal.aborted) setState({ kind: 'ready', link }); })
       .catch(async (error: unknown) => {
         if (controller.signal.aborted) return;
-        if (errorCode(error) === 'firm_billing_required' && !bookId) {
+        if (errorCode(error) === 'firm_billing_required' && bookId) {
+          // The remembered book no longer works (closed, or out of reach): forget it and ask again.
+          writeTaxSession(bookKey, null);
+          setBookRejected(true);
+          setState(undefined);
+          setBookId(undefined);
+          return;
+        }
+        if (errorCode(error) === 'firm_billing_required') {
           // With more than one financial book the server needs to know which one bills tax clients.
           const books = await financeBooksApi.list().then((response) => response.finance_books.filter((book) => book.active !== false)).catch(() => []);
           if (controller.signal.aborted) return;
@@ -115,14 +126,34 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
         });
       });
     return () => controller.abort();
-  }, [hasFirmOps, mayBill, returnId, bookId, attempt]);
+  }, [hasFirmOps, mayBill, returnId, bookId, bookKey, attempt]);
 
+  const linkedBookId = state?.kind === 'ready' ? state.link.finance_book_id : undefined;
+  const customerBookId = bookId ?? linkedBookId ?? soleBookId;
+
+  // Customers come from the book the invoice will bill from, never whichever book Payroll last had open.
   useEffect(() => {
-    if (billTo !== 'customer' || customers) return;
-    invoiceRecipientsApi.list({ active: true })
-      .then((response) => setCustomers(response.invoice_recipients))
-      .catch(() => setCustomers([]));
-  }, [billTo, customers]);
+    if (billTo !== 'customer') return;
+    const controller = new AbortController();
+    setCustomers(undefined);
+    setCustomerId('');
+    if (!customerBookId) {
+      financeBooksApi.list()
+        .then((response) => {
+          if (controller.signal.aborted) return;
+          const books = response.finance_books.filter((book) => book.active !== false);
+          if (books.length === 1) setSoleBookId(books[0].id);
+          else if (books.length > 1) setState({ kind: 'choose_book', books });
+          else setCustomers([]);
+        })
+        .catch(() => { if (!controller.signal.aborted) setCustomers([]); });
+      return () => controller.abort();
+    }
+    invoiceRecipientsApi.list({ active: true }, { financeBookId: customerBookId, signal: controller.signal })
+      .then((response) => { if (!controller.signal.aborted) setCustomers(response.invoice_recipients); })
+      .catch(() => { if (!controller.signal.aborted) setCustomers([]); });
+    return () => controller.abort();
+  }, [billTo, customerBookId]);
 
   if (!hasFirmOps) return null;
 
@@ -147,8 +178,27 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
   function chooseBook(value: string): void {
     const id = Number(value) || undefined;
     writeTaxSession(bookKey, id ? String(id) : null);
+    setBookRejected(false);
     setState(undefined);
     setBookId(id);
+    // Choosing the same book again still checks it again.
+    setAttempt((current) => current + 1);
+  }
+
+  /** Clears the remembered book and checks again, which offers the book choice when there's more than one. */
+  function forgetBook(rejected: boolean): void {
+    writeTaxSession(bookKey, null);
+    setBookRejected(rejected);
+    setState(undefined);
+    setBookId(undefined);
+    setAttempt((current) => current + 1);
+  }
+
+  /** A mutation refused because the chosen book can't bill: ask for another book instead of leaving staff stuck. */
+  function refused(error: unknown): boolean {
+    if (errorCode(error) !== 'firm_billing_required' || !bookId) return false;
+    forgetBook(true);
+    return true;
   }
 
   function create(event: FormEvent): void {
@@ -169,6 +219,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
         setNotice(`${link.invoice_number ? `Draft invoice ${link.invoice_number}` : 'A draft invoice'} was created and linked. Send it from Invoice Center or print it.`);
         onReturnChanged();
       } catch (error) {
+        if (refused(error)) return;
         setProblem(invoiceProblem(error));
         if (errorCode(error) === 'invoice_already_linked') setAttempt((value) => value + 1);
       }
@@ -185,6 +236,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
         setNotice(`Payments synced: ${formatCents(result.return.amount_paid_cents)} paid on this return.`);
         onReturnChanged();
       } catch (error) {
+        if (refused(error)) return;
         if (errorCode(error) === 'invoice_link_missing') {
           setProblem('This return has no linked invoice any more.');
           setAttempt((value) => value + 1);
@@ -205,6 +257,10 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
         setNotice('The invoice is unlinked. It stays in Invoice Center, still marked as tax work.');
         onReturnChanged();
       } catch (error) {
+        if (refused(error)) {
+          setUnlinking(false);
+          return;
+        }
         setProblem(invoiceProblem(error));
       }
     });
@@ -226,7 +282,11 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             <option value="">Choose a financial book</option>
             {state.books.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
           </Select>
-          <p className="text-sm text-neutral-600">Your organization has more than one financial book. Choose the one that bills tax clients.</p>
+          <p className="text-sm text-neutral-600">
+            {bookRejected
+              ? 'The financial book chosen before can’t bill tax returns for you any more. Choose another one.'
+              : 'Your organization has more than one financial book. Choose the one that bills tax clients.'}
+          </p>
         </div>
       ) : state.link.linked ? (
         <div className="space-y-3">
@@ -278,7 +338,12 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             <Input label="Due date (optional)" type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
           </div>
           <p className="text-sm text-neutral-600">The draft invoice lists the base fee and each fee line, less any discount: {formatCents(taxReturn.final_fee_cents)} in all.</p>
-          <Button type="submit" loading={busy}><ReceiptText aria-hidden="true" className="mr-2 h-4 w-4" />Create invoice</Button>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button type="submit" loading={busy}><ReceiptText aria-hidden="true" className="mr-2 h-4 w-4" />Create invoice</Button>
+            {bookId && (
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => forgetBook(false)}>Choose another financial book</Button>
+            )}
+          </div>
         </form>
       ) : (
         <p className="text-sm text-neutral-700">Add the return’s fee above, then you can invoice it here.</p>

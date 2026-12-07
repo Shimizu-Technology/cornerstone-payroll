@@ -11,9 +11,27 @@ const DEFAULT_PAYROLL_FORMS = ['941', 'W-1', 'SSA', 'W-2'];
  * notices go to Payroll's Agency Notices; income-tax and Guam GRT notices
  * stay in Tax Practice.
  */
-export function TaxNoticeRoutingCue({ routing, compact = false }: { routing?: TaxNoticeRouting; compact?: boolean }): ReactElement {
-  const forms = routing?.payroll_agency_notice_forms?.length ? routing.payroll_agency_notice_forms : DEFAULT_PAYROLL_FORMS;
+/** "941", "941 and W-2", "941, W-1, and W-2". */
+function formList(forms: string[]): string {
+  if (forms.length <= 2) return forms.join(' and ');
+  return `${forms.slice(0, -1).join(', ')}, and ${forms[forms.length - 1]}`;
+}
+
+interface TaxNoticeRoutingCueProps {
+  routing?: TaxNoticeRouting;
+  /** In the create or edit form the reference field is below; on the return's page it's under Edit details. */
+  where?: 'form' | 'page';
+}
+
+export function TaxNoticeRoutingCue({ routing, where = 'form' }: TaxNoticeRoutingCueProps): ReactElement {
+  const listed = routing?.payroll_agency_notice_forms?.length ? routing.payroll_agency_notice_forms : DEFAULT_PAYROLL_FORMS;
+  const forms = listed.filter((form) => form !== 'SSA');
   const destination = routing?.payroll_destination ?? 'Payroll Agency Notices';
+  const covered = [
+    ...(forms.length ? [`Forms ${formList(forms)}`] : []),
+    ...(listed.includes('SSA') ? ['SSA filings'] : []),
+    'Guam DOL letters',
+  ];
   return (
     <section
       aria-label="Where this notice belongs"
@@ -24,15 +42,12 @@ export function TaxNoticeRoutingCue({ routing, compact = false }: { routing?: Ta
         Is this an employer payroll notice? Log it in {destination}, not here.
       </p>
       <p className="mt-1">
-        Letters about Forms {forms.join(', ')} and Guam Department of Labor notices belong in {destination}.
-        Income-tax and Guam GRT notices stay here in Tax Practice.
+        Notices about {`${covered.slice(0, -1).join(', ')}, and ${covered[covered.length - 1]}`} belong in {destination}. Income-tax and Guam GRT notices stay here in Tax Practice.
       </p>
-      {!compact && (
-        <p className="mt-1">
-          If one letter covers both, log the payroll part in {destination} and enter its reference below as the
-          “Payroll notice reference”.
-        </p>
-      )}
+      <p className="mt-1">
+        If one letter covers both, log the payroll part in {destination} and enter its reference as the “Payroll notice
+        reference”{where === 'form' ? ' below' : ' under Edit details'}.
+      </p>
     </section>
   );
 }

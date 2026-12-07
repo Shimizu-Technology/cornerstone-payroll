@@ -173,7 +173,9 @@ interface TaxReturnFormDialogProps {
   /** Edit this return; without one the dialog creates a return. */
   taxReturn?: TaxReturnDetail | null;
   /** For a new return: start with this client (from the client's page). */
-  client?: { id: number; name: string } | null;
+  clientId?: number | null;
+  /** The client's name, once it has loaded. */
+  clientName?: string;
   /** For a new return: start as a Notice Response. */
   startAsNotice?: boolean;
   stages: TaxWorkflowStage[];
@@ -181,7 +183,7 @@ interface TaxReturnFormDialogProps {
   onSaved: (saved: TaxReturnDetail) => void;
 }
 
-export function TaxReturnFormDialog({ open, taxReturn, client, startAsNotice = false, stages, onClose, onSaved }: TaxReturnFormDialogProps): ReactElement {
+export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, startAsNotice = false, stages, onClose, onSaved }: TaxReturnFormDialogProps): ReactElement {
   const creating = !taxReturn;
   const context = useTaxPractice();
   const draftKey = newReturnDraftKey(context);
@@ -202,11 +204,23 @@ export function TaxReturnFormDialog({ open, taxReturn, client, startAsNotice = f
       setRestored(false);
       return;
     }
-    const stored = readDraft(draftKey);
+    let stored = readDraft(draftKey);
+    // A draft started for another client (or for no client yet) never carries its year, form, notes or
+    // notice details over to this one.
+    if (stored && clientId && stored.tax_client_id !== clientId) {
+      writeTaxSession(draftKey, null);
+      stored = null;
+    }
     const base = stored ?? emptyDraft(startAsNotice ? 'notice' : 'individual');
-    setDraft(client && base.tax_client_id !== client.id ? { ...base, tax_client_id: client.id, client_name: client.name } : base);
+    setDraft(clientId && base.tax_client_id !== clientId ? { ...base, tax_client_id: clientId, client_name: '' } : base);
     setRestored(Boolean(stored));
-  }, [open, taxReturn, draftKey, client, startAsNotice]);
+  }, [open, taxReturn, draftKey, clientId, startAsNotice]);
+
+  // The client's name arrives after the dialog opens when it starts from the client's page.
+  useEffect(() => {
+    if (!clientId || !clientName) return;
+    setDraft((current) => (current.tax_client_id === clientId && current.client_name !== clientName ? { ...current, client_name: clientName } : current));
+  }, [clientId, clientName]);
 
   const update = (changes: Partial<ReturnDraft>) => {
     setDraft((current) => {
