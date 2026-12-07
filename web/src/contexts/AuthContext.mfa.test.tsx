@@ -148,6 +148,18 @@ it('says so in one line, without asking the API, when the prompt ends but the se
   expect(clerk.getToken.mock.calls.filter(([options]) => options?.skipCache)).toHaveLength(3);
 });
 
+it('says so in one line when the API still refuses after the prompt finished', async () => {
+  clerk.getToken.mockImplementation(async (options) => options?.skipCache ? verifiedToken : unverifiedToken);
+  clerk.reverify.mockResolvedValue(undefined);
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(mfaSignIn));
+  vi.stubGlobal('fetch', fetch);
+  await renderLogin();
+
+  await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/didn.t finish signing in/), { timeout: 3000 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Verify now' })).toBeTruthy();
+});
+
 it('keeps sign-out as the fallback on the verify step', async () => {
   vi.spyOn(authApi, 'me').mockRejectedValue(
     new ApiError('Multi-factor authentication is required before accessing payroll.', 403, undefined, { code: 'mfa_required' }),
@@ -227,7 +239,8 @@ it('does not open the verify step while the fresh token still shows no phone set
   vi.stubGlobal('fetch', fetch);
   await renderLogin();
 
-  await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/still being set up/));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/still being set up/), { timeout: 5000 });
+  expect(clerk.getToken.mock.calls.filter(([options]) => options?.skipCache)).toHaveLength(3);
   expect(clerk.reverify).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(1);
 });

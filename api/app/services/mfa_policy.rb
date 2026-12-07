@@ -131,7 +131,8 @@ class MfaPolicy
   # answer, every denial is still recorded. The request is refused either way.
   def self.record_denial!(user:, source:, subject_name:, payload: nil, request_id: nil, ip_address: nil, user_agent: nil,
     cache: Rails.cache)
-    return unless first_denial_in_window?(user, source, payload, ip_address, cache)
+    key = denial_audit_key(user, source, payload, ip_address, cache)
+    return unless key.nil? || first_denial_in_window?(key, cache)
 
     # Denial is an organization security event with no tenant context.
     TenantScope.as_system(reason: "Record organization MFA denial") do
@@ -151,23 +152,38 @@ class MfaPolicy
       )
     end
   rescue ActiveRecord::ActiveRecordError
+    # Let the next denial try again rather than waiting out the window.
+    forget_denial_audit_key(key, cache)
     Rails.logger.warn("[MFA] Could not audit authentication#mfa_required_denied for user=#{user.id} source=#{source}")
   end
 
-  # The same session from another address is a separate event (a replayed
-  # token shows up). A write that returns false only means "already recorded"
-  # when the key reads back: Solid Cache swallows transient database errors
-  # and returns false, and those denials must still be audited.
-  def self.first_denial_in_window?(user, source, payload, ip_address, cache)
+  # nil when repeats can't be collapsed (no session id, or no real cache), so
+  # every denial is recorded. The same session from another address is a
+  # separate event, so a replayed token shows up.
+  def self.denial_audit_key(user, source, payload, ip_address, cache)
     sid = payload["sid"] if payload.is_a?(Hash)
-    return true unless sid.is_a?(String) && sid.present?
-    return true if cache.nil? || cache.is_a?(ActiveSupport::Cache::NullStore)
+    return nil unless sid.is_a?(String) && sid.present?
+    return nil if cache.nil? || cache.is_a?(ActiveSupport::Cache::NullStore)
 
-    key = [ "mfa_denial", user.id, source, denial_body(payload)[:code],
+    [ "mfa_denial", user.id, source, denial_body(payload)[:code],
       Digest::SHA256.hexdigest([ sid, ip_address.to_s ].join("|")) ].join(":")
+  end
+  private_class_method :denial_audit_key
+
+  # A write that returns false only means "already recorded" when the key
+  # reads back: Solid Cache swallows transient database errors and returns
+  # false, and those denials must still be audited.
+  def self.first_denial_in_window?(key, cache)
     cache.write(key, true, unless_exist: true, expires_in: DENIAL_AUDIT_WINDOW) != false || !cache.exist?(key)
   rescue StandardError
     true
   end
   private_class_method :first_denial_in_window?
+
+  def self.forget_denial_audit_key(key, cache)
+    cache.delete(key) if key
+  rescue StandardError
+    nil
+  end
+  private_class_method :forget_denial_audit_key
 end

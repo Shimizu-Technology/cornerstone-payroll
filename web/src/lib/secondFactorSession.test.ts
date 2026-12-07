@@ -19,6 +19,8 @@ describe('second-step token hints', () => {
       { two_factor_enabled: true, fva: [5, '0'] },
       { two_factor_enabled: true, fva: [5, 0.5] },
       { two_factor_enabled: true },
+      { two_factor_enabled: true, fva: ['5', 0] },
+      { two_factor_enabled: true, fva: [-2, 0] },
     ]) {
       expect(tokenHasVerifiedSecondFactor(jwt(claims)), JSON.stringify(claims)).toBe(false);
     }

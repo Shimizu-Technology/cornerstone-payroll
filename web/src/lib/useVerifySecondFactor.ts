@@ -58,7 +58,9 @@ export function useVerifySecondFactor(
   });
 
   return useCallback(async (): Promise<SecondFactorOutcome> => {
-    if (requireEnrollment && !tokenShowsSecondFactorEnrolled(await freshToken())) return 'not_enrolled';
+    if (requireEnrollment && !await waitForSecondFactorToken(freshToken, undefined, tokenShowsSecondFactorEnrolled)) {
+      return 'not_enrolled';
+    }
     let result: { verified?: boolean };
     try {
       result = await verify({ asked: false }) as { verified?: boolean };

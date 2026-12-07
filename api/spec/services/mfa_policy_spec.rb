@@ -269,8 +269,16 @@ RSpec.describe MfaPolicy do
       expect { 2.times { deny(unverified, cache: broken) } }.to change(denials, :count).by(2)
     end
 
+    it "tries again on the next denial when the audit row could not be written" do
+      allow(AuditLog).to receive(:record!).and_raise(ActiveRecord::ConnectionNotEstablished).once
+      expect { deny(unverified) }.not_to change(denials, :count)
+
+      allow(AuditLog).to receive(:record!).and_call_original
+      expect { deny(unverified) }.to change(denials, :count).by(1)
+    end
+
     it "still audits when Solid Cache swallows a transient database error" do
-      solid = SolidCache::Store.new(error_handler: ->(**) {})
+      solid = SolidCache::Store.new(error_handler: ->(**) { })
       # Every cache read and write fails inside Solid Cache's own failsafe, as in an outage.
       allow(solid).to receive(:with_connection_for).and_raise(ActiveRecord::ConnectionNotEstablished)
 

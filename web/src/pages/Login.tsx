@@ -122,8 +122,10 @@ function MfaVerifyStep({ requireEnrollment = false }: { requireEnrollment?: bool
     setNotice(null);
     try {
       const outcome = await verify();
-      // verified: Login opens payroll and unmounts this. cancelled: just the button.
-      if (outcome === 'unverified' || outcome === 'not_enrolled') setNotice(outcome);
+      // verified: Login opens payroll and unmounts this, so a notice only
+      // shows if the API still refused. cancelled: just the button.
+      if (outcome === 'verified' || outcome === 'unverified') setNotice('unverified');
+      if (outcome === 'not_enrolled') setNotice(outcome);
     } catch {
       setNotice('failed');
     } finally {

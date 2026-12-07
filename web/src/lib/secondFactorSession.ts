@@ -51,7 +51,7 @@ export function tokenHasVerifiedSecondFactor(token: string | null | undefined): 
   const fva = tokenClaims(token as string)?.fva;
   return Array.isArray(fva)
     && fva.length === 2
-    && Number.isInteger(fva[1])
+    && fva.every((age) => Number.isInteger(age) && (age as number) >= -1)
     && (fva[1] as number) >= 0;
 }
 
@@ -65,15 +65,17 @@ export function tokenShowsUnfinishedSecondFactor(token: string | null | undefine
 }
 
 /**
- * Fetches fresh tokens until one shows the second step, trying a few times
- * because Clerk can hand back the old token just after the prompt closes.
+ * Fetches fresh tokens until one shows the second step (or, with another
+ * `shows`, the setup), trying a few times because Clerk can hand back the old
+ * token just after its prompt or account settings close.
  */
 export async function waitForSecondFactorToken(
   freshToken: () => Promise<string | null>,
   wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms)),
+  shows: (token: string | null) => boolean = tokenHasVerifiedSecondFactor,
 ): Promise<boolean> {
   for (let retry = 0; ; retry += 1) {
-    if (tokenHasVerifiedSecondFactor(await freshToken())) return true;
+    if (shows(await freshToken())) return true;
     if (retry >= SECOND_FACTOR_TOKEN_RETRY_DELAYS_MS.length) return false;
     await wait(SECOND_FACTOR_TOKEN_RETRY_DELAYS_MS[retry]);
   }
