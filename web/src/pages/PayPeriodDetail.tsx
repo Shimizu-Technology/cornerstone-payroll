@@ -170,7 +170,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
         <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)} />
         <PayRunSupplementalWithholding key={`${payPeriod.id}:${payPeriod.supplemental_withholding?.resolution.method}:${payPeriod.supplemental_withholding?.resolution.source}`}
           payPeriod={payPeriod} canEdit={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)}
-          onChanged={() => void sections.corrections.loadPayPeriod(payPeriod.id, true, true)} />
+          onChanged={() => sections.corrections.loadPayPeriod(payPeriod.id, true, true)} />
         <PayRunSteps sections={sections} />
         {payPeriod.status === 'committed' && (
           <PayrollCommitReceiptCard

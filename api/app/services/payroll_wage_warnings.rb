@@ -101,8 +101,9 @@ class PayrollWageWarnings
 
     SupplementalWithholding.standalone_items(@period).map do |item|
       snapshot = SupplementalWithholding.snapshot_for(item)
-      withheld = BigDecimal(snapshot.fetch("method_withholding"))
-      warning(SUPPLEMENTAL_STANDALONE, [ @period.pay_date, item.employee_id, snapshot["method_wages"], snapshot["method_withholding"] ],
+      withheld = item.withholding_tax.to_d
+      warning(SUPPLEMENTAL_STANDALONE, [ @period.pay_date, item.employee_id, snapshot["method_wages"], snapshot["method_withholding"],
+        item.withholding_tax.to_d.to_s("F") ],
         "#{item.employee.full_name}: no regular pay in #{@period.pay_date.year} to combine this payment with, so it was taxed " \
         "on its own and withholds \$#{money(withheld)} income tax. Review the amount or enter a withholding override.")
     end

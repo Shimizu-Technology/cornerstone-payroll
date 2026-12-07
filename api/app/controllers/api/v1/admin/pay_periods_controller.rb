@@ -1739,13 +1739,21 @@ module Api
           snapshot = SupplementalWithholding.snapshot_for(item)
           return unless snapshot
 
+          lines = SupplementalWithholding.explanation(snapshot, override: item.withholding_tax_override)
+          if item.correction_entry?
+            # A corrective paycheck carries the corrected paycheck's full
+            # calculation but withholds only the difference.
+            difference = ActiveSupport::NumberHelper.number_to_currency(item.withholding_tax.to_d)
+            lines = [ "Corrected paycheck in full (this correction withholds the difference, #{difference}):", *lines ]
+          end
           {
             method_used: snapshot["method_used"],
             requested_method: snapshot["requested_method"],
             warning: snapshot["warning"],
             withholding: snapshot["withholding"],
             mandatory_withholding: snapshot["mandatory_withholding"],
-            lines: SupplementalWithholding.explanation(snapshot, override: item.withholding_tax_override)
+            correction_entry: item.correction_entry?,
+            lines: lines
           }
         end
 

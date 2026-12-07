@@ -160,6 +160,7 @@ class SupplementalWithholding
       saved["ytd_supplemental_before"] = snapshot["ytd_supplemental_before"] unless snapshot["classification"] == "regular_tips"
       saved["eligible"] = snapshot.dig("eligibility", "eligible") if snapshot.key?("eligibility")
       saved["aggregate"] = snapshot["aggregate"]&.except("total_wages", "total_tax") if snapshot["method_used"].in?(AGGREGATE_METHODS)
+      saved["method"] = snapshot["requested_method"] if METHOD_PURPOSES.include?(snapshot["run_purpose"])
       saved
     end
 
@@ -168,9 +169,13 @@ class SupplementalWithholding
         .includes(:employee).order(:id)
     end
 
+    # Supplemental payments taxed on their own whose final withholding
+    # (after any override or adjustment) is $0: approval needs a review.
     def standalone_items(pay_period)
       with_snapshot(pay_period).select do |item|
-        snapshot_for(item)&.fetch("warning", nil) == STANDALONE_WARNING
+        snapshot = snapshot_for(item)
+        snapshot && snapshot["method_used"] == "standalone" && snapshot["classification"] == "supplemental" &&
+          !item.correction_entry? && item.withholding_tax.to_d.zero?
       end
     end
 
@@ -284,6 +289,9 @@ class SupplementalWithholding
     inputs["ytd_supplemental_before"] = decimal_text(ytd_supplemental_before) unless snapshot["classification"] == "regular_tips"
     inputs["eligible"] = flat_rate_eligibility.fetch("eligible") if snapshot.key?("eligibility")
     inputs["aggregate"] = aggregate_inputs if snapshot["method_used"].in?(AGGREGATE_METHODS)
+    # A method changed on the run or the company after this paycheck was
+    # calculated (a partial recalculation can leave it behind).
+    inputs["method"] = self.class.method_resolution(pay_period).fetch("method") if METHOD_PURPOSES.include?(snapshot["run_purpose"])
     inputs
   end
 
@@ -373,8 +381,8 @@ class SupplementalWithholding
       else
         method_used = "standalone"
         method_withholding = standard_withholding(method_wages)
-        # Approval needs a review only when that withholds nothing.
-        warning = STANDALONE_WARNING unless tips || method_withholding.positive?
+        # Withholds nothing, mandatory part included: Calculate says so.
+        warning = STANDALONE_WARNING unless tips || method_withholding.positive? || excess.positive?
       end
     end
 
@@ -501,14 +509,23 @@ class SupplementalWithholding
   def ytd_supplemental_before
     rows = reportable_items_before
       .where(pay_periods: { pay_date: Date.new(tax_year, 1, 1)..Date.new(tax_year, 12, 31) })
-      .pluck("payroll_items.bonus", "payroll_items.fit_taxable_wages", "pay_periods.id")
-    purposes = purposes_for(rows.map(&:last))
-    rows.sum(0.to_d) do |bonus, taxable, period_id|
-      next taxable.to_d if SUPPLEMENTAL_PURPOSES.include?(purposes[period_id])
+      .pluck("payroll_items.bonus", "payroll_items.fit_taxable_wages", "pay_periods.id",
+        Arel.sql("COALESCE(payroll_items.correction_for_payroll_item_id, payroll_items.id)"))
+    purposes = purposes_for(rows.map { |row| row[2] })
+    supplemental = 0.to_d
+    regular = Hash.new { |hash, key| hash[key] = [ 0.to_d, 0.to_d ] }
+    rows.each do |bonus, taxable, period_id, paycheck_id|
+      next supplemental += taxable.to_d if SUPPLEMENTAL_PURPOSES.include?(purposes[period_id])
 
-      # A regular-run bonus, capped at the paycheck's withholdable wages.
-      bonus.to_d.positive? && taxable.to_d >= 0 ? [ bonus.to_d, taxable.to_d ].min : bonus.to_d
-    end.round(2)
+      regular[paycheck_id][0] += bonus.to_d
+      regular[paycheck_id][1] += taxable.to_d
+    end
+    # A regular-run bonus, with its corrections, capped at the paycheck's
+    # corrected withholdable wages.
+    capped = regular.values.sum(0.to_d) do |bonus, taxable|
+      bonus.positive? && taxable >= 0 ? [ bonus, taxable ].min : bonus
+    end
+    (supplemental + capped).round(2)
   end
 
   # Committed paychecks other than this run's, dated on or before its pay
@@ -635,9 +652,10 @@ class SupplementalWithholding
       .where(pay_periods: { company_id: company.id, cycle: "regular", status: ACTIVE_STATUSES, **live_run_conditions })
       .where.not(pay_period_id: pay_period.id)
       .where("payroll_items.tax_rule_snapshot -> ? ->> 'aggregate_source_payroll_item_id' = ?", SNAPSHOT_KEY, source.id.to_s)
-      .where("pay_periods.pay_date < :date OR (pay_periods.pay_date = :date AND pay_periods.id < :id)",
-        date: pay_period.pay_date, id: pay_period.id)
+      .where(same_day_order_sql, date: pay_period.pay_date, id: pay_period.id)
       .order(:id).to_a
+    # A same-day payment that already counted this one never counts back.
+    prior = prior.reject { |item| payroll_item.id && Array(self.class.snapshot_for(item)&.dig("aggregate", "prior_payroll_item_ids")).include?(payroll_item.id) }
     # Corrective paychecks on those payments add their wage and withholding
     # differences.
     # Corrective paychecks on those payments add their wage and withholding
@@ -664,6 +682,15 @@ class SupplementalWithholding
       "prior_supplemental_wages" => decimal_text(prior_wages),
       "prior_supplemental_withheld" => decimal_text(prior_withheld)
     }
+  end
+
+  # Earlier payments: an earlier pay date, or the same date and committed
+  # (paid first) or created before this run. Practice copies order same-day
+  # rehearsal runs by creation alone.
+  def same_day_order_sql
+    return "pay_periods.pay_date < :date OR (pay_periods.pay_date = :date AND pay_periods.id < :id)" if company.practice_copy?
+
+    "pay_periods.pay_date < :date OR (pay_periods.pay_date = :date AND (pay_periods.status = 'committed' OR pay_periods.id < :id))"
   end
 
   # Parallel comparison and copied training runs aren't live payroll. In a

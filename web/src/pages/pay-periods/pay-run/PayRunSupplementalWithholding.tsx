@@ -10,7 +10,8 @@ import type { PayPeriod, SupplementalWithholdingMethod } from '@/types';
 type Props = {
   payPeriod: PayPeriod;
   canEdit: boolean;
-  onChanged: () => void;
+  // Reloads the pay run; 'failed' when the reload didn't complete.
+  onChanged: () => Promise<unknown> | void;
 };
 
 const purposeTitles: Record<string, string> = {
@@ -38,7 +39,10 @@ function provenance(resolution: NonNullable<PayPeriod['supplemental_withholding'
 // Issue #1057: the run's supplemental withholding method, where it came from,
 // a draft-only override with a reason, and each employee's method line.
 export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }: Props) {
-  const info = payPeriod.supplemental_withholding;
+  // The saved method stays shown even if the reload after saving fails.
+  const [savedInfo, setSavedInfo] = useState<PayPeriod['supplemental_withholding']>(null);
+  const [reloadFailed, setReloadFailed] = useState(false);
+  const info = savedInfo ?? payPeriod.supplemental_withholding;
   const methodId = useId();
   const reasonId = useId();
   const [editing, setEditing] = useState(false);
@@ -59,6 +63,11 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
   }
   const title = purposeTitles[info.run_purpose] ?? 'Supplemental withholding';
 
+  async function reload() {
+    const result = await onChanged();
+    setReloadFailed(result === 'failed');
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!payPeriod.company_id || saving || !reason.trim()) return;
@@ -66,11 +75,12 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
     setSaving(true);
     setError('');
     try {
-      await payPeriodsApi.setSupplementalWithholdingMethod(payPeriod.id, payPeriod.company_id,
+      const response = await payPeriodsApi.setSupplementalWithholdingMethod(payPeriod.id, payPeriod.company_id,
         (method || null) as SupplementalWithholdingMethod | null, reason.trim());
+      setSavedInfo(response.pay_period?.supplemental_withholding ?? null);
       setEditing(false);
       setReason('');
-      onChanged();
+      await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not change the withholding method.');
     } finally {
@@ -93,6 +103,12 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
         </p>
       )}
       <p className={`mt-2 ${info.guam_confirmation.confirmed ? 'text-neutral-700' : 'text-warning-900'}`}>{info.guam_confirmation.message}</p>
+      {reloadFailed && (
+        <div role="alert" className="mt-2 text-danger-800">
+          <p>The method was saved and the run is back in draft, but the pay run didn&apos;t reload.</p>
+          <Button type="button" variant="outline" size="sm" className="mt-1 min-h-11 sm:min-h-9" onClick={() => void reload()}>Reload pay run</Button>
+        </div>
+      )}
 
       {info.editable && canEdit && (
         editing ? (

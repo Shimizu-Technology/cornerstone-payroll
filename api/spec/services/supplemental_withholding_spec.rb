@@ -624,6 +624,21 @@ RSpec.describe SupplementalWithholding do
       expect(calculate!(supplemental_run!, bonus: 250).withholding_tax).to eq(step2.calculate_withholding(1_450.to_d) - 60.15)
     end
 
+    it "takes a second correction run's method from the voided correction run it copies" do
+      period = supplemental_run!
+      period.update_columns(status: "committed", committed_at: Time.current, correction_status: "voided", voided_at: Time.current,
+        void_reason: "Synthetic void", supplemental_withholding_method: "flat_rate", supplemental_withholding_method_reason: "Original")
+      first = PayPeriodCorrectionService.create_correction_run!(source_pay_period: period, actor: actor, reason: "Redo bonus")
+      first.update_columns(supplemental_withholding_method: "aggregate", supplemental_withholding_method_reason: "Redo on aggregate",
+        status: "committed", committed_at: Time.current, correction_status: "voided", voided_at: Time.current, void_reason: "Synthetic void")
+      PayPeriodCorrectionEvent.create!(action_type: "correction_run_committed", pay_period: period, resulting_pay_period: first,
+        company_id: company.id, reason: "Synthetic commit", actor_name: actor.name, financial_snapshot: {})
+      period.update_columns(superseded_by_id: nil)
+      second = PayPeriodCorrectionService.create_correction_run!(source_pay_period: period, actor: actor, reason: "Redo again")
+
+      expect(second).to have_attributes(supplemental_withholding_method: "aggregate", supplemental_withholding_method_reason: "Redo on aggregate")
+    end
+
     it "carries a voided bonus run's own method onto its correction run" do
       period = supplemental_run!
       SupplementalWithholdingOverrideService.new(pay_period: period, actor: actor).call(method: "aggregate", reason: "Dafne: aggregate")
@@ -706,6 +721,81 @@ RSpec.describe SupplementalWithholding do
         .update_columns(bonus: 500, fit_taxable_wages: 0, tax_rule_snapshot: { "engine" => "annual_tax_config_v2" })
 
       expect(described_class.stale_items(regular)).to be_empty
+    end
+
+    it "blocks approval when an override takes a payment taxed on its own to $0" do
+      company_method!("aggregate")
+      period = supplemental_run!(Date.new(2026, 1, 9))
+      item = calculate!(period, bonus: 10_000)
+      expect(described_class.standalone_items(period)).to be_empty
+
+      item.withholding_tax_override = 0
+      recalculate!(item)
+      expect(described_class.standalone_items(period).map(&:id)).to eq([ item.id ])
+    end
+
+    it "doesn't block a payment taxed on its own whose only withholding is the mandatory part" do
+      company_method!("aggregate")
+      paycheck!(Date.new(2026, 1, 2), hours: 0, bonus: 999_900, purpose: "bonus")
+      period = supplemental_run!(Date.new(2026, 1, 9))
+      item = calculate!(period, bonus: 250)
+
+      expect(snapshot(item)).to include("method_used" => "standalone", "method_withholding" => "0.0", "mandatory_withholding" => "55.5")
+      expect(snapshot(item)).not_to have_key("warning")
+      expect(described_class.standalone_items(period)).to be_empty
+    end
+
+    it "requires recalculating a paycheck calculated under a method the run no longer uses" do
+      paycheck!(Date.new(2026, 11, 6))
+      period = supplemental_run!
+      calculate!(period, bonus: 250)
+      expect(described_class.stale_items(period)).to be_empty
+
+      period.update_columns(supplemental_withholding_method: "aggregate", supplemental_withholding_method_reason: "Changed")
+      expect(described_class.stale_items(period).map(&:employee_id)).to eq([ employee.id ])
+    end
+
+    it "caps a corrected regular-run bonus at the corrected withholdable wages" do
+      original = saved_paycheck!(Date.new(2026, 6, 5), fit: 15_000, withheld: 0, bonus: 20_000)
+      correction!(original, fit: 1_000, withheld: 0)
+
+      expect(service_for(supplemental_run!).send(:ytd_supplemental_before)).to eq(16_000)
+    end
+
+    it "counts a committed same-day aggregated payment created after this run, but never two that count each other" do
+      company_method!("aggregate")
+      paycheck!(Date.new(2026, 11, 6))
+      earlier_created = supplemental_run!
+      item = create(:payroll_item, employee: employee, pay_period: earlier_created, company: company, hours_worked: 0, pay_rate: 15, bonus: 500)
+      later_created = supplemental_run!
+      committed = calculate!(later_created, bonus: 250)
+      later_created.update_columns(status: "committed", committed_at: Time.current)
+      expect(committed.withholding_tax).to eq(30.00)
+
+      recalculate!(item)
+      expect(snapshot(item).dig("aggregate", "prior_payroll_item_ids")).to eq([ committed.id ])
+      expect(item.withholding_tax).to eq(60.00)
+
+      # The committed payment didn't count this one, but if it were
+      # recalculated it still wouldn't count it back.
+      later_created.update_columns(status: "calculated")
+      committed.update_columns(tax_rule_snapshot: committed.tax_rule_snapshot.merge(described_class::SNAPSHOT_KEY =>
+        snapshot(committed).merge("aggregate" => snapshot(committed)["aggregate"].merge("prior_payroll_item_ids" => [ item.id ]))))
+      earlier_created.update_columns(status: "calculated")
+      expect(service_for(earlier_created).tap { |service| service.instance_variable_set(:@payroll_item, item) }
+        .send(:aggregate_inputs)["prior_payroll_item_ids"]).to eq([])
+    end
+
+    it "labels a corrective paycheck's method lines as the corrected paycheck in full" do
+      paycheck!(Date.new(2026, 11, 6))
+      original = calculate!(supplemental_run!, bonus: 250)
+      original.pay_period.update_columns(status: "committed", committed_at: Time.current)
+      delta = correction!(original, fit: 50, withheld: 11, snapshot: snapshot(original).merge("method_wages" => "300.0",
+        "method_withholding" => "66.0", "withholding" => "66.0"))
+      json = Api::V1::Admin::PayPeriodsController.new.send(:supplemental_withholding_item_json, delta.reload)
+
+      expect(json).to include(correction_entry: true)
+      expect(json.fetch(:lines).first).to eq("Corrected paycheck in full (this correction withholds the difference, $11.00):")
     end
 
     it "requires recalculating a regular run whose bonus now crosses the limit" do

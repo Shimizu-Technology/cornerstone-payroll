@@ -53,6 +53,25 @@ it('changes the run method with a required reason and reloads', async () => {
   expect(mocks.setMethod).toHaveBeenCalledWith(9, 3, 'aggregate', 'Closer to actual for low-wage staff');
 });
 
+it('keeps the saved method and offers a retry when the reload after saving fails', async () => {
+  const saved = bonusRun().supplemental_withholding!;
+  mocks.setMethod.mockResolvedValue({ pay_period: { supplemental_withholding: { ...saved,
+    resolution: { method: 'aggregate', source: 'run', source_label: 'Set on this run', reason: 'Closer', set_by: 'Dafne' } } } });
+  const onChanged = vi.fn().mockResolvedValueOnce('failed').mockResolvedValueOnce('loaded');
+  render(<PayRunSupplementalWithholding payPeriod={bonusRun()} canEdit onChanged={onChanged} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Change method for this run' }));
+  fireEvent.change(screen.getByLabelText('Method for this run'), { target: { value: 'aggregate' } });
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Closer' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save method' }));
+
+  expect((await screen.findByRole('alert')).textContent).toContain("the pay run didn't reload");
+  expect(screen.getByRole('heading').textContent).toBe('Bonus withholding: Aggregate with regular pay (set on this run by Dafne: Closer)');
+  fireEvent.click(screen.getByRole('button', { name: 'Reload pay run' }));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(onChanged).toHaveBeenCalledTimes(2);
+});
+
 it('names a run override and hides the control when the run is locked or the user cannot edit', () => {
   const run = bonusRun();
   run.supplemental_withholding = { ...run.supplemental_withholding!, editable: false,

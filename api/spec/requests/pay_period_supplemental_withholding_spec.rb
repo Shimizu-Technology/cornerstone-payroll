@@ -74,6 +74,16 @@ RSpec.describe "Pay period supplemental withholding", type: :request do
     expect(calculate_bonus(250).withholding_tax).to eq(30.00)
   end
 
+  it "serializes the tax year's supplemental rates as exact decimals" do
+    config = AnnualTaxConfig.for_year(2026)
+    get "/api/v1/admin/tax_configs/#{config.id}", headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    body = response.parsed_body
+    body = body.fetch("tax_config", body)
+    expect(body).to include("supplemental_flat_rate" => "0.22", "supplemental_mandatory_rate" => "0.37",
+      "supplemental_mandatory_threshold" => "1000000.0")
+  end
+
   it "refuses the override to a user without payroll operations access" do
     client = create(:user, company: company, role: "client")
     allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:current_user).and_return(client)
