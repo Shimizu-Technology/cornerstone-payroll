@@ -11,6 +11,7 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  Repeat,
   ShieldAlert,
   Trash2,
   Utensils,
@@ -36,6 +37,7 @@ import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
 import { ScheduleWindowNote } from './schedule-shifts';
+import { hoursLabel, type ClockHoursAlerts, type HoursAlertThreshold } from './clock-rules-contracts';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { WORK_LINES_PATH } from './work-lines';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
@@ -264,6 +266,16 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'It is too early to clock in for your shift. Check when you can clock in under your next shift.';
     case 'scheduled_shift_ended':
       return 'Your shift has already ended, so the clock cannot start a new one. Ask your manager to record any time you worked after it.';
+    case 'schedule_required':
+      return 'You have no shift scheduled today, and this company needs one to clock in. Ask your manager to clock you in if you need to work.';
+    case 'on_break':
+      return 'End your break before switching work category.';
+    case 'segment_too_short':
+      return 'That was less than a minute after your last change, so nothing was switched. Wait a minute, then switch.';
+    case 'same_work_category':
+      return "You're already working under that category.";
+    case 'too_many_switches':
+      return 'This shift has reached the most work category switches allowed. Ask your manager for help.';
     case 'exception_already_recorded':
       return 'That exception is already recorded for this shift.';
     case 'meal_waiver_ineligible_duration':
@@ -850,6 +862,8 @@ function ClockActionControls({
         <span className="emp-hint">{timezoneLabel(data.timezone)}</span>
       </div>
 
+      {data.hoursAlerts && <HoursAlertLine alerts={data.hoursAlerts} />}
+
       {active ? (
         <div className="space-y-1">
           <p className="font-semibold text-neutral-900">
@@ -861,8 +875,11 @@ function ClockActionControls({
           </p>
           {active.workChoice && (
             <p className="text-sm text-neutral-700">
-              {active.workChoice.siteName} · {active.workChoice.workCategoryName}
+              {active.workChoice.siteName} · {data.workCategory?.current?.name ?? active.workChoice.workCategoryName}
             </p>
+          )}
+          {!active.workChoice && data.workCategory?.current && (
+            <p className="text-sm text-neutral-700">{data.workCategory.current.name}</p>
           )}
           {active.practiceChoice && <PracticeChoiceLine choice={active.practiceChoice} />}
           {activeBreak && (
@@ -1076,6 +1093,7 @@ function ClockActionControls({
                   On-duty meal
                 </EmpButton>
               </div>
+              <WorkCategorySwitcher clock={clock} disabled={submitting} />
               <EmpButton variant="secondary" block disabled={submitting} onClick={() => clockOut(active.id)}>
                 <LogOut aria-hidden="true" className="size-5" />
                 Clock out
@@ -1117,6 +1135,121 @@ function ClockActionControls({
           View time history
         </Link>
       )}
+    </div>
+  );
+}
+
+function thresholdText(label: string, threshold: HoursAlertThreshold): string {
+  return `${label} ${hoursLabel(threshold.workedSeconds)} of ${hoursLabel(threshold.thresholdMinutes * 60)}`;
+}
+
+/**
+ * Today's and this workweek's hours against the company's alerts (p3.02). Always
+ * the same two lines while an alert is set, so passing one changes the tone,
+ * never the layout (UI-07). It's a heads-up only; pay doesn't change.
+ */
+function HoursAlertLine({ alerts }: { alerts: ClockHoursAlerts }): ReactElement {
+  const parts = [
+    alerts.daily && thresholdText('Today', alerts.daily),
+    alerts.weekly && thresholdText('This week', alerts.weekly),
+  ].filter((part): part is string => Boolean(part));
+  const passed = [
+    alerts.daily?.exceeded && "today's",
+    alerts.weekly?.exceeded && "this week's",
+  ].filter((part): part is string => Boolean(part));
+  return (
+    <div
+      className={`rounded-lg border p-2.5 text-sm ${alerts.triggered ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-neutral-200 bg-neutral-50 text-neutral-700'}`}
+      role="status"
+      data-testid="hours-alert"
+    >
+      <p className="font-semibold">
+        {alerts.triggered ? `Hours alert: you passed ${passed.join(' and ')} hours alert` : 'Hours so far'}
+      </p>
+      <p>{parts.join(' · ')}. Alerts are a heads-up for you and your manager; they don't change your pay.</p>
+    </div>
+  );
+}
+
+/**
+ * Switch what you're working on without clocking out (p3.02). The shift stays
+ * one shift; the switch is saved under its own action key, so tapping again
+ * after a lost connection never saves it twice.
+ */
+function WorkCategorySwitcher({
+  clock,
+  disabled,
+}: {
+  clock: ReturnType<typeof usePhoneClock>;
+  disabled: boolean;
+}): ReactElement | null {
+  const { api, reportError } = useReadySession();
+  const [targetId, setTargetId] = useState('');
+  const [attempt, setAttempt] = useState<{ categoryId: string; actionKey: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
+
+  const data = clock.state.status === 'ready' ? clock.state.data : null;
+  const currentId = data?.workCategory?.current?.id ?? null;
+  const allowed = data?.workChoices?.allowedWorkCategories;
+  const options = useMemo(() => (allowed ?? []).filter((category) => category.id !== currentId), [allowed, currentId]);
+  useEffect(() => {
+    if (targetId && !options.some((category) => category.id === targetId)) setTargetId('');
+  }, [options, targetId]);
+
+  if (!data || clock.isViewOnly || options.length === 0) return null;
+
+  const submit = async () => {
+    if (!targetId) return;
+    const next = attempt?.categoryId === targetId ? attempt : { categoryId: targetId, actionKey: createActionKey() };
+    setAttempt(next);
+    setSaving(true);
+    setNotice(null);
+    try {
+      const result = await api.switchWorkCategory(clock.linkId, next.actionKey, next.categoryId);
+      setAttempt(null);
+      setTargetId('');
+      setNotice({ tone: 'good', text: `Switched to ${result.entry.toWorkCategoryName}.` });
+      await clock.reloadChoices();
+    } catch (error: unknown) {
+      if (isSessionError(error)) {
+        reportError(error);
+        return;
+      }
+      if (isRetryableClockError(error)) {
+        setNotice({ tone: 'bad', text: "We couldn't confirm the switch. Tap Switch work again to finish it safely." });
+        return;
+      }
+      setAttempt(null);
+      setNotice({ tone: 'bad', text: error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not switch your work. Try again.' });
+      await clock.reloadChoices();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border border-neutral-200 p-2.5" data-testid="work-category-switch">
+      <label className="block text-sm">
+        <span className="emp-label-quiet mb-1 block">Switch work category</span>
+        <select
+          aria-label="Switch to work category"
+          className="emp-input w-full"
+          disabled={disabled || saving}
+          value={targetId}
+          onChange={(event) => setTargetId(event.target.value)}
+        >
+          <option value="">Choose what you're working on now</option>
+          {options.map((category) => (
+            <option key={category.id} value={category.id}>{category.name}</option>
+          ))}
+        </select>
+      </label>
+      <EmpButton variant="secondary" block disabled={disabled || saving || !targetId} onClick={() => { void submit(); }}>
+        <Repeat aria-hidden="true" className="size-4" />
+        {saving ? 'Switching…' : 'Switch work'}
+      </EmpButton>
+      {notice && <FormMessage tone={notice.tone}>{notice.text}</FormMessage>}
     </div>
   );
 }

@@ -1292,6 +1292,54 @@ describe('TimekeepingShiftReview', () => {
       expect(within(history).getByText('System', { selector: 'span' })).toBeTruthy();
     });
 
+    it('shows hours alerts, work category segments and the reviewed outcome of an automatic close (p3.02)', async () => {
+      const shift = buildShift({
+        auto_closure: {
+          id: '5', author: 'system', prior_status: 'working', threshold_hours: 12, original_clocked_in_at: '2026-12-05T06:00:00+10:00',
+          closed_at: '2026-12-05T18:00:00+10:00', detected_at: '2026-12-05T18:05:00+10:00', required_details_missing: false,
+          missing_details: [], period_locked: false, reason: 'Open 12 hours without a clock-out.',
+          review_outcome: {
+            corrected: true, corrected_clocked_in_at: '2026-12-05T06:00:00+10:00', corrected_clocked_out_at: '2026-12-05T14:00:00+10:00',
+            corrected_worked_seconds: 28_800, corrected_by: 'Sam Supervisor', corrected_at: '2026-12-05T19:00:00+10:00', review_status: 'pending',
+          },
+        },
+        hours_alert: {
+          work_date: '2026-12-05', workweek_started_on: '2026-11-29', workweek_ends_on: '2026-12-05', triggered: true,
+          daily: { threshold_minutes: 480, worked_seconds: 30_600, exceeded: true },
+          weekly: { threshold_minutes: 2400, worked_seconds: 100_000, exceeded: false },
+        },
+        work_category: {
+          current_work_category: { id: '2', name: 'Prep' },
+          switches: [{
+            id: '1', sequence_number: 1, from_work_category_name: 'Kitchen', to_work_category_name: 'Prep', switched_at: '2026-12-05T10:00:00+10:00',
+            capture_channel: 'manual_recovery', actor_name: 'Rita Reviewer', reason: 'Moved to prep',
+          }],
+          segments: [
+            { work_category_id: '1', work_category_name: 'Kitchen', started_at: '2026-12-05T06:00:00+10:00', ended_at: '2026-12-05T10:00:00+10:00', worked_seconds: 14_400 },
+            { work_category_id: '2', work_category_name: 'Prep', started_at: '2026-12-05T10:00:00+10:00', ended_at: '2026-12-05T14:00:00+10:00', worked_seconds: 14_400 },
+          ],
+          by_category: [],
+        },
+      });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift, can_correct_locked_time: false });
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText('Hours alert', { selector: 'p' })).toBeTruthy();
+      expect(screen.getAllByText('Hours alert').length).toBeGreaterThan(1);
+      expect(screen.getByText('Switched work')).toBeTruthy();
+      expect(screen.getByText(/Day \(2026-12-05\): 8\.50 h of 8\.00 h alert — passed/)).toBeTruthy();
+      expect(screen.getByText(/doesn't change pay, overtime or the decision/)).toBeTruthy();
+      expect(screen.getByText('Work categories')).toBeTruthy();
+      expect(screen.getAllByText('4.00 h')).toHaveLength(2);
+      expect(screen.getByText(/Rita Reviewer recorded the switch to Prep: Moved to prep/)).toBeTruthy();
+      expect(screen.getByText('Original clock-in')).toBeTruthy();
+      expect(screen.getByText(/Corrected to .*2:00\sPM by Sam Supervisor/)).toBeTruthy();
+
+      fireEvent.change(screen.getByLabelText('Filter by flag'), { target: { value: 'hours_alert' } });
+      await waitFor(() => expect(timekeepingReviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ flag: 'hours_alert' })));
+    });
+
     it('shows readable Guam times in correction history instead of raw timestamps', async () => {
       const shift = buildShift({
         history: [{

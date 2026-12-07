@@ -47,7 +47,7 @@ import {
   ToggleRight,
   Package,
   Timer,
-
+  AlarmClockCheck,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -141,6 +141,7 @@ const clientSettingsNavigation: NavItem[] = [
   { name: 'Roles & access', href: '/timekeeping-roles-access', icon: <ShieldCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Work details & Unassigned', href: '/timekeeping-work-details', hint: 'Required client, category and task', icon: <ListChecks className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Weekly schedule', href: '/timekeeping-schedule', icon: <CalendarRange className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Clock rules & hours alerts', href: '/timekeeping-clock-rules', hint: 'Early window, required schedule, hours alerts', icon: <AlarmClockCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: "Who's working & team activity", href: '/timekeeping-team', icon: <UsersRound className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'My Printer & Checks', href: '/check-settings', icon: <Printer className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Payroll Fields', href: '/payroll-fields', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
@@ -355,6 +356,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/timekeeping-review') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (item.href === '/timekeeping-roles-access') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (item.href === '/timekeeping-work-details') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
+    if (item.href === '/timekeeping-clock-rules') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (item.href === '/timekeeping-schedule') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
     if (item.href === '/timekeeping-team') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (!canManageClientConfiguration) return false;
@@ -370,6 +372,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/timekeeping-review' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-review` };
     if (item.href === '/timekeeping-roles-access' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-roles-access` };
     if (item.href === '/timekeeping-work-details' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-work-details` };
+    if (item.href === '/timekeeping-clock-rules' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-clock-rules` };
     if (item.href === '/timekeeping-schedule' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-schedule` };
     if (item.href === '/timekeeping-team' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-team` };
     return item;

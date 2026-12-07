@@ -72,6 +72,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'timekeeping-review' },
       { path: 'timekeeping-roles-access' },
       { path: 'timekeeping-work-details' },
+      { path: 'timekeeping-clock-rules' },
       { path: 'timekeeping-schedule' },
       { path: 'timekeeping-team' },
       { path: 'messages' },

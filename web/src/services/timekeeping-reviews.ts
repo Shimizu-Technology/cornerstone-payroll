@@ -163,6 +163,56 @@ export interface TimekeepingShiftAutoClosure {
   missing_details: string[];
   period_locked: boolean;
   reason: string;
+  /** The reviewed outcome beside the system's close, which never changes (p3.02). */
+  review_outcome?: {
+    corrected: boolean;
+    corrected_clocked_in_at: string | null;
+    corrected_clocked_out_at: string | null;
+    corrected_worked_seconds: number | null;
+    corrected_by: string | null;
+    corrected_at: string | null;
+    review_status: string;
+  };
+}
+
+/** One hours alert threshold against the worker's time (p3.02). */
+export interface TimekeepingHoursAlertThreshold {
+  threshold_minutes: number;
+  worked_seconds: number;
+  exceeded: boolean;
+}
+
+/** The worker's day and workweek against the company's hours alerts; hours only, never pay. */
+export interface TimekeepingHoursAlert {
+  work_date: string;
+  workweek_started_on: string;
+  workweek_ends_on: string;
+  daily: TimekeepingHoursAlertThreshold | null;
+  weekly: TimekeepingHoursAlertThreshold | null;
+  triggered: boolean;
+}
+
+/** The shift's work category history: the clock-in choice, then each mid-shift switch (p3.02). */
+export interface TimekeepingShiftWorkCategory {
+  current_work_category: { id: string; name: string } | null;
+  switches: {
+    id: string;
+    sequence_number: number;
+    from_work_category_name: string;
+    to_work_category_name: string;
+    switched_at: string;
+    capture_channel: 'phone' | 'manual_recovery';
+    actor_name: string | null;
+    reason: string | null;
+  }[];
+  segments: {
+    work_category_id: string | null;
+    work_category_name: string;
+    started_at: string;
+    ended_at: string | null;
+    worked_seconds: number;
+  }[];
+  by_category: { work_category_id: string | null; work_category_name: string; worked_seconds: number }[];
 }
 
 export interface TimekeepingLockedPeriodRef {
@@ -173,7 +223,7 @@ export interface TimekeepingLockedPeriodRef {
 
 /** One entry in a shift's full history, oldest first (p2.09). */
 export interface TimekeepingShiftHistoryEvent {
-  kind: 'clock_in' | 'clock_out' | 'recovery' | 'auto_close' | 'correction' | 'decision';
+  kind: 'clock_in' | 'clock_out' | 'recovery' | 'auto_close' | 'correction' | 'decision' | 'work_category_switch';
   occurred_at: string | null;
   actor: string;
   channel: string;
@@ -182,7 +232,7 @@ export interface TimekeepingShiftHistoryEvent {
   locked_period_override?: boolean;
 }
 
-export type ReviewQueueFlag = 'all' | 'auto_closed' | 'stuck' | 'unscheduled' | 'staff_assisted' | 'exceptions' | 'overtime';
+export type ReviewQueueFlag = 'all' | 'auto_closed' | 'stuck' | 'unscheduled' | 'staff_assisted' | 'exceptions' | 'overtime' | 'hours_alert';
 export type ReviewQueueSort = 'newest' | 'oldest';
 
 export interface TimekeepingShiftReviewItem {
@@ -273,6 +323,9 @@ export interface TimekeepingShiftReviewItem {
   period_lock?: TimekeepingLockedPeriodRef | null;
   /** Present on the shift detail only. */
   history?: TimekeepingShiftHistoryEvent[] | null;
+  /** Null when the company has no hours alert set. */
+  hours_alert?: TimekeepingHoursAlert | null;
+  work_category?: TimekeepingShiftWorkCategory | null;
 }
 
 export interface TimekeepingReviewWorkspace {
@@ -291,6 +344,7 @@ export interface TimekeepingReviewWorkspace {
     auto_closed_count?: number;
     stuck_count?: number;
     period_locked_count?: number;
+    hours_alert_count?: number;
   };
   filters?: { flag: ReviewQueueFlag; sort: ReviewQueueSort };
   /** The reviewer may change locked time with an acknowledged override (organization admins). */

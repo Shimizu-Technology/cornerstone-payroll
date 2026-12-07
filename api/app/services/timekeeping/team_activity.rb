@@ -22,7 +22,7 @@ module Timekeeping
       today = PayrollBusinessClock.date_for(now)
 
       active_shifts = TimekeepingShift.active.where(company_id: company.id)
-        .includes(:breaks, :attendance, :work_choice_record, clock_subject: :employee)
+        .includes(:breaks, :attendance, :work_choice_record, :work_category_switches, clock_subject: :employee)
         .order(:clocked_in_at, :id)
         .to_a
       active_shifts = visible_shifts(company, active_shifts, assigned_group_ids)
@@ -55,7 +55,8 @@ module Timekeeping
         }
       end
 
-      working = active_shifts.map { |shift| serialize_active_shift(shift, now) }
+      categories_by_subject = assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id))
+      working = active_shifts.map { |shift| serialize_active_shift(shift, now, categories_by_subject) }
       {
         "company_id" => company.id,
         "timezone" => PayrollBusinessClock::TIME_ZONE,
@@ -292,10 +293,24 @@ module Timekeeping
       (0..6).map { |offset| week_start + offset }
     end
 
-    def serialize_active_shift(shift, now)
+    # The active work categories on each worker's current assignment, for a
+    # reviewer recording a missed switch (p3.02). Names only, never pay.
+    def assigned_categories_by_subject(company, subject_ids)
+      return {} if subject_ids.empty?
+
+      TimekeepingWorkerAssignment.active.where(company_id: company.id, clock_subject_id: subject_ids.uniq)
+        .includes(assignment_categories: :work_category)
+        .to_h do |assignment|
+          categories = assignment.assignment_categories.filter_map(&:work_category).select(&:active?).sort_by { |row| [ row.name.downcase, row.id ] }
+          [ assignment.clock_subject_id, categories.map { |row| { "id" => row.id.to_s, "name" => row.name } } ]
+        end
+    end
+
+    def serialize_active_shift(shift, now, categories_by_subject = {})
       active_break = shift.breaks.find(&:active?)
       employee = shift.clock_subject.employee
       worked = Timekeeping::PolicyEvaluator.effective_worked_seconds(shift, now: now, breaks: shift.breaks.to_a)
+      current_category_id, current_category_name = Timekeeping::CategorySwitches.current_category(shift)
       {
         "employee_id" => employee&.id,
         "full_name" => employee&.full_name,
@@ -305,7 +320,9 @@ module Timekeeping
         "worked_seconds_so_far" => worked,
         "on_break_since" => active_break&.started_at&.in_time_zone(shift.timezone)&.iso8601,
         "break_type" => active_break&.break_type,
-        "work_category_name" => shift.work_choice_record&.work_category_name_snapshot,
+        "work_category_id" => current_category_id&.to_s,
+        "work_category_name" => current_category_name,
+        "allowed_work_categories" => categories_by_subject.fetch(shift.clock_subject_id, []),
         "site_name" => shift.work_choice_record&.site_name_snapshot,
         "attendance" => Timekeeping::Attendance.shift_payload(shift.attendance)
       }

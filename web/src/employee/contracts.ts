@@ -6,6 +6,9 @@
 // API adds or renames later degrades to "hidden" instead of a broken screen.
 
 import { parseScheduleWindow, type ClockScheduleWindow } from './schedule-contracts';
+import {
+  parseClockRules, parseHoursAlerts, parseWorkCategory, type ClockHoursAlerts, type ClockRulesInfo, type ClockWorkCategory,
+} from './clock-rules-contracts';
 
 /** Money arrives as a decimal string ("1234.50"), as EmployeePayStatements::Presenter#money writes it. */
 export type Money = string;
@@ -1137,6 +1140,12 @@ export interface PhoneClockState {
   workChoices?: ClockAvailableWorkChoices;
   practiceChoices?: ClockPracticeChoices | null;
   scheduleWindow?: ClockScheduleWindow | null;
+  /** The company's scheduled clocking rules (p3.02). */
+  clockRules?: ClockRulesInfo;
+  /** Today's and this workweek's hours against the company's alerts; null when none is set. */
+  hoursAlerts?: ClockHoursAlerts | null;
+  /** The open shift's current work category and its switches. */
+  workCategory?: ClockWorkCategory | null;
 }
 
 export interface PhoneClockActionResult {
@@ -1536,6 +1545,9 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     workChoices: parseClockAvailableWorkChoices(body.work_choices),
     practiceChoices: parseClockPracticeChoices(body.practice_choices),
     scheduleWindow: parseScheduleWindow(body.schedule_window),
+    clockRules: parseClockRules(body.clock_rules),
+    hoursAlerts: parseHoursAlerts(body.hours_alerts),
+    workCategory: parseWorkCategory(body.work_category),
   };
 }
 

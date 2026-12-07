@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { controlClassName } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
 import {
@@ -24,12 +25,13 @@ import {
 const REFRESH_MS = 30_000;
 
 const NOT_CLOCKED_IN_LABELS = { starting: 'Starting now', late: 'Late, not clocked in', missed: 'Missed', upcoming: 'Upcoming' } as const;
-const REFUSAL_LABELS = { clock_in_too_early: 'Too early', scheduled_shift_ended: 'After shift' } as const;
+const REFUSAL_LABELS = { clock_in_too_early: 'Too early', scheduled_shift_ended: 'After shift', schedule_required: 'No shift scheduled' } as const;
 const SMALL_BUTTON = 'min-h-11 sm:min-h-9';
 
 // What the reviewer needs to know about a refused clock-in. The stored
 // message is addressed to the worker ("Ask your manager…"), so it is not shown.
 function refusalDescription(refusal: RefusedClockIn): string {
+  if (refusal.code === 'schedule_required') return 'Tried to clock in with no shift scheduled that day, and a schedule is required.';
   const shift = refusal.scheduled_shift;
   const range = shift ? ` the ${formatShiftRange(shift.starts_at, shift.ends_at)} shift` : ' the scheduled shift';
   return refusal.code === 'clock_in_too_early'
@@ -70,6 +72,15 @@ interface PunchTarget {
   clockedInAt?: string;
 }
 
+// A work category switch the worker missed on their open shift (p3.02).
+interface SwitchTarget {
+  employeeId: number;
+  name: string;
+  shiftId: string;
+  currentName: string | null;
+  categories: { id: string; name: string }[];
+}
+
 function guamNowLocal(): string {
   return isoToGuamLocal(new Date().toISOString());
 }
@@ -103,6 +114,12 @@ export default function TimekeepingTeam() {
   const [punchReason, setPunchReason] = useState('');
   const [punchError, setPunchError] = useState('');
   const [punchSaving, setPunchSaving] = useState(false);
+  const [switchTarget, setSwitchTarget] = useState<SwitchTarget | null>(null);
+  const [switchCategoryId, setSwitchCategoryId] = useState('');
+  const [switchTime, setSwitchTime] = useState('');
+  const [switchReason, setSwitchReason] = useState('');
+  const [switchError, setSwitchError] = useState('');
+  const [switchSaving, setSwitchSaving] = useState(false);
   const actionKeyRef = useRef('');
   const seqRef = useRef(0);
   // Where focus goes when the Record work dialog closes: the opener, or the
@@ -242,6 +259,42 @@ export default function TimekeepingTeam() {
     }
   }
 
+  function openSwitch(target: SwitchTarget) {
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    actionKeyRef.current = newActionKey();
+    setSwitchCategoryId('');
+    setSwitchTime(guamNowLocal());
+    setSwitchReason('');
+    setSwitchError('');
+    setSwitchTarget(target);
+  }
+
+  async function submitSwitch() {
+    if (!switchTarget) return;
+    const at = guamLocalToIso(switchTime);
+    if (!at || !switchCategoryId) {
+      setSwitchError('Choose the category and when the worker changed work.');
+      return;
+    }
+    setSwitchSaving(true);
+    setSwitchError('');
+    try {
+      const result = await timekeepingScheduleApi.staffSwitchCategory({
+        employee_id: switchTarget.employeeId, shift_id: switchTarget.shiftId, action_key: actionKeyRef.current,
+        work_category_id: switchCategoryId, switched_at: at, reason: switchReason.trim(),
+      });
+      setFeedback(`Recorded ${switchTarget.name}'s switch to ${result.switch.to_work_category_name} at ${formatGuamTime(result.switch.switched_at)}. The shift goes to shift review.`);
+      returnFocusRef.current = statusRef.current;
+      setSwitchTarget(null);
+      await load(weekStart, true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
+      setSwitchError(punchErrorMessage(err));
+    } finally {
+      setSwitchSaving(false);
+    }
+  }
+
   if (loading && !working) {
     return <div className="p-6 text-sm text-neutral-600">Loading team activity…</div>;
   }
@@ -306,6 +359,19 @@ export default function TimekeepingTeam() {
                   <span className="flex flex-wrap items-center gap-2">
                     <Badge variant={row.status === 'on_break' ? 'info' : 'success'}>{row.status === 'on_break' ? 'On break' : 'Working'}</Badge>
                     <AttendanceBadge attendance={row.attendance} />
+                    {row.status === 'working' && (row.allowed_work_categories ?? []).some((category) => category.id !== row.work_category_id) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className={SMALL_BUTTON}
+                        onClick={() => openSwitch({
+                          employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, currentName: row.work_category_name,
+                          categories: (row.allowed_work_categories ?? []).filter((category) => category.id !== row.work_category_id),
+                        })}
+                      >
+                        Switch work
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="sm"
@@ -540,6 +606,54 @@ export default function TimekeepingTeam() {
               <Button type="submit" disabled={punchSaving || punchReason.trim() === '' || !punchTime}>
                 {punchTarget?.kind === 'in' ? 'Clock in' : 'Clock out'}
               </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={switchTarget !== null}
+        onOpenChange={(open) => { if (!open && !switchSaving) setSwitchTarget(null); }}
+        returnFocusRef={returnFocusRef}
+      >
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Switch work for {switchTarget?.name}</DialogTitle>
+            <DialogDescription>
+              {`Working under ${switchTarget?.currentName ?? 'no work category'} now. Record the switch they missed, now or when they actually changed work. The shift stays one shift, and the switch is saved under your name with your reason.`}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitSwitch();
+            }}
+          >
+            {switchError && <Alert tone="error">{switchError}</Alert>}
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Switched to</span>
+              <select
+                className={controlClassName()}
+                value={switchCategoryId}
+                onChange={(e) => setSwitchCategoryId(e.target.value)}
+                required
+              >
+                <option value="">Choose a work category</option>
+                {switchTarget?.categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+              </select>
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Switched at (Guam time)</span>
+              <Input type="datetime-local" value={switchTime} onChange={(e) => setSwitchTime(e.target.value)} required />
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Reason</span>
+              <Input value={switchReason} onChange={(e) => setSwitchReason(e.target.value)} maxLength={1000} required />
+            </label>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={switchSaving} onClick={() => setSwitchTarget(null)}>Cancel</Button>
+              <Button type="submit" disabled={switchSaving || switchReason.trim() === '' || !switchTime || !switchCategoryId}>Record switch</Button>
             </DialogFooter>
           </form>
         </DialogContent>

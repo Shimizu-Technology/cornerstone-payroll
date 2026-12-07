@@ -25,8 +25,11 @@ import {
   type ReviewQueueFlag,
   type ReviewQueueSort,
   type ShiftDecisionStatus,
+  type TimekeepingHoursAlert,
   type TimekeepingReviewWorkspace,
+  type TimekeepingShiftAutoClosure,
   type TimekeepingShiftReviewItem,
+  type TimekeepingShiftWorkCategory,
 } from '@/services/timekeeping-reviews';
 
 const REVIEW_STATUS_BADGE: Record<string, 'default' | 'success' | 'warning' | 'danger'> = {
@@ -51,6 +54,7 @@ const FLAG_OPTIONS: { value: ReviewQueueFlag; label: string }[] = [
   { value: 'staff_assisted', label: 'Staff-assisted punches' },
   { value: 'exceptions', label: 'Exceptions' },
   { value: 'overtime', label: 'Overtime' },
+  { value: 'hours_alert', label: 'Hours alert' },
 ];
 
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -210,6 +214,71 @@ function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem })
         </section>
       </div>
     </details>
+  );
+}
+
+/** The original clock-in and the system's close stay as recorded; the reviewed outcome sits beside them (p3.02). */
+function AutoCloseOutcome({ closure }: { closure: TimekeepingShiftAutoClosure }) {
+  const outcome = closure.review_outcome;
+  return (
+    <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
+      <div><dt className="text-xs text-muted-foreground">Original clock-in</dt><dd>{formatGuamInstant(closure.original_clocked_in_at)}</dd></div>
+      <div><dt className="text-xs text-muted-foreground">System close</dt><dd>{formatGuamInstant(closure.closed_at)}</dd></div>
+      <div>
+        <dt className="text-xs text-muted-foreground">Reviewed outcome</dt>
+        <dd>
+          {outcome?.corrected && outcome.corrected_clocked_out_at
+            ? `Corrected to ${formatGuamInstant(outcome.corrected_clocked_out_at)}${outcome.corrected_by ? ` by ${outcome.corrected_by}` : ''}`
+            : 'Not corrected yet'}
+        </dd>
+      </div>
+      <div><dt className="text-xs text-muted-foreground">Review status</dt><dd>{outcome?.review_status ?? 'pending'}</dd></div>
+    </dl>
+  );
+}
+
+function hoursFromMinutes(minutes: number): string {
+  return formatSecondsAsHours(minutes * 60);
+}
+
+/** The worker's day and workweek against the company's hours alerts. Hours only; it never changes pay (p3.02). */
+function HoursAlertSummary({ alert }: { alert: TimekeepingHoursAlert }) {
+  const lines = [
+    alert.daily && `Day (${alert.work_date}): ${formatSecondsAsHours(alert.daily.worked_seconds)} of ${hoursFromMinutes(alert.daily.threshold_minutes)} alert${alert.daily.exceeded ? ' — passed' : ''}`,
+    alert.weekly && `Workweek (${alert.workweek_started_on} to ${alert.workweek_ends_on}): ${formatSecondsAsHours(alert.weekly.worked_seconds)} of ${hoursFromMinutes(alert.weekly.threshold_minutes)} alert${alert.weekly.exceeded ? ' — passed' : ''}`,
+  ].filter((line): line is string => Boolean(line));
+  return (
+    <Alert tone={alert.triggered ? 'warning' : 'info'}>
+      <p className="font-medium">{alert.triggered ? 'Hours alert' : 'Hours against the alerts'}</p>
+      <ul>{lines.map((line) => <li key={line}>{line}</li>)}</ul>
+      <p className="text-xs">An informational alert: it doesn&apos;t change pay, overtime or the decision.</p>
+    </Alert>
+  );
+}
+
+/** Where the shift's worked time went after mid-shift switches; the segments add up to the shift's worked time. */
+function WorkCategorySegments({ workCategory }: { workCategory: TimekeepingShiftWorkCategory }) {
+  return (
+    <div className="space-y-1 rounded-md border p-3">
+      <p className="font-medium">Work categories</p>
+      <ul className="space-y-1">
+        {workCategory.segments.map((segment) => (
+          <li key={`${segment.started_at}-${segment.work_category_name}`} className="flex flex-wrap justify-between gap-2">
+            <span>
+              {segment.work_category_name}: {formatGuamInstant(segment.started_at)} to {segment.ended_at ? formatGuamInstant(segment.ended_at) : 'now'}
+            </span>
+            <span>{formatSecondsAsHours(segment.worked_seconds)}</span>
+          </li>
+        ))}
+      </ul>
+      {workCategory.switches.some((entry) => entry.capture_channel === 'manual_recovery') && (
+        <p className="text-xs text-muted-foreground">
+          {workCategory.switches.filter((entry) => entry.capture_channel === 'manual_recovery').map((entry) => (
+            `${entry.actor_name ?? 'A reviewer'} recorded the switch to ${entry.to_work_category_name}: ${entry.reason ?? ''}`
+          )).join(' · ')}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -1063,6 +1132,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                               {shift.stuck && <Badge variant="danger">Stuck</Badge>}
                               {shift.auto_closure && <Badge variant="warning">Closed automatically</Badge>}
                               {shift.period_lock && <Badge variant="outline">Locked period</Badge>}
+                              {shift.hours_alert?.triggered && <Badge variant="warning">Hours alert</Badge>}
+                              {(shift.work_category?.switches.length ?? 0) > 0 && <Badge variant="outline">Switched work</Badge>}
                               <AttendanceBadge attendance={shift.attendance} />
                             </div>
                           </button>
@@ -1148,7 +1219,12 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                           {selectedShift.auto_closure.required_details_missing && (
                             <p>It is missing its {selectedShift.auto_closure.missing_details.join(' and ')}, so it is also listed in Work details &amp; Unassigned.</p>
                           )}
+                          <AutoCloseOutcome closure={selectedShift.auto_closure} />
                         </Alert>
+                      )}
+                      {selectedShift.hours_alert && <HoursAlertSummary alert={selectedShift.hours_alert} />}
+                      {selectedShift.work_category && selectedShift.work_category.switches.length > 0 && (
+                        <WorkCategorySegments workCategory={selectedShift.work_category} />
                       )}
                       {selectedShift.period_lock && (
                         <Alert tone="warning">

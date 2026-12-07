@@ -486,6 +486,13 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
         expect(response).to have_http_status(:created), response.body
         expect(response.parsed_body["switch"]).to include("capture_channel" => "manual_recovery", "actor_name" => "Rita Reviewer",
           "reason" => "Ben moved to prep and forgot to switch", "switched_at" => "2026-12-07T09:30:00+10:00")
+
+        # Who's working shows the current category and what the worker may switch to.
+        get "/api/v1/admin/timekeeping_team/whos_working", headers: headers_for(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        ben_row = response.parsed_body["working"].find { |row| row["employee_id"] == employee_b.id }
+        expect(ben_row).to include("work_category_id" => ids[:prep].to_s, "work_category_name" => "Prep")
+        expect(ben_row["allowed_work_categories"].map { |row| row["name"] }).to eq(%w[Kitchen Prep])
       end
 
       at(7, 11, 0) { clock_out(worker_b, link_b, "p302-ben-out") }

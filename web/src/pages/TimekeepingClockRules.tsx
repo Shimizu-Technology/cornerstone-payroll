@@ -1,0 +1,219 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Alert } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { controlClassName } from '@/components/ui/field-styles';
+import { ApiError } from '@/services/api';
+import { timekeepingClockRulesApi, type TimekeepingClockRules } from '@/services/timekeeping-clock-rules';
+
+const CONFLICT_CODE = 'clock_rules_changed';
+
+function errorText(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    const message = (err.data as { error?: string } | undefined)?.error;
+    return message || err.message || fallback;
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
+function errorCode(err: unknown): string | null {
+  return err instanceof ApiError ? ((err.data as { code?: string } | undefined)?.code ?? null) : null;
+}
+
+/** "8" or "37.5" from minutes, for an hours field. */
+function hoursText(minutes: number | null): string {
+  if (minutes === null) return '';
+  return String(Math.round((minutes / 60) * 100) / 100);
+}
+
+/** Minutes from an hours field: blank is no alert, anything else must be a positive number. */
+function parseHours(value: string): number | null | 'invalid' {
+  const text = value.trim();
+  if (text === '') return null;
+  if (!/^\d{1,3}(\.\d{1,2})?$/.test(text)) return 'invalid';
+  const minutes = Math.round(Number(text) * 60);
+  return minutes > 0 ? minutes : 'invalid';
+}
+
+function parseMinutes(value: string): number | null | 'invalid' {
+  const text = value.trim();
+  if (text === '') return null;
+  return /^\d{1,3}$/.test(text) ? Number(text) : 'invalid';
+}
+
+function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRules; onSaved: (next: TimekeepingClockRules) => void; onConflict: () => void }) {
+  const [early, setEarly] = useState(rules.early_clock_in_minutes === null ? '' : String(rules.early_clock_in_minutes));
+  const [scheduleRequired, setScheduleRequired] = useState(rules.schedule_required);
+  const [daily, setDaily] = useState(hoursText(rules.daily_alert_minutes));
+  const [weekly, setWeekly] = useState(hoursText(rules.weekly_alert_minutes));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const earlyMinutes = parseMinutes(early);
+    const dailyMinutes = parseHours(daily);
+    const weeklyMinutes = parseHours(weekly);
+    if (earlyMinutes === 'invalid' || (earlyMinutes !== null && earlyMinutes > rules.limits.max_early_clock_in_minutes)) {
+      setError(`Enter an early clock-in window from 0 to ${rules.limits.max_early_clock_in_minutes} minutes, or leave it blank.`);
+      return;
+    }
+    if (dailyMinutes === 'invalid' || (dailyMinutes !== null && dailyMinutes > rules.limits.max_daily_alert_minutes)) {
+      setError('Enter a daily hours alert above 0 and up to 24 hours, or leave it blank.');
+      return;
+    }
+    if (weeklyMinutes === 'invalid' || (weeklyMinutes !== null && weeklyMinutes > rules.limits.max_weekly_alert_minutes)) {
+      setError('Enter a weekly hours alert above 0 and up to 168 hours, or leave it blank.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      onSaved(await timekeepingClockRulesApi.update({
+        early_clock_in_minutes: earlyMinutes,
+        schedule_required: scheduleRequired,
+        daily_alert_minutes: dailyMinutes,
+        weekly_alert_minutes: weeklyMinutes,
+        expected_lock_version: rules.lock_version,
+      }));
+    } catch (err) {
+      setError(errorText(err, 'Could not save the clock rules.'));
+      if (errorCode(err) === CONFLICT_CODE) onConflict();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="space-y-5 text-sm" onSubmit={(event) => { void save(event); }}>
+      <section className="space-y-2" aria-labelledby="clock-rules-schedule">
+        <h2 id="clock-rules-schedule" className="text-base font-semibold text-neutral-900">Scheduled clocking</h2>
+        <label className="block max-w-xs font-medium text-neutral-800">
+          Early clock-in window (minutes)
+          <input
+            className={controlClassName('mt-1')}
+            inputMode="numeric"
+            placeholder="Each shift's own window"
+            value={early}
+            onChange={(event) => setEarly(event.target.value)}
+          />
+        </label>
+        <p className="text-neutral-600">
+          How many minutes before a scheduled shift someone can clock in. Clocking in up to this many minutes after the start still counts as on time.
+          Leave it blank to use each shift's own window from the schedule. People with no shift that day aren't affected.
+        </p>
+        <label className="flex min-h-11 items-center gap-2">
+          <input type="checkbox" className="size-4" checked={scheduleRequired} onChange={(event) => setScheduleRequired(event.target.checked)} />
+          Require a scheduled shift to clock in
+        </label>
+        <p className="text-neutral-600">
+          When on, someone with no shift on the schedule that day can't clock in, unless their assignment has Flexible hours.
+          A reviewer can still clock them in from Who's working, with a reason. The shared kiosk follows these rules once either is set.
+        </p>
+      </section>
+
+      <section className="space-y-2" aria-labelledby="clock-rules-alerts">
+        <h2 id="clock-rules-alerts" className="text-base font-semibold text-neutral-900">Hours alerts</h2>
+        <div className="grid max-w-md grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="block font-medium text-neutral-800">
+            Daily alert (hours)
+            <input className={controlClassName('mt-1')} inputMode="decimal" placeholder="No alert" value={daily} onChange={(event) => setDaily(event.target.value)} />
+          </label>
+          <label className="block font-medium text-neutral-800">
+            Weekly alert (hours)
+            <input className={controlClassName('mt-1')} inputMode="decimal" placeholder="No alert" value={weekly} onChange={(event) => setWeekly(event.target.value)} />
+          </label>
+        </div>
+        <p className="text-neutral-600">
+          Shows an alert on a worker's clock and on their shifts in review once their time passes this many hours in a day, or in the company workweek.
+          It's a heads-up only: it doesn't change pay, overtime or approvals. Leave a field blank for no alert.
+        </p>
+      </section>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save clock rules'}</Button>
+        {rules.saved && rules.updated_by_name && (
+          <span className="text-neutral-600">Last saved by {rules.updated_by_name}</span>
+        )}
+      </div>
+      {/* Reserved so a message never moves the form (UI-07). */}
+      <div className="min-h-12" aria-live="polite">{error && <Alert tone="error">{error}</Alert>}</div>
+    </form>
+  );
+}
+
+export default function TimekeepingClockRules() {
+  const [rules, setRules] = useState<TimekeepingClockRules | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [switchedOff, setSwitchedOff] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [conflict, setConflict] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    setSwitchedOff(false);
+    try {
+      setRules(await timekeepingClockRulesApi.get());
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) setSwitchedOff(true);
+      else setError(errorText(err, 'Failed to load the clock rules.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (loading && !rules) return <div className="p-6 text-sm text-muted-foreground">Loading clock rules…</div>;
+  if (switchedOff) {
+    return (
+      <div className="p-6">
+        <Alert tone="warning">Phone clock is switched off for this company. Turn on the demo Phone clock module switch to set clock rules.</Alert>
+      </div>
+    );
+  }
+  if (!rules) {
+    return (
+      <div className="p-6">
+        <Alert tone="error">{error || 'Unable to load the clock rules.'}</Alert>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4 p-4 sm:p-6">
+      <div>
+        <h1 className="text-2xl font-semibold text-neutral-900">Clock rules & hours alerts</h1>
+        <p className="text-sm text-neutral-600">Every rule is off until you save it. Times follow Guam time and the company workweek.</p>
+      </div>
+      <div className="min-h-6 text-sm" aria-live="polite">
+        {conflict
+          ? <span className="text-warning-800">Someone else changed these rules. Their changes are shown below; make yours again and save.</span>
+          : feedback && <span className="text-success-700">{feedback}</span>}
+      </div>
+      <Card>
+        <CardHeader><CardTitle>Rules</CardTitle></CardHeader>
+        <CardContent>
+          <RulesForm
+            key={rules.lock_version}
+            rules={rules}
+            onSaved={(next) => {
+              setRules(next);
+              setConflict(false);
+              setFeedback('Clock rules saved.');
+            }}
+            onConflict={() => {
+              setFeedback('');
+              setConflict(true);
+              void load();
+            }}
+          />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

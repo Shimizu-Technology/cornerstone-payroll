@@ -99,7 +99,7 @@ export interface MyScheduleWeek {
   days: MyScheduleDay[];
 }
 
-export type ScheduleWindowState = 'open' | 'too_early' | 'shift_ended' | 'unscheduled';
+export type ScheduleWindowState = 'open' | 'too_early' | 'shift_ended' | 'unscheduled' | 'schedule_required';
 
 export interface ClockScheduleWindow {
   state: ScheduleWindowState;
@@ -342,7 +342,7 @@ function parseMySchedule(raw: unknown): MyScheduleWeek | null {
 export function parseScheduleWindow(raw: unknown): ClockScheduleWindow | null {
   const row = asRecord(raw);
   if (!row) return null;
-  const state = oneOf(row.state, ['open', 'too_early', 'shift_ended', 'unscheduled'] as const);
+  const state = oneOf(row.state, ['open', 'too_early', 'shift_ended', 'unscheduled', 'schedule_required'] as const);
   const message = asText(row.message);
   if (!state || !message) return null;
   return {
