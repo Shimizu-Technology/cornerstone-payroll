@@ -13,6 +13,7 @@ module Api
 
           COMPANY_UPDATE_KEYS = %w[
             plan_key addon_module_keys payer_type enforcement_mode limits effective_on reason
+            confirm_downgrade
           ].freeze
 
           prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }

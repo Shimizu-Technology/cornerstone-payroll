@@ -1507,6 +1507,30 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       tax_year: 2024,
       filing_records: { "ssa" => ssa_rejected }
     )
+    ssa_only_orig = w2c_original_record(company_a, agency: "ssa", tax_year: 2023, status: "accepted")
+    ssa_only_rejected = w2c_amendment_record(company_a, parent: ssa_only_orig, status: "rejected")
+    single_rejected_batch = w2c_filed_batch!(
+      company_a,
+      employee: employee_a,
+      before: w2c_values,
+      after: w2c_values("social_security_wages" => "52000.00"),
+      before_ssn: "123456789",
+      agencies: %w[ssa],
+      tax_year: 2023,
+      filing_records: { "ssa" => ssa_only_rejected }
+    )
+    drt_corr_orig = w2c_original_record(company_a, agency: "drt", tax_year: 2022, status: "accepted")
+    drt_needs_corr = w2c_amendment_record(company_a, parent: drt_corr_orig, status: "needs_correction")
+    single_corr_batch = w2c_filed_batch!(
+      company_a,
+      employee: employee_a,
+      before: w2c_values,
+      after: w2c_values("wages_tips_other_comp" => "52500.00"),
+      before_ssn: "123456789",
+      agencies: %w[drt],
+      tax_year: 2022,
+      filing_records: { "drt" => drt_needs_corr }
+    )
 
     get "/api/v1/admin/agency_notices/linkable_amendments", params: { company_id: company_a.id }
     expect(response).to have_http_status(:ok), response.body
@@ -1518,5 +1542,11 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
     rejected_row = batches.find { |b| b["id"] == rejected_batch.id }
     expect(rejected_row["status"]).to eq("filed")
     expect(rejected_row["status_label"]).to eq("SSA rejected · Guam DRT pending")
+
+    single_rejected_row = batches.find { |b| b["id"] == single_rejected_batch.id }
+    expect(single_rejected_row["status_label"]).to eq("SSA rejected")
+
+    single_corr_row = batches.find { |b| b["id"] == single_corr_batch.id }
+    expect(single_corr_row["status_label"]).to eq("Guam DRT needs correction")
   end
 end

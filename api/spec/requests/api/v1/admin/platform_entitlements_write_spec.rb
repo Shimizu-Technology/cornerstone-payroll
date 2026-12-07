@@ -358,7 +358,7 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       expect_no_store
       body = response.parsed_body
       expect(body).to include("dry_run" => true, "can_apply" => false, "requires_confirmation" => true,
-        "confirmation_flags_required" => [ "confirm_limit_below_current" ])
+        "confirmation_flags_required" => [ "confirm_downgrade", "confirm_limit_below_current" ])
       conflicts = body.fetch("conflicts")
       expect(conflicts).to include("has_conflicts" => true, "has_blocking_conflicts" => true)
       expect(conflicts.fetch("organization_switches").pluck("key")).to eq([ "org.tax_staff_shared_login" ])
@@ -766,6 +766,24 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
         "error" => "Company moved to another organization; try again",
         "code" => "entitlement_update_conflict"
       )
+    end
+
+    it "renders retryable 409 Conflict when ActiveRecord::Deadlocked or ActiveRecord::LockWaitTimeout occurs" do
+      [ ActiveRecord::Deadlocked.new("deadlock detected"), ActiveRecord::LockWaitTimeout.new("lock timeout") ].each do |lock_error|
+        allow_any_instance_of(PlatformEntitlements::Updater)
+          .to receive(:update_company!)
+          .and_raise(lock_error)
+
+        patch company_path,
+          params: { plan_key: "base", reason: "Transient lock contention" },
+          headers: step_up_headers, as: :json
+
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to eq(
+          "error" => "Concurrent tenant update in progress; retry the entitlement change.",
+          "code" => "entitlement_lock_conflict"
+        )
+      end
     end
 
     it "refuses downgrading workforce_suite to portals_hr on an enforced demo company while timekeeping.phone_clock is open" do
