@@ -656,7 +656,7 @@ module Timekeeping
       corrected_clocked_in_at:, corrected_clocked_out_at:,
       reason:, expected_correction_revision:, expected_decision_number:,
       expected_revision_token:,
-      corrected_paid_break_seconds: nil, corrected_unpaid_break_seconds: nil
+      corrected_paid_break_seconds: nil, corrected_unpaid_break_seconds: nil, export_acknowledged: false
     )
       key = normalize_action_key!(action_key)
       parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
@@ -859,6 +859,15 @@ module Timekeeping
           )
         end
 
+        # Time in a saved hours export (p2.05) is corrected only on the
+        # reviewer's confirmation, checked here under the company lock so a
+        # concurrent export can't slip in between.
+        covered_exports = HoursReport::ExportGuard.require_acknowledged!(
+          company: locked_company, actor: fresh_actor, group_id: review_group.id, person_key: "employee:#{subject.employee_id}",
+          work_dates: [ latest_correction ? latest_correction.corrected_clock_in_work_date : shift.clock_in_work_date, in_cal[:work_date] ],
+          acknowledged: export_acknowledged
+        )
+
         prior_effective = effective_shift_values(shift, latest_correction, now: now, breaks: breaks)
 
         correction = TimekeepingShiftCorrection.create!(
@@ -906,7 +915,9 @@ module Timekeeping
             "review_group_id" => review_group.id,
             "revision_number" => correction.revision_number,
             "corrected_worked_seconds" => correction.corrected_worked_seconds,
-            "corrected_clock_in_work_date" => correction.corrected_clock_in_work_date.iso8601
+            "corrected_clock_in_work_date" => correction.corrected_clock_in_work_date.iso8601,
+            "export_acknowledged" => export_acknowledged == true && covered_exports.any?,
+            "covered_export_references" => covered_exports.map(&:reference)
           }
         )
 
@@ -1019,6 +1030,43 @@ module Timekeeping
       )
 
       snapshot.merge(decision_current: decision_current, policy_summary: policy_summary)
+    end
+
+    # Whether each shift's latest review decision still covers the material
+    # evidence it was made on, for many shifts at once (the staff hours
+    # report). The shifts need breaks, punches, recovery_events,
+    # shift_exceptions, corrections, review_decisions and work_choice_record
+    # preloaded; the subject context and waivers load in one query each, as
+    # the review workspace does. A shift whose cross-date allocation is
+    # ambiguous maps to false (waiting for review).
+    def decision_currency_for_shifts(company:, shifts:, now:)
+      return {} if shifts.empty?
+
+      @batch_cache = { workweeks: {}, earliest: {}, profiles: {} }
+      context = load_effective_context_shifts_by_subject(company_id: company.id, shifts: shifts, now: now)
+      waivers = load_dated_meal_waivers_by_subject(company_id: company.id, shifts: shifts, now: now)
+      shifts.to_h do |shift|
+        latest_correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+        latest_decision = shift.review_decisions.max_by { |row| [ row.decision_number, row.id ] }
+        subject_shifts = filter_context_shifts_for_window(
+          context[shift.clock_subject_id] || [ shift ], shift: shift, window: effective_policy_window_for(shift, now: now)
+        )
+        snapshot = build_material_snapshot(
+          company: company, shift: shift, latest_correction: latest_correction, latest_decision: latest_decision,
+          subject_shifts: subject_shifts, dated_meal_waivers: waivers[shift.clock_subject_id] || [],
+          breaks: shift.breaks.sort_by { |row| [ row.started_at, row.id ] },
+          punches: shift.punches.sort_by { |row| [ row.occurred_at, row.id ] },
+          recovery_events: shift.recovery_events.sort_by { |row| [ row.occurred_at, row.id ] },
+          exceptions: shift.shift_exceptions.sort_by { |row| [ row.recorded_at, row.id ] }, now: now
+        )
+        [ shift.id, decision_covers_current_material?(
+          decision: latest_decision, latest_correction: latest_correction, current_material_fingerprint: snapshot[:material_evidence_fingerprint]
+        ) ]
+      rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+        [ shift.id, false ]
+      end
+    ensure
+      @batch_cache = nil
     end
 
     # Practice work-line corrections (Timekeeping::WorkLines::Review) take the
@@ -1836,7 +1884,7 @@ module Timekeeping
       workweek_for_date = {}
       resolve_ww = lambda do |date|
         workweek_for_date[date] ||= begin
-          ww = CompanyWorkweek.for_date(company.id, date)
+          ww = workweek_row(company.id, date)
           start_weekday = ww&.starts_on_weekday || 0
           date - ((date.wday - start_weekday) % 7).days
         end
@@ -2042,6 +2090,30 @@ module Timekeeping
       end
     end
 
+    # Workweek rules and work profiles, read once per company/date/employee
+    # while decision_currency_for_shifts runs over many shifts, and fresh
+    # every time otherwise (a write path always reads under its locks).
+    def workweek_row(company_id, date)
+      return CompanyWorkweek.for_date(company_id, date) unless @batch_cache
+
+      cache = @batch_cache[:workweeks]
+      cache.fetch([ company_id, date ]) { cache[[ company_id, date ]] = CompanyWorkweek.for_date(company_id, date) }
+    end
+
+    def earliest_workweek_effective_on(company_id)
+      return CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) unless @batch_cache
+
+      cache = @batch_cache[:earliest]
+      cache.fetch(company_id) { cache[company_id] = CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) }
+    end
+
+    def work_profile_for(employee_id, date)
+      return EmployeeWorkProfile.for_date(employee_id, date) unless @batch_cache
+
+      cache = @batch_cache[:profiles]
+      cache.fetch([ employee_id, date ]) { cache[[ employee_id, date ]] = EmployeeWorkProfile.for_date(employee_id, date) }
+    end
+
     def compute_pay_policy_facts(company:, employee_id:, shift:, latest_correction:, subject_shifts:, now:, breaks: nil)
       effective = effective_shift_values(shift, latest_correction, now: now, breaks: breaks)
       effective_proxy = self.class.effective_shift_proxy_for(shift, latest_correction, breaks: breaks)
@@ -2049,7 +2121,7 @@ module Timekeeping
       workweek_cache = {}
       workweek_for = lambda do |work_date|
         workweek_cache[work_date] ||= begin
-          ww = CompanyWorkweek.for_date(company.id, work_date)
+          ww = workweek_row(company.id, work_date)
           start_weekday = ww&.starts_on_weekday || 0
           {
             row: ww,
@@ -2093,14 +2165,14 @@ module Timekeeping
         end
       end
 
-      work_profile = employee_id ? EmployeeWorkProfile.for_date(employee_id, effective[:clock_in_work_date]) : nil
+      work_profile = employee_id ? work_profile_for(employee_id, effective[:clock_in_work_date]) : nil
       # Only a confirmed exempt work profile may suppress overtime evidence.
       exempt = work_profile&.confirmed? == true && work_profile.exempt? == true
 
       allocations_by_ww = {}
       midweek_change_by_ww = {}
       effective_row_by_ww = {}
-      earliest_ww_effective_on = CompanyWorkweek.where(company_id: company.id).minimum(:effective_on)
+      earliest_ww_effective_on = earliest_workweek_effective_on(company.id)
       touched_workweeks.each do |ww_start|
         ww_rows = (ww_start..(ww_start + 6.days)).each_with_object([]) do |d, acc|
           row = workweek_for.call(d)[:row]

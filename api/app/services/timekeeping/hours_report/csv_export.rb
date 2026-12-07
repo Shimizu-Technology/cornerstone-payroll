@@ -7,10 +7,10 @@ module Timekeeping
     # The detailed CSV (one row per allocation) and the summary CSV (one row
     # per person) of an HoursReport payload. Both read only the payload, so
     # their totals are the report's. Text cells are neutralized against
-    # spreadsheet formulas, including behind leading whitespace and control
-    # characters; minutes and hours stay numbers.
+    # spreadsheet formulas, including behind leading whitespace, zero-width
+    # and control characters; minutes and hours stay numbers.
     class CsvExport
-      FORMULA = /\A[\s\x00-\x1f\p{Cntrl}]*[=+\-@\t\r]/
+      FORMULA = /\A[\s\u00A0\u200B-\u200D\uFEFF\p{Space}\p{Cntrl}]*[=+\-@\t\r]/
 
       def self.text(value)
         value = value.to_s
@@ -64,7 +64,7 @@ module Timekeeping
         @payload.fetch("rows").each do |row|
           csv << [
             text(row.dig("person", "name")), person_kind(row["person"]), row["work_date"], HoursReport::SOURCE_LABELS.fetch(row["source"]),
-            text(client_name(row)), text(category_name(row)), text(row.dig("task", "name")), service_period(row), text(row["description"]),
+            text(client_name(row)), text(category_name(row)), text(row.dig("task", "name")), text(service_period(row)), text(row["description"]),
             row["minutes"], row["hours"], HoursReport::STATUS_LABELS.fetch(row["status"]),
             row["flags"].map { |flag| HoursReport::FLAG_LABELS.fetch(flag) }.join("; "),
             (row["reasons"] + row["overlap_reasons"]).uniq.map { |reason| HoursReport::REASON_LABELS.fetch(reason) }.join("; "),

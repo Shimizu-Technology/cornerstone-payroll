@@ -17,7 +17,7 @@ module Timekeeping
   # never shown as approved. Open sessions are listed, not counted.
   #
   # Rows are flagged, without changing any time, when they are uncategorized,
-  # have no client, overlap other time for the same person and day, or are
+  # have no client, overlap other time for the same person (clock sessions across midnight too), or are
   # unresolved (waiting for review, needing a correction, missing required
   # details, or a split that no longer matches its session).
   #
@@ -49,7 +49,7 @@ module Timekeeping
     FLAG_NOTES = {
       "uncategorized" => "Clock or Log my day time with no work category.",
       "client_less" => "Clock or Log my day time with no client (Internal – Cornerstone counts as a client).",
-      "overlapping" => "Time that overlaps other time recorded for the same person on the same day.",
+      "overlapping" => "Time that overlaps other time recorded for the same person, including a session running past midnight.",
       "unresolved" => "Open sessions, time waiting for review or a correction, and time missing required details."
     }.freeze
     REASON_LABELS = {
@@ -189,6 +189,7 @@ module Timekeeping
       @open_sessions = []
       @targets = {}
       @people = {}
+      @boundary_sessions = []
       if @scope.group_ids.any?
         add_shift_rows
         add_day_log_rows
@@ -209,13 +210,13 @@ module Timekeeping
       Error.new("report_too_large", "This period has more than #{ROW_LIMIT} entries. Choose a shorter date range.")
     end
 
-    # Sessions recorded in the period or corrected into it, in the scope's
-    # review groups: the one recorded at clock-in, else the assignment in
-    # effect when it began, as shift review resolves it.
-    def scoped_shifts
-      corrected = TimekeepingShiftCorrection.where(company_id: @company.id, corrected_clock_in_work_date: @range).select(:shift_id)
-      base = TimekeepingShift.where(company_id: @company.id)
-      shifts = base.where(clock_in_work_date: @range).or(base.where(id: corrected))
+    # The shift's review group in the report scope: the one recorded at
+    # clock-in, else the assignment in effect when it began, as shift review
+    # resolves it. Also selected as report_group_id, for export coverage.
+    SHIFT_GROUP_SQL = "(CASE WHEN wcr.id IS NOT NULL THEN wcr.review_group_id ELSE hist_wa.review_group_id END)"
+
+    def group_scoped_shifts(base)
+      base
         .joins("LEFT JOIN timekeeping_work_choice_records wcr ON wcr.shift_id = timekeeping_shifts.id AND wcr.company_id = timekeeping_shifts.company_id")
         .joins(
           "LEFT JOIN LATERAL (SELECT wa.review_group_id FROM timekeeping_worker_assignments wa " \
@@ -224,12 +225,41 @@ module Timekeeping
           "AND (wa.superseded_at IS NULL OR wa.superseded_at > timekeeping_shifts.clocked_in_at) " \
           "ORDER BY wa.version DESC, wa.assigned_at DESC, wa.id DESC LIMIT 1) hist_wa ON TRUE"
         )
-        .where("(CASE WHEN wcr.id IS NOT NULL THEN wcr.review_group_id ELSE hist_wa.review_group_id END) IN (?)", @scope.group_ids)
+        .where("#{SHIFT_GROUP_SQL} IN (?)", @scope.group_ids)
+        .select("timekeeping_shifts.*", "#{SHIFT_GROUP_SQL} AS report_group_id")
+    end
+
+    # Sessions recorded in the period or corrected into it, in the scope's
+    # review groups.
+    def scoped_shifts
+      corrected = TimekeepingShiftCorrection.where(company_id: @company.id, corrected_clock_in_work_date: @range).select(:shift_id)
+      base = TimekeepingShift.where(company_id: @company.id)
+      shifts = group_scoped_shifts(base.where(clock_in_work_date: @range).or(base.where(id: corrected)))
         .preload(:corrections, :review_decisions, clock_subject: :employee, work_attribution: %i[client_choice category_choice task_choice])
         .order(:clocked_in_at, :id).limit(ROW_LIMIT + 1).to_a
       raise too_large if shifts.size > ROW_LIMIT
 
       shifts
+    end
+
+    # Completed sessions that began the day before the period and run past
+    # its start (an overnight shift), by their effective times. Read only to
+    # find overlaps with the period's first day; their minutes belong to the
+    # period they were worked in and are never counted here.
+    def load_boundary_sessions(loaded_ids)
+      candidates = group_scoped_shifts(
+        TimekeepingShift.where(company_id: @company.id, status: "completed", clock_in_work_date: @range.first - 1).where.not(id: loaded_ids)
+      ).preload(:corrections, clock_subject: :employee).order(:clocked_in_at, :id).limit(ROW_LIMIT).to_a
+      period_start = @range.first.in_time_zone(PayrollBusinessClock::TIME_ZONE)
+      candidates.filter_map do |shift|
+        employee = shift.clock_subject&.employee
+        next unless employee
+
+        session = WorkLines.effective_session(shift, now: @now)
+        next unless session[:clocked_out_at] && session[:clocked_in_at] < period_start && session[:clocked_out_at] > period_start
+
+        { id: "boundary:#{shift.id}", person_key: "employee:#{employee.id}", in: session[:clocked_in_at], out: session[:clocked_out_at], rows: [] }
+      end
     end
 
     # Day logs in the period whose worker's review group for that day (the
@@ -251,6 +281,7 @@ module Timekeeping
           "AND wa.superseded_at IS NULL ORDER BY wa.version DESC, wa.assigned_at DESC, wa.id DESC LIMIT 1) cur_wa ON TRUE"
         )
         .where("COALESCE(hist_wa.review_group_id, cur_wa.review_group_id) IN (?)", @scope.group_ids)
+        .select("timekeeping_work_logs.*", "COALESCE(hist_wa.review_group_id, cur_wa.review_group_id) AS report_group_id")
         .preload(:employee).order(:work_date, :id).limit(ROW_LIMIT + 1).to_a
       raise too_large if logs.size > ROW_LIMIT
 
@@ -272,6 +303,8 @@ module Timekeeping
       shifts = scoped_shifts
       logs = TimekeepingWorkLog.where(company_id: @company.id, shift_id: shifts.map(&:id)).to_a.index_by(&:shift_id)
       revisions = current_revisions(logs.values.map(&:id))
+      load_decision_currency(shifts)
+      @boundary_sessions = load_boundary_sessions(shifts.map(&:id))
 
       shifts.each do |shift|
         employee = shift.clock_subject&.employee
@@ -327,6 +360,7 @@ module Timekeeping
         @targets[target_key] = {
           "key" => target_key, "kind" => "shift", "shift_id" => shift.id.to_s, "work_log_id" => log&.id&.to_s,
           "work_date" => session[:work_date].iso8601, "person" => person, "entry_source" => shift.entry_source,
+          "review_group_id" => shift[:report_group_id],
           "worked_minutes" => session[:minutes], "total_minutes" => session[:minutes], "version" => log&.version || 0,
           "review_status" => log&.review_status, "lines" => serialized
         }
@@ -349,6 +383,7 @@ module Timekeeping
         lines.each { |line| @rows << line_row(base, line, "#{target_key}:#{line.position}") }
         @targets[target_key] = {
           "key" => target_key, "kind" => "day_log", "shift_id" => nil, "work_log_id" => log.id.to_s, "work_date" => log.work_date.iso8601,
+          "review_group_id" => log[:report_group_id],
           "person" => person, "entry_source" => "day_log", "worked_minutes" => nil, "total_minutes" => log.total_minutes,
           "version" => log.version, "review_status" => log.review_status,
           "lines" => lines.map { |line| WorkLines.serialize_line(line, setting: @setting, categories_with_tasks: @with_tasks) }
@@ -419,47 +454,97 @@ module Timekeeping
     # correction and the material evidence it was made on, as in shift review
     # and the worker's work summary. Anything else waits for review.
     def shift_status(shift)
-      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
-      decision = shift.review_decisions.max_by { |row| [ row.decision_number, row.id ] }
+      decision = decision_for_evidence_check(shift)
       return "pending" unless decision
-      return "pending" unless decision.target_source_revision == (correction&.revision_number || 0) &&
-        decision.shift_correction_id == correction&.id
       return decision.review_status if decision.metadata&.dig("material_evidence_fingerprint").blank?
 
-      snapshot = shift_review.effective_review_snapshot_for_shift(company: @company, shift: shift, now: @now)
-      snapshot[:decision_current] ? decision.review_status : "pending"
-    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
-      "pending"
+      @decision_current[shift.id] ? decision.review_status : "pending"
+    end
+
+    # The shift's latest decision when it covers the latest correction (nil
+    # when there is none, or a correction came after it).
+    def decision_for_evidence_check(shift)
+      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+      decision = shift.review_decisions.max_by { |row| [ row.decision_number, row.id ] }
+      return nil unless decision
+      return nil unless decision.target_source_revision == (correction&.revision_number || 0) &&
+        decision.shift_correction_id == correction&.id
+
+      decision
+    end
+
+    # Whether each evidence-bearing decision still covers its shift's
+    # material evidence, for all of the report's shifts at once.
+    def load_decision_currency(shifts)
+      decided = shifts.select do |shift|
+        shift.completed? && decision_for_evidence_check(shift)&.metadata&.dig("material_evidence_fingerprint").present?
+      end
+      ActiveRecord::Associations::Preloader.new(
+        records: decided, associations: [ :breaks, :punches, :recovery_events, { shift_exceptions: :actor_user }, :work_choice_record ]
+      ).call
+      @decision_current = shift_review.decision_currency_for_shifts(company: @company, shifts: decided, now: @now)
     end
 
     def shift_review
       @shift_review ||= Timekeeping::ShiftReview.new
     end
 
-    # Overlap, per person and work date: clock sessions whose (corrected)
-    # times overlap, a Log my day on a day with clock sessions or another Log
-    # my day (duration-only time that may repeat it), and more than 24 hours
-    # in one day.
+    # Overlap, per person across the whole period (an overnight session
+    # overlaps the next day's too): clock sessions whose (corrected) times
+    # overlap, where touching ends (12:00 and 12:00) don't. Sessions running
+    # past midnight into the period's first day count too, from the day
+    # before. A Log my day on a Guam date any clock session touches, or
+    # another Log my day that date (duration-only time that may repeat it),
+    # and more than 24 hours in one work date.
     def flag_overlaps!
+      sessions_by_person = clock_sessions_by_person
+      sessions_by_person.each_value do |sessions|
+        sessions.sort_by! { |session| [ session[:in], session[:id].to_s ] }
+        sessions.each_with_index do |first, index|
+          sessions[(index + 1)..].each do |other|
+            break if other[:in] >= first[:out]
+
+            [ first, other ].each { |session| session[:rows].each { |row| overlap!(row, "clock_overlap") } }
+          end
+        end
+      end
+
+      day_logs = @rows.select { |row| row["source"] == "day_log" }.group_by { |row| [ row["person"]["key"], row["work_date"] ] }
+      sessions_by_person.each do |person_key, sessions|
+        sessions.each do |session|
+          touched_dates(session).each do |date|
+            logs = day_logs[[ person_key, date ]] or next
+            (logs + session[:rows]).each { |row| overlap!(row, "day_log_and_clock") }
+          end
+        end
+      end
+
       @rows.group_by { |row| [ row["person"]["key"], row["work_date"] ] }.each_value do |day_rows|
-        clock = day_rows.select { |row| row["source"] == "clock" }
-        day_logs = day_rows.select { |row| row["source"] == "day_log" }
-
-        sessions = clock.group_by { |row| row["shift_id"] }.map do |shift_id, rows|
-          [ shift_id, Time.iso8601(rows.first["clocked_in_at"]), rows.first["clocked_out_at"] && Time.iso8601(rows.first["clocked_out_at"]) ]
-        end
-        sessions.combination(2).each do |(a_id, a_in, a_out), (b_id, b_in, b_out)|
-          next unless a_out && b_out && a_in < b_out && b_in < a_out
-
-          clock.each { |row| overlap!(row, "clock_overlap") if [ a_id, b_id ].include?(row["shift_id"]) }
-        end
-
-        if day_logs.any? && clock.any?
-          (day_logs + clock).each { |row| overlap!(row, "day_log_and_clock") }
-        end
-        day_logs.each { |row| overlap!(row, "repeated_day_log") } if day_logs.map { |row| row["work_log_id"] }.uniq.size > 1
+        logs = day_rows.select { |row| row["source"] == "day_log" }
+        logs.each { |row| overlap!(row, "repeated_day_log") } if logs.map { |row| row["work_log_id"] }.uniq.size > 1
         day_rows.each { |row| overlap!(row, "over_24_hours") } if day_rows.sum { |row| row["minutes"] } > 1440
       end
+    end
+
+    # Closed sessions by person, each with the report rows it produced (none
+    # for a session from before the period).
+    def clock_sessions_by_person
+      sessions = Hash.new { |hash, key| hash[key] = [] }
+      @rows.select { |row| row["source"] == "clock" && row["clocked_out_at"] }.group_by { |row| row["shift_id"] }.each do |shift_id, rows|
+        sessions[rows.first["person"]["key"]] << {
+          id: shift_id, in: Time.iso8601(rows.first["clocked_in_at"]), out: Time.iso8601(rows.first["clocked_out_at"]), rows: rows
+        }
+      end
+      @boundary_sessions.each { |session| sessions[session[:person_key]] << session.except(:person_key) }
+      sessions
+    end
+
+    # The Guam dates (ISO) a session's time touches; ending exactly at
+    # midnight doesn't touch the next date.
+    def touched_dates(session)
+      first = PayrollBusinessClock.date_for(session[:in])
+      last = PayrollBusinessClock.date_for(session[:out] - 0.000001)
+      (first..[ last, first ].max).map(&:iso8601)
     end
 
     def overlap!(row, reason)
@@ -510,7 +595,7 @@ module Timekeeping
           { "minutes" => value, "hours" => self.class.hours(value) }
         end,
         "by_flag" => flag_counts(rows, open_sessions),
-        "people_count" => rows.map { |row| row["person"]["key"] }.uniq.size,
+        "people_count" => (rows + open_sessions).map { |row| row["person"]["key"] }.uniq.size,
         "row_count" => rows.size,
         "open_session_count" => open_sessions.size
       )
@@ -567,13 +652,14 @@ module Timekeeping
       [ row["category"]["name"], row["adjustment"] ? 2 : 0 ]
     end
 
-    # The time and review state behind the report: each row's minutes, status
-    # and allocation, and the open sessions. Flags follow from the rules in
+    # The time and review state behind the report: each row's minutes, status,
+    # session times, description and allocation, and the open sessions. Flags follow from the rules in
     # force, so a rule change alone doesn't make a saved export stale.
     def fingerprint(rows, open_sessions)
       canonical = rows.map do |row|
         [ row["key"], row["person"]["key"], row["work_date"], row["minutes"], row["status"], row["source"],
-          row.dig("client", "id"), row.dig("category", "id"), row.dig("task", "id"), row["period_type"], row["period_start"] ]
+          row.dig("client", "id"), row.dig("category", "id"), row.dig("task", "id"), row["period_type"], row["period_start"],
+          row["clocked_in_at"], row["clocked_out_at"], row["description"] ]
       end.sort_by(&:first)
       Digest::SHA256.hexdigest(JSON.generate("rows" => canonical, "open" => open_sessions.map { |row| row["key"] }.sort))
     end

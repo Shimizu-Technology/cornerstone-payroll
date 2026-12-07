@@ -6,6 +6,7 @@ module Api
       class TimekeepingReviewsController < BaseController
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::ShiftReview::Error, with: :render_review_error
+        rescue_from Timekeeping::HoursReport::Error, with: :render_review_error
         rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
 
         before_action :require_module_enabled!
@@ -66,7 +67,8 @@ module Api
             reason: input["reason"],
             expected_correction_revision: input["expected_correction_revision"],
             expected_decision_number: input["expected_decision_number"],
-            expected_revision_token: input["expected_revision_token"]
+            expected_revision_token: input["expected_revision_token"],
+            export_acknowledged: input["export_acknowledged"] == true
           )
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
           render json: result.payload, status: result.status_code

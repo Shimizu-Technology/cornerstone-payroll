@@ -34,7 +34,7 @@ module Timekeeping
       def filename
         period = @payload.fetch("period")
         if timesheet?
-          slug = @payload.dig("person", "name").to_s.parameterize.presence || "person"
+          slug = @payload.dig("person", "name").to_s.parameterize.first(120).presence || "person"
           "timesheet-#{slug}-#{period['start_date']}-to-#{period['end_date']}.pdf"
         else
           "payroll-hours-#{period['start_date']}-to-#{period['end_date']}.pdf"

@@ -137,7 +137,18 @@ export interface ExportStatus {
   delta: HoursSums;
   changes: ExportChange[];
   changes_truncated: boolean;
-  new_time: { clock_sessions?: number; day_logs?: number; time_only_entries?: number };
+  new_time: {
+    clock_sessions?: number;
+    recovered_sessions?: number;
+    open_sessions?: number;
+    worker_splits?: number;
+    day_logs?: number;
+    time_only_entries?: number;
+  };
+  /** Breaks, punches, recovery events or exceptions added to the period's sessions since the export. */
+  evidence_changes?: number;
+  /** Time differs in a way the lists above don't itemize. */
+  other_changes_detected?: boolean;
 }
 
 export interface SavedExport {
@@ -192,8 +203,9 @@ function query(choice: PeriodChoice): Record<string, string> {
 export const timekeepingHoursReportApi = {
   getWorkspace: (choice: PeriodChoice = {}) => api.get<HoursReportWorkspace>('/admin/timekeeping_hours_report', query(choice)),
   getHistory: () => api.get<{ exports: SavedExport[]; truncated: boolean }>('/admin/timekeeping_hours_report/exports'),
+  /** reused: the same time was already saved, so that export came back instead of another copy. */
   createExport: (body: PeriodChoice & { kind: ExportKind; person_key?: string }) =>
-    api.post<{ export: SavedExport }>('/admin/timekeeping_hours_report/exports', body),
+    api.post<{ export: SavedExport; reused?: boolean }>('/admin/timekeeping_hours_report/exports', body),
   downloadExport: (id: string): Promise<BlobDownload> =>
     api.getBlobWithParams(`/admin/timekeeping_hours_report/exports/${encodeURIComponent(id)}/download`),
   correct: (body: HoursCorrectionBody) =>

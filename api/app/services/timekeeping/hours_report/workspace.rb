@@ -56,8 +56,9 @@ module Timekeeping
         periods = pay_periods
         period = select_period!(periods, params)
         scope = viewer_scope
-        report = HoursReport.new(company: @company, period: period, scope: scope, now: @now)
+        report = live_report(period, scope)
         body = report.payload
+        @live_payloads = { [ period.key, scope.to_h, nil ] => body }
         annotate_targets!(body, period)
         enabled = WorkLines.enabled?(@company)
         with_tasks = enabled && scope.group_ids.any? ? WorkLines.categories_with_active_tasks(@company) : nil
@@ -71,7 +72,7 @@ module Timekeeping
           "rules" => WorkLines.serialize_settings(WorkLines.settings_for(@company)),
           "choices" => with_tasks ? WorkLines.choices_payload(@company, with_tasks) : nil,
           "report" => body,
-          "exports" => period_exports(period, scope, report)
+          "exports" => period_exports(period, scope)
         }
       end
 
@@ -86,6 +87,11 @@ module Timekeeping
         { "exports" => visible.first(HISTORY_LIMIT).map { |row| serialize_export(row) }, "truncated" => visible.size > HISTORY_LIMIT }
       end
 
+      # Saves the export. Persistence runs under the company's write locks
+      # with the reviewer and their scope rechecked, so the export is never
+      # saved for a reviewer who lost access meanwhile. Saving the same time
+      # again (same kind, period, scope, person and source fingerprint)
+      # returns the export already saved instead of another copy of its bytes.
       def create_export!(params)
         authorize!("POST", "create_export")
         kind = params[:kind].to_s
@@ -109,22 +115,41 @@ module Timekeeping
         end
 
         TimekeepingHoursReportExport.transaction do
-          export = TimekeepingHoursReportExport.create!(
-            company: @company, reference: reference, export_kind: kind, period_start: period.start_date, period_end: period.end_date,
-            period_source: period.source, person_key: person_key, scope: scope.to_h, summary: HoursReport.snapshot(payload),
-            readiness: payload["readiness"], content_sha256: Digest::SHA256.hexdigest(bytes), source_fingerprint: payload["fingerprint"],
-            file_name: generator.filename, content_type: generator.content_type, byte_size: bytes.bytesize, content: bytes,
-            created_by_user: @actor, created_at: @now
-          )
-          AuditLog.record!(
-            user: @actor, organization_id: @company.organization_id, company_id: @company.id, action: "timekeeping_hours_report_exported",
-            record_type: "TimekeepingHoursReportExport", record_id: export.id, event_category: "timekeeping",
-            metadata: {
-              reference: reference, export_kind: kind, period: period.key, person_key: person_key, content_sha256: export.content_sha256,
-              source_fingerprint: export.source_fingerprint, total_minutes: payload.dig("totals", "minutes"), readiness: export.readiness
-            }
-          )
-          { "export" => serialize_export(export, status: export_status(export, {}, live_payload: payload)) }
+          ActiveRecord::Base.uncached do
+            CompanyFeatures.without_cache do
+              locked_company = lock_company!
+              ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do
+                fresh_actor = lock_actor!(locked_company)
+                authorize!("POST", "create_export", company: locked_company, actor: fresh_actor)
+                unless ExportGuard.viewer_scope(company: locked_company, actor: fresh_actor) == scope
+                  raise HoursReport::Error.new("review_scope_changed", "Your review groups changed. Reload the report and try again.", status: :conflict)
+                end
+
+                # Exclusive: corrections check for covering exports under the shared side of this lock.
+                ExportGuard.lock!(locked_company, exclusive: true)
+                existing = identical_export(locked_company, kind, period, scope, person_key, payload["fingerprint"])
+                next { "export" => serialize_export(existing, status: export_status(existing, live_payload: payload)), "reused" => true } if existing
+
+                export = TimekeepingHoursReportExport.create!(
+                  company: locked_company, reference: reference, export_kind: kind, period_start: period.start_date, period_end: period.end_date,
+                  period_source: period.source, person_key: person_key, scope: scope.to_h, summary: HoursReport.snapshot(payload),
+                  readiness: payload["readiness"], content_sha256: Digest::SHA256.hexdigest(bytes), source_fingerprint: payload["fingerprint"],
+                  file_name: generator.filename, content_type: generator.content_type, byte_size: bytes.bytesize, content: bytes,
+                  created_by_user: fresh_actor, created_at: @now
+                )
+                AuditLog.record!(
+                  user: fresh_actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
+                  action: "timekeeping_hours_report_exported", record_type: "TimekeepingHoursReportExport", record_id: export.id,
+                  event_category: "timekeeping",
+                  metadata: {
+                    reference: reference, export_kind: kind, period: period.key, person_key: person_key, content_sha256: export.content_sha256,
+                    source_fingerprint: export.source_fingerprint, total_minutes: payload.dig("totals", "minutes"), readiness: export.readiness
+                  }
+                )
+                { "export" => serialize_export(export, status: export_status(export, live_payload: payload)), "reused" => false }
+              end
+            end
+          end
         end
       end
 
@@ -144,9 +169,11 @@ module Timekeeping
       end
 
       # Corrects a session's or a day log's lines through work-detail review
-      # (same locks, reason, revision and audit), after checking whether the
-      # time is in a saved export's period. Such time needs
-      # export_acknowledged; the exports themselves never change.
+      # (same locks, reason, revision and audit). Review itself checks, under
+      # the company lock and after any replay and authorization, whether the
+      # time is in a saved export's period; such time needs export_acknowledged.
+      # The exports themselves never change. Only the exports this reviewer's
+      # scope covers are named in the answer.
       def correct!(params)
         authorize!("POST", "correct")
         kind = params[:target_kind].to_s
@@ -156,61 +183,101 @@ module Timekeeping
         group_ids = ShiftReview.assigned_review_group_ids_for(company: @company, actor: @actor)
         raise ForbiddenError.new("reviewer_scope_required", "You aren't assigned to a timekeeping review group for this company.") if group_ids.empty?
 
-        work_date = visible_work_date(kind, params[:target_id], group_ids)
-        covered = work_date ? covering_exports(work_date) : []
         acknowledged = params[:export_acknowledged] == true
-        if covered.any? && !acknowledged
-          visible = covered.select { |row| HoursReport::Scope.from_h(row.scope).within?(viewer_scope) }
-          raise HoursReport::Error.new(
-            "export_acknowledgement_required",
-            "This time is in a saved export. The export stays as it was and will be marked stale. Confirm that you're correcting exported time, with your reason.",
-            details: { "covered_export_count" => covered.size, "covered_exports" => visible.map { |row| serialize_export(row) } }
-          )
-        end
-
         review = WorkLines::Review.new
         TimekeepingWorkLog.transaction do
           args = { company: @company, actor: @actor, lines: params[:lines], reason: reason, action_key: params[:action_key],
-                   expected_version: params[:expected_version] }
+                   expected_version: params[:expected_version], export_acknowledged: acknowledged }
           result = if kind == "shift"
             review.correct_shift!(**args, shift_id: params[:target_id])
           else
             review.correct_day_log!(**args, work_log_id: params[:target_id])
           end
+          covered = result.covered
+          visible = ExportGuard.visible_to(covered, company: @company, actor: @actor)
           unless result.replayed
             log_id = result.payload.dig("work_log", "id")
             AuditLog.record!(
               user: @actor, organization_id: @company.organization_id, company_id: @company.id, action: "timekeeping_hours_report_correction",
               record_type: "TimekeepingWorkLog", record_id: log_id.to_i, event_category: "timekeeping",
               metadata: {
-                target_kind: kind, target_id: params[:target_id].to_s, work_date: work_date&.iso8601, reason: reason,
-                revision_number: result.payload.dig("work_log", "revision_number"), export_acknowledged: acknowledged,
+                target_kind: kind, target_id: params[:target_id].to_s, work_date: result.payload.dig("work_log", "work_date"), reason: reason,
+                revision_number: result.payload.dig("work_log", "revision_number"), export_acknowledged: acknowledged && covered.any?,
                 covered_export_ids: covered.map(&:id), covered_export_references: covered.map(&:reference)
               }
             )
           end
           Correction.new(
-            payload: result.payload.merge("covered_exports" => covered.map(&:reference), "export_acknowledged" => acknowledged && covered.any?),
+            payload: result.payload.merge("covered_exports" => visible.map(&:reference), "export_acknowledged" => acknowledged && covered.any?),
             status_code: result.status_code, replayed: result.replayed
           )
         end
       end
 
+      def self.serialize_export(export, status: nil)
+        row = {
+          "id" => export.id.to_s,
+          "reference" => export.reference,
+          "kind" => export.export_kind,
+          "kind_label" => export.kind_label,
+          "period" => { "start_date" => export.period_start.iso8601, "end_date" => export.period_end.iso8601, "source" => export.period_source,
+                        "key" => "#{export.period_start.iso8601}..#{export.period_end.iso8601}" },
+          "person_key" => export.person_key,
+          "person_name" => export.person_key && export.summary.fetch("people").find { |person| person["key"] == export.person_key }&.dig("name"),
+          "readiness" => export.readiness,
+          "content_sha256" => export.content_sha256,
+          "source_fingerprint" => export.source_fingerprint,
+          "file_name" => export.file_name,
+          "byte_size" => export.byte_size,
+          "created_by" => export.created_by_user && (export.created_by_user.name.presence || export.created_by_user.email),
+          "created_at" => export.created_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+          "totals" => totals_slice(export.summary.fetch("totals"))
+        }
+        status ? row.merge("status" => status) : row
+      end
+
+      def self.totals_slice(totals)
+        {
+          "minutes" => totals["minutes"], "hours" => totals["hours"],
+          "by_status" => HoursReport::STATUSES.index_with { |key| totals.dig("by_status", key) || { "minutes" => 0, "hours" => "0.00" } }
+        }
+      end
+
       private
 
-      def authorize!(request_method, action_name)
-        raise ModuleSwitch::Off, SWITCH_KEY unless @company && ModuleSwitch.on?(@company, SWITCH_KEY)
-        return if ShiftReview.can_review_company?(user: @actor, company: @company, request_method: request_method, action_name: action_name,
+      def authorize!(request_method, action_name, company: @company, actor: @actor)
+        raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
+        return if ShiftReview.can_review_company?(user: actor, company: company, request_method: request_method, action_name: action_name,
           controller_path: CONTROLLER_PATH)
 
         raise ForbiddenError
       end
 
+      def lock_company!
+        Timekeeping::TimeOnly.lock_company!(@company)
+      rescue Timekeeping::TimeOnly::AuthorizationError
+        raise ForbiddenError
+      end
+
+      def lock_actor!(locked_company)
+        fresh_actor = User.lock("FOR SHARE").find_by(id: @actor.id)
+        raise ForbiddenError unless fresh_actor
+
+        locked_company.company_assignments.where(user_id: fresh_actor.id).lock("FOR SHARE").load
+        fresh_actor.association(:organization).target = locked_company.organization if fresh_actor.organization_id == locked_company.organization_id
+        fresh_actor.association(:company).target = locked_company if fresh_actor.company_id == locked_company.id
+        fresh_actor
+      end
+
+      def identical_export(company, kind, period, scope, person_key, fingerprint)
+        TimekeepingHoursReportExport.without_content.preload(:created_by_user)
+          .where(company_id: company.id, export_kind: kind, period_start: period.start_date, period_end: period.end_date,
+            person_key: person_key, source_fingerprint: fingerprint)
+          .where("scope = ?::jsonb", scope.to_h.to_json).order(created_at: :desc, id: :desc).first
+      end
+
       def viewer_scope
-        @viewer_scope ||= HoursReport::Scope.new(
-          group_ids: ShiftReview.assigned_review_group_ids_for(company: @company, actor: @actor).map(&:to_i).uniq.sort,
-          include_time_only: StaffRolePolicy.allowed?(@actor, :view_client_profitability, company: @company)
-        )
+        @viewer_scope ||= ExportGuard.viewer_scope(company: @company, actor: @actor)
       end
 
       # Regular pay runs (a void-and-redo counts once, retired history never),
@@ -247,41 +314,63 @@ module Timekeeping
       end
 
       # Marks each correctable item with whether the signed-in reviewer is
-      # its worker, and whether a saved export covers its date.
+      # its worker, and whether a saved export covers it: one whose period
+      # includes its date and whose scope includes its review group, for the
+      # whole report or that person's timesheet (never another group's or
+      # person's export).
       def annotate_targets!(body, period)
         self_ids = EmployeeAccountLink.where(company_id: @company.id, user_id: @actor.id).pluck(:employee_id).map { |id| "employee:#{id}" }.to_set
-        ranges = TimekeepingHoursReportExport.where(company_id: @company.id).where("period_start <= ? AND period_end >= ?", period.end_date, period.start_date)
-          .pluck(:period_start, :period_end)
+        exports = TimekeepingHoursReportExport.where(company_id: @company.id).where("period_start <= ? AND period_end >= ?", period.end_date, period.start_date)
+          .pluck(:period_start, :period_end, :scope, :person_key)
         body["targets"].each_value do |target|
           date = Date.iso8601(target["work_date"])
-          target["self_review_blocked"] = self_ids.include?(target.dig("person", "key"))
-          target["covered_by_export"] = ranges.any? { |start_date, end_date| date.between?(start_date, end_date) }
+          person_key = target.dig("person", "key")
+          group_id = target.delete("review_group_id")
+          target["self_review_blocked"] = self_ids.include?(person_key)
+          target["covered_by_export"] = exports.any? do |start_date, end_date, scope, export_person_key|
+            ExportGuard.covers?(period_start: start_date, period_end: end_date, scope: scope, export_person_key: export_person_key,
+              work_date: date, group_id: group_id, person_key: person_key)
+          end
         end
       end
 
-      def period_exports(period, scope, report)
+      def period_exports(period, scope)
         rows = TimekeepingHoursReportExport.without_content
           .where(company_id: @company.id, period_start: period.start_date, period_end: period.end_date)
           .preload(:created_by_user).order(created_at: :desc, id: :desc).limit(PERIOD_EXPORT_LIMIT * 4).to_a
           .select { |row| HoursReport::Scope.from_h(row.scope).within?(scope) }.first(PERIOD_EXPORT_LIMIT)
-        cache = { [ period.key, scope.to_h ] => report }
-        rows.map { |row| serialize_export(row, status: export_status(row, cache)) }
+        rows.map { |row| serialize_export(row, status: export_status(row)) }
+      end
+
+      # One report build per period and scope (and one payload per person),
+      # however many saved exports share them, and the one the page itself
+      # was built from.
+      def live_report(period, scope)
+        @live_reports ||= {}
+        @live_reports[[ period.key, scope.to_h ]] ||= HoursReport.new(company: @company, period: period, scope: scope, now: @now)
+      end
+
+      def live_payload_for(period, scope, person_key)
+        @live_payloads ||= {}
+        key = [ period.key, scope.to_h, person_key ]
+        return @live_payloads[key] if @live_payloads.key?(key)
+
+        @live_payloads[key] = begin
+          live_report(period, scope).payload(person_key: person_key)
+        rescue HoursReport::Error => error
+          raise unless error.code == "person_not_found"
+
+          nil
+        end
       end
 
       # Saved against live: the live report for the export's own period and
       # scope (and person), its totals, and what changed after it was saved.
-      def export_status(export, cache, live_payload: nil)
-        unless live_payload
+      def export_status(export, live_payload: :load)
+        if live_payload == :load
           scope = HoursReport::Scope.from_h(export.scope)
           period = WorkSummary::Period.new(start_date: export.period_start, end_date: export.period_end, source: export.period_source)
-          report = cache[[ period.key, scope.to_h ]] ||= HoursReport.new(company: @company, period: period, scope: scope, now: @now)
-          live_payload = begin
-            report.payload(person_key: export.person_key)
-          rescue HoursReport::Error => error
-            raise unless error.code == "person_not_found"
-
-            nil
-          end
+          live_payload = live_payload_for(period, scope, export.person_key)
         end
         live = live_payload ? HoursReport.snapshot(live_payload) : nil
         live_fingerprint = live_payload&.dig("fingerprint")
@@ -294,18 +383,11 @@ module Timekeeping
           "current_totals" => totals_slice(live_totals),
           "delta" => delta(saved_totals, live_totals)
         }
-        return status.merge("changes" => [], "changes_truncated" => false, "new_time" => {}) unless stale
+        return status.merge("changes" => [], "changes_truncated" => false, "new_time" => {}, "evidence_changes" => 0, "other_changes_detected" => false) unless stale
 
         person_keys = (export.summary.fetch("people").map { |row| row["key"] } + (live ? live["people"].map { |row| row["key"] } : [])).uniq
         person_keys &= [ export.person_key ] if export.person_key
         status.merge(changes_since(export, person_keys))
-      end
-
-      def totals_slice(totals)
-        {
-          "minutes" => totals["minutes"], "hours" => totals["hours"],
-          "by_status" => HoursReport::STATUSES.index_with { |key| totals.dig("by_status", key) || { "minutes" => 0, "hours" => "0.00" } }
-        }
       end
 
       def zero_totals
@@ -323,10 +405,19 @@ module Timekeeping
         }
       end
 
+      # The shift's work date as reports count it: the latest correction's
+      # clock-in work date, else the one recorded at clock-in.
+      EFFECTIVE_DATE_SQL = "COALESCE((SELECT c.corrected_clock_in_work_date FROM timekeeping_shift_corrections c " \
+                           "WHERE c.company_id = timekeeping_shifts.company_id AND c.shift_id = timekeeping_shifts.id " \
+                           "ORDER BY c.revision_number DESC, c.id DESC LIMIT 1), timekeeping_shifts.clock_in_work_date)"
+
       # The authorized changes recorded after the export to the people it
       # covers in its period: work-detail corrections, clock-time corrections,
       # review decisions and day-log approvals, each with who, when, why, whose
-      # time and which day. Time recorded after the export is counted apart.
+      # time and which day. Time recorded after the export is counted apart,
+      # and so is evidence changed on sessions (breaks, punches, recovery
+      # events, exceptions), which isn't listed one by one: when nothing else
+      # explains the difference, other_changes_detected says so.
       def changes_since(export, person_keys)
         employee_ids = person_keys.filter_map { |key| key.delete_prefix("employee:").to_i if key.start_with?("employee:") }
         contributor_ids = person_keys.filter_map { |key| key.delete_prefix("contributor:").to_i if key.start_with?("contributor:") }
@@ -347,6 +438,13 @@ module Timekeeping
             .where("reviewed_at > ?", since).preload(:reviewed_by_user, :employee).order(:reviewed_at, :id).limit(CHANGE_LIMIT + 1).each do |log|
               changes << change("day_log_approved", "Log my day approved", log.reviewed_by_user, log.reviewed_at, nil, log.employee, log.work_date)
             end
+          TimekeepingWorkLogRevision.where(company_id: @company.id, author_kind: "worker")
+            .where("timekeeping_work_log_revisions.created_at > ?", since)
+            .joins(:work_log).where(timekeeping_work_logs: { kind: "shift_split", employee_id: employee_ids, work_date: range })
+            .preload(:author_user, work_log: :employee).order(:created_at, :id).limit(CHANGE_LIMIT + 1).each do |revision|
+              changes << change("worker_split", "Session split by the worker", revision.author_user, revision.created_at, nil,
+                revision.work_log.employee, revision.work_log.work_date)
+            end
         end
         if subject_ids.any?
           TimekeepingShiftCorrection.where(company_id: @company.id, clock_subject_id: subject_ids).where("recorded_at > ?", since)
@@ -357,7 +455,7 @@ module Timekeeping
                 correction.clock_subject.employee, correction.corrected_clock_in_work_date)
             end
           TimekeepingShiftReviewDecision.where(company_id: @company.id, clock_subject_id: subject_ids).where("decided_at > ?", since)
-            .joins(:shift).where(timekeeping_shifts: { clock_in_work_date: (range.first - 1)..(range.last + 1) })
+            .joins(:shift).where("#{EFFECTIVE_DATE_SQL} BETWEEN ? AND ?", range.first, range.last)
             .preload(:actor_user, :shift, clock_subject: :employee).order(:decided_at, :id).limit(CHANGE_LIMIT + 1).each do |decision|
               label = "Shift review: #{HoursReport::STATUS_LABELS.fetch(decision.review_status, decision.review_status.humanize)}"
               changes << change("review_decision", label, decision.actor_user, decision.decided_at, decision.reason,
@@ -366,10 +464,14 @@ module Timekeeping
         end
         changes.sort_by! { |row| [ row["at"], row["kind"] ] }
 
+        new_time = new_time_since(subject_ids, employee_ids, contributor_ids, range, since)
+        evidence = evidence_changes_since(subject_ids, range, since)
         {
           "changes" => changes.first(CHANGE_LIMIT),
           "changes_truncated" => changes.size > CHANGE_LIMIT,
-          "new_time" => new_time_since(subject_ids, employee_ids, contributor_ids, range, since)
+          "new_time" => new_time,
+          "evidence_changes" => evidence,
+          "other_changes_detected" => evidence.positive? || (changes.empty? && new_time.values.sum.zero?)
         }
       end
 
@@ -381,10 +483,24 @@ module Timekeeping
         }
       end
 
+      def shifts_in_range(subject_ids, range)
+        TimekeepingShift.where(company_id: @company.id, clock_subject_id: subject_ids).where("#{EFFECTIVE_DATE_SQL} BETWEEN ? AND ?", range.first, range.last)
+      end
+
+      # Time that exists now and didn't when the export was saved: sessions
+      # closed since, sessions recovered after the fact (whenever they say they
+      # were worked), sessions opened since, worker splits, day logs and time
+      # for costing.
       def new_time_since(subject_ids, employee_ids, contributor_ids, range, since)
+        shifts = subject_ids.any? ? shifts_in_range(subject_ids, range) : TimekeepingShift.none
+        recovered = "timekeeping_shifts.entry_source = 'manual_recovery' AND timekeeping_shifts.created_at > ?"
         {
-          "clock_sessions" => subject_ids.any? ? TimekeepingShift.where(company_id: @company.id, clock_subject_id: subject_ids, status: "completed",
-            clock_in_work_date: range).where("clocked_out_at > ?", since).count : 0,
+          "clock_sessions" => shifts.where(status: "completed").where("clocked_out_at > ?", since).where.not(recovered, since).count,
+          "recovered_sessions" => shifts.where(recovered, since).count,
+          "open_sessions" => shifts.where.not(status: "completed").where("timekeeping_shifts.created_at > ?", since).count,
+          "worker_splits" => employee_ids.any? ? TimekeepingWorkLogRevision.where(company_id: @company.id, author_kind: "worker")
+            .where("timekeeping_work_log_revisions.created_at > ?", since).joins(:work_log)
+            .where(timekeeping_work_logs: { kind: "shift_split", employee_id: employee_ids, work_date: range }).count : 0,
           "day_logs" => employee_ids.any? ? TimekeepingWorkLog.where(company_id: @company.id, kind: "day_log", employee_id: employee_ids,
             work_date: range).where("created_at > ?", since).count : 0,
           "time_only_entries" => contributor_ids.any? ? TimekeepingTimeOnlyEntry.where(company_id: @company.id, user_id: contributor_ids,
@@ -392,53 +508,26 @@ module Timekeeping
         }
       end
 
+      # Breaks, punches, recovery events and exceptions added or changed on the
+      # period's sessions since the export (any of which can move paid time
+      # or a review's standing).
+      def evidence_changes_since(subject_ids, range, since)
+        return 0 if subject_ids.empty?
+
+        shift_ids = shifts_in_range(subject_ids, range).select(:id)
+        scope = { company_id: @company.id, shift_id: shift_ids }
+        TimekeepingBreak.where(scope).where("created_at > :since OR updated_at > :since", since: since).count +
+          TimekeepingPunch.where(scope).where("created_at > ?", since).count +
+          TimekeepingRecoveryEvent.where(scope).where("created_at > ?", since).count +
+          TimekeepingShiftException.where(scope).where("created_at > ?", since).count
+      end
+
       def serialize_export(export, status: nil)
-        row = {
-          "id" => export.id.to_s,
-          "reference" => export.reference,
-          "kind" => export.export_kind,
-          "kind_label" => export.kind_label,
-          "period" => { "start_date" => export.period_start.iso8601, "end_date" => export.period_end.iso8601, "source" => export.period_source,
-                        "key" => "#{export.period_start.iso8601}..#{export.period_end.iso8601}" },
-          "person_key" => export.person_key,
-          "person_name" => export.person_key && export.summary.fetch("people").find { |person| person["key"] == export.person_key }&.dig("name"),
-          "readiness" => export.readiness,
-          "content_sha256" => export.content_sha256,
-          "source_fingerprint" => export.source_fingerprint,
-          "file_name" => export.file_name,
-          "byte_size" => export.byte_size,
-          "created_by" => export.created_by_user && (export.created_by_user.name.presence || export.created_by_user.email),
-          "created_at" => export.created_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
-          "totals" => totals_slice(export.summary.fetch("totals"))
-        }
-        status ? row.merge("status" => status) : row
+        self.class.serialize_export(export, status: status)
       end
 
-      # The correction target's work date when this reviewer may see it, or
-      # nil (work-detail review then answers 403 or 404 under its locks, so a
-      # made-up id can't be told from another group's).
-      def visible_work_date(kind, raw_id, group_ids)
-        id = parse_id(raw_id)
-        return nil unless id
-
-        if kind == "shift"
-          shift = TimekeepingShift.where(company_id: @company.id, id: id).preload(:corrections, :work_choice_record).first
-          return nil unless shift&.completed? && ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: group_ids)
-
-          WorkLines.effective_session(shift, now: @now)[:work_date]
-        else
-          log = TimekeepingWorkLog.find_by(company_id: @company.id, id: id, kind: "day_log")
-          return nil unless log
-          return nil unless group_ids.include?(WorkLines.review_group_for_day(company_id: @company.id, subject_id: log.clock_subject_id,
-            work_date: log.work_date))
-
-          log.work_date
-        end
-      end
-
-      def covering_exports(work_date)
-        TimekeepingHoursReportExport.without_content.where(company_id: @company.id).where("period_start <= :date AND period_end >= :date", date: work_date)
-          .order(:created_at, :id).to_a
+      def totals_slice(totals)
+        self.class.totals_slice(totals)
       end
 
       def parse_id(raw)

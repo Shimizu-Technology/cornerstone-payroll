@@ -36,9 +36,10 @@ module Api
         def create_export
           skip_default_audit_log!
           input = request.request_parameters
-          render json: workspace.create_export!(
+          result = workspace.create_export!(
             kind: input["kind"], person_key: input["person_key"], period: input["period"], from: input["from"], to: input["to"]
-          ), status: :created
+          )
+          render json: result, status: result["reused"] ? :ok : :created
         end
 
         # GET /api/v1/admin/timekeeping_hours_report/exports/:id/download

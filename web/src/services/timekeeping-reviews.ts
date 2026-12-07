@@ -282,6 +282,8 @@ export const timekeepingReviewsApi = {
       expected_correction_revision: number;
       expected_decision_number: number;
       expected_revision_token: string;
+      /** Confirms correcting time that a saved hours export covers. */
+      export_acknowledged?: boolean;
     },
   ) =>
     api.post<{

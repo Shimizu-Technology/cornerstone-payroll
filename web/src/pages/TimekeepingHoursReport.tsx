@@ -1,13 +1,13 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { AlertTriangle, ChevronDown, ChevronRight, Download, FileText, History, Pencil, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, Download, FileText, History, Loader2, Pencil, RefreshCw } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
 import { WorkLinesCorrectionForm, type CorrectionSubmit } from '@/components/timekeeping/WorkLinesCorrection';
-import { errorText } from '@/lib/work-line-corrections';
+import { EXPORT_CONFIRM_LABEL, EXPORT_CONFIRM_MISSING, errorText } from '@/lib/work-line-corrections';
 import { ApiError } from '@/services/api';
 import {
   timekeepingHoursReportApi,
@@ -29,6 +29,7 @@ type View = 'overview' | 'people' | 'daily' | 'review';
 type ReviewFilter = 'all' | HoursFlag;
 
 const VIEWS: View[] = ['overview', 'people', 'daily', 'review'];
+const FLAG_FILTERS: HoursFlag[] = ['uncategorized', 'client_less', 'overlapping', 'unresolved'];
 const REASON_LABELS: Record<string, string> = {
   pending_review: 'Waiting for shift review',
   needs_correction: 'Shift review asked for a correction',
@@ -41,6 +42,14 @@ const REASON_LABELS: Record<string, string> = {
   repeated_day_log: 'More than one Log my day that day',
   over_24_hours: 'More than 24 hours recorded that day',
 };
+const NEW_TIME_LABELS: Array<{ key: keyof NonNullable<SavedExport['status']>['new_time']; one: string; many: string }> = [
+  { key: 'clock_sessions', one: 'clock session closed', many: 'clock sessions closed' },
+  { key: 'recovered_sessions', one: 'session recovered', many: 'sessions recovered' },
+  { key: 'open_sessions', one: 'session opened', many: 'sessions opened' },
+  { key: 'worker_splits', one: 'session split by its worker', many: 'sessions split by their workers' },
+  { key: 'day_logs', one: 'Log my day', many: 'Log my day entries' },
+  { key: 'time_only_entries', one: 'time-for-costing entry', many: 'time-for-costing entries' },
+];
 const SOURCE_LABELS = { clock: 'Clock session', day_log: 'Log my day', time_only: 'Time for costing' } as const;
 const EXPORT_BUTTONS: Array<{ kind: Exclude<ExportKind, 'timesheet_pdf'>; label: string }> = [
   { kind: 'payroll_hours_pdf', label: 'Payroll-hours PDF' },
@@ -119,9 +128,11 @@ function PeriodPicker({ workspace, choice, onChoose, onRefresh, refreshing }: {
         </label>
         <Button type="submit" size="sm" variant="outline" disabled={invalid}>Use these dates</Button>
       </form>
-      <Button type="button" size="sm" variant="ghost" onClick={onRefresh} disabled={refreshing}>
-        <RefreshCw aria-hidden="true" className="mr-1 size-4" />
-        {refreshing ? 'Refreshing…' : 'Refresh'}
+      {/* The label never changes, so the button keeps its width while it loads. */}
+      <Button type="button" size="sm" variant="ghost" onClick={onRefresh} disabled={refreshing} aria-busy={refreshing}>
+        <RefreshCw aria-hidden="true" className={cn('mr-1 size-4', refreshing && 'animate-spin')} />
+        Refresh
+        <span className="sr-only" role="status">{refreshing ? 'Refreshing' : ''}</span>
       </Button>
     </div>
   );
@@ -144,14 +155,14 @@ function Overview({ report, onFlag }: { report: HoursReportPayload; onFlag: (fla
       {rows.length === 0 ? <p className="text-sm text-neutral-600">No hours in this period.</p> : (
         <div className="overflow-x-auto rounded-xl border">
           <table className="w-full min-w-[36rem] text-sm">
-            <thead className="sticky top-0 bg-neutral-50 text-left text-xs text-neutral-600">
-              <tr><th className="sticky left-0 bg-neutral-50 px-3 py-2">Name</th><th className="px-3 py-2 text-right">Hours</th>
+            <thead className="sticky top-0 z-20 bg-neutral-50 text-left text-xs text-neutral-600">
+              <tr><th className="sticky left-0 z-20 bg-neutral-50 px-3 py-2">Name</th><th className="px-3 py-2 text-right">Hours</th>
                 {report.statuses.map((status) => <th key={status.key} className="px-3 py-2 text-right">{status.label}</th>)}</tr>
             </thead>
             <tbody className="divide-y">
               {rows.map((row) => (
                 <tr key={row.name}>
-                  <th scope="row" className="sticky left-0 bg-white px-3 py-2 text-left font-medium [overflow-wrap:anywhere]">{row.name}</th>
+                  <th scope="row" className="sticky left-0 z-10 bg-white px-3 py-2 text-left font-medium [overflow-wrap:anywhere]">{row.name}</th>
                   <td className="px-3 py-2 text-right font-semibold tabular-nums">{row.hours}</td>
                   <StatusAmounts sums={row} statuses={report.statuses} />
                 </tr>
@@ -197,9 +208,9 @@ function People({ report, onTimesheet, exporting }: { report: HoursReportPayload
   return (
     <div className="overflow-x-auto rounded-xl border">
       <table className="w-full min-w-[48rem] text-sm">
-        <thead className="sticky top-0 bg-neutral-50 text-left text-xs text-neutral-600">
+        <thead className="sticky top-0 z-20 bg-neutral-50 text-left text-xs text-neutral-600">
           <tr>
-            <th className="sticky left-0 bg-neutral-50 px-3 py-2">Person</th>
+            <th className="sticky left-0 z-20 bg-neutral-50 px-3 py-2">Person</th>
             <th className="px-3 py-2 text-right">Days</th>
             <th className="px-3 py-2 text-right">Hours</th>
             {report.statuses.map((status) => <th key={status.key} className="px-3 py-2 text-right">{status.label}</th>)}
@@ -214,7 +225,7 @@ function People({ report, onTimesheet, exporting }: { report: HoursReportPayload
             return (
               <Fragment key={person.key}>
                 <tr>
-                  <th scope="row" className="sticky left-0 bg-white px-3 py-2 text-left font-medium">
+                  <th scope="row" className="sticky left-0 z-10 bg-white px-3 py-2 text-left font-medium">
                     <button type="button" className="flex min-h-11 items-center gap-1 text-left" aria-expanded={expanded}
                       onClick={() => setOpen(expanded ? null : person.key)}>
                       {expanded ? <ChevronDown aria-hidden="true" className="size-4" /> : <ChevronRight aria-hidden="true" className="size-4" />}
@@ -255,7 +266,7 @@ function People({ report, onTimesheet, exporting }: { report: HoursReportPayload
             );
           })}
           <tr className="bg-success-50 font-semibold">
-            <th scope="row" className="sticky left-0 bg-success-50 px-3 py-2 text-left">Total</th>
+            <th scope="row" className="sticky left-0 z-10 bg-success-50 px-3 py-2 text-left">Total</th>
             <td className="px-3 py-2" />
             <td className="px-3 py-2 text-right tabular-nums">{report.totals.hours}</td>
             <StatusAmounts sums={report.totals} statuses={report.statuses} />
@@ -301,7 +312,9 @@ function ReviewItem({ target, rows, report, catalog, rules, onCorrected, onConfl
   const flags = Array.from(new Set(rows.flatMap((row) => row.flags)));
   const reasons = Array.from(new Set(rows.flatMap((row) => [...row.reasons, ...row.overlap_reasons])));
   const flagLabels = Object.fromEntries(report.flags.map((flag) => [flag.key, flag.label])) as Record<HoursFlag, string>;
-  const minutes = rows.reduce((sum, row) => sum + row.minutes, 0);
+  const flaggedMinutes = rows.reduce((sum, row) => sum + row.minutes, 0);
+  // The whole session or day log, so a flag on one line never reads as the session's total.
+  const sessionMinutes = target?.total_minutes ?? flaggedMinutes;
   const clockIssue = reasons.some((reason) => ['pending_review', 'needs_correction', 'clock_overlap'].includes(reason));
   const canCorrect = Boolean(target && catalog && !target.self_review_blocked);
 
@@ -318,7 +331,10 @@ function ReviewItem({ target, rows, report, catalog, rules, onCorrected, onConfl
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="font-semibold">{first.person.name} · {dayLabel(first.work_date)}</p>
-          <p className="text-sm text-neutral-600">{SOURCE_LABELS[first.source]} · {durationLabel(minutes)}</p>
+          <p className="text-sm text-neutral-600">
+            {SOURCE_LABELS[first.source]} · {durationLabel(sessionMinutes)}
+            {flaggedMinutes !== sessionMinutes && <> · {durationLabel(flaggedMinutes)} flagged</>}
+          </p>
           <div className="mt-1"><FlagBadges flags={flags} labels={flagLabels} /></div>
           {reasons.length > 0 && <p className="mt-1 text-sm text-neutral-700">{reasons.map((reason) => REASON_LABELS[reason] ?? reason).join('. ')}.</p>}
           {target?.covered_by_export && (
@@ -352,10 +368,7 @@ function ReviewItem({ target, rows, report, catalog, rules, onCorrected, onConfl
         <WorkLinesCorrectionForm label={`Correct ${target.person.name} on ${target.work_date}`} lines={target.lines} workDate={target.work_date}
           totalMinutes={target.total_minutes} catalog={catalog} rules={rules} save={save} onConflict={onConflict}
           onDone={() => { setOpen(false); onCorrected(`Corrected ${target.person.name}'s time for ${dayLabel(target.work_date)}.`); }}
-          confirm={target.covered_by_export ? {
-            label: 'I understand this time is in a saved export. The export stays as it was and will be marked stale.',
-            missing: 'Confirm that you are correcting time in a saved export.',
-          } : undefined}>
+          confirm={target.covered_by_export ? { label: EXPORT_CONFIRM_LABEL, missing: EXPORT_CONFIRM_MISSING } : undefined}>
           {target.covered_by_export && (
             <Alert tone="warning">This time is in a saved export. Your correction and reason will be listed against it so its new totals can be explained.</Alert>
           )}
@@ -428,7 +441,8 @@ function ExportStatusDetail({ saved }: { saved: SavedExport }) {
   if (!status) return null;
   if (!status.stale) return <p className="text-sm text-success-800">Matches the current time for this period.</p>;
   const newTime = status.new_time;
-  const added = (newTime.clock_sessions ?? 0) + (newTime.day_logs ?? 0) + (newTime.time_only_entries ?? 0);
+  const added = NEW_TIME_LABELS.filter(({ key }) => (newTime[key] ?? 0) > 0)
+    .map(({ key, one, many }) => `${newTime[key]} ${newTime[key] === 1 ? one : many}`);
   return (
     <div className="mt-2 space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm">
       <p>
@@ -447,7 +461,13 @@ function ExportStatusDetail({ saved }: { saved: SavedExport }) {
         </ul>
       )}
       {status.changes_truncated && <p>More changes were made than are listed here.</p>}
-      {added > 0 && <p>{added} {added === 1 ? 'entry was' : 'entries were'} recorded after this export.</p>}
+      {added.length > 0 && <p>Recorded or changed after this export: {added.join(', ')}.</p>}
+      {(status.evidence_changes ?? 0) > 0 && (
+        <p>Breaks, punches or other evidence on this period&apos;s sessions changed {status.evidence_changes} {status.evidence_changes === 1 ? 'time' : 'times'}. Open the shift review for the details.</p>
+      )}
+      {status.other_changes_detected && status.changes.length === 0 && added.length === 0 && !status.evidence_changes && (
+        <p>The time behind this export differs, but the change isn&apos;t one of the listed kinds (for example a correction written outside the review screens). Check the shift review and the audit trail.</p>
+      )}
     </div>
   );
 }
@@ -460,16 +480,20 @@ function ExportsCard({ workspace, exporting, onExport, onDownload, downloadError
   const [person, setPerson] = useState(report.people[0]?.key ?? '');
   const [history, setHistory] = useState<SavedExport[] | null>(null);
   const [historyError, setHistoryError] = useState('');
+  // Once the reviewer has opened the full list, a newly saved export shows up in it too.
+  const historyOpen = useRef(false);
   useEffect(() => { setPerson(report.people[0]?.key ?? ''); }, [report.people]);
 
-  async function loadHistory() {
+  const loadHistory = useCallback(async () => {
     setHistoryError('');
     try {
       setHistory((await timekeepingHoursReportApi.getHistory()).exports);
+      historyOpen.current = true;
     } catch (err) {
       setHistoryError(errorText(err, 'Could not load earlier exports.'));
     }
-  }
+  }, []);
+  useEffect(() => { if (historyOpen.current) void loadHistory(); }, [workspace.exports, loadHistory]);
 
   return (
     <Card>
@@ -479,9 +503,9 @@ function ExportsCard({ workspace, exporting, onExport, onDownload, downloadError
         <div className="flex flex-wrap items-end gap-2">
           {EXPORT_BUTTONS.map((button) => (
             <Button key={button.kind} type="button" variant="outline" disabled={exporting !== null || (!workspace.reviewer_scope && !workspace.time_only_included)}
-              onClick={() => onExport(button.kind)}>
-              <Download aria-hidden="true" className="mr-1 size-4" />
-              {exporting === button.kind ? 'Preparing…' : button.label}
+              aria-busy={exporting === button.kind} onClick={() => onExport(button.kind)}>
+              {exporting === button.kind ? <Loader2 aria-hidden="true" className="mr-1 size-4 animate-spin" /> : <Download aria-hidden="true" className="mr-1 size-4" />}
+              {button.label}
             </Button>
           ))}
           <span className="flex flex-wrap items-end gap-2">
@@ -491,13 +515,17 @@ function ExportsCard({ workspace, exporting, onExport, onDownload, downloadError
                 {report.people.map((row) => <option key={row.key} value={row.key}>{row.name}</option>)}
               </select>
             </label>
-            <Button type="button" variant="outline" disabled={exporting !== null || !person} onClick={() => onExport('timesheet_pdf', person)}>
-              <FileText aria-hidden="true" className="mr-1 size-4" />
-              {exporting === 'timesheet_pdf' ? 'Preparing…' : 'Timesheet PDF'}
+            <Button type="button" variant="outline" disabled={exporting !== null || !person} aria-busy={exporting === 'timesheet_pdf'}
+              onClick={() => onExport('timesheet_pdf', person)}>
+              {exporting === 'timesheet_pdf' ? <Loader2 aria-hidden="true" className="mr-1 size-4 animate-spin" /> : <FileText aria-hidden="true" className="mr-1 size-4" />}
+              Timesheet PDF
             </Button>
           </span>
         </div>
-        <div className="min-h-6" aria-live="polite">{downloadError && <Alert tone="error">{downloadError}</Alert>}</div>
+        {/* Below the buttons, with room for the message, so showing it never moves them. */}
+        <div className="min-h-12" aria-live="polite">
+          {exporting ? <p className="text-neutral-600" role="status">Preparing {exporting === 'timesheet_pdf' ? 'the timesheet' : 'the export'}…</p> : downloadError && <Alert tone="error">{downloadError}</Alert>}
+        </div>
         <section aria-label="Saved exports for this period">
           <h3 className="mb-2 font-semibold">Saved for this period</h3>
           {workspace.exports.length === 0 ? <p className="text-neutral-600">Nothing saved for these dates yet.</p> : (
@@ -554,7 +582,9 @@ function ExportsCard({ workspace, exporting, onExport, onDownload, downloadError
 export default function TimekeepingHoursReport() {
   const [searchParams, setSearchParams] = useSearchParams();
   const view: View = VIEWS.includes(searchParams.get('view') as View) ? searchParams.get('view') as View : 'overview';
-  const filter = (searchParams.get('flag') ?? 'all') as ReviewFilter;
+  // Anything in the address that isn't one of the flags is the unfiltered list.
+  const rawFlag = searchParams.get('flag');
+  const filter: ReviewFilter = FLAG_FILTERS.includes(rawFlag as HoursFlag) ? (rawFlag as HoursFlag) : 'all';
   const choice = useMemo(() => choiceFromParams(searchParams), [searchParams]);
   const choiceKey = JSON.stringify(choice);
   const [workspace, setWorkspace] = useState<HoursReportWorkspace | null>(null);
@@ -566,17 +596,22 @@ export default function TimekeepingHoursReport() {
   const [downloadError, setDownloadError] = useState('');
   const choiceRef = useRef(choice);
   choiceRef.current = choice;
+  // Only the newest request may change the screen: switching periods quickly can't leave an older period's hours showing.
+  const requestRef = useRef(0);
 
   const load = useCallback(async () => {
+    const request = ++requestRef.current;
     setLoading(true);
     setError('');
     try {
-      setWorkspace(await timekeepingHoursReportApi.getWorkspace(choiceRef.current));
+      const loaded = await timekeepingHoursReportApi.getWorkspace(choiceRef.current);
+      if (request === requestRef.current) setWorkspace(loaded);
     } catch (err) {
+      if (request !== requestRef.current) return;
       if (err instanceof ApiError && err.status === 404 && (err.data as { code?: string } | undefined)?.code === 'module_switched_off') setSwitchedOff(true);
       else setError(errorText(err, 'Unable to load staff hours.'));
     } finally {
-      setLoading(false);
+      if (request === requestRef.current) setLoading(false);
     }
   }, []);
 
@@ -604,9 +639,12 @@ export default function TimekeepingHoursReport() {
     setDownloadError('');
     setFeedback('');
     try {
-      const { export: saved } = await timekeepingHoursReportApi.createExport({ ...choiceRef.current, kind, ...(personKey ? { person_key: personKey } : {}) });
+      // The period on screen, not whatever the address says by now, so the file is the one the totals above describe.
+      const shown = workspace?.period;
+      const pinned: PeriodChoice = !shown ? choiceRef.current : shown.source === 'custom' ? { from: shown.start_date, to: shown.end_date } : { period: shown.key };
+      const { export: saved, reused } = await timekeepingHoursReportApi.createExport({ ...pinned, kind, ...(personKey ? { person_key: personKey } : {}) });
       await download(saved);
-      setFeedback(`Saved ${saved.kind_label} ${saved.reference}.`);
+      setFeedback(reused ? `Nothing changed since ${saved.kind_label} ${saved.reference} was saved, so that file was downloaded again.` : `Saved ${saved.kind_label} ${saved.reference}.`);
       void load();
     } catch (err) {
       setDownloadError(errorText(err, 'Could not prepare the export.'));
@@ -617,7 +655,17 @@ export default function TimekeepingHoursReport() {
 
   if (loading && !workspace && !switchedOff) return <div className="p-6 text-sm text-muted-foreground">Loading staff hours…</div>;
   if (switchedOff) return <div className="p-6"><Alert tone="warning">Phone clock is switched off for this company, so there are no staff hours to report.</Alert></div>;
-  if (!workspace) return <div className="p-6"><Alert tone="error">{error || 'Unable to load staff hours.'}</Alert></div>;
+  if (!workspace) {
+    return (
+      <div className="space-y-3 p-6">
+        <Alert tone="error">{error || 'Unable to load staff hours.'}</Alert>
+        <Button type="button" variant="outline" onClick={() => { void load(); }} disabled={loading}>
+          <RefreshCw aria-hidden="true" className={cn('mr-1 size-4', loading && 'animate-spin')} />
+          Retry
+        </Button>
+      </div>
+    );
+  }
 
   const report = workspace.report;
   const catalog = workspace.enabled ? parseCatalog(workspace.choices) : null;

@@ -3,7 +3,9 @@ import { Plus, Trash2 } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { controlClassName } from '@/components/ui/field-styles';
-import { CONFLICT_HELP, createActionKey, errorText, isConflict } from '@/lib/work-line-corrections';
+import {
+  CONFLICT_HELP, EXPORT_CONFIRM_LABEL, EXPORT_CONFIRM_MISSING, createActionKey, errorText, isConflict, isExportAcknowledgementRequired,
+} from '@/lib/work-line-corrections';
 import type { WorkDetailLine } from '@/services/timekeeping-work-details';
 import {
   applyLinePatch, categoriesForClient, checkLines, draftFromSaved, durationLabel, minutesToFields, newDraftLine, parseSavedLine,
@@ -113,7 +115,8 @@ export interface CorrectionSubmit {
 
 /**
  * Corrects saved lines with a reason. The lines must still add up to totalMinutes.
- * With confirm, a checkbox the reviewer must tick before saving (exported time).
+ * With confirm, a checkbox the reviewer must tick before saving (exported time). When the server answers
+ * that the time is in a saved export (the screen didn't know), the same checkbox appears and nothing is lost.
  */
 export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, totalMinutes, catalog, rules, save, onDone, onConflict, confirm, children }: {
   label: string; lines: WorkDetailLine[]; workDate: string; totalMinutes: number; catalog: WorkChoiceCatalog; rules: WorkRules;
@@ -128,11 +131,13 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
   const retired = retiredLabels(savedLines);
   const [reason, setReason] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [exportRequired, setExportRequired] = useState(false);
   const [actionKey, setActionKey] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const check = checkLines(lines, { catalog, rules, workDate, targetMinutes: totalMinutes });
+  const needsConfirm = confirm ?? (exportRequired ? { label: EXPORT_CONFIRM_LABEL, missing: EXPORT_CONFIRM_MISSING } : undefined);
 
   const change = (next: WorkLineDraft[]) => {
     setActionKey(null);
@@ -148,8 +153,8 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
       setError(!reason.trim() ? 'Enter a reason for the correction.' : 'Fix the lines marked above. They must add up to the recorded time.');
       return;
     }
-    if (confirm && !confirmed) {
-      setError(confirm.missing);
+    if (needsConfirm && !confirmed) {
+      setError(needsConfirm.missing);
       return;
     }
     const key = actionKey ?? createActionKey();
@@ -159,7 +164,11 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
       await save({ action_key: key, reason: reason.trim(), lines: lines.map(toApiLine) }, confirmed);
       onDone();
     } catch (err) {
-      if (isConflict(err)) {
+      if (isExportAcknowledgementRequired(err)) {
+        // Nothing was saved. Show the confirmation and keep the lines, reason and action key for the next Save.
+        setExportRequired(true);
+        setError(`${errorText(err, 'This time is in a saved export.')} Tick the box below, then save again.`);
+      } else if (isConflict(err)) {
         // The version is stale: reload so a second Save carries the current one.
         setActionKey(null);
         setError(`${errorText(err, 'This work changed after you opened it.')} ${CONFLICT_HELP}`);
@@ -188,10 +197,10 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
         <textarea className="mt-1 block w-full rounded-xl border p-3 text-base sm:text-sm" rows={2} maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} />
       </label>
       {children}
-      {confirm && (
+      {needsConfirm && (
         <label className="flex items-start gap-2 text-sm font-medium text-neutral-800">
           <input type="checkbox" className="mt-0.5 size-4" checked={confirmed} onChange={(event) => { setConfirmed(event.target.checked); setError(''); }} />
-          {confirm.label}
+          {needsConfirm.label}
         </label>
       )}
       <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save correction'}</Button>

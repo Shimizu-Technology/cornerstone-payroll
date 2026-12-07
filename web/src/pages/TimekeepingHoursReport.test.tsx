@@ -190,12 +190,13 @@ describe('TimekeepingHoursReport', () => {
     const changes = within(row).getByRole('list', { name: 'Changes after HR-20261205-ABCDEF1234' });
     expect(changes.textContent).toContain('Work details corrected for Ana Cruz on Thu, Dec 3, 2026 by Rita Reviewer');
     expect(changes.textContent).toContain('Client confirmed');
-    expect(within(row).getByText('1 entry was recorded after this export.')).toBeTruthy();
+    expect(within(row).getByText('Recorded or changed after this export: 1 Log my day.')).toBeTruthy();
   });
 
   it('downloads a person’s timesheet from People', async () => {
     const user = userEvent.setup();
-    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockResolvedValue(workspace());
+    const payRun = { ...workspace().period, key: '2026-11-30..2026-12-13', start_date: '2026-11-30', end_date: '2026-12-13', source: 'pay_run' as const, source_label: 'Pay period' };
+    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockResolvedValue(workspace({ period: payRun }));
     const create = vi.spyOn(timekeepingHoursReportApi, 'createExport')
       .mockResolvedValue({ export: savedExport({ kind: 'timesheet_pdf', kind_label: 'Timesheet PDF', person_key: 'employee:7', person_name: 'Ana Cruz' }) });
     vi.spyOn(timekeepingHoursReportApi, 'downloadExport').mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'timesheet.pdf' });
@@ -204,6 +205,129 @@ describe('TimekeepingHoursReport', () => {
     await user.click(await screen.findByRole('button', { name: 'Download timesheet PDF for Ana Cruz' }));
     await waitFor(() => expect(create).toHaveBeenCalledWith({ period: '2026-11-30..2026-12-13', kind: 'timesheet_pdf', person_key: 'employee:7' }));
     await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(expect.any(Blob), 'timesheet.pdf'));
+  });
+
+  it('exports the period on screen, not the one the address has moved to', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockResolvedValue(workspace());
+    const create = vi.spyOn(timekeepingHoursReportApi, 'createExport').mockResolvedValue({ export: savedExport() });
+    vi.spyOn(timekeepingHoursReportApi, 'downloadExport').mockResolvedValue({ blob: new Blob(['x']), filename: 'staff-hours-detail.csv' });
+    renderPage('/companies/7/timekeeping-hours-report?period=2026-11-30..2026-12-13');
+
+    await user.click(await screen.findByRole('button', { name: 'Detailed CSV' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith({ from: '2026-12-01', to: '2026-12-07', kind: 'detail_csv' }));
+  });
+
+  it('keeps the export button label and says why it is busy while the file is prepared', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockResolvedValue(workspace());
+    let finish: (value: { export: SavedExport }) => void = () => undefined;
+    vi.spyOn(timekeepingHoursReportApi, 'createExport').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    vi.spyOn(timekeepingHoursReportApi, 'downloadExport').mockResolvedValue({ blob: new Blob(['x']), filename: 'staff-hours-detail.csv' });
+    renderPage();
+
+    const button = await screen.findByRole('button', { name: 'Detailed CSV' });
+    await user.click(button);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.textContent).toBe('Detailed CSV');
+    expect(screen.getByRole('button', { name: 'Payroll-hours PDF' }).textContent).toBe('Payroll-hours PDF');
+    expect(screen.getByText('Preparing the export…')).toBeTruthy();
+    finish({ export: savedExport() });
+    await waitFor(() => expect(screen.queryByText('Preparing the export…')).toBeNull());
+  });
+
+  it('says so when the same time was already saved, and refreshes the opened list of all saved exports', async () => {
+    const user = userEvent.setup();
+    const earlier = savedExport({ id: '30', reference: 'HR-20261204-AAAAAAAAAA' });
+    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockResolvedValueOnce(workspace()).mockImplementation(async () => workspace({ exports: [savedExport()] }));
+    const history = vi.spyOn(timekeepingHoursReportApi, 'getHistory').mockResolvedValue({ exports: [earlier], truncated: false });
+    vi.spyOn(timekeepingHoursReportApi, 'createExport').mockResolvedValue({ export: savedExport(), reused: true });
+    vi.spyOn(timekeepingHoursReportApi, 'downloadExport').mockResolvedValue({ blob: new Blob(['x']), filename: 'staff-hours-detail.csv' });
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Show all saved exports' }));
+    expect(await screen.findByRole('heading', { name: 'All saved exports' })).toBeTruthy();
+    expect(history).toHaveBeenCalledTimes(1);
+    history.mockResolvedValue({ exports: [savedExport(), earlier], truncated: false });
+    await user.click(screen.getByRole('button', { name: 'Detailed CSV' }));
+    expect(await screen.findByText(/Nothing changed since Detailed CSV HR-20261205-ABCDEF1234 was saved/)).toBeTruthy();
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/HR-20261205-ABCDEF1234$/)).toBeTruthy();
+  });
+
+  it('offers Retry when the first load fails', async () => {
+    const user = userEvent.setup();
+    const get = vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockRejectedValueOnce(new Error('Network down')).mockResolvedValue(workspace());
+    renderPage();
+
+    expect(await screen.findByText('Network down')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('heading', { name: 'Staff hours' })).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows only the newest period when slower requests for earlier choices finish last', async () => {
+    const user = userEvent.setup();
+    const payRun = { ...workspace().period, key: '2026-11-30..2026-12-13', start_date: '2026-11-30', end_date: '2026-12-13', label: 'Nov 30 – Dec 13, 2026',
+      source: 'pay_run' as const, source_label: 'Pay period' };
+    const resolvers: Array<(value: HoursReportWorkspace) => void> = [];
+    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace')
+      .mockResolvedValueOnce(workspace())
+      .mockImplementation(() => new Promise((resolve) => { resolvers.push(resolve); }));
+    renderPage();
+
+    await screen.findByRole('heading', { name: 'Staff hours' });
+    await user.selectOptions(screen.getByLabelText('Pay period'), '2026-11-30..2026-12-13');
+    await waitFor(() => expect(resolvers).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: 'Use these dates' }));
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+
+    resolvers[1](workspace());
+    await waitFor(() => expect(screen.getByText(/Custom dates: Tue, Dec 1, 2026/)).toBeTruthy());
+    resolvers[0](workspace({ period: payRun }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText(/Custom dates: Tue, Dec 1, 2026/)).toBeTruthy();
+    expect(screen.queryByText(/Pay period: Mon, Nov 30, 2026/)).toBeNull();
+  });
+
+  it('treats an unknown flag in the address as the unfiltered list', async () => {
+    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockResolvedValue(workspace());
+    renderPage('/companies/7/timekeeping-hours-report?from=2026-12-01&to=2026-12-07&view=review&flag=bogus');
+
+    expect((await screen.findByRole('button', { name: /^All flags/ })).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('review-shift:501')).toBeTruthy();
+  });
+
+  it('shows the whole session beside what is flagged on it', async () => {
+    const ws = workspace();
+    const twoLines = [{ ...bareRow, key: 'shift:501:1', minutes: 120, hours: '2.00' }, { ...bareRow, key: 'shift:501:2', minutes: 60, hours: '1.00', flags: [], reasons: [] }];
+    ws.report.rows = twoLines;
+    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockResolvedValue(ws);
+    renderPage('/companies/7/timekeeping-hours-report?from=2026-12-01&to=2026-12-07&view=review');
+
+    const item = await screen.findByTestId('review-shift:501');
+    expect(within(item).getByText(/Clock session · 3 h · 2 h flagged/)).toBeTruthy();
+  });
+
+  it('explains an export whose time differs without a listed cause, and what was recovered or opened after it', async () => {
+    const unexplained = savedExport({
+      status: { stale: true, saved_totals: sums(240), current_totals: sums(240), delta: sums(0), changes: [], changes_truncated: false, new_time: {},
+        other_changes_detected: true, evidence_changes: 0 },
+    });
+    const recovered = savedExport({
+      id: '32', reference: 'HR-20261205-RECOVERED0',
+      status: { stale: true, saved_totals: sums(240), current_totals: sums(300), delta: { ...sums(0), minutes: 60, hours: '1.00' }, changes: [], changes_truncated: false,
+        new_time: { recovered_sessions: 1, open_sessions: 2, worker_splits: 1 }, evidence_changes: 3, other_changes_detected: true },
+    });
+    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockResolvedValue(workspace({ exports: [unexplained, recovered] }));
+    renderPage();
+
+    const first = await screen.findByTestId('export-HR-20261205-ABCDEF1234');
+    expect(within(first).getByText(/the change isn.t one of the listed kinds/)).toBeTruthy();
+    const second = screen.getByTestId('export-HR-20261205-RECOVERED0');
+    expect(within(second).getByText('Recorded or changed after this export: 1 session recovered, 2 sessions opened, 1 session split by its worker.')).toBeTruthy();
+    expect(within(second).getByText(/Breaks, punches or other evidence on this period.s sessions changed 3 times/)).toBeTruthy();
+    expect(within(second).queryByText(/isn.t one of the listed kinds/)).toBeNull();
   });
 
   it('says Phone clock is off instead of showing hours', async () => {

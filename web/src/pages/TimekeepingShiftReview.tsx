@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { EXPORT_CONFIRM_LABEL, EXPORT_CONFIRM_MISSING, isExportAcknowledgementRequired } from '@/lib/work-line-corrections';
 import { ApiError } from '@/services/api';
 import {
   formatSecondsAsHours,
@@ -206,6 +207,9 @@ export default function TimekeepingShiftReview() {
   const [corrPaidBreakEdited, setCorrPaidBreakEdited] = useState(false);
   const [corrUnpaidBreakEdited, setCorrUnpaidBreakEdited] = useState(false);
   const [corrReason, setCorrReason] = useState('');
+  // Time in a saved hours export is corrected only on the reviewer's confirmation; the server says when it applies.
+  const [corrExportRequired, setCorrExportRequired] = useState(false);
+  const [corrExportConfirmed, setCorrExportConfirmed] = useState(false);
 
   // Exception attestation form state
   const [attestType, setAttestType] = useState<'meal_waiver' | 'split_shift_emergency'>('meal_waiver');
@@ -240,6 +244,8 @@ export default function TimekeepingShiftReview() {
     setCorrPaidBreakEdited(false);
     setCorrUnpaidBreakEdited(false);
     setCorrReason('');
+    setCorrExportRequired(false);
+    setCorrExportConfirmed(false);
     setAttestWorkDate(shift.effective.clock_in_work_date);
     setAttestRelatedShiftId(findPendingSplitPairedShiftId(shift));
     setAttestType(
@@ -437,6 +443,10 @@ export default function TimekeepingShiftReview() {
     e.preventDefault();
     if (!selectedShift || !corrReason.trim() || !corrClockIn || !corrClockOut) return;
     if (refreshBlockedShiftId === selectedShift.id) return;
+    if (corrExportRequired && !corrExportConfirmed) {
+      setError(EXPORT_CONFIRM_MISSING);
+      return;
+    }
 
     const targetShift = selectedShift;
     const targetSeq = selectionSeqRef.current;
@@ -482,6 +492,7 @@ export default function TimekeepingShiftReview() {
         expected_correction_revision: targetShift.source_revision.correction_revision,
         expected_decision_number: targetShift.source_revision.decision_number,
         expected_revision_token: targetShift.source_revision.revision_token,
+        ...(corrExportRequired && corrExportConfirmed ? { export_acknowledged: true } : {}),
       });
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setStaleCorrectionDraft(null);
@@ -501,6 +512,10 @@ export default function TimekeepingShiftReview() {
             setStaleCorrectionDraft(draftSnapshot);
           },
         );
+      } else if (isExportAcknowledgementRequired(err)) {
+        // Nothing was saved: keep the form as it is and ask for the confirmation.
+        setCorrExportRequired(true);
+        setError(`${err instanceof Error ? err.message : 'This time is in a saved export.'} Tick the box below the reason, then record the correction again.`);
       } else {
         setError(err instanceof Error ? err.message : 'Failed to record shift correction.');
       }
@@ -1131,6 +1146,19 @@ export default function TimekeepingShiftReview() {
                               onChange={(e) => setCorrReason(e.target.value)}
                             />
                           </label>
+
+                          {corrExportRequired && (
+                            <label className="flex items-start gap-2 text-sm font-medium">
+                              <input
+                                type="checkbox"
+                                className="mt-0.5 size-4"
+                                checked={corrExportConfirmed}
+                                disabled={isMutationBlocked}
+                                onChange={(e) => { setCorrExportConfirmed(e.target.checked); setError(''); }}
+                              />
+                              {EXPORT_CONFIRM_LABEL}
+                            </label>
+                          )}
 
                           <Button
                             type="submit"

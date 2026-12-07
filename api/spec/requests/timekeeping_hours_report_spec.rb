@@ -176,7 +176,7 @@ RSpec.describe "Timekeeping staff hours report, exports and protected correction
     response.parsed_body.dig("shift", "source_revision")
   end
 
-  def correct_clock!(shift_id, in_at, out_at)
+  def correct_clock!(shift_id, in_at, out_at, status: :created, **extra)
     travel_to(guam.local(2026, 12, 5, 9, 10)) do
       source = review_source(shift_id)
       post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections", headers: staff_headers(reviewer), params: {
@@ -184,8 +184,8 @@ RSpec.describe "Timekeeping staff hours report, exports and protected correction
         corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, reason: "Left an hour early",
         expected_correction_revision: source["correction_revision"], expected_decision_number: source["decision_number"],
         expected_revision_token: source["revision_token"]
-      }.to_json
-      expect(response).to have_http_status(:created), response.body
+      }.merge(extra).to_json
+      expect(response).to have_http_status(status), response.body
     end
   end
 
@@ -198,6 +198,54 @@ RSpec.describe "Timekeeping staff hours report, exports and protected correction
       }.to_json
       expect(response).to have_http_status(:created), response.body
     end
+  end
+
+  # A second review group (Ops Team) with Ben in it, a manager who reviews only that group, and the owner reviewing both groups.
+  def setup_ops_group!
+    @ben = in_company { create(:employee, company: company, first_name: "Ben", last_name: "Okada", email: "ben@demo-hours.example") }
+    @ops_reviewer = create(:user, role: :manager, organization: organization, company: home_company, explicit_company_assignments: true,
+      name: "Gina Ops", clerk_id: "user_hr_ops")
+    CompanyAssignment.create!(user: @ops_reviewer, company: company, granted_by: org_admin)
+    post "/api/v1/admin/timekeeping_assignments/review_groups", params: { name: "Ops Team", code: "OPS" }.to_json, headers: staff_headers(org_admin)
+    @ops_group_id = response.parsed_body.dig("review_group", "id")
+    put "/api/v1/admin/timekeeping_assignments/workers/#{@ben.id}",
+      params: { review_group_id: @ops_group_id, site_ids: [ @site_id ], primary_site_id: @site_id, work_category_ids: [ @category_id ] }.to_json,
+      headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok), response.body
+    [ @ops_reviewer, owner ].each do |user|
+      post "/api/v1/admin/timekeeping_assignments/review_groups/#{@ops_group_id}/reviewers", params: { user_id: user.id }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+    end
+  end
+
+  # A completed session for someone without a phone login, recorded directly.
+  def recorded_session!(employee, in_at, out_at, entry_source: "phone", created_at: nil)
+    in_company do
+      subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      date = in_at.in_time_zone(guam).to_date
+      attrs = {
+        company: company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: entry_source,
+        clocked_in_at: in_at.utc, clocked_out_at: out_at.utc, clock_in_work_date: date, clock_out_work_date: out_at.in_time_zone(guam).to_date,
+        workweek_started_on: date - date.wday, timezone: "Pacific/Guam", worked_seconds: (out_at - in_at).to_i
+      }
+      attrs[:created_at] = created_at if created_at
+      TimekeepingShift.create!(**attrs).id.to_s
+    end
+  end
+
+  def post_correction(target_kind, target_id, user: reviewer, key: "hr-key-#{SecureRandom.hex(3)}", acknowledged: nil, lines: nil, expected_version: 0)
+    body = { target_kind: target_kind, target_id: target_id, action_key: key, expected_version: expected_version, reason: "Client confirmed",
+             lines: lines || [ alpha_bookkeeping(target_kind == "day_log" ? 45 : 180) ] }
+    body[:export_acknowledged] = acknowledged unless acknowledged.nil?
+    post "/api/v1/admin/timekeeping_hours_report/corrections", params: body.to_json, headers: staff_headers(user)
+  end
+
+  def post_work_details(path, user: reviewer, key: "wd-key-#{SecureRandom.hex(3)}", acknowledged: nil, lines:, expected_version: 0)
+    body = { action_key: key, expected_version: expected_version, reason: "Client confirmed", lines: lines }
+    body[:export_acknowledged] = acknowledged unless acknowledged.nil?
+    post "/api/v1/admin/timekeeping_work_details/#{path}", params: body.to_json, headers: staff_headers(user)
   end
 
   def report(user = reviewer, params = range)
@@ -392,7 +440,7 @@ RSpec.describe "Timekeeping staff hours report, exports and protected correction
     it "explains changed totals with the clock-time correction, review decision and time recorded after the export" do
       seed_period!
       saved = travel_to(guam.local(2026, 12, 5, 9, 0)) { export!("summary_csv") }
-      correct_clock!(@bare_shift, guam.local(2026, 12, 3, 8, 0), guam.local(2026, 12, 3, 10, 0))
+      correct_clock!(@bare_shift, guam.local(2026, 12, 3, 8, 0), guam.local(2026, 12, 3, 10, 0), export_acknowledged: true)
       decide!(@split_shift, "approved")
       travel_to(guam.local(2026, 12, 5, 9, 20)) { submit_day_log("day-late", "2026-12-04", [ alpha_bookkeeping(30) ]) }
 
@@ -406,7 +454,10 @@ RSpec.describe "Timekeeping staff hours report, exports and protected correction
         { "kind" => "clock_time_corrected", "actor" => "Rita Reviewer", "reason" => "Left an hour early", "person" => "Ana Cruz", "work_date" => "2026-12-03" },
         { "kind" => "review_decision", "actor" => "Rita Reviewer", "reason" => "Checked", "person" => "Ana Cruz", "work_date" => "2026-12-02" }
       ])
-      expect(status["new_time"]).to eq("clock_sessions" => 0, "day_logs" => 1, "time_only_entries" => 0)
+      expect(status["new_time"]).to eq(
+        "clock_sessions" => 0, "recovered_sessions" => 0, "open_sessions" => 0, "worker_splits" => 0, "day_logs" => 1, "time_only_entries" => 0
+      )
+      expect(status["other_changes_detected"]).to be(false)
       expect(Digest::SHA256.hexdigest(download(saved))).to eq(saved["content_sha256"])
     end
   end
@@ -498,6 +549,259 @@ RSpec.describe "Timekeeping staff hours report, exports and protected correction
         headers: staff_headers(reviewer)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body["code"]).to eq("person_not_found")
+    end
+  end
+  describe "protecting exported time on every route that can change it" do
+    before { seed_period! }
+
+    def save_export!(user: reviewer, kind: "detail_csv", **extra)
+      travel_to(guam.local(2026, 12, 5, 9, 0)) { export!(kind, user: user, **extra) }
+    end
+
+    it "requires acknowledgement on the work details routes too, for a session and for a Log my day" do
+      saved = save_export!
+      travel_to(guam.local(2026, 12, 5, 9, 30)) do
+        path = "shifts/#{@bare_shift}/lines"
+        lines = [ alpha_bookkeeping(120), internal_meeting(60) ]
+        post_work_details(path, lines: lines)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body).to include("code" => "export_acknowledgement_required", "covered_export_count" => 1)
+        expect(response.parsed_body["covered_exports"].sole).to include("reference" => saved["reference"])
+        post_work_details(path, lines: lines, acknowledged: false)
+        expect(response).to have_http_status(:unprocessable_content)
+        post_work_details(path, lines: lines, acknowledged: true)
+        expect(response).to have_http_status(:created), response.body
+
+        post_work_details("day_logs/#{@day_log}/lines", lines: [ alpha_bookkeeping(45) ], expected_version: 1)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["code"]).to eq("export_acknowledgement_required")
+        post_work_details("day_logs/#{@day_log}/lines", lines: [ alpha_bookkeeping(45) ], acknowledged: true, expected_version: 1)
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      in_company do
+        audits = AuditLog.where(action: "timekeeping_work_lines_corrected")
+        expect(audits.count).to eq(2)
+        expect(audits.map { |row| row.metadata.values_at("export_acknowledged", "covered_export_references") }.uniq).to eq([ [ true, [ saved["reference"] ] ] ])
+        expect(TimekeepingHoursReportExport.find(saved["id"]).content_sha256).to eq(saved["content_sha256"])
+      end
+    end
+
+    it "requires acknowledgement for a clock-time correction, and records it on the correction" do
+      saved = save_export!
+      correct_clock!(@bare_shift, guam.local(2026, 12, 3, 8, 0), guam.local(2026, 12, 3, 10, 0), status: :unprocessable_content)
+      expect(response.parsed_body).to include("code" => "export_acknowledgement_required", "covered_export_count" => 1)
+      correct_clock!(@bare_shift, guam.local(2026, 12, 3, 8, 0), guam.local(2026, 12, 3, 10, 0), export_acknowledged: false, status: :unprocessable_content)
+      correct_clock!(@bare_shift, guam.local(2026, 12, 3, 8, 0), guam.local(2026, 12, 3, 10, 0), export_acknowledged: true)
+      in_company do
+        audit = AuditLog.find_by!(action: "timekeeping_shift_review#correct", record_type: "TimekeepingShiftCorrection")
+        expect(audit.metadata).to include("export_acknowledged" => true, "covered_export_references" => [ saved["reference"] ])
+      end
+    end
+
+    it "corrects an unexported period without acknowledgement" do
+      correct_clock!(@bare_shift, guam.local(2026, 12, 3, 8, 0), guam.local(2026, 12, 3, 10, 0))
+      post_work_details("day_logs/#{@day_log}/lines", lines: [ alpha_bookkeeping(45) ], expected_version: 1)
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    it "refuses a worker's own split of an exported session, and still replays a split made earlier" do
+      saved = save_export!
+      travel_to(guam.local(2026, 12, 5, 10, 0)) do
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: @bare_shift, action_key: "split-bare", lines: [ alpha_bookkeeping(120), internal_meeting(60) ] }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["code"]).to eq("shift_in_saved_export")
+        expect(response.parsed_body["error"]).to include("reviewer")
+        expect(response.body).not_to include(saved["reference"])
+
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: @split_shift, action_key: "split-1", lines: [ alpha_bookkeeping(90), internal_meeting(30) ] }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      end
+      in_company { expect(TimekeepingWorkLog.where(shift_id: @bare_shift)).to be_empty }
+    end
+
+    it "replays a completed correction even after an export was saved, and answers self-review with 403 before asking for acknowledgement" do
+      key = "hr-replay-1"
+      lines = [ alpha_bookkeeping(120), internal_meeting(60) ]
+      travel_to(guam.local(2026, 12, 5, 8, 0)) do
+        post_correction("shift", @bare_shift, key: key, lines: lines)
+        expect(response).to have_http_status(:created), response.body
+        post_work_details("day_logs/#{@day_log}/lines", key: "wd-replay-1", lines: [ alpha_bookkeeping(45) ], expected_version: 1)
+        expect(response).to have_http_status(:created), response.body
+      end
+      save_export!
+      travel_to(guam.local(2026, 12, 5, 9, 30)) do
+        post_correction("shift", @bare_shift, key: key, lines: lines)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        post_work_details("day_logs/#{@day_log}/lines", key: "wd-replay-1", lines: [ alpha_bookkeeping(45) ], expected_version: 1)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        post_correction("shift", @bare_shift, key: "hr-replay-2", lines: [ internal_meeting(180) ], expected_version: 1)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["code"]).to eq("export_acknowledgement_required")
+
+        sam = in_company { create(:employee, company: company, first_name: "Sam", last_name: "Self", email: "sam@demo-hours.example") }
+        put "/api/v1/admin/timekeeping_assignments/workers/#{sam.id}",
+          params: { review_group_id: @group_id, site_ids: [ @site_id ], primary_site_id: @site_id, work_category_ids: [ @category_id ] }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:ok), response.body
+        in_company { EmployeeAccountLink.create!(company: company, employee: sam, user: reviewer, status: "active", activated_at: 2.days.ago) }
+        own = recorded_session!(sam, guam.local(2026, 12, 2, 8), guam.local(2026, 12, 2, 12))
+        post_correction("shift", own, lines: [ alpha_bookkeeping(240) ])
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("self_review_forbidden")
+        post_work_details("shifts/#{own}/lines", lines: [ alpha_bookkeeping(240) ])
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("self_review_forbidden")
+      end
+    end
+
+    it "keeps another group's or another person's export from flagging, blocking or being named to a reviewer who cannot see it" do
+      setup_ops_group!
+      recorded_session!(@ben, guam.local(2026, 12, 2, 8), guam.local(2026, 12, 2, 12))
+      ops_export = save_export!(user: @ops_reviewer, kind: "payroll_hours_pdf")
+      ben_timesheet = save_export!(user: owner, kind: "timesheet_pdf", person_key: "employee:#{@ben.id}")
+      expect(ops_export).to include("kind" => "payroll_hours_pdf")
+      expect(ben_timesheet).to include("person_key" => "employee:#{@ben.id}")
+
+      body = travel_to(guam.local(2026, 12, 5, 9, 30)) { report }
+      expect(body.dig("report", "targets").values.map { |target| target["covered_by_export"] }).to all(be(false))
+      expect(body.dig("report", "targets").values.map { |target| target.key?("review_group_id") }).to all(be(false))
+      travel_to(guam.local(2026, 12, 5, 9, 31)) do
+        post "/api/v1/employee/work_lines/splits", params: { shift_id: @bare_shift, action_key: "split-bare", lines: [ alpha_bookkeeping(120), internal_meeting(60) ] }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:created), response.body
+        post_correction("shift", @bare_shift, lines: [ alpha_bookkeeping(60), internal_meeting(120) ], expected_version: 1)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body).to include("covered_exports" => [], "export_acknowledged" => false)
+      end
+      in_company { expect(AuditLog.where(action: "timekeeping_hours_report_correction").sole.metadata).to include("covered_export_ids" => [], "export_acknowledged" => false) }
+    end
+
+    it "names only the exports a reviewer can see when a wider export covers their time, and keeps the full list in the audit log" do
+      setup_ops_group!
+      wide = save_export!(user: owner, kind: "summary_csv")
+      narrow = travel_to(guam.local(2026, 12, 5, 9, 1)) { export!("detail_csv") }
+
+      travel_to(guam.local(2026, 12, 5, 9, 30)) do
+        post_correction("shift", @bare_shift, lines: [ alpha_bookkeeping(120), internal_meeting(60) ])
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body).to include("code" => "export_acknowledgement_required", "covered_export_count" => 1)
+        expect(response.parsed_body["covered_exports"].map { |row| row["reference"] }).to eq([ narrow["reference"] ])
+        expect(response.body).not_to include(wide["reference"])
+
+        post_correction("shift", @bare_shift, key: "hr-wide", acknowledged: true, lines: [ alpha_bookkeeping(120), internal_meeting(60) ])
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body["covered_exports"]).to eq([ narrow["reference"] ])
+        expect(response.body).not_to include(wide["reference"])
+      end
+      in_company do
+        metadata = AuditLog.where(action: "timekeeping_hours_report_correction").sole.metadata
+        expect(metadata["covered_export_references"]).to contain_exactly(wide["reference"], narrow["reference"])
+      end
+    end
+
+    it "does not let a manager export a timesheet for someone outside their groups or for a time-only contributor" do
+      setup_ops_group!
+      time_only_entry!("2026-12-03", 30, "Costing")
+      post "/api/v1/admin/timekeeping_hours_report/exports", params: range.merge(kind: "timesheet_pdf", person_key: "employee:#{@ben.id}").to_json,
+        headers: staff_headers(reviewer)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("person_not_found")
+      post "/api/v1/admin/timekeeping_hours_report/exports", params: range.merge(kind: "timesheet_pdf", person_key: "contributor:#{contributor.id}").to_json,
+        headers: staff_headers(reviewer)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("person_not_found")
+      in_company { expect(TimekeepingHoursReportExport.count).to eq(0) }
+    end
+  end
+
+  describe "saving the same export again" do
+    before { seed_period! }
+
+    it "returns the export already saved for unchanged time, and saves a new one once the time changes" do
+      first = travel_to(guam.local(2026, 12, 5, 9, 0)) { export!("detail_csv") }
+      travel_to(guam.local(2026, 12, 5, 9, 5)) do
+        post "/api/v1/admin/timekeeping_hours_report/exports", params: range.merge(kind: "detail_csv").to_json, headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        again = response.parsed_body
+        expect(again).to include("reused" => true)
+        expect(again["export"]).to include("id" => first["id"], "reference" => first["reference"], "content_sha256" => first["content_sha256"])
+        expect(again.dig("export", "status", "stale")).to be(false)
+      end
+      other_kind = travel_to(guam.local(2026, 12, 5, 9, 6)) { export!("summary_csv") }
+      expect(other_kind["id"]).not_to eq(first["id"])
+      in_company do
+        expect(TimekeepingHoursReportExport.count).to eq(2)
+        expect(AuditLog.where(action: "timekeeping_hours_report_exported").count).to eq(2)
+      end
+
+      travel_to(guam.local(2026, 12, 5, 9, 10)) { submit_day_log("day-more", "2026-12-04", [ alpha_bookkeeping(30) ]) }
+      changed = travel_to(guam.local(2026, 12, 5, 9, 11)) { export!("detail_csv") }
+      expect(changed["id"]).not_to eq(first["id"])
+      expect(response.parsed_body["reused"]).to be(false)
+      in_company { expect(TimekeepingHoursReportExport.count).to eq(3) }
+    end
+
+    it "keeps a person's timesheet and a different scope apart" do
+      first = travel_to(guam.local(2026, 12, 5, 9, 0)) { export!("timesheet_pdf", person_key: "employee:#{employee.id}") }
+      owner_copy = travel_to(guam.local(2026, 12, 5, 9, 1)) { export!("timesheet_pdf", person_key: "employee:#{employee.id}", user: owner) }
+      expect(owner_copy["id"]).not_to eq(first["id"])
+    end
+  end
+
+  describe "what changed after an export" do
+    before { seed_period! }
+
+    it "counts a session recovered after the export, however far back it says it was worked" do
+      saved = travel_to(guam.local(2026, 12, 5, 9, 0)) { export!("detail_csv") }
+      travel_to(guam.local(2026, 12, 5, 10, 0)) do
+        recorded_session!(employee, guam.local(2026, 12, 1, 8), guam.local(2026, 12, 1, 9), entry_source: "manual_recovery", created_at: Time.current)
+      end
+      status = travel_to(guam.local(2026, 12, 5, 12, 0)) { report }.fetch("exports").sole.fetch("status")
+      expect(status).to include("stale" => true, "other_changes_detected" => false)
+      expect(status["new_time"]).to include("recovered_sessions" => 1, "clock_sessions" => 0)
+      expect(saved["id"]).to eq(response.parsed_body["exports"].sole["id"])
+    end
+
+    it "counts a session opened after the export" do
+      setup_ops_group!
+      travel_to(guam.local(2026, 12, 5, 9, 0)) { export!("detail_csv", user: owner) }
+      in_company do
+        subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: @ben.id)
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        TimekeepingShift.create!(
+          company: company, clock_subject: subject, module_switch: activation, status: "working", entry_source: "phone",
+          clocked_in_at: guam.local(2026, 12, 5, 11, 0).utc, clock_in_work_date: Date.new(2026, 12, 5), workweek_started_on: Date.new(2026, 11, 29),
+          timezone: "Pacific/Guam", created_at: guam.local(2026, 12, 5, 11, 0)
+        )
+      end
+      status = travel_to(guam.local(2026, 12, 5, 12, 0)) { report(owner) }.fetch("exports").sole.fetch("status")
+      expect(status["new_time"]).to include("open_sessions" => 1)
+      expect(status["other_changes_detected"]).to be(false)
+    end
+
+    it "says so when time differs but nothing listed explains it" do
+      travel_to(guam.local(2026, 12, 5, 9, 0)) { export!("detail_csv") }
+      # A correction recorded (by its own timestamp) before the export, written after it.
+      in_company do
+        shift = TimekeepingShift.find(@bare_shift)
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        TimekeepingShiftCorrection.create!(
+          company: company, clock_subject: shift.clock_subject, employee_id: employee.id, shift: shift, module_switch: activation,
+          review_group_id: @group_id, actor_user: reviewer, revision_number: 1, corrected_clocked_in_at: guam.local(2026, 12, 3, 8).utc,
+          corrected_clocked_out_at: guam.local(2026, 12, 3, 9).utc, corrected_clock_in_work_date: Date.new(2026, 12, 3),
+          corrected_clock_out_work_date: Date.new(2026, 12, 3), corrected_workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam",
+          corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 3600, reason: "Backdated",
+          action_key: "backdated-1", request_fingerprint: "e" * 64, recorded_at: guam.local(2026, 12, 4, 9)
+        )
+      end
+      status = travel_to(guam.local(2026, 12, 5, 12, 0)) { report }.fetch("exports").sole.fetch("status")
+      expect(status).to include("stale" => true, "changes" => [], "other_changes_detected" => true)
     end
   end
 end

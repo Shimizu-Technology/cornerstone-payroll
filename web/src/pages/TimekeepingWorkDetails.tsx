@@ -52,8 +52,8 @@ function LineSummary({ line }: { line: WorkDetailLine }) {
 function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
   item: WorkDetailItem; catalog: WorkChoiceCatalog; rules: WorkRules; onDone: (message: string) => void; onConflict: () => void;
 }) {
-  async function save(body: CorrectionSubmit) {
-    const request = { ...body, expected_version: item.version };
+  async function save(body: CorrectionSubmit, confirmed: boolean) {
+    const request = { ...body, expected_version: item.version, ...(confirmed ? { export_acknowledged: true } : {}) };
     if (item.kind === 'shift' && item.shift_id) await timekeepingWorkDetailsApi.correctShift(item.shift_id, request);
     else if (item.work_log_id) await timekeepingWorkDetailsApi.correctDayLog(item.work_log_id, request);
   }
