@@ -234,7 +234,7 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
   const [loadingMore, setLoadingMore] = useState(false);
   const [deleting, setDeleting] = useState<TaxDocument | null>(null);
   const [deleteProblem, setDeleteProblem] = useState<string>();
-  const [notice, setNotice] = useState<string>();
+  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string }>();
   const [busy, run] = useSingleFlight();
   const generation = useRef(0);
 
@@ -242,6 +242,7 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
     const controller = new AbortController();
     generation.current += 1;
     setLoadError(false);
+    setLoadingMore(false);
     taxPracticeApi.listDocuments(returnId, {}, controller.signal)
       .then((page) => {
         if (controller.signal.aborted) return;
@@ -266,9 +267,9 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
       setDocuments((current) => mergeDocuments(current, page.documents));
       setNextAfterId(page.nextAfterId);
     } catch {
-      setNotice('More documents couldn’t be loaded. Try again.');
+      if (generation.current === started) setNotice({ tone: 'error', text: 'More documents couldn’t be loaded. Try again.' });
     } finally {
-      setLoadingMore(false);
+      if (generation.current === started) setLoadingMore(false);
     }
   }
 
@@ -279,7 +280,7 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
       try {
         await taxPracticeApi.deleteDocument(returnId, deleting.id);
         setDocuments((current) => current?.filter((item) => item.id !== deleting.id));
-        setNotice(`${deleting.filename} was deleted.`);
+        setNotice({ tone: 'success', text: `${deleting.filename} was deleted.` });
         setDeleting(null);
       } catch (error) {
         const code = errorCode(error);
@@ -305,9 +306,9 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
       </div>
       <UploadForm returnId={returnId} onUploaded={(document) => {
         setDocuments((current) => mergeDocuments(current, [document]));
-        setNotice(`${document.filename} was uploaded. It can be opened once the virus scan finds it clean.`);
+        setNotice({ tone: 'success', text: `${document.filename} was uploaded. It can be opened once the virus scan finds it clean.` });
       }} />
-      <div aria-live="polite">{notice && <Alert tone="success">{notice}</Alert>}</div>
+      <div aria-live="polite">{notice && <Alert tone={notice.tone}>{notice.text}</Alert>}</div>
       {loadError ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>The documents couldn’t be loaded.</span>

@@ -86,11 +86,13 @@ describe('Invoice Center link', () => {
     await userEvent.click(screen.getByRole('button', { name: /Sync payments now/ }));
     expect(await screen.findByText('Payments synced: $100.00 paid on this return.')).toBeTruthy();
     expect(changed).toHaveBeenCalledTimes(1);
+    // After unlinking, the panel checks again with no book chosen and finds a single, unlinked book.
+    mocks.api.getInvoiceLink.mockResolvedValue({ tax_return_id: 71, linked: false });
     await userEvent.click(screen.getByRole('button', { name: /Unlink invoice/ }));
     const dialog = screen.getByRole('dialog', { name: 'Unlink the invoice?' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Unlink invoice' }));
     expect(await screen.findByText(/The invoice is unlinked/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Create invoice/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Create invoice/ })).toBeTruthy();
   });
 
   it('explains missing firm billing access without asking the server', async () => {
@@ -169,5 +171,54 @@ describe('Invoice Center link', () => {
     expect(await screen.findByLabelText('Financial book for tax invoices')).toBeTruthy();
     expect(screen.getByText(/can’t bill tax returns for you any more/)).toBeTruthy();
     expect(sessionStorage.getItem('tax-practice:3:1:invoice-finance-book')).toBeNull();
+  });
+
+  const twoBooks = { finance_books: [{ id: 9, name: 'Firm book', active: true }, { id: 10, name: 'Second book', active: true }], effective_finance_book_id: 9 };
+
+  it('offers the book choice after unlinking in a fresh session with several books', async () => {
+    let unlinked = false;
+    mocks.api.getInvoiceLink.mockImplementation(async (_id: number, bookId?: number) => {
+      if (!unlinked) return linked;
+      if (!bookId) throw new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' });
+      return { tax_return_id: 71, linked: false };
+    });
+    mocks.api.unlinkInvoice.mockImplementation(async () => { unlinked = true; return { tax_return_id: 71, linked: false }; });
+    mocks.books.mockResolvedValue(twoBooks);
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: /Unlink invoice/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Unlink the invoice?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Unlink invoice' }));
+    expect(mocks.api.unlinkInvoice).toHaveBeenCalledWith(71, undefined);
+    await userEvent.selectOptions(await screen.findByLabelText('Financial book for tax invoices'), '10');
+    expect(await screen.findByRole('button', { name: /Create invoice/ })).toBeTruthy();
+    expect(mocks.api.getInvoiceLink).toHaveBeenLastCalledWith(71, 10, expect.any(AbortSignal));
+  });
+
+  it('asks for a book when a create without one is refused for billing access', async () => {
+    let refusedOnce = false;
+    mocks.api.getInvoiceLink.mockImplementation(async (_id: number, bookId?: number) => {
+      if (refusedOnce && !bookId) throw new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' });
+      return { tax_return_id: 71, linked: false };
+    });
+    mocks.api.createInvoiceLink.mockImplementation(async () => {
+      refusedOnce = true;
+      throw new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' });
+    });
+    mocks.books.mockResolvedValue(twoBooks);
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: /Create invoice/ }));
+    expect(mocks.api.createInvoiceLink).toHaveBeenCalledWith(71, expect.objectContaining({ finance_book_id: undefined }));
+    expect(await screen.findByLabelText('Financial book for tax invoices')).toBeTruthy();
+  });
+
+  it('shows the real refusal when no book can bill and a create has no book', async () => {
+    mocks.api.getInvoiceLink.mockResolvedValueOnce({ tax_return_id: 71, linked: false });
+    mocks.api.getInvoiceLink.mockRejectedValue(new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' }));
+    mocks.api.createInvoiceLink.mockRejectedValue(new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' }));
+    mocks.books.mockResolvedValue({ finance_books: [], effective_finance_book_id: null });
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: /Create invoice/ }));
+    expect((await screen.findAllByText(/needs firm billing access as well as Tax access/)).length).toBeGreaterThan(0);
+    expect(screen.queryByLabelText('Financial book for tax invoices')).toBeNull();
   });
 });

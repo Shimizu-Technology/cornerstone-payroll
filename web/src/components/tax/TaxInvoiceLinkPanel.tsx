@@ -196,8 +196,15 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
 
   /** A mutation refused because the chosen book can't bill: ask for another book instead of leaving staff stuck. */
   function refused(error: unknown): boolean {
-    if (errorCode(error) !== 'firm_billing_required' || !bookId) return false;
-    forgetBook(true);
+    if (errorCode(error) !== 'firm_billing_required') return false;
+    if (bookId) {
+      forgetBook(true);
+    } else {
+      // No book was named (the server picked one from the linked invoice): check again, which lists the
+      // books to choose from, or shows the real refusal when none of them can bill.
+      setState(undefined);
+      setAttempt((value) => value + 1);
+    }
     return true;
   }
 
@@ -252,7 +259,14 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
       setProblem(undefined);
       try {
         const link = await taxPracticeApi.unlinkInvoice(returnId, bookId);
-        setState({ kind: 'ready', link });
+        if (bookId) {
+          setState({ kind: 'ready', link });
+        } else {
+          // Without a chosen book the server found the invoice's book itself; creating the next invoice
+          // needs a book, so check again and offer the book choice when there's more than one.
+          setState(undefined);
+          setAttempt((value) => value + 1);
+        }
         setUnlinking(false);
         setNotice('The invoice is unlinked. It stays in Invoice Center, still marked as tax work.');
         onReturnChanged();
