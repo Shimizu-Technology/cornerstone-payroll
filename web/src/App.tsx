@@ -19,6 +19,7 @@ import { clearStoredAuthReturnPath, loginRedirectPath, readStoredAuthReturnPath 
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
 import { AccountAccessNotice } from '@/components/auth/AccountAccessNotice';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
+import { TaxOnlyAccessNotice } from '@/components/auth/TaxOnlyAccessNotice';
 import { isMfaRequiredCode } from '@/services/api';
 
 const ClientOperatingProfile = lazy(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
@@ -32,6 +33,8 @@ const TimekeepingPracticeChoices = lazy(() => import('@/pages/TimekeepingPractic
 const TimekeepingKiosks = lazy(() => import('@/pages/TimekeepingKiosks'));
 const TimekeepingShiftReview = lazy(() => import('@/pages/TimekeepingShiftReview'));
 const TimekeepingWorkDetails = lazy(() => import('@/pages/TimekeepingWorkDetails'));
+const TimekeepingSchedule = lazy(() => import('@/pages/TimekeepingSchedule'));
+const TimekeepingTeam = lazy(() => import('@/pages/TimekeepingTeam'));
 const EmployeeAppSwitch = lazy(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
 const ClientInbox = lazy(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
 const AgencyNotices = lazy(() => import('@/pages/AgencyNotices').then(module => ({ default: module.AgencyNotices })));
@@ -458,6 +461,8 @@ function AppRoutes() {
           <Route path="timekeeping-kiosks" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingKiosks /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-review" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingShiftReview /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-work-details" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkDetails /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-schedule" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingSchedule /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-team" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingTeam /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
           <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
           <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />
@@ -564,6 +569,9 @@ function StaffWorkspace(): ReactElement {
   const content = <AppFeedback><AppRoutes /></AppFeedback>;
   if (isAuthenticated && user?.role === 'portal_employee') {
     return isPublicPath(pathname) ? content : <EmployeeAppAccessNotice />;
+  }
+  if (isAuthenticated && user?.role === 'tax_only') {
+    return isPublicPath(pathname) ? content : <TaxOnlyAccessNotice />;
   }
 
   return <CompanyProvider>{content}</CompanyProvider>;

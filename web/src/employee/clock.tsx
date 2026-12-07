@@ -35,6 +35,7 @@ import type {
 import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
+import { ScheduleWindowNote } from './schedule-shifts';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { WORK_LINES_PATH } from './work-lines';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
@@ -259,6 +260,10 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'That shift could not be found.';
     case 'overlapping_shift':
       return 'This time entry overlaps a shift that is already recorded.';
+    case 'clock_in_too_early':
+      return 'It is too early to clock in for your shift. Check when you can clock in under your next shift.';
+    case 'scheduled_shift_ended':
+      return 'Your shift has already ended, so the clock cannot start a new one. Ask your manager to record any time you worked after it.';
     case 'exception_already_recorded':
       return 'That exception is already recorded for this shift.';
     case 'meal_waiver_ineligible_duration':
@@ -902,6 +907,8 @@ function ClockActionControls({
           </div>
         </FormMessage>
       )}
+
+      {data.status === 'clocked_out' && data.scheduleWindow && <ScheduleWindowNote window={data.scheduleWindow} />}
 
       {canSubmit && data.status === 'clocked_out' && hasChoices && (
         <div className="space-y-2">

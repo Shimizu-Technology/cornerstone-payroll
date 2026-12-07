@@ -103,8 +103,7 @@ module EmployeeCredentialActions
   end
 
   def linkable_documents_payload
-    scope = ClientDocument.where(company_id: current_company_id).active
-      .where.not(scan_status: ClientDocumentScanner::BLOCKED_STATUSES)
+    scope = ClientDocumentScanner.usable(ClientDocument.where(company_id: current_company_id).active)
       .where("employee_id IS NULL OR employee_id = ?", @credential_employee.id)
     scope = scope.client_visible if client_audience?
     scope.recent_first.limit(50).filter_map do |doc|

@@ -42,6 +42,17 @@ class TaxStaffAccessGrant < ApplicationRecord
     end
   end
 
+  def self.active_grant_for_user(user)
+    return nil unless user.is_a?(User) && user.persisted? && user.organization_id.present?
+
+    query = -> { active.find_by(organization_id: user.organization_id, user_id: user.id) }
+    if TenantScope.current
+      query.call
+    else
+      TenantScope.as_system(reason: "Read active Tax staff access grant for user", &query)
+    end
+  end
+
   private
 
   def user_must_belong_to_organization

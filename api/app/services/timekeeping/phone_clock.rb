@@ -177,7 +177,7 @@ module Timekeeping
           recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
           snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
             .eager_load(:punches)
-            .preload(:breaks, shift_exceptions: :actor_user, recovery_events: :actor_user,
+            .preload(:breaks, :attendance, shift_exceptions: :actor_user, recovery_events: :actor_user,
               work_choice_record: %i[site work_category schedule review_group],
               work_attribution: %i[client_choice category_choice task_choice])
             .to_a
@@ -203,7 +203,8 @@ module Timekeeping
           "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
           "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
           "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject),
-          "practice_choices" => Timekeeping::PracticeChoices.staff_payload(company: company)
+          "practice_choices" => Timekeeping::PracticeChoices.staff_payload(company: company),
+          "schedule_window" => Timekeeping::Attendance.window_payload(company: company, clock_subject: subject, now: now)
         }
       end
     end
@@ -280,6 +281,23 @@ module Timekeeping
           )
         end
 
+        attendance = Timekeeping::Attendance.evaluate_clock_in(company: locked_company, clock_subject: subject, at: occurred_at)
+        if attendance.refused?
+          next record_rejected_outcome!(
+            action_type: "clock_in",
+            code: attendance.code,
+            message: attendance.message,
+            details: attendance.details,
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
         shift = TimekeepingShift.create!(
           company: locked_company,
           clock_subject: subject,
@@ -290,6 +308,7 @@ module Timekeeping
           clock_in_work_date: calendar[:work_date],
           workweek_started_on: calendar[:workweek_started_on]
         )
+        Timekeeping::Attendance.record!(company: locked_company, clock_subject: subject, shift: shift, evaluation: attendance, capture_channel: "phone")
 
         record_clock_evidence!(
           action_type: "clock_in",
@@ -1164,7 +1183,7 @@ module Timekeeping
       TimekeepingShift.transaction do
         ActiveRecord::Base.uncached do
           CompanyFeatures.without_cache do
-            locked_organization = Organization.lock("FOR SHARE").find(company.organization_id)
+            locked_organization = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company.id)
             raise AuthorizationError unless locked_company.organization_id == locked_organization.id
             raise AuthorizationError unless locked_organization.active? && locked_company.active? &&
@@ -1620,6 +1639,12 @@ module Timekeeping
         worked_seconds: computed[:worked_seconds],
         paid_break_seconds: computed[:paid_break_seconds],
         unpaid_break_seconds: computed[:unpaid_break_seconds]
+      )
+      # Recovered work matches the schedule like a live clock-in (without the
+      # window refusal), so the scheduled shift it covers counts as worked.
+      Timekeeping::Attendance.record!(
+        company: locked_company, clock_subject: subject, shift: shift, capture_channel: "worker_recovery",
+        evaluation: Timekeeping::Attendance.evaluate_clock_in(company: locked_company, clock_subject: subject, at: clocked_in_at, enforce_window: false)
       )
 
       punch_in = TimekeepingPunch.create!(
@@ -2520,7 +2545,7 @@ module Timekeeping
       TimekeepingShift.transaction do
         ActiveRecord::Base.uncached do
           CompanyFeatures.without_cache do
-            locked_organization = Organization.lock("FOR SHARE").find(company.organization_id)
+            locked_organization = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company.id)
             raise ForbiddenError unless locked_company.organization_id == locked_organization.id
             raise ForbiddenError unless locked_organization.active? && locked_company.active? &&
@@ -3695,6 +3720,7 @@ module Timekeeping
           )
         end,
         "recoveries" => recovery_rows.map { |rec| serialize_recovery(rec) },
+        "attendance" => Timekeeping::Attendance.shift_payload(shift.attendance),
         "policy_summary" => policy_summary
       }
     end

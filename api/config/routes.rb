@@ -438,6 +438,7 @@ Rails.application.routes.draw do
         resources :companies, only: [ :index, :show, :create, :update ] do
           resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
+          resource :entitlements, only: [ :show ], controller: "companies/entitlements"
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
             post :activate_lifecycle_mode, on: :member
@@ -468,7 +469,9 @@ Rails.application.routes.draw do
           member do
             post "admin_users", to: "organizations#create_admin_user"
           end
+          resource :entitlements, only: [ :show ], controller: "organizations/entitlements"
         end
+        get "platform/catalog", to: "platform/catalog#show"
         resources :company_assignments, only: [ :index, :create, :update, :destroy ] do
           collection do
             put :bulk_update
@@ -489,6 +492,7 @@ Rails.application.routes.draw do
         end
         resources :tax_staff_access_grants, only: [ :index, :create, :update ] do
           collection do
+            post :invite
             patch :settings, action: :update_settings
           end
           member do
@@ -762,6 +766,16 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get  "timekeeping_schedule_board", to: "timekeeping_schedule_boards#show"
+        post "timekeeping_schedule_board/presets", to: "timekeeping_schedule_boards#create_preset"
+        patch "timekeeping_schedule_board/presets/:id", to: "timekeeping_schedule_boards#update_preset"
+        post "timekeeping_schedule_board/presets/:id/archive", to: "timekeeping_schedule_boards#archive_preset"
+        post "timekeeping_schedule_board/shifts", to: "timekeeping_schedule_boards#create_shifts"
+        post "timekeeping_schedule_board/shifts/:id/clear", to: "timekeeping_schedule_boards#clear_shift"
+        post "timekeeping_schedule_board/clear_week", to: "timekeeping_schedule_boards#clear_week"
+        get  "timekeeping_team/whos_working", to: "timekeeping_team_views#whos_working"
+        get  "timekeeping_team/activity", to: "timekeeping_team_views#activity_summary"
+        post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"

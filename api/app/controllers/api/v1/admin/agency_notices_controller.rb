@@ -246,9 +246,7 @@ module Api
           page_num = parsed_picker_page
           per_page = parsed_picker_per_page
           authorized_company_ids = accessible_companies_relation.where(id: company.id).select(:id)
-          scope = ClientDocument.where(company_id: authorized_company_ids)
-            .active
-            .where.not(scan_status: ClientDocumentScanner::BLOCKED_STATUSES)
+          scope = ClientDocumentScanner.usable(ClientDocument.where(company_id: authorized_company_ids).active)
             .recent_first
 
           if params[:search].present?

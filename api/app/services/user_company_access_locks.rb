@@ -27,7 +27,7 @@ module UserCompanyAccessLocks
     end
 
     ApplicationRecord.transaction do
-      Organization.where(id: expected_org_ids).order(:id).lock("FOR KEY SHARE").load if expected_org_ids.any?
+      OrganizationLock.lock_all!(expected_org_ids, mode: "FOR KEY SHARE", return_records: false) if expected_org_ids.any?
       locked_companies = if locked_company_ids.any?
         Company.where(id: locked_company_ids).order(:id).lock("FOR KEY SHARE").to_a
       else

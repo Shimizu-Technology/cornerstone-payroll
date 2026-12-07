@@ -271,6 +271,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
+          :attendance,
           { shift_exceptions: :actor_user },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
@@ -382,6 +383,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
+          :attendance,
           { shift_exceptions: :actor_user },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
@@ -1307,7 +1309,7 @@ module Timekeeping
       TimekeepingShift.transaction do
         ActiveRecord::Base.uncached do
           CompanyFeatures.without_cache do
-            locked_organization = Organization.lock("FOR SHARE").find(company.organization_id)
+            locked_organization = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company.id)
             raise ForbiddenError unless locked_company.organization_id == locked_organization.id
             raise ForbiddenError unless locked_organization.active? && locked_company.active? &&
@@ -1660,6 +1662,7 @@ module Timekeeping
         "self_review_blocked" => employee ? self_employee_ids.include?(employee.id) : false,
         "current_review_status" => current_review_status,
         "has_exceptions" => has_exceptions,
+        "attendance" => (Timekeeping::Attendance.shift_payload(shift.attendance) if shift.respond_to?(:attendance)),
         "original" => {
           "clocked_in_at" => self.class.format_precise_iso8601(shift.clocked_in_at, shift.timezone),
           "clocked_out_at" => self.class.format_precise_iso8601(shift.clocked_out_at, shift.timezone),

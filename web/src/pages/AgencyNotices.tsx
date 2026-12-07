@@ -74,6 +74,18 @@ function parsePositiveIntParam(raw: string | null): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+const VALID_STATUS_FILTERS = new Set<string>([
+  'active',
+  'overdue',
+  'all',
+  'closed',
+  ...STATUS_OPTIONS.map(option => option.value),
+]);
+
+function parseStatusFilterParam(raw: string | null): string {
+  return raw && VALID_STATUS_FILTERS.has(raw) ? raw : 'active';
+}
+
 function parseMetadataPositiveInt(value: unknown): number | null {
   if (typeof value === 'number') {
     return Number.isSafeInteger(value) && value > 0 ? value : null;
@@ -196,7 +208,10 @@ export function AgencyNotices() {
 
 function AgencyNoticesView() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const queryNoticeId = parsePositiveIntParam(searchParams.get('notice_id'));
+  const statusFilter = parseStatusFilterParam(searchParams.get('status'));
+  const selectedNoticeId =
+    parsePositiveIntParam(searchParams.get('notice')) ??
+    parsePositiveIntParam(searchParams.get('notice_id'));
 
   const [queue, setQueue] = useState<AgencyNoticeQueueResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -205,28 +220,59 @@ function AgencyNoticesView() {
   const [companyFilter, setCompanyFilter] = useState('');
   const [agencyFilter, setAgencyFilter] = useState('');
   const [assigneeFilter, setAssigneeFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('active');
   const [searchInput, setSearchInput] = useState('');
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [selectedNoticeId, setSelectedNoticeId] = useState<number | null>(queryNoticeId);
 
-  useEffect(() => {
-    if (queryNoticeId !== null) {
-      setSelectedNoticeId(queryNoticeId);
-    }
-  }, [queryNoticeId]);
+  const handleStatusFilterChange = useCallback(
+    (nextStatus: string) => {
+      const normalized = parseStatusFilterParam(nextStatus);
+      setPage(1);
+      setSearchParams(
+        prev => {
+          const next = new URLSearchParams(prev);
+          if (normalized === 'active') {
+            next.delete('status');
+          } else {
+            next.set('status', normalized);
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleSelectNotice = useCallback(
+    (noticeId: number) => {
+      setSearchParams(
+        prev => {
+          const next = new URLSearchParams(prev);
+          next.set('notice', String(noticeId));
+          next.delete('notice_id');
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
 
   const handleCloseDetail = useCallback(() => {
-    setSelectedNoticeId(null);
-    if (searchParams.has('notice_id')) {
-      const next = new URLSearchParams(searchParams);
-      next.delete('notice_id');
-      setSearchParams(next, { replace: true });
-    }
-  }, [searchParams, setSearchParams]);
+    setSearchParams(
+      prev => {
+        if (!prev.has('notice') && !prev.has('notice_id')) return prev;
+        const next = new URLSearchParams(prev);
+        next.delete('notice');
+        next.delete('notice_id');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -284,53 +330,13 @@ function AgencyNoticesView() {
         contextValue="Employer Payroll Notices"
         title="Agency Notices"
         description="Track employer payroll agency notices across authorized clients with ChST deadlines and retained internal proof."
-      />
-
-      <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
-        {/* Payroll-vs.-Tax Scope Cue */}
-        <Alert tone="info" className="border-primary-200 bg-primary-50/70">
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-primary-700" aria-hidden="true" />
-            <div className="space-y-1">
-              <p className="font-semibold text-neutral-950">Payroll vs. Tax notice routing</p>
-              <p className="text-sm text-neutral-800">{queue?.meta.scope_cue ?? AGENCY_NOTICE_SCOPE_CUE}</p>
-            </div>
-          </div>
-        </Alert>
-
-        {/* Live Summary Counters (demo excluded) */}
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <dl aria-label="Live agency notice summary" className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
-              <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Overdue (ChST)</dt>
-              <dd
-                data-testid="summary-overdue-count"
-                className={`mt-1 text-2xl font-bold tabular-nums ${summary.overdue_count > 0 ? 'text-danger-700' : 'text-neutral-950'}`}
-              >
-                {summary.overdue_count}
-              </dd>
-            </div>
-            <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
-              <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Due Within 7 Days</dt>
-              <dd data-testid="summary-due-soon-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
-                {summary.due_soon_count}
-              </dd>
-            </div>
-            <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
-              <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Active Notices</dt>
-              <dd data-testid="summary-open-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
-                {summary.open_count}
-              </dd>
-              {summary.demo_open_count > 0 && (
-                <p className="mt-1 text-xs text-neutral-500">
-                  +{summary.demo_open_count} demo active (excluded from live overdue counts)
-                </p>
-              )}
-            </div>
-          </dl>
-
-          <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={refreshQueue} disabled={loading}>
+        actions={
+          <>
+            <Button
+              variant="outline"
+              onClick={refreshQueue}
+              disabled={loading}
+            >
               <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
               Refresh
             </Button>
@@ -346,8 +352,51 @@ function AgencyNoticesView() {
               <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
               Log Agency Notice
             </Button>
+          </>
+        }
+      />
+
+      <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
+        {/* Payroll-vs.-Tax Scope Cue */}
+        <Alert tone="info" className="border-primary-200 bg-primary-50/70">
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-primary-700" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold text-neutral-950">Payroll vs. Tax notice routing</p>
+              <p className="text-sm text-neutral-800">{queue?.meta.scope_cue ?? AGENCY_NOTICE_SCOPE_CUE}</p>
+            </div>
           </div>
-        </div>
+        </Alert>
+
+        {/* Live Summary Counters (demo excluded) */}
+        <dl aria-label="Live agency notice summary" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Overdue (ChST)</dt>
+            <dd
+              data-testid="summary-overdue-count"
+              className={`mt-1 text-2xl font-bold tabular-nums ${summary.overdue_count > 0 ? 'text-danger-700' : 'text-neutral-950'}`}
+            >
+              {summary.overdue_count}
+            </dd>
+          </div>
+          <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Due Within 7 Days</dt>
+            <dd data-testid="summary-due-soon-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
+              {summary.due_soon_count}
+            </dd>
+          </div>
+          <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Active Notices</dt>
+            <dd data-testid="summary-open-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
+              {summary.open_count}
+            </dd>
+            {summary.demo_open_count > 0 && (
+              <p className="mt-1 text-xs text-neutral-500">
+                +{summary.demo_open_count} demo active (excluded from live overdue counts)
+              </p>
+            )}
+          </div>
+        </dl>
 
         {/* Filters */}
         <div className="grid grid-cols-1 gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5">
@@ -423,10 +472,7 @@ function AgencyNoticesView() {
             <Select
               id="notice-filter-status"
               value={statusFilter}
-              onChange={e => {
-                setStatusFilter(e.target.value);
-                setPage(1);
-              }}
+              onChange={e => handleStatusFilterChange(e.target.value)}
             >
               <option value="active">Active (open / in progress / sent)</option>
               <option value="overdue">Overdue only</option>
@@ -510,7 +556,7 @@ function AgencyNoticesView() {
                 <NoticeRow
                   key={notice.id}
                   notice={notice}
-                  onOpen={() => setSelectedNoticeId(notice.id)}
+                  onOpen={() => handleSelectNotice(notice.id)}
                 />
               ))}
             </ul>
@@ -556,7 +602,7 @@ function AgencyNoticesView() {
           onCreated={created => {
             setCreateOpen(false);
             refreshQueue();
-            setSelectedNoticeId(created.id);
+            handleSelectNotice(created.id);
           }}
         />
       )}
@@ -1768,7 +1814,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
               <div>
                 <h3 className="text-sm font-semibold text-neutral-900">Documents &amp; Retained Proof History</h3>
                 <p className="text-xs text-neutral-600">
-                  Uploaded notice files are saved as staff-only <span className="font-mono">tax_notice</span> documents (never visible in Client Portal) and permanently retained against deletion or archival.
+                  Uploaded notice files are saved as staff-only tax notice documents (never visible in Client Portal) and permanently retained against deletion or archival.
                 </p>
               </div>
 
@@ -1777,7 +1823,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                   <form onSubmit={e => void handleUpload(e)} className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3">
                     <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-800">
                       <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      Upload staff-only tax_notice file
+                      Upload staff-only tax notice file
                     </p>
                     <Input
                       type="file"
@@ -1939,7 +1985,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                           <p className="font-medium text-neutral-900">{doc.title}</p>
                           <p className="text-xs text-neutral-600">
                             {doc.file_name} · {DOCUMENT_ROLE_LABELS[doc.role] ?? doc.role} ·{' '}
-                            {doc.visible_to_client ? 'Shared client doc' : 'Staff-only tax_notice'}
+                            {doc.visible_to_client ? 'Shared client doc' : 'Staff-only tax notice'}
                           </p>
                         </div>
                         <div className="flex items-center gap-2">

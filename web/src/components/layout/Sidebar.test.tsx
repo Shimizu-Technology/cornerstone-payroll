@@ -7,11 +7,11 @@ import { Sidebar } from './Sidebar';
 const actor = vi.hoisted(() => ({
   allowed: true,
   delegated: false,
-  demo: false,
   selectedId: 7,
   role: 'accountant',
   access: 'manager',
   mosa: false,
+  demo: false,
   queue: false,
   otherOpen: false,
   logoDigest: null as string | null,
@@ -56,6 +56,7 @@ beforeEach(() => {
   actor.role = 'accountant';
   actor.access = 'manager';
   actor.mosa = false;
+  actor.demo = false;
   actor.queue = false;
   actor.otherOpen = false;
   actor.logoDigest = null;
@@ -87,6 +88,21 @@ describe('Accountant personal connection navigation', () => {
     actor.selectedId = 8;
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.queryByRole('link', { name: 'Pay Schedule' })).toBeNull();
+  });
+  it('shows the weekly schedule and team views for a demo client with their own icons', () => {
+    actor.delegated = true;
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Weekly schedule' })).toBeNull();
+    actor.demo = true;
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const weekly = screen.getByRole('link', { name: 'Weekly schedule' });
+    const team = screen.getByRole('link', { name: "Who's working & team activity" });
+    expect(weekly.getAttribute('href')).toContain('/companies/7/timekeeping-schedule');
+    expect(team.getAttribute('href')).toContain('/companies/7/timekeeping-team');
+    const iconOf = (link: HTMLElement) => link.querySelector('svg')?.getAttribute('class') ?? '';
+    // Each item has its own icon, distinct from its neighbours.
+    expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Schedules & work choices' })));
+    expect(iconOf(team)).not.toBe(iconOf(screen.getByRole('link', { name: 'Shift review & corrections' })));
   });
 
 });

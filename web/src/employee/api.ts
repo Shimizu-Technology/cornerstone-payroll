@@ -61,7 +61,8 @@ export type EmployeeApiErrorKind =
   | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client'
   | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
   | 'work_details_required' | 'invalid_service_period' | 'invalid_lines' | 'split_total_mismatch' | 'session_too_old'
-  | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused';
+  | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused'
+  | 'clock_in_too_early' | 'scheduled_shift_ended';
 
 /** Work line refusals whose body says which line and what it needs (p2.03). */
 const WORK_LINE_DETAIL_CODES = new Set(['work_details_required', 'invalid_service_period', 'invalid_minutes', 'invalid_description',
@@ -262,6 +263,8 @@ export function errorForStatus(
     || code === 'shift_already_split'
     || code === 'shift_not_completed'
     || code === 'work_log_key_reused'
+    || code === 'clock_in_too_early'
+    || code === 'scheduled_shift_ended'
   )) {
     return new EmployeeApiError(code, status, null, code === 'work_choice_merged' ? replacementName(body) : null,
       WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
@@ -827,7 +830,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     },
     async schedule(
       linkId: string,
-      optionsOrSignal?: AbortSignal | { page?: number; perPage?: number },
+      optionsOrSignal?: AbortSignal | { page?: number; perPage?: number; weekStart?: string },
       maybeSignal?: AbortSignal,
     ): Promise<WorkerScheduleState> {
       const isSignal = optionsOrSignal instanceof AbortSignal;
@@ -836,6 +839,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       const query = new URLSearchParams();
       if (options?.page && options.page > 0) query.set('page', String(options.page));
       if (options?.perPage && options.perPage > 0) query.set('per_page', String(options.perPage));
+      if (options?.weekStart && /^\d{4}-\d{2}-\d{2}$/.test(options.weekStart)) query.set('week_start', options.weekStart);
       const suffix = query.toString() ? `?${query.toString()}` : '';
       const parsed = parseWorkerScheduleState(await request<unknown>(`/employee/schedule${suffix}`, { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
@@ -909,7 +913,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 export type EmployeeApi = ReturnType<typeof createEmployeeApi>;
 
 /** What the signed-in shell shows when it can't open the employee's pay. */
-export type EmployeeProblem = 'unavailable' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
+export type EmployeeProblem = 'unavailable' | 'unlinked' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
 
 /**
  * A failed link check means "isn't available" during setup and "access ended"
@@ -933,13 +937,13 @@ export function problemFor(error: unknown, { opened }: { opened: boolean }): Emp
 /**
  * The links this person can open here. On a client subdomain (`tenantSlug`)
  * only that client's links count, even if the API returns others, and with
- * none the app is "unavailable" there: it never opens another company's pay
- * under this company's branding. Former links stay usable until their access
- * date passes.
+ * none the signed-in login is "unlinked" here: it never opens another
+ * company's pay under this company's branding. Former links stay usable until
+ * their access date passes.
  */
 export function usableLinks(links: EmployeeLink[], today: string, tenantSlug: string | null): EmployeeLink[] | EmployeeProblem {
   const here = tenantSlug ? links.filter((link) => link.subdomainSlug === tenantSlug) : links;
-  if (here.length === 0) return 'unavailable';
+  if (here.length === 0) return 'unlinked';
   const usable = here.filter((link) => link.status !== 'former' || !link.formerAccessUntil || link.formerAccessUntil >= today);
   if (usable.length === 0) return 'ended';
   // Current jobs first, then former ones.

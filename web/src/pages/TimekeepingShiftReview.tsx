@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '@/components/ui/alert';
+import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -783,6 +784,7 @@ export default function TimekeepingShiftReview() {
                               {shift.effective.corrected && <Badge variant="default">Corrected r{shift.source_revision.correction_revision}</Badge>}
                               {shift.has_exceptions && <Badge variant="warning">Exception</Badge>}
                               {shift.compensable_time.overtime_flagged && <Badge variant="warning">OT</Badge>}
+                              <AttendanceBadge attendance={shift.attendance} />
                             </div>
                           </button>
                         </li>
@@ -850,6 +852,22 @@ export default function TimekeepingShiftReview() {
                         <Alert tone="warning">
                           Self-review is prohibited: another authorized reviewer in this review group must decide or correct your own shift.
                         </Alert>
+                      )}
+
+                      {selectedShift.attendance && (
+                        <div className="flex flex-wrap items-center gap-2" data-testid="shift-attendance">
+                          <span className="text-xs font-medium uppercase text-muted-foreground">Attendance</span>
+                          <AttendanceBadge attendance={selectedShift.attendance} />
+                          <span className="text-xs text-muted-foreground">
+                            {selectedShift.attendance.status === 'unscheduled'
+                              ? (selectedShift.attendance.unscheduled_review_required
+                                ? 'No shift was scheduled. Confirm this time was approved before approving the shift.'
+                                : 'No shift was scheduled; the worker has Flexible hours, so no schedule review is needed.')
+                              : selectedShift.attendance.minutes_from_scheduled_start !== null
+                                ? `${Math.abs(selectedShift.attendance.minutes_from_scheduled_start)} min ${selectedShift.attendance.minutes_from_scheduled_start < 0 ? 'before' : 'after'} the scheduled start`
+                                : ''}
+                          </span>
+                        </div>
                       )}
 
                       <div className="grid gap-3 md:grid-cols-2">
