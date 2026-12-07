@@ -33,7 +33,7 @@ const sampleGuide: RolesAccessGuide = {
   viewer: { role: 'firm_administrator', review_groups: [], employee_view_available: false },
 };
 
-function delivered(status: 'submitted' | 'failed' | 'skipped', error: string | null = null) {
+function delivered(status: 'submitted' | 'queued' | 'captured' | 'failed' | 'skipped', error: string | null = null) {
   return {
     data: { id: 31, email: 'sam@example.test', name: 'Sam Supervisor', role: 'time_supervisor' },
     invitation_delivery_status: status,
@@ -85,6 +85,23 @@ describe('TimekeepingRolesAccess', () => {
     expect(notice.textContent).toContain('Mailbox unavailable');
     expect(notice.textContent).not.toContain('Invitation sent to');
     expect(within(notice).getByRole('link', { name: 'Open Users' }).getAttribute('href')).toBe('/settings/users');
+  });
+
+  it.each([
+    ['queued', 'Invitation queued for email delivery.'],
+    ['captured', 'Captured in staging (not sent).'],
+  ] as const)('uses neutral account-created text for %s invitation delivery', async (status, expectedMessage) => {
+    vi.mocked(timekeepingRolesAccessApi.getAdminGuide).mockResolvedValue(sampleGuide);
+    vi.mocked(timekeepingRolesAccessApi.inviteTimeSupervisor).mockResolvedValue(delivered(status));
+    renderPage();
+    fireEvent.change(await screen.findByLabelText('Email'), { target: { value: 'sam@example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+
+    const notice = await screen.findByRole('status');
+    expect(notice.textContent).toContain('Account created for sam@example.test.');
+    expect(notice.textContent).toContain(expectedMessage);
+    expect(notice.textContent).not.toContain('Invitation sent to');
+    expect(within(notice).queryByRole('link', { name: 'Open Users' })).toBeNull();
   });
 
   it('shows a send error below the button and keeps the button label stable', async () => {
