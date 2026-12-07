@@ -19,7 +19,7 @@ module MfaEnforceable
 
   def deny_mfa!(user)
     MfaPolicy.record_denial!(
-      user: user, source: "clerk_session", subject_name: user.name,
+      user: user, source: "clerk_session", subject_name: user.name, payload: @clerk_token_payload,
       request_id: request.request_id, ip_address: request.remote_ip, user_agent: request.user_agent
     )
     render_mfa_required

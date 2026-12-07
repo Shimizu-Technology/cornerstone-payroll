@@ -288,6 +288,24 @@ RSpec.describe "Api::V1::Internal::TaxStaffAccess", type: :request do
     expect(response.parsed_body["code"]).to eq("session_predates_reactivation")
   end
 
+  it "refuses an ineligible role even with a stale active grant, without a Clerk session lookup" do
+    expect(clerk_service).not_to receive(:fetch_session)
+
+    %i[time_supervisor portal_employee].each do |role|
+      login = create(:user, organization: organization, company: company, role: role,
+        clerk_id: "user_stale_grant_#{role}", deactivated_at: 2.days.ago)
+      TenantScope.as_system(reason: "Seed stale grant for #{role}") do
+        TaxStaffAccessGrant.create!(
+          organization: organization, user: login, tax_role: "employee", status: "active", granted_at: Time.current
+        )
+      end
+
+      post_verify(token: mint_jwt(sub: login.clerk_id, sid: "sess_stale_#{role}"))
+      expect(response).to have_http_status(:forbidden), "expected 403 for #{role}"
+      expect(response.parsed_body["code"]).to eq("role_not_eligible")
+    end
+  end
+
   it "enforces staging tester bindings when DEPLOYMENT_ENV=staging" do
     saved_env = ENV.to_h.slice("DEPLOYMENT_ENV", "STAGING_TESTER_BINDINGS")
     user.update!(clerk_id: "user_taxverified1")

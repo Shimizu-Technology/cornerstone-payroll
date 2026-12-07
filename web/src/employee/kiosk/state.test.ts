@@ -1,11 +1,13 @@
 /** @vitest-environment node */
 import { describe, expect, it } from 'vitest';
-import type { KioskClockActionResponse, KioskSessionResponse } from '../kiosk-api';
+import type { KioskClockActionResponse, KioskSessionResponse, KioskWorker } from '../kiosk-api';
 import {
+  firstView,
   initialModel,
   isKeyBounce,
   kioskReducer,
   PARTIAL_CLEAR_MS,
+  screenKey,
   type DeviceSnapshot,
   type KioskEvent,
   type KioskModel,
@@ -171,7 +173,7 @@ describe('kioskReducer', () => {
     [{ kind: 'notMe' }],
     [{ kind: 'privacy', still: 'still.working' }],
     [{ kind: 'breakNotEnded' }],
-    [{ kind: 'keepTrying', action: 'clock_in' }],
+    [{ kind: 'keepTrying', action: 'clock_in', actionKey: 'kiosk-in-1' }],
     [{ kind: 'unconfirmed', action: 'clock_in' }],
   ] as const)('every exit path lands on idle with its message: %o', (message) => {
     const m = run(signedIn(), { type: 'CLEAR', message, now: 5_000 });
@@ -195,7 +197,52 @@ describe('kioskReducer', () => {
       expect(run(ready(), { type: 'STOP', reason }).state).toMatchObject({ kind: 'stop', reason });
     }
     const setup = run(ready(), { type: 'STOP', reason: 'revoked' }, { type: 'OPEN_SETUP' });
-    expect(setup.state).toEqual({ kind: 'setup', fromStop: 'revoked', busy: false });
+    expect(setup.state).toEqual({ kind: 'setup', fromStop: 'revoked', busy: false, error: null });
+  });
+
+  describe('setup and Time clock ready (4.17, 4.18)', () => {
+    const setup = () => run(initialModel(), { type: 'NO_DEVICE' });
+
+    it('submits once, shows the error on failure, and clears it on the next edit', () => {
+      const busy = run(setup(), { type: 'SETUP_SUBMIT' });
+      expect(busy.state).toEqual({ kind: 'setup', fromStop: null, busy: true, error: null });
+      expect(run(busy, { type: 'SETUP_SUBMIT' })).toBe(busy);
+      const failed = run(busy, { type: 'SETUP_FAILED', error: 'codeExpired' });
+      expect(failed.state).toMatchObject({ busy: false, error: 'codeExpired' });
+      expect(failed.screenSeq).toBe(busy.screenSeq);
+      expect(run(failed, { type: 'SETUP_EDIT' }).state).toMatchObject({ error: null });
+      expect(run(setup(), { type: 'SETUP_EDIT' })).toEqual(setup());
+    });
+
+    it('Back returns to the stop screen it came from, but not while pairing', () => {
+      const fromStop = run(ready(), { type: 'STOP', reason: 'expired' }, { type: 'OPEN_SETUP' });
+      expect(run(fromStop, { type: 'SETUP_BACK', now: 0 }).state).toMatchObject({ kind: 'stop', reason: 'expired' });
+      const busy = run(fromStop, { type: 'SETUP_SUBMIT' });
+      expect(run(busy, { type: 'SETUP_BACK', now: 0 })).toBe(busy);
+      expect(run(setup(), { type: 'SETUP_BACK', now: 0 }).state.kind).toBe('setup');
+    });
+
+    it('a pairing shows ready once, then Start opens idle on its own blocks', () => {
+      const paired = run(setup(), { type: 'SETUP_SUBMIT' }, { type: 'PAIRED', snapshot: pinOnly, now: 1_000 });
+      expect(paired.state).toMatchObject({ kind: 'setupReady', device, pairedAt: 1_000 });
+      expect(paired.config).toMatchObject({ device, identification: pinOnly.identification, phoneClockAllowed: true });
+      expect(paired.config.serverClock).toEqual({ serverMs: Date.parse(pinOnly.server_now!), atMono: 1_000 });
+      const started = run(paired, { type: 'START_CLOCK' });
+      expect(idle(started).entry.step).toBe('pin');
+      expect(started.screenSeq).toBe(paired.screenSeq + 1);
+      expect(run(started, { type: 'START_CLOCK' })).toBe(started);
+    });
+
+    it("Start honours pair's lock: a delay waits from the pairing, a pause opens the stop screen", () => {
+      const delayed = run(setup(), { type: 'PAIRED', snapshot: { ...pinOnly, lock: { state: 'delay', retry_after_seconds: 15 } }, now: 1_000 }, { type: 'START_CLOCK' });
+      expect(idle(delayed).wait).toBe(16_000);
+      const paused = run(setup(), {
+        type: 'PAIRED',
+        snapshot: { ...pinOnly, lock: { state: 'paused', scope: 'device', paused_until: null, retry_after_seconds: null, requires_manager: true } },
+        now: 1_000,
+      }, { type: 'START_CLOCK' });
+      expect(paused.state).toMatchObject({ kind: 'stop', reason: 'paused', requiresManager: true });
+    });
   });
 
   describe('countdown (ready for W2)', () => {
@@ -225,15 +272,23 @@ describe('kioskReducer', () => {
       expect(run(counting(), { type: 'STOP', reason: 'revoked' }).state).toMatchObject({ kind: 'stop', interrupted: 'clock_out' });
     });
 
-    it('saving → success, → saveFailed, → unconfirmed on the 3rd failure', () => {
+    it('saving → success, → saveFailed that keeps trying, → unconfirmed only when retries run out (4.15)', () => {
       const saving = run(counting(), { type: 'COMMIT', now: 8_000 });
       const result = { action: 'clock_out' } as KioskClockActionResponse;
       expect(run(saving, { type: 'SAVE_OK', result, now: 8_500 }).state).toMatchObject({ kind: 'success', clearsAt: 23_500 });
-      let m = run(saving, { type: 'SAVE_FAILED', now: 18_000 });
+      let m = run(saving, { type: 'SAVE_FAILED', nextAt: 20_000, now: 18_000 });
+      expect(m.state).toMatchObject({ kind: 'saveFailed', inFlight: false, nextAt: 20_000 });
+      // Try now and the automatic retries stay on the card, saying they're trying.
+      m = run(m, { type: 'RETRY_NOW', now: 19_000 });
+      expect(m.state).toMatchObject({ kind: 'saveFailed', inFlight: true, attempts: 2 });
+      expect(run(m, { type: 'RETRY_NOW', now: 19_100 })).toBe(m);
+      m = run(m, { type: 'SAVE_FAILED', nextAt: 33_000, now: 29_000 }, { type: 'DELIVERY_ATTEMPT', actionKey: 'kiosk-out-1' });
+      expect(m.state).toMatchObject({ kind: 'saveFailed', inFlight: true, attempts: 3 });
+      m = run(m, { type: 'SAVE_FAILED', nextAt: 50_000, now: 40_000 });
       expect(m.state.kind).toBe('saveFailed');
-      m = run(m, { type: 'RETRY_NOW', now: 20_000 }, { type: 'SAVE_FAILED', now: 30_000 });
-      expect(m.state.kind).toBe('saveFailed');
-      m = run(m, { type: 'RETRY_NOW', now: 32_000 }, { type: 'SAVE_FAILED', now: 42_000 });
+      // Another action's result never touches this card.
+      expect(run(m, { type: 'GIVE_UP', actionKey: 'someone-else', now: 41_000 })).toBe(m);
+      m = run(m, { type: 'GIVE_UP', actionKey: 'kiosk-out-1', now: 42_000 });
       expect(m.state).toMatchObject({ kind: 'unconfirmed', clearsAt: 102_000 });
       expect(idle(run(m, { type: 'UNCONFIRMED_TIMEOUT', now: 102_000 })).message).toEqual({ kind: 'unconfirmed', action: 'clock_out' });
     });
@@ -246,6 +301,134 @@ describe('kioskReducer', () => {
       m = run(m, { type: 'SUCCESS_TAP', now: 65_000 });
       expect(m.state).toMatchObject({ clearsAt: 70_000 });
       expect(run(m, { type: 'SUCCESS_TIMEOUT', now: 70_000 }).state.kind).toBe('idle');
+    });
+  });
+
+  describe('worker flow (W2, 11.1)', () => {
+    const staleShift = {
+      id: '201', status: 'working', timezone: 'Pacific/Guam', clocked_in_at: '2026-12-06T07:02:00+10:00', clocked_out_at: null,
+      clock_in_work_date: '2026-12-06', clock_out_work_date: null, workweek_started_on: '2026-12-06', crosses_midnight: false,
+      worked_seconds: null, open_check: { state: 'stale', reason: 'elapsed', open_seconds: 93_000, occurrence: null },
+    } as const;
+    const longBreak = { id: '88', break_type: 'unpaid_meal', started_at: '2026-12-07T02:25:00+10:00', open_check: { state: 'long', open_seconds: 16_500, threshold_seconds: 5_400 } } as const;
+
+    function withWorker(patch: Partial<KioskWorker>): KioskModel {
+      const base = session('working');
+      const s: Session = { ...base, data: { ...base.data, worker: { ...base.data.worker, ...patch } } };
+      const m = run(digits(ready(), '246810'), { type: 'CONTINUE', now: 2_000 });
+      return kioskReducer(m, { type: 'SIGN_IN_OK', session: s, now: 2_500 });
+    }
+
+    it('takes the first view from the server: a stale shift first, working or on a break, then a long break', () => {
+      expect(firstView({ ...session('working').data.worker, active_shift: staleShift })).toBe('shiftCheck');
+      expect(firstView({ ...session('working').data.worker, status: 'on_break', active_shift: staleShift, active_break: longBreak })).toBe('shiftCheck');
+      expect(firstView({ ...session('working').data.worker, status: 'on_break', active_break: longBreak })).toBe('breakCheck');
+      expect(firstView(session('clocked_out').data.worker)).toBe('actions');
+      expect(withWorker({ active_shift: staleShift }).state).toMatchObject({ kind: 'worker', view: 'shiftCheck' });
+    });
+
+    it('"Yes, still working" on a long break opens the long-break check, chained; either break answer sets its notice', () => {
+      let m = withWorker({ status: 'on_break', active_shift: staleShift, active_break: longBreak });
+      m = run(m, { type: 'CHECK_ANSWER', answer: 'still_working' });
+      expect(m.state).toMatchObject({ view: 'breakCheck', chained: true, shiftCheck: 'still_working' });
+      const still = run(m, { type: 'CHECK_ANSWER', answer: 'still_on_break' });
+      expect(still.state).toMatchObject({ view: 'actions', breakCheck: 'still_on_break', chained: false, notice: { titleKey: 'notice.longBreak.t' } });
+      const forgot = run(m, { type: 'CHECK_ANSWER', answer: 'forgot_break_end' });
+      expect(forgot.state).toMatchObject({ view: 'actions', breakCheck: 'forgot_break_end', notice: { titleKey: 'notice.forgotBreak.t' } });
+      // Working, the same answer goes straight to the actions.
+      expect(run(withWorker({ active_shift: staleShift }), { type: 'CHECK_ANSWER', answer: 'still_working' }).state)
+        .toMatchObject({ view: 'actions', shiftCheck: 'still_working', chained: false });
+    });
+
+    it('pages, opens question steps and goes back; a page change is a screen change', () => {
+      let m = signedIn();
+      const before = m.screenSeq;
+      m = run(m, { type: 'PAGE', delta: 1 });
+      expect(m.state).toMatchObject({ page: 1 });
+      expect(m.screenSeq).toBe(before + 1);
+      expect(screenKey(m.state)).toBe('worker:actions:1');
+      m = run(m, { type: 'SHOW_VIEW', view: 'shortCheck' });
+      expect(m.state).toMatchObject({ view: 'shortCheck' });
+      m = run(m, { type: 'BACK' });
+      expect(m.state).toMatchObject({ view: 'actions' });
+    });
+
+    it('Cancel keeps the check answers, so the worker picks again without a PIN', () => {
+      const m = run(
+        withWorker({ active_shift: staleShift }),
+        { type: 'CHECK_ANSWER', answer: 'still_working' },
+        { type: 'START_COUNTDOWN', pending: { ...pending, body: { shiftCheck: 'still_working', breakCheck: 'still_on_break' } }, now: 3_000 },
+        { type: 'CANCEL_COUNTDOWN', now: 3_100 },
+      );
+      expect(m.state).toMatchObject({ kind: 'worker', view: 'actions', shiftCheck: 'still_working', breakCheck: 'still_on_break', notice: { titleKey: 'notice.canceled.t' } });
+    });
+
+    it('Still here blocks every step underneath it until it closes', () => {
+      let m = run(signedIn(), { type: 'STILL_HERE_OPEN', until: 30_000 });
+      expect(run(m, { type: 'SHOW_VIEW', view: 'breakType' })).toBe(m);
+      expect(run(m, { type: 'START_COUNTDOWN', pending, now: 3_000 })).toBe(m);
+      m = run(m, { type: 'STILL_HERE_CLOSE' });
+      expect(m.state).toMatchObject({ stillHere: null });
+      expect(run(m, { type: 'STILL_HERE_OPEN', until: 40_000, limit: true }).state).toMatchObject({ stillHere: { until: 40_000, limit: true } });
+    });
+
+    it('an extend moves the deadline on whatever screen holds the session', () => {
+      const m = run(signedIn('working'), { type: 'START_COUNTDOWN', pending, now: 3_000 }, { type: 'SESSION_EXTENDED', token: 'ses', deadline: 240_000, maxDeadline: 900_000 });
+      expect(m.state).toMatchObject({ kind: 'countdown', session: { deadline: 240_000, maxDeadline: 900_000 } });
+      expect(run(m, { type: 'SESSION_EXTENDED', token: 'other', deadline: 1, maxDeadline: 1 })).toEqual(m);
+    });
+
+    it('a result reaches the screen only for its own action, including on the final card (P11)', () => {
+      const saving = run(signedIn('working'), { type: 'START_COUNTDOWN', pending, now: 3_000 }, { type: 'COMMIT', now: 8_000, atServerMs: 1 });
+      const result = { action: 'clock_out' } as KioskClockActionResponse;
+      expect(run(saving, { type: 'SAVE_OK', actionKey: 'someone-else', result, now: 9_000 })).toBe(saving);
+      const final = run(saving, { type: 'GIVE_UP', actionKey: 'kiosk-out-1', now: 9_000 });
+      expect(final.state.kind).toBe('unconfirmed');
+      expect(run(final, { type: 'SAVE_OK', actionKey: 'kiosk-out-1', result, now: 10_000 }).state).toMatchObject({ kind: 'success', session: null });
+    });
+
+    it('a refusal returns to the worker with fresh details, or to the meal question with the over-30 copy and a fresh key', () => {
+      const saving = run(signedIn('working'), { type: 'START_COUNTDOWN', pending, now: 3_000 }, { type: 'COMMIT', now: 8_000 });
+      const patched = run(saving, { type: 'SAVE_REFUSED', bodyKey: 'notice.statusChanged.b', workerPatch: { status: 'clocked_out', active_shift: null }, now: 9_000 });
+      expect(patched.state).toMatchObject({ kind: 'worker', notice: { titleKey: 'notSaved.clock_out', bodyKey: 'notice.statusChanged.b' } });
+      expect(patched.state.kind === 'worker' && patched.state.session.data.worker.status).toBe('clocked_out');
+      const mealPending = { ...pending, kind: 'break_end' as const, actionKey: 'kiosk-break-end-1' };
+      const meal = run(
+        signedIn('working'),
+        { type: 'START_COUNTDOWN', pending: mealPending, now: 3_000 },
+        { type: 'COMMIT', now: 8_000 },
+        { type: 'SAVE_REFUSED', bodyKey: 'notice.generic.b', view: 'mealQuestion', over30: true, now: 9_000 },
+      );
+      expect(meal.state).toMatchObject({ kind: 'worker', view: 'mealQuestion', over30: true, mealKind: 'break_end', notice: null });
+    });
+
+    it('a delivery that lands after Exit turns the showing keep-trying message into the saved-late one, for its own key only', () => {
+      const keep = run(signedIn(), { type: 'CLEAR', message: { kind: 'keepTrying', action: 'clock_in', actionKey: 'k1' }, now: 10_000 });
+      expect(run(keep, { type: 'DELIVERY_SAVED_LATE', actionKey: 'k2', now: 12_000 })).toBe(keep);
+      const late = run(keep, { type: 'DELIVERY_SAVED_LATE', actionKey: 'k1', now: 12_000 });
+      expect(idle(late)).toMatchObject({ message: { kind: 'savedLate', action: 'clock_in' }, messageUntil: 27_000 });
+    });
+
+    it('Clock in for a new shift opens the actions on the fresh session, with no PIN', () => {
+      const next: Session = { ...session('clocked_out'), token: 'ses-new' };
+      const m = run(
+        signedIn('working'),
+        { type: 'START_COUNTDOWN', pending: { ...pending, body: { shiftCheck: 'forgot_clock_out' } }, now: 3_000 },
+        { type: 'COMMIT', now: 8_000 },
+        { type: 'SAVE_OK', actionKey: 'kiosk-out-1', result: { action: 'clock_out' } as KioskClockActionResponse, nextSession: next, now: 8_500 },
+      );
+      expect(m.state).toMatchObject({ kind: 'success', keepSession: true });
+      expect(run(m, { type: 'NEW_SHIFT', now: 9_000 }).state).toMatchObject({ kind: 'worker', view: 'actions', session: { token: 'ses-new' } });
+    });
+
+    it('a success tap shows "More time added" only when it adds time', () => {
+      const result = { action: 'clock_in' } as KioskClockActionResponse;
+      let m = run(signedIn(), { type: 'START_COUNTDOWN', pending, now: 3_000 }, { type: 'COMMIT', now: 8_000 }, { type: 'SAVE_OK', result, now: 10_000 });
+      m = run(m, { type: 'SUCCESS_TAP', now: 15_000 });
+      expect(m.state).toMatchObject({ clearsAt: 30_000, bumpUntil: 16_200 });
+      m = run(m, { type: 'SUCCESS_TAP', now: 60_000 }, { type: 'SUCCESS_TAP', now: 69_000 });
+      expect(m.state).toMatchObject({ clearsAt: 70_000 });
+      expect(run(m, { type: 'SUCCESS_TAP', now: 69_500 })).toBe(m);
     });
   });
 
@@ -269,5 +452,14 @@ describe('kioskReducer', () => {
     expect(closed.state).toMatchObject({ kind: 'stop', reason: 'siteClosed' });
     const recovered = run(closed, { type: 'STATUS_OK', snapshot: pinOnly, now: 5_000 });
     expect(recovered.state.kind).toBe('idle');
+  });
+
+  it('resets wrongInRow when re-pairing a tablet', () => {
+    let m = ready();
+    m = run(digits(m, '135792'), { type: 'CONTINUE', now: 10_000 }, { type: 'SIGN_IN_FAILED', failure: { kind: 'wrong' }, now: 10_500 });
+    m = run(digits(m, '135792', 20_000), { type: 'CONTINUE', now: 30_000 }, { type: 'SIGN_IN_FAILED', failure: { kind: 'wrong' }, now: 30_500 });
+    expect(m.wrongInRow).toBe(2);
+    const rePaired = run(m, { type: 'STOP', reason: 'revoked' }, { type: 'OPEN_SETUP' }, { type: 'PAIRED', snapshot: pinOnly, now: 40_000 });
+    expect(rePaired.wrongInRow).toBe(0);
   });
 });

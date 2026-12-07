@@ -223,6 +223,17 @@ describe('CompanyPackage read-only views', () => {
     expect(screen.queryByText(/can assign one/)).toBeNull();
   });
 
+  it('offers the way back to Organization package, filters and all, and ignores any other return path', async () => {
+    api.company.mockResolvedValue(portals);
+    renderPackage(`/companies/7/package?return_to=${encodeURIComponent('/settings/organization-package?show=live&q=harbor')}`);
+    const back = await screen.findByRole('link', { name: /Back to organization package/ });
+    expect(back.getAttribute('href')).toBe('/settings/organization-package?show=live&q=harbor');
+    cleanup();
+    renderPackage(`/companies/7/package?return_to=${encodeURIComponent('https://example.test/settings/organization-package')}`);
+    expect(await screen.findByText('Client pays')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Back to organization package/ })).toBeNull();
+  });
+
   it('shows the server’s explanation when the package is temporarily unavailable', async () => {
     api.company.mockRejectedValue(new ApiError('This test workspace is still being prepared. Try again after its verified copy is ready.', 409));
     renderPackage();

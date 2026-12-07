@@ -1,7 +1,7 @@
 /** @vitest-environment node */
 import { describe, expect, it } from 'vitest';
 import {
-  parseContext, parseHelpContacts, parseProfile, parseStatementDetail, parseStatementPage, parseStatementSummary, parseTaxForms, signUpUrlFrom,
+  parseClockException, parseContext, parseHelpContacts, parseProfile, parseStatementDetail, parseStatementPage, parseStatementSummary, parseTaxForms, signUpUrlFrom,
 } from './contracts';
 import { addressLines, comparisonLine, formatHours, formatMoney, paymentStatus } from './format';
 import { birthDate, normalizeCode } from './signupState';
@@ -33,6 +33,14 @@ describe('employee API contracts', () => {
     });
     expect(info).toMatchObject({ firstName: 'Tala', status: 'former', w2Delivery: 'handed_out', features: { stubs: true, taxForms: true, profileRequests: false } });
     expect(parseContext({ w2_delivery: 'carrier pigeon' }).w2Delivery).toBeNull();
+  });
+
+  it('keeps only a safe supervisor workspace link (#874)', () => {
+    expect(parseContext({ supervisor_workspace_url: 'https://payroll.example.test/supervisor' }).supervisorWorkspaceUrl)
+      .toBe('https://payroll.example.test/supervisor');
+    expect(parseContext({ supervisor_workspace_url: 'javascript:alert(1)' })).not.toHaveProperty('supervisorWorkspaceUrl');
+    expect(parseContext({ supervisor_workspace_url: 'http://evil.example/supervisor' })).not.toHaveProperty('supervisorWorkspaceUrl');
+    expect(parseContext({})).not.toHaveProperty('supervisorWorkspaceUrl');
   });
 
   it('reads the AIRE presenter summary and QuickBooks rows into one list', () => {
@@ -156,6 +164,56 @@ describe('employee API contracts', () => {
     expect(signUpUrlFrom({ sign_up_url: 'https://accounts.example.test/x' }, 'https://app.example.test')).toBe('https://accounts.example.test/x');
     expect(signUpUrlFrom({ sign_up_url: '/sign-up?__clerk_ticket=t' }, 'http://127.0.0.1:4175')).toBe('http://127.0.0.1:4175/sign-up?__clerk_ticket=t');
     expect(signUpUrlFrom({ sign_up_url: 'data:text/html,hi' }, 'https://app.example.test')).toBeNull();
+  });
+});
+
+// PhoneClock#serialize_exception for the review types (kiosk spec 8.14).
+describe('clock review exceptions', () => {
+  const reviewRow = (overrides: Record<string, unknown> = {}) => ({
+    id: '950',
+    shift_id: '101',
+    exception_type: 'long_break_review',
+    authority_kind: 'worker_report',
+    capture_channel: 'kiosk',
+    related_shift_id: null,
+    recorded_at: '2026-12-08T15:35:00+10:00',
+    work_date: '2026-12-08',
+    workweek_started_on: '2026-12-06',
+    timezone: 'Pacific/Guam',
+    worker_consented: false,
+    employer_consented: false,
+    extraordinary_emergency: false,
+    reason: 'The break was longer than its limit, so it stays paid until a manager checks it.',
+    evidence_summary: 'Unpaid meal open 4 h 35 min; limit 1 h 30 min.',
+    actor_name: 'Kiosk (Counter Tablet)',
+    actor_label: 'Kiosk (Counter Tablet)',
+    authorization_status: 'not_applicable',
+    effective_eligible: false,
+    metadata: { break_id: '88' },
+    ...overrides,
+  });
+
+  it('keeps all three review types instead of dropping them', () => {
+    for (const type of ['long_break_review', 'stale_shift_review', 'late_delivery_review']) {
+      expect(parseClockException(reviewRow({ exception_type: type }))).toMatchObject({
+        exceptionType: type,
+        actorName: 'Kiosk (Counter Tablet)',
+        actorLabel: 'Kiosk (Counter Tablet)',
+        authorizationStatus: 'not_applicable',
+        effectiveEligible: false,
+        captureChannel: 'kiosk',
+      });
+    }
+  });
+
+  it('reads a kiosk row without actor_name by its label, and a review without a status as not applicable', () => {
+    const parsed = parseClockException(reviewRow({ actor_name: null, authorization_status: undefined }));
+    expect(parsed?.actorName).toBe('Kiosk (Counter Tablet)');
+    expect(parsed?.authorizationStatus).toBe('not_applicable');
+  });
+
+  it('still drops an unknown type', () => {
+    expect(parseClockException(reviewRow({ exception_type: 'mystery_review' }))).toBeNull();
   });
 });
 

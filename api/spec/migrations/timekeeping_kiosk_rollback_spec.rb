@@ -5,6 +5,15 @@ require Rails.root.join("db/migrate/20261205212000_create_timekeeping_kiosk_tabl
 require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_kiosk")
 require Rails.root.join("db/migrate/20261205212200_bind_kiosk_work_choice_site_to_session")
 require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock_events")
+require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
+require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
+require Rails.root.join("db/migrate/20261207110200_index_kiosk_credentials_pin_lookup")
+require Rails.root.join("db/migrate/20261207120000_add_kiosk_to_timekeeping_breaks")
+require Rails.root.join("db/migrate/20261207120100_index_kiosk_breaks_device")
+require Rails.root.join("db/migrate/20261207120200_validate_kiosk_break_constraints")
+require Rails.root.join("db/migrate/20261207120300_allow_review_exceptions")
+require Rails.root.join("db/migrate/20261207120400_index_review_exceptions")
+require Rails.root.join("db/migrate/20261207120500_validate_review_exception_constraints")
 
 RSpec.describe "Timekeeping kiosk rollback" do
   let(:organization) { create(:organization) }
@@ -18,11 +27,31 @@ RSpec.describe "Timekeeping kiosk rollback" do
       test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "kiosk-rollback" })
   end
   let(:admin) { create(:user, role: :super_admin, organization: organization, company: company) }
+  # Newest first, the order a rollback runs them.
   let(:migrations) do
     [
-      CreateTimekeepingKioskLockEvents.new, BindKioskWorkChoiceSiteToSession.new,
+      ValidateReviewExceptionConstraints.new, KioskPlainIndexMigration.wrap(IndexReviewExceptions.new),
+      AllowReviewExceptions.new, ValidateKioskBreakConstraints.new, KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new),
+      AddKioskToTimekeepingBreaks.new,
+      KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new), AddPinLookupDigestToKioskCredentials.new,
+      CreateTimekeepingKioskSettings.new, CreateTimekeepingKioskLockEvents.new, BindKioskWorkChoiceSiteToSession.new,
       ExtendTimekeepingClockForKiosk.new, CreateTimekeepingKioskTables.new
     ]
+  end
+  let(:through_extend_clock) { migrations.first(migrations.index { |migration| migration.is_a?(ExtendTimekeepingClockForKiosk) } + 1) }
+  # Validation migrations have nothing to undo, and the break device index
+  # holds no rows, so their downs have no destructive step to guard.
+  let(:guarded_through_extend_clock) do
+    through_extend_clock.reject do |migration|
+      [ ValidateReviewExceptionConstraints, ValidateKioskBreakConstraints, IndexKioskBreaksDevice ].any? { |klass| migration.is_a?(klass) }
+    end
+  end
+
+  after do
+    TimekeepingKioskSetting.reset_column_information
+    TimekeepingKioskWorkerCredential.reset_column_information
+    TimekeepingBreak.reset_column_information
+    TimekeepingShiftException.reset_column_information
   end
 
   def roll_back_kiosk_schema!
@@ -33,7 +62,14 @@ RSpec.describe "Timekeeping kiosk rollback" do
   end
 
   def kiosk_schema_intact?(connection)
-    connection.table_exists?(:timekeeping_kiosk_lock_events) &&
+    connection.index_name_exists?(:timekeeping_shift_exceptions, "idx_timekeeping_shift_exceptions_long_break_unique") &&
+      connection.column_exists?(:timekeeping_shift_exceptions, :kiosk_session_id) &&
+      connection.index_name_exists?(:timekeeping_breaks, "idx_timekeeping_breaks_kiosk_device") &&
+      connection.column_exists?(:timekeeping_breaks, :end_capture_channel) &&
+      connection.index_name_exists?(:timekeeping_kiosk_worker_credentials, "idx_tk_kiosk_creds_pin_lookup") &&
+      connection.column_exists?(:timekeeping_kiosk_worker_credentials, :pin_lookup_key_version) &&
+      connection.table_exists?(:timekeeping_kiosk_settings) &&
+      connection.table_exists?(:timekeeping_kiosk_lock_events) &&
       connection.column_exists?(:timekeeping_kiosk_devices, :pause_requires_manager) &&
       connection.foreign_key_exists?(:timekeeping_work_choice_records, name: :fk_tk_work_choice_records_kiosk_session_site) &&
       connection.column_exists?(:timekeeping_punches, :kiosk_device_id) &&
@@ -44,9 +80,14 @@ RSpec.describe "Timekeeping kiosk rollback" do
     ApplicationRecord.with_connection do |connection|
       ApplicationRecord.transaction(requires_new: true) do
         migrations.each { |migration| migration.suppress_messages { migration.down } }
+        expect(connection.table_exists?(:timekeeping_kiosk_settings)).to be(false)
         expect(connection.table_exists?(:timekeeping_kiosk_lock_events)).to be(false)
         expect(connection.table_exists?(:timekeeping_kiosk_devices)).to be(false)
         expect(connection.column_exists?(:timekeeping_punches, :kiosk_device_id)).to be(false)
+        expect(connection.column_exists?(:timekeeping_breaks, :kiosk_device_id)).to be(false)
+        expect(connection.column_exists?(:timekeeping_shift_exceptions, :kiosk_device_id)).to be(false)
+        expect(connection.index_name_exists?(:timekeeping_shift_exceptions, "idx_timekeeping_shift_exceptions_meal_waiver_unique"))
+          .to be(true)
         raise ActiveRecord::Rollback
       end
       expect(kiosk_schema_intact?(connection)).to be(true)
@@ -72,12 +113,13 @@ RSpec.describe "Timekeeping kiosk rollback" do
     end
   end
 
-  it "rolls 20261205212100 down and up again after the lock events rollback removed its table" do
+  it "rolls 20261205212100 down and up again after the settings and lock events rollbacks removed their tables" do
     ApplicationRecord.with_connection do |connection|
       ApplicationRecord.transaction(requires_new: true) do
-        migrations.first(3).each { |migration| migration.suppress_messages { migration.down } }
+        through_extend_clock.each { |migration| migration.suppress_messages { migration.down } }
         expect(connection.column_exists?(:timekeeping_punches, :kiosk_device_id)).to be(false)
-        migrations.first(3).reverse_each { |migration| migration.suppress_messages { migration.up } }
+        expect(connection.table_exists?(:timekeeping_kiosk_settings)).to be(false)
+        through_extend_clock.reverse_each { |migration| migration.suppress_messages { migration.up } }
         expect(kiosk_schema_intact?(connection)).to be(true)
         raise ActiveRecord::Rollback
       end
@@ -93,12 +135,11 @@ RSpec.describe "Timekeeping kiosk rollback" do
     end
 
     ApplicationRecord.with_connection do |connection|
-      [ migrations.first(1), migrations.drop(1).first(1) ].each do |steps|
+      # Every guarded step refuses on its own, wherever a rollback starts.
+      guarded_through_extend_clock.each do |migration|
         expect do
-          ApplicationRecord.transaction(requires_new: true) do
-            steps.each { |migration| migration.suppress_messages { migration.down } }
-          end
-        end.to raise_error(ActiveRecord::IrreversibleMigration, /kiosk history must be retained/)
+          ApplicationRecord.transaction(requires_new: true) { migration.suppress_messages { migration.down } }
+        end.to raise_error(ActiveRecord::IrreversibleMigration, /kiosk history must be retained/), migration.class.name
         expect(kiosk_schema_intact?(connection)).to be(true)
       end
       expect { roll_back_kiosk_schema! }.to raise_error(ActiveRecord::IrreversibleMigration)

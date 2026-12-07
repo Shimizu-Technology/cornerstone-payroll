@@ -241,7 +241,7 @@ class ClientDocument < ApplicationRecord
   end
 
   def preview_available?(staff_read: false)
-    (staff_read || !archived?) && (preview_ready? || preview_served_from_original? || sheet_preview?)
+    (staff_read || !archived?) && upload_scan_usable? && (preview_ready? || preview_served_from_original? || sheet_preview?)
   end
 
   def preview_filename

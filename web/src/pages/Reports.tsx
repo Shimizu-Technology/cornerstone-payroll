@@ -3417,9 +3417,9 @@ function QuarterlyOfficialFormModal({
 
   return createPortal(
     <>
-      <div className="fixed inset-0 z-[60] bg-black/55" onClick={onClose} />
+      <div data-scroll-lock className="fixed inset-0 z-[60] bg-black/55" onClick={onClose} />
       <div className="fixed inset-0 z-[61] flex items-center justify-center p-3 xl:p-5">
-        <div role="dialog" aria-label="Government form review" className="flex h-[94vh] max-h-[94vh] w-[min(1600px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div role="dialog" aria-label="Government form review" className="flex h-[94dvh] max-h-[94dvh] w-[min(1600px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
           <div className="flex flex-col gap-3 border-b px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
             <div>
               <h2 className="text-2xl font-semibold text-neutral-900">

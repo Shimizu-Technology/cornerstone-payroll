@@ -39,7 +39,9 @@ module TimeTracking
       unless workweek.starts_at_minutes.zero? && workweek.timezone == schedule.timezone && Time.find_zone(schedule.timezone)
         fail!("This protocol requires midnight workweeks in the company schedule timezone", "workweek_unsupported")
       end
-      fail!("Confirm an automatic scheduled payday", "pay_date_invalid") unless schedule.scheduled_pay_date_for(@period.end_date) == @period.pay_date
+      unless PaydayRule.pay_date_follows_schedule?(schedule, @period.end_date, @period.pay_date, pay_period: @period)
+        fail!("Confirm an automatic scheduled payday", "pay_date_invalid")
+      end
       fail!("The scheduled payday must follow the work period", "pay_date_invalid") unless @period.pay_date > @period.end_date
       fail!("Work dates do not match the confirmed schedule", "period_dates_invalid") unless valid_dates?
       true
@@ -57,9 +59,11 @@ module TimeTracking
 
     def previous_regular_payday
       candidates = PayPeriod.where(company_id: @period.company_id, end_date: @period.start_date - 1.day,
-        cycle: "regular", run_purpose: "regular", correction_status: nil, parallel_run: false).where.not(id: @period.id).limit(2).pluck(:pay_date)
-      date = candidates.one? ? candidates.first : nil
-      unless date && date < @period.pay_date && date == schedule.scheduled_pay_date_for(@period.start_date - 1.day)
+        cycle: "regular", run_purpose: "regular", correction_status: nil, parallel_run: false).where.not(id: @period.id).limit(2).to_a
+      previous = candidates.one? ? candidates.first : nil
+      date = previous&.pay_date
+      unless date && date < @period.pay_date &&
+          PaydayRule.pay_date_follows_schedule?(schedule, @period.start_date - 1.day, date, pay_period: previous)
         fail!("Enter one adjacent previous regular period with its scheduled payday", "previous_regular_payday_required")
       end
       date

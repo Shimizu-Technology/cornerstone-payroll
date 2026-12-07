@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
-import { ArrowRight, Info, LockKeyhole, ShieldCheck, ToggleRight } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Info, LockKeyhole, ShieldCheck, ToggleRight } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { DowngradeConfirmationModal, REASON_MAX_LENGTH } from '@/components/platform/DowngradeConfirmationModal';
 import { useEntitlementChange } from '@/components/platform/useEntitlementChange';
@@ -16,7 +16,7 @@ import { useEntitlements } from '@/hooks/useEntitlements';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { formatDate } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
-import { companyModulesPath } from '@/lib/routes';
+import { ORGANIZATION_PACKAGE_PATH, companyModulesPath, safeInternalReturnPath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
@@ -199,10 +199,19 @@ function PackageView({ companyId, entitlement, catalog, canEdit, viewAs, header,
     document.getElementById(`package-tab-${next}`)?.focus();
   }
 
+  // Opened from Organization package's managed companies: offer the way back, filters and all.
+  const returnTo = safeInternalReturnPath(params.get('return_to'), '');
+  const backToOrganization = returnTo.split('?')[0] === ORGANIZATION_PACKAGE_PATH ? returnTo : null;
+
   return (
     <>
       {header}
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
+        {backToOrganization && (
+          <Link to={backToOrganization} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-primary-700 underline-offset-4 hover:underline sm:min-h-0">
+            <ArrowLeft aria-hidden="true" className="h-4 w-4" /> Back to organization package
+          </Link>
+        )}
         {canEdit && (
           <div role="tablist" aria-label="Company package views" onKeyDown={moveTab} className="grid w-full grid-cols-2 rounded-xl border border-neutral-200 bg-neutral-100 p-1 sm:inline-grid sm:w-auto">
             {(['overview', 'change'] as const).map((value) => (
@@ -302,7 +311,7 @@ function PackageOverview({ companyId, entitlement, catalog, canEdit, viewAs, onC
               </Alert>
               : enforced
                 ? <p className="text-sm leading-6 text-neutral-700">Enforced: only modules in this plan can be turned on. Modules already on keep working until someone turns them off.</p>
-                : <p className="text-sm leading-6 text-neutral-700">Advisory: modules outside the plan still work. Modules marks the ones that aren’t in the plan.</p>}
+                : <p className="text-sm leading-6 text-neutral-700">Advisory mode: features outside this plan still work and are highlighted below.</p>}
         </CardContent>
       </Card>
 

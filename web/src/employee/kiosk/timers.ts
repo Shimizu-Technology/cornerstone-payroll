@@ -102,17 +102,26 @@ export function useIdle(params: {
  * hidden (4.10). `onGap` gets the gap in ms; it also runs when the tab becomes
  * visible again, so a countdown that should have ended is never committed late.
  */
-export function useSleepGap(onGap: (gapMs: number) => void, enabled = true, gapMs = SLEEP_GAP_MS): void {
+export function useSleepGap(
+  onGap: (gapMs: number) => void,
+  enabled = true,
+  gapMs = SLEEP_GAP_MS,
+  /** Kept at the time of the latest tick, so a one-shot timer can tell the tablet slept even if it fires before the tick. */
+  lastTickRef?: { current: number },
+): void {
   const onGapRef = useRef(onGap);
   onGapRef.current = onGap;
   useEffect(() => {
     if (!enabled) return undefined;
     let last = monotonicNow();
+    if (lastTickRef) lastTickRef.current = last;
     const check = () => {
       const now = monotonicNow();
       const gap = now - last;
       last = now;
       if (gap > gapMs) onGapRef.current(gap);
+      // After the handler: during it, the ref still shows when the tablet last ran.
+      if (lastTickRef) lastTickRef.current = now;
     };
     const id = window.setInterval(check, TICK_MS);
     const onVisible = () => {
@@ -123,5 +132,5 @@ export function useSleepGap(onGap: (gapMs: number) => void, enabled = true, gapM
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [enabled, gapMs]);
+  }, [enabled, gapMs, lastTickRef]);
 }
