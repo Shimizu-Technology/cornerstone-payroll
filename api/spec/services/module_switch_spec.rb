@@ -241,7 +241,8 @@ RSpec.describe ModuleSwitch do
     it "leaves the organization Firm Operations switch and entitlement module untouched" do
       expect(OrganizationModuleSwitch::FIRM_OPS_KEY).to eq("org.firm_ops.enabled")
       expect(PlatformEntitlements::FirmOperations::MODULE_KEY).to eq("org.firm_ops")
-      expect(described_class::PAYROLL_LIFECYCLE_LOCK_KEYS).not_to include(firm_ops_key)
+      # payroll.firm_ops joins the payroll lifecycle lock chain for fulfillment step generation.
+      expect(described_class::PAYROLL_LIFECYCLE_LOCK_KEYS).to eq([ described_class::FILING_CORRECTIONS_AND_NOTICES_KEY, firm_ops_key ].sort)
     end
   end
 

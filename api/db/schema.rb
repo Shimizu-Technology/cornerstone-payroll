@@ -946,6 +946,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.check_constraint "version > 0", name: "company_entitlements_version_check"
   end
 
+  create_table "company_fulfillment_step_defaults", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "step_key", null: false
+    t.boolean "enabled", default: true, null: false
+    t.bigint "default_assignee_id"
+    t.integer "due_offset_days_from_payday", null: false
+    t.boolean "proof_required", null: false
+    t.bigint "updated_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "step_key"], name: "idx_company_fulfillment_step_defaults_key", unique: true
+    t.index ["default_assignee_id"], name: "index_company_fulfillment_step_defaults_on_default_assignee_id"
+    t.index ["updated_by_id"], name: "index_company_fulfillment_step_defaults_on_updated_by_id"
+    t.check_constraint "due_offset_days_from_payday >= '-7'::integer AND due_offset_days_from_payday <= 14", name: "company_fulfillment_step_defaults_due_offset_check"
+    t.check_constraint "step_key::text = ANY (ARRAY['prep_tax_checks'::character varying, 'drop_tax_checks'::character varying, 'prep_payroll_checks'::character varying, 'deliver_payroll_checks'::character varying]::text[])", name: "company_fulfillment_step_defaults_step_key_check"
+  end
+
   create_table "company_help_contacts", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.integer "position", null: false
@@ -4403,6 +4420,59 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.index ["excluded_by_id"], name: "index_pay_period_excluded_employees_on_excluded_by_id"
     t.index ["pay_period_id", "employee_id"], name: "idx_pay_period_exclusions_on_period_employee", unique: true
     t.index ["pay_period_id"], name: "index_pay_period_excluded_employees_on_pay_period_id"
+  end
+
+  create_table "pay_period_fulfillment_step_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_fulfillment_step_id", null: false
+    t.bigint "actor_id"
+    t.string "event_type", null: false
+    t.bigint "client_document_id"
+    t.string "from_status"
+    t.string "to_status"
+    t.text "note"
+    t.datetime "occurred_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_pay_period_fulfillment_step_events_on_actor_id"
+    t.index ["company_id", "client_document_id"], name: "idx_pay_period_fulfillment_step_events_document", where: "(client_document_id IS NOT NULL)"
+    t.index ["company_id"], name: "index_pay_period_fulfillment_step_events_on_company_id"
+    t.index ["pay_period_fulfillment_step_id", "occurred_at"], name: "idx_pay_period_fulfillment_step_events_step"
+    t.check_constraint "event_type::text = ANY (ARRAY['generated'::character varying, 'assigned'::character varying, 'status_changed'::character varying, 'proof_attached'::character varying, 'proof_replaced'::character varying, 'completed'::character varying, 'reopened'::character varying, 'cancelled'::character varying]::text[])", name: "pay_period_fulfillment_step_events_event_type_check"
+    t.check_constraint "from_status IS NULL OR (from_status::text = ANY (ARRAY['not_started'::character varying, 'in_progress'::character varying, 'blocked'::character varying, 'done'::character varying, 'not_applicable'::character varying, 'cancelled'::character varying]::text[]))", name: "pay_period_fulfillment_step_events_from_status_check"
+    t.check_constraint "to_status IS NULL OR (to_status::text = ANY (ARRAY['not_started'::character varying, 'in_progress'::character varying, 'blocked'::character varying, 'done'::character varying, 'not_applicable'::character varying, 'cancelled'::character varying]::text[]))", name: "pay_period_fulfillment_step_events_to_status_check"
+  end
+
+  create_table "pay_period_fulfillment_steps", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.string "step_key", null: false
+    t.integer "position", null: false
+    t.string "status", default: "not_started", null: false
+    t.bigint "assigned_to_id"
+    t.date "due_on"
+    t.text "calendar_warning"
+    t.boolean "proof_required", default: false, null: false
+    t.bigint "proof_document_id"
+    t.text "proof_note"
+    t.text "blocker_reason"
+    t.datetime "started_at"
+    t.datetime "completed_at"
+    t.bigint "completed_by_id"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["assigned_to_id"], name: "index_pay_period_fulfillment_steps_on_assigned_to_id"
+    t.index ["company_id", "proof_document_id"], name: "idx_pay_period_fulfillment_steps_proof_document", where: "(proof_document_id IS NOT NULL)"
+    t.index ["company_id"], name: "index_pay_period_fulfillment_steps_on_company_id"
+    t.index ["completed_by_id"], name: "index_pay_period_fulfillment_steps_on_completed_by_id"
+    t.index ["id", "company_id"], name: "idx_pay_period_fulfillment_steps_tenant_key", unique: true
+    t.index ["pay_period_id", "step_key"], name: "idx_pay_period_fulfillment_steps_key", unique: true
+    t.check_constraint "\"position\" =\nCASE step_key\n    WHEN 'prep_tax_checks'::text THEN 1\n    WHEN 'drop_tax_checks'::text THEN 2\n    WHEN 'prep_payroll_checks'::text THEN 3\n    WHEN 'deliver_payroll_checks'::text THEN 4\n    ELSE NULL::integer\nEND", name: "pay_period_fulfillment_steps_position_order_check"
+    t.check_constraint "\"position\" >= 1 AND \"position\" <= 4", name: "pay_period_fulfillment_steps_position_check"
+    t.check_constraint "status::text <> 'blocked'::text OR length(btrim(COALESCE(blocker_reason, ''::text))) > 0", name: "pay_period_fulfillment_steps_blocker_reason_check"
+    t.check_constraint "status::text = ANY (ARRAY['not_started'::character varying, 'in_progress'::character varying, 'blocked'::character varying, 'done'::character varying, 'not_applicable'::character varying, 'cancelled'::character varying]::text[])", name: "pay_period_fulfillment_steps_status_check"
+    t.check_constraint "step_key::text = ANY (ARRAY['prep_tax_checks'::character varying, 'drop_tax_checks'::character varying, 'prep_payroll_checks'::character varying, 'deliver_payroll_checks'::character varying]::text[])", name: "pay_period_fulfillment_steps_step_key_check"
   end
 
   create_table "pay_period_verification_acknowledgements", force: :cascade do |t|
@@ -8147,6 +8217,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
   add_foreign_key "company_entitlements", "companies", on_delete: :restrict
   add_foreign_key "company_entitlements", "organizations", on_delete: :restrict
   add_foreign_key "company_entitlements", "users", column: "changed_by_id", on_delete: :nullify
+  add_foreign_key "company_fulfillment_step_defaults", "companies", on_delete: :restrict
+  add_foreign_key "company_fulfillment_step_defaults", "users", column: "default_assignee_id", on_delete: :nullify
+  add_foreign_key "company_fulfillment_step_defaults", "users", column: "updated_by_id", on_delete: :nullify
   add_foreign_key "company_help_contacts", "companies", on_delete: :cascade
   add_foreign_key "company_hr_task_options", "companies", on_delete: :restrict
   add_foreign_key "company_job_roles", "companies", on_delete: :cascade
@@ -8622,6 +8695,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
   add_foreign_key "pay_period_excluded_employees", "pay_periods"
   add_foreign_key "pay_period_excluded_employees", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pay_period_excluded_employees_company_parent"
   add_foreign_key "pay_period_excluded_employees", "users", column: "excluded_by_id"
+  add_foreign_key "pay_period_fulfillment_step_events", "client_documents", column: ["client_document_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pay_period_fulfillment_step_events_document_tenant", on_delete: :restrict
+  add_foreign_key "pay_period_fulfillment_step_events", "companies", on_delete: :restrict
+  add_foreign_key "pay_period_fulfillment_step_events", "pay_period_fulfillment_steps", column: ["pay_period_fulfillment_step_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pay_period_fulfillment_step_events_step_tenant", on_delete: :restrict
+  add_foreign_key "pay_period_fulfillment_step_events", "users", column: "actor_id", on_delete: :restrict
+  add_foreign_key "pay_period_fulfillment_steps", "client_documents", column: ["proof_document_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pay_period_fulfillment_steps_proof_document_tenant", on_delete: :restrict
+  add_foreign_key "pay_period_fulfillment_steps", "companies", on_delete: :restrict
+  add_foreign_key "pay_period_fulfillment_steps", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pay_period_fulfillment_steps_pay_period_tenant", on_delete: :restrict
+  add_foreign_key "pay_period_fulfillment_steps", "users", column: "assigned_to_id", on_delete: :nullify
+  add_foreign_key "pay_period_fulfillment_steps", "users", column: "completed_by_id", on_delete: :nullify
   add_foreign_key "pay_period_verification_acknowledgements", "companies", on_delete: :restrict
   add_foreign_key "pay_period_verification_acknowledgements", "employee_verification_items", column: ["employee_verification_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pp_verification_acks_item", on_delete: :restrict
   add_foreign_key "pay_period_verification_acknowledgements", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pp_verification_acks_employee", on_delete: :restrict

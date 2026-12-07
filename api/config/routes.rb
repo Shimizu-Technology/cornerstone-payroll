@@ -430,6 +430,7 @@ Rails.application.routes.draw do
           get :payday_calendar
           get :payday_proposal
         end
+        resource :fulfillment_step_defaults, only: [ :show, :update ]
         resource :payroll_go_live, only: [ :show ], controller: :payroll_go_live do
           post :preview_setup
           post :apply_setup
@@ -942,6 +943,7 @@ Rails.application.routes.draw do
           end
           resources :payroll_liabilities, only: [ :index ]
           resources :custom_checklist_items, only: [ :index, :update ], controller: "pay_periods/custom_checklist_items"
+          post "fulfillment_steps/initialize", to: "pay_periods/fulfillment_steps#create", as: :initialize_fulfillment_steps
           member do
             get :client_review
             post :record_client_approval
