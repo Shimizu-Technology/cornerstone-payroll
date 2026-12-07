@@ -74,6 +74,14 @@ describe('Time clock PIN card', () => {
     expect(within(card).getByText('Change it to one only you know')).toBeTruthy();
   });
 
+  it('offers no change, and no change prompt, when the time clock gives out PINs', async () => {
+    show(() => Response.json({ kiosk_pin: { ...PIN_STATUS, can_change: false } }));
+    const card = await screen.findByRole('region', { name: 'Time clock PIN' });
+    expect(within(card).queryByText('Change it to one only you know')).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Change time clock PIN' })).toBeNull();
+    expect(card.textContent).toContain("gives out PINs automatically, so you can't choose your own");
+  });
+
   it('changes the PIN after checking it on the device first, and sends it only in the request', async () => {
     const fetchMock = show((init) => {
       if (init?.method === 'PATCH') {

@@ -6,7 +6,9 @@ require "rails_helper"
 # staff, and a time supervisor for their own review groups, see locked worker
 # numbers, unlock one, or give a new PIN shown once. A kiosk-only worker can
 # clock in right after that help. Nobody else's PIN or data is reachable, and
-# no response or audit row carries a PIN.
+# no response or audit row carries a PIN. Companies default to PIN only
+# (B2 #1031), so the number + PIN scenarios choose that mode first and the
+# "PIN only" group covers the default.
 RSpec.describe "Kiosk PIN changes and help", type: :request do
   include EmployeeLinkHelpers
   include ActiveSupport::Testing::TimeHelpers
@@ -98,6 +100,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       end
       assignments.assign_reviewer!(company: company, review_group_id: @north, user_id: supervisor.id, authorize: auth)
 
+      KioskSpecHelpers.use_worker_code_and_pin!(company, actor: admin)
       kiosk = Timekeeping::Kiosk.new
       { employee_a => [ "1101", "2468" ], employee_b => [ "1102", "1357" ], employee_k => [ "1103", "8642" ],
         employee_s => [ "1104", "9753" ] }.each do |employee, (code, pin)|
@@ -107,6 +110,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
     TenantScope.with_company(other_company.id) do
       ModuleSwitch.turn_on_for_demo!(other_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
       auth = ->(_locked) { admin }
+      KioskSpecHelpers.use_worker_code_and_pin!(other_company, actor: admin)
       other_site = Timekeeping::Assignments.new.create_site!(company: other_company, params: { name: "Other Yard", code: "OY" },
         authorize: auth)[:id]
       Timekeeping::Assignments.new.assign_worker!(company: other_company, employee_id: employee_other.id,
@@ -149,6 +153,29 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
     Timekeeping::KioskLockout::CODE_LOCK_FAILURES.times { kiosk_sign_in(device_token, code, "0000") }
     expect(response).to have_http_status(:too_many_requests)
     expect(response.parsed_body.fetch("code")).to eq("pin_attempts_limited")
+  end
+
+  def kiosk_sign_in_pin(device_token, pin)
+    post "/api/v1/kiosk/sessions", params: { pin: pin }.to_json,
+      headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+    response
+  end
+
+  def clock_in(device_token, session, action_key)
+    post "/api/v1/kiosk/clock/in",
+      params: { action_key: action_key, assignment_version: session.parsed_body.dig("worker", "assignment_version") }.to_json,
+      headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token,
+                 "X-Kiosk-Session-Token" => session.parsed_body.fetch("session_token") }
+    response
+  end
+
+  # Every credential gets a system PIN, then the company switches to PIN only.
+  def switch_to_pin_only!
+    TenantScope.with_company(company.id) do
+      kiosk = Timekeeping::Kiosk.new
+      kiosk.assign_all_worker_pins!(company: company, authorize: ->(_locked) { admin })
+      kiosk.update_settings!(company: company, identification_mode: "pin_only", authorize: ->(_locked) { admin })
+    end
   end
 
   def credential_for(employee)
@@ -339,6 +366,24 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(audits("timekeeping_kiosk#worker_code_unlocked").sole.metadata).to include("actor_scope" => "staff")
     end
 
+    it "also clears a retired per-credential lock, so the worker signs in at once" do
+      device = pair_kiosk!
+      TenantScope.with_company(company.id) do
+        credential_for(employee_k).update_columns(failed_attempts: 5, failed_window_started_at: 2.minutes.ago, locked_until: 10.minutes.from_now)
+      end
+      expect(kiosk_sign_in(device, "1103", "8642")).to have_http_status(:too_many_requests)
+
+      get "/api/v1/admin/timekeeping_kiosk_pins", headers: staff_headers
+      expect(response.parsed_body.fetch("workers").first).to include("full_name" => "Kai Reyes")
+      expect(response.parsed_body.fetch("workers").first.fetch("locked_until")).to be_present
+
+      post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_k.id}/unlock", headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("worker", "locked_until")).to be_nil
+      expect(credential_for(employee_k)).to have_attributes(failed_attempts: 0, failed_window_started_at: nil, locked_until: nil)
+      expect(kiosk_sign_in(device, "1103", "8642")).to have_http_status(:created)
+    end
+
     it "gives a kiosk-only worker a new PIN shown once; they clock in with it straight away" do
       device = pair_kiosk!
       lock_number!(device, "1103")
@@ -500,6 +545,135 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       CompanyAssignment.where(user: supervisor, company: company).update_all(expires_at: 1.minute.ago)
       post "/api/v1/supervisor/kiosk_pins/workers/#{employee_k.id}/reset", headers: sup_headers
       expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  describe "in PIN-only mode (the B2 default)" do
+    before { switch_to_pin_only! }
+
+    def reset_for(user, employee, namespace)
+      post "/api/v1/#{namespace}/workers/#{employee.id}/reset", headers: staff_headers(user)
+      response
+    end
+
+    it "lets staff give a kiosk-only worker a system PIN that signs in on its own and clocks in" do
+      device = pair_kiosk!
+      before_other = credential_for(employee_other).pin_verifier
+      old_digest = credential_for(employee_k).pin_lookup_digest
+      expect(old_digest).to be_present
+
+      get "/api/v1/admin/timekeeping_kiosk_pins", headers: staff_headers
+      expect(response.parsed_body).to include("identification_mode" => "pin_only", "can_reset" => true)
+
+      expect(reset_for(admin, employee_k, "admin/timekeeping_kiosk_pins")).to have_http_status(:ok), response.body
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      expect(response.headers["Pragma"]).to eq("no-cache")
+      pin = response.parsed_body.fetch("pin")
+      expect(pin).to match(/\A\d{6}\z/)
+      expect(credential_for(employee_k).pin_lookup_digest).to be_present.and(satisfy { |digest| digest != old_digest })
+
+      get "/api/v1/admin/timekeeping_kiosk_pins", headers: staff_headers
+      expect_no_secrets!(pin)
+
+      session = kiosk_sign_in_pin(device, pin)
+      expect(session).to have_http_status(:created), session.body
+      expect(session.parsed_body.dig("worker", "assignment_version")).to be_present
+      expect(clock_in(device, session, "kai-pin-only-in")).to have_http_status(:created)
+      expect(response.parsed_body.dig("shift", "status")).to eq("working")
+
+      audit = audits(Timekeeping::KioskPinHelp::RESET_ACTION).sole
+      expect(audit.user_id).to eq(admin.id)
+      expect(audit.metadata).to include("actor_scope" => "staff", "identification_mode" => "pin_only")
+      expect(audit.metadata.to_json).not_to include(pin)
+      expect(credential_for(employee_other).pin_verifier).to eq(before_other)
+    end
+
+    it "lets a company-scoped time supervisor do the same for its own group, and nobody else's" do
+      device = pair_kiosk!
+      untouched = [ employee_b, employee_s, employee_other ].to_h { |employee| [ employee, credential_for(employee).pin_lookup_digest ] }
+
+      expect(reset_for(supervisor, employee_k, "supervisor/kiosk_pins")).to have_http_status(:ok), response.body
+      pin = response.parsed_body.fetch("pin")
+      expect(pin).to match(/\A\d{6}\z/)
+      get "/api/v1/supervisor/kiosk_pins", headers: staff_headers(supervisor)
+      expect_no_secrets!(pin)
+
+      session = kiosk_sign_in_pin(device, pin)
+      expect(session).to have_http_status(:created), session.body
+      expect(clock_in(device, session, "kai-sup-pin-only-in")).to have_http_status(:created)
+      expect(audits(Timekeeping::KioskPinHelp::RESET_ACTION).sole.metadata).to include("actor_scope" => "supervisor")
+
+      [ employee_b, employee_s, employee_other ].each do |employee|
+        reset_for(supervisor, employee, "supervisor/kiosk_pins")
+        expect(response).to have_http_status(:not_found)
+        expect(response.parsed_body).to eq("code" => "worker_not_found", "error" => "Worker not found.")
+      end
+      untouched.each { |employee, digest| expect(credential_for(employee).pin_lookup_digest).to eq(digest) }
+      expect(audits(Timekeeping::KioskPinHelp::RESET_ACTION).size).to eq(1)
+    end
+
+    it "ends the worker's open session and refuses a reset's PIN for anyone outside the company" do
+      device = pair_kiosk!
+      old_pin = nil
+      TenantScope.with_company(company.id) do
+        old_pin = Timekeeping::Kiosk.new.assign_worker_pin!(company: company, employee_id: employee_a.id, authorize: ->(_l) { admin }).fetch(:pin)
+      end
+      session_token = kiosk_sign_in_pin(device, old_pin).parsed_body.fetch("session_token")
+
+      expect(reset_for(admin, employee_a, "admin/timekeeping_kiosk_pins")).to have_http_status(:ok)
+      expect(audits(Timekeeping::KioskPinHelp::RESET_ACTION).sole.metadata["closed_sessions_count"]).to eq(1)
+      expect(kiosk_sign_in_pin(device, old_pin)).to have_http_status(:unauthorized)
+      post "/api/v1/kiosk/clock/in", params: { action_key: "ana-pin-only-in" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device, "X-Kiosk-Session-Token" => session_token }
+      expect(response).to have_http_status(:unauthorized)
+
+      expect(reset_for(admin, employee_other, "admin/timekeeping_kiosk_pins")).to have_http_status(:not_found)
+    end
+
+    it "still surfaces a paused time clock to staff and supervisors, with who must unlock it" do
+      device = pair_kiosk!
+      device_id = TenantScope.with_company(company.id) { TimekeepingKioskDevice.sole.id }
+      TenantScope.with_company(company.id) do
+        TimekeepingKioskLockEvent.create!(company_id: company.id, kiosk_device_id: device_id, kind: "device_pause", scope: "device",
+          trigger: "hourly_device", requires_manager: false, paused_until: 15.minutes.from_now, occurred_at: Time.current)
+      end
+      expect(kiosk_sign_in_pin(device, "000000")).to have_http_status(:too_many_requests)
+
+      [ [ "/api/v1/admin/timekeeping_kiosk_pins", staff_headers ], [ "/api/v1/supervisor/kiosk_pins", staff_headers(supervisor) ] ].each do |path, headers|
+        get path, headers: headers
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).to include("identification_mode" => "pin_only", "locked_count" => 0)
+        expect(response.parsed_body.fetch("kiosk_pauses")).to eq(
+          "company_paused" => false, "paused_device_count" => 1, "requires_manager" => false
+        )
+        expect(json_text).not_to include("Front tablet")
+      end
+
+      TenantScope.with_company(company.id) do
+        TimekeepingKioskLockEvent.create!(company_id: company.id, kind: "company_pause", scope: "company", trigger: "daily_company",
+          requires_manager: true, occurred_at: Time.current)
+      end
+      get "/api/v1/supervisor/kiosk_pins", headers: staff_headers(supervisor)
+      expect(response.parsed_body.fetch("kiosk_pauses")).to include("company_paused" => true, "requires_manager" => true)
+    end
+
+    it "reports no pause when every time clock is open" do
+      get "/api/v1/admin/timekeeping_kiosk_pins", headers: staff_headers
+      expect(response.parsed_body.fetch("kiosk_pauses")).to eq(
+        "company_paused" => false, "paused_device_count" => 0, "requires_manager" => false
+      )
+    end
+
+    it "keeps a worker from choosing their own PIN, and says the time clock assigns them" do
+      before_digest = credential_for(employee_a).pin_lookup_digest
+      get "/api/v1/employee/kiosk_pin", headers: worker_headers(worker_a, link_a)
+      expect(response.parsed_body.dig("kiosk_pin", "can_change")).to be(false)
+
+      change_pin(worker_a, link_a, "5821")
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("pin_assigned_by_system")
+      expect(response.parsed_body.fetch("error")).to include("gives out PINs automatically")
+      expect(credential_for(employee_a).pin_lookup_digest).to eq(before_digest)
     end
   end
 

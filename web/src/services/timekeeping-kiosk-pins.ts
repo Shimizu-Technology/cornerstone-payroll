@@ -8,14 +8,25 @@ export interface KioskPinHelpWorker {
   locked_until: string | null;
 }
 
+/** Time clock pauses after too many wrong PINs. Counts only, never a site or device name. */
+export interface KioskPauses {
+  company_paused: boolean;
+  paused_device_count: number;
+  /** A pause that stays until a Payroll administrator unlocks it. */
+  requires_manager: boolean;
+}
+
 export interface KioskPinHelp {
   /** "company" for staff; "review_groups" for a time supervisor. */
   scope: 'company' | 'review_groups';
   review_groups_assigned: boolean;
   module_open: boolean;
-  /** False while the phone clock is paused, or when the time clock gives out PINs. */
+  /** False while the phone clock is paused (switched off for a pause, not a lockout). */
   can_reset: boolean;
+  /** "pin_only": the time clock assigns PINs and workers type just a PIN. */
+  identification_mode: 'pin_only' | 'worker_code_and_pin';
   locked_count: number;
+  kiosk_pauses: KioskPauses;
   workers: KioskPinHelpWorker[];
 }
 

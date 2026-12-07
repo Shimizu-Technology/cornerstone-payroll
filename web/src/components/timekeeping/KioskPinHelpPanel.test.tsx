@@ -12,6 +12,8 @@ const help = (overrides: Partial<KioskPinHelp> = {}): KioskPinHelp => ({
   review_groups_assigned: true,
   module_open: true,
   can_reset: true,
+  identification_mode: 'worker_code_and_pin',
+  kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false },
   locked_count: 1,
   workers: [
     { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: '2026-12-07T23:15:00Z' },
@@ -48,13 +50,17 @@ describe('KioskPinHelpPanel', () => {
     const newPin = await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' });
     const row = newPin.closest('li') as HTMLElement;
     const actions = newPin.parentElement as HTMLElement;
-    expect(actions.firstElementChild).toBe(newPin);
+    // Unlock on the left, New PIN on the right, both full-size touch targets.
+    expect(actions.lastElementChild).toBe(newPin);
+    expect(within(row).getByRole('button', { name: "Unlock Kai Reyes's number" })).toBe(actions.firstElementChild);
+    expect(newPin.className).toContain('min-h-11');
 
     fireEvent.click(within(row).getByRole('button', { name: "Unlock Kai Reyes's number" }));
     await waitFor(() => expect(within(row).getByText('Can sign in')).toBeTruthy());
     expect(api.unlock).toHaveBeenCalledWith('7');
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(actions.firstElementChild).toBe(newPin);
+    expect(actions.lastElementChild).toBe(newPin);
+    expect(actions.children).toHaveLength(1);
   });
 
   it('asks before a reset, then shows the new PIN once', async () => {
@@ -75,6 +81,91 @@ describe('KioskPinHelpPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByText('902 451')).toBeNull());
+  });
+
+  it('keeps the one-time PIN open on Escape and backdrop click until Done', async () => {
+    const api = fakeApi(help());
+    vi.mocked(api.reset).mockResolvedValue({
+      pin: '902451',
+      worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null },
+    });
+    render(<KioskPinHelpPanel helpApi={api} audience="staff" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Give new PIN' }));
+    expect(await screen.findByText('902 451')).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('dialog').parentElement as HTMLElement);
+    expect(screen.getByText('902 451')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByText('902 451')).toBeNull());
+  });
+
+  it('gives a new PIN in PIN-only mode without a worker number, for staff and supervisors', async () => {
+    const pinOnly = help({ identification_mode: 'pin_only', locked_count: 0, workers: [help().workers[1]] });
+    for (const audience of ['staff', 'supervisor'] as const) {
+      const api = fakeApi(pinOnly);
+      vi.mocked(api.reset).mockResolvedValue({
+        pin: '902451',
+        worker: { employee_id: '5', full_name: 'Ana Cruz', worker_code: '1101', locked_until: null },
+      });
+      render(<KioskPinHelpPanel helpApi={api} audience={audience} />);
+      expect(await screen.findByRole('button', { name: 'Give Ana Cruz a new PIN' })).toBeTruthy();
+      expect(screen.queryByText(/Site kiosks/)).toBeNull();
+      expect(screen.queryByText(/Number/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Give Ana Cruz a new PIN' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Give new PIN' }));
+      expect(await screen.findByText('902 451')).toBeTruthy();
+      expect(screen.queryByText(/Worker number/)).toBeNull();
+      expect(screen.getByText(/They type just this PIN at the time clock/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+      cleanup();
+    }
+  });
+
+  it('alerts to a paused time clock in PIN-only mode, naming who unlocks one that needs a manager', async () => {
+    const paused = (requiresManager: boolean) => help({
+      identification_mode: 'pin_only', locked_count: 0, workers: [help().workers[1]],
+      kiosk_pauses: { company_paused: false, paused_device_count: 1, requires_manager: requiresManager },
+    });
+    render(<KioskPinHelpPanel helpApi={fakeApi(paused(false))} audience="staff" />);
+    expect((await screen.findByRole('alert')).textContent).toContain('A time clock is paused after too many wrong PINs. It reopens by itself');
+    cleanup();
+
+    render(<KioskPinHelpPanel helpApi={fakeApi(paused(true))} audience="supervisor" />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Payroll administrator unlocks it. Tell your administrator.');
+    cleanup();
+
+    render(<KioskPinHelpPanel helpApi={fakeApi(paused(true))} audience="staff" />);
+    expect((await screen.findByRole('alert')).textContent).toContain('until Payroll unlocks the time clock');
+  });
+
+  it('reloads when refreshKey changes', async () => {
+    const api = fakeApi(help());
+    const { rerender } = render(<KioskPinHelpPanel helpApi={api} audience="staff" refreshKey={0} />);
+    await screen.findByText('Kai Reyes');
+    rerender(<KioskPinHelpPanel helpApi={api} audience="staff" refreshKey={1} />);
+    await waitFor(() => expect(api.getHelp).toHaveBeenCalledTimes(2));
+  });
+
+  it('ignores a slow load that finishes after an unlock', async () => {
+    const api = fakeApi(help());
+    let finishSecond!: (value: KioskPinHelp) => void;
+    vi.mocked(api.getHelp)
+      .mockResolvedValueOnce(help())
+      .mockImplementationOnce(() => new Promise<KioskPinHelp>((resolve) => { finishSecond = resolve; }));
+    vi.mocked(api.unlock).mockResolvedValue({ worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null } });
+    const { rerender } = render(<KioskPinHelpPanel helpApi={api} audience="staff" refreshKey={0} />);
+    const unlockButton = await screen.findByRole('button', { name: "Unlock Kai Reyes's number" });
+    rerender(<KioskPinHelpPanel helpApi={api} audience="staff" refreshKey={1} />);
+    await waitFor(() => expect(api.getHelp).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(unlockButton);
+    await waitFor(() => expect(screen.queryByRole('button', { name: "Unlock Kai Reyes's number" })).toBeNull());
+    finishSecond(help());
+    await Promise.resolve();
+    expect(screen.queryByRole('button', { name: "Unlock Kai Reyes's number" })).toBeNull();
   });
 
   it('explains an empty supervisor list and a paused clock', async () => {
@@ -98,6 +189,19 @@ describe('KioskPinHelpPanel', () => {
 });
 
 describe('KioskLockedBanner', () => {
+  it('warns about a paused time clock even with no worker locks (PIN only)', async () => {
+    render(
+      <MemoryRouter>
+        <KioskLockedBanner
+          helpApi={fakeApi(help({ identification_mode: 'pin_only', locked_count: 0, workers: [], kiosk_pauses: { company_paused: false, paused_device_count: 2, requires_manager: false } }))}
+          to="/supervisor/kiosk-pins"
+        />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('A time clock is paused after too many wrong PINs.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Help them sign in' })).toBeTruthy();
+  });
+
   it('names the locked worker and links to PIN help, and is silent otherwise', async () => {
     render(<MemoryRouter><KioskLockedBanner helpApi={fakeApi(help())} to="/supervisor/kiosk-pins" /></MemoryRouter>);
     expect(await screen.findByText('Kai Reyes is locked out of the time clock.')).toBeTruthy();

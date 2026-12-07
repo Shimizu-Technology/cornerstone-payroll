@@ -13,8 +13,12 @@ module KioskPinHelpActions
     # A missing lookup key (kiosk spec 6.2) is an outage, not a server error.
     rescue_from Timekeeping::KioskLookupKey::KeyUnavailable, with: :render_pin_help_unavailable
 
-    # Every response is no-store, including the reset that carries a PIN.
-    before_action { response.headers["Cache-Control"] = "private, no-store" }
+    # Every response is no-store, including the reset that carries a PIN. Set
+    # first, so an auth or authorization refusal is uncached too.
+    prepend_before_action do
+      response.headers["Cache-Control"] = "private, no-store"
+      response.headers["Pragma"] = "no-cache"
+    end
   end
 
   def index

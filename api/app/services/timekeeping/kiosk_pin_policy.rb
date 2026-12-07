@@ -7,7 +7,8 @@ module Timekeeping
   # (#877). Worker number + PIN mode never checks a chosen PIN against other
   # workers: "that PIN is taken" would tell the chooser someone's real PIN
   # (kiosk spec 6.2). PIN-only uniqueness is the system-assigned lookup digest
-  # that PR B2 owns, and self-chosen PINs are refused in that mode.
+  # that PR B2 owns, and self-chosen PINs are refused in that mode; staff and
+  # supervisors hand out system PINs there instead.
   module KioskPinPolicy
     RESET_PIN_LENGTH = 6
     # The most-guessed short PINs that are neither one digit repeated nor a
@@ -47,11 +48,14 @@ module Timekeeping
       COMMON_PINS.include?(pin)
     end
 
-    # 6 random digits, redrawn while weak (spec 6.2).
-    def generate_reset_pin
+    # 6 random digits, redrawn while weak (spec 6.2) or equal to the worker's
+    # number, which a PIN may never be.
+    def generate_reset_pin(worker_code: nil)
       loop do
         pin = format("%0#{RESET_PIN_LENGTH}d", SecureRandom.random_number(10**RESET_PIN_LENGTH))
-        return pin unless weak?(pin)
+        next if weak?(pin) || (worker_code.present? && pin == worker_code.to_s)
+
+        return pin
       end
     end
   end

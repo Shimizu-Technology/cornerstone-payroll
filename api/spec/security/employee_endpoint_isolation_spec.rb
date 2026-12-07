@@ -319,6 +319,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       end
     end
     # Worker A has a time clock number for the kiosk PIN routes; worker B has none.
+    KioskSpecHelpers.use_worker_code_and_pin!(clock_demo_alpha, actor: staff)
     TenantScope.with_company(clock_demo_alpha.id) do
       Timekeeping::Kiosk.new.configure_worker_credential!(company: clock_demo_alpha, employee_id: clock_emp_a.id,
         worker_code: "7101", pin: "2468", authorize: ->(_locked) { staff })

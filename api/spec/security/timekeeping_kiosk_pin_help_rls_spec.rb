@@ -57,6 +57,7 @@ RSpec.describe "Kiosk PIN help RLS isolation", :rls, type: :model do
         assignments.assign_reviewer!(company: company, review_group_id: params[:review_group_id], user_id: supervisor.id, authorize: auth)
       end
       assignments.assign_worker!(company: company, employee_id: employee.id, params: params, authorize: auth)
+      Timekeeping::Kiosk.new.update_settings!(company: company, identification_mode: "worker_code_and_pin", authorize: auth)
       Timekeeping::Kiosk.new.configure_worker_credential!(company: company, employee_id: employee.id, worker_code: code,
         pin: "5821", authorize: auth)
     end
@@ -87,6 +88,36 @@ RSpec.describe "Kiosk PIN help RLS isolation", :rls, type: :model do
     TenantScope.with_company(company_b.id) do
       expect(Timekeeping::KioskPinVerifier.verify_pin("5821", TimekeepingKioskWorkerCredential.find(credential_b_id).pin_verifier)).to be(true)
       expect(help.help_payload(company: company_b, actor: supervisor, scope: :supervisor)[:workers]).to eq([])
+    end
+  end
+
+  it "keeps PIN-only resets and pause counts inside the scoped company" do
+    kiosk_worker!(company_a, employee_a, "1101", review_group: true)
+    kiosk_worker!(company_b, employee_b, "1101")
+    credential_b = TenantScope.with_company(company_b.id) { TimekeepingKioskWorkerCredential.sole }
+    [ company_a, company_b ].each do |company|
+      TenantScope.with_company(company.id) do
+        kiosk = Timekeeping::Kiosk.new
+        kiosk.assign_all_worker_pins!(company: company, authorize: auth)
+        kiosk.update_settings!(company: company, identification_mode: "pin_only", authorize: auth)
+      end
+    end
+    digest_b = TenantScope.with_company(company_b.id) { credential_b.reload.pin_lookup_digest }
+
+    TenantScope.with_company(company_a.id) do
+      payload = help.help_payload(company: company_a, actor: supervisor, scope: :supervisor)
+      expect(payload).to include(identification_mode: "pin_only", can_reset: true)
+      expect(payload[:kiosk_pauses]).to eq(company_paused: false, paused_device_count: 0, requires_manager: false)
+
+      expect { help.reset_worker_pin!(company: company_a, employee_id: employee_b.id, scope: :staff, authorize: auth) }
+        .to raise_error(Timekeeping::Kiosk::NotFoundError)
+      result = help.reset_worker_pin!(company: company_a, employee_id: employee_a.id, scope: :supervisor, authorize: ->(_l) { supervisor })
+      expect(result[:pin]).to match(/\A\d{6}\z/)
+      expect(Timekeeping::KioskPinLookup.matching(result[:pin], company_id: company_a.id).pluck(:employee_id)).to eq([ employee_a.id ])
+    end
+
+    TenantScope.with_company(company_b.id) do
+      expect(credential_b.reload.pin_lookup_digest).to eq(digest_b)
     end
   end
 end

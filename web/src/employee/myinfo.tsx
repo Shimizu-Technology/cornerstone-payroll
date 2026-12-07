@@ -603,7 +603,7 @@ function kioskPinChangeMessage(error: unknown): string {
   if (error instanceof EmployeeApiError) {
     switch (error.kind) {
       case 'invalid': return "That PIN can't be used. Choose a different one.";
-      case 'conflict': return 'Your time clock gives out PINs. Ask your manager for a new one.';
+      case 'conflict': return "Your company's time clock gives out PINs automatically. Ask your manager for a new one.";
       case 'rate_limited': return "You've changed your PIN too many times today. Try again tomorrow, or ask your manager.";
       case 'resource_not_found': return 'Your time clock number was turned off. Ask your manager.';
       case 'offline': return "You're offline. Connect to Wi-Fi or data, then try again.";
@@ -697,7 +697,7 @@ export function KioskPinCard(): ReactElement | null {
   const { readOnly, state: session } = useReadySession();
   const brand = useBrand();
   const enabled = session.info.features.phoneClock === true && !readOnly;
-  const { state, reload, update } = useEmployeeData<KioskPinStatus | null>(enabled ? 'kiosk-pin' : null, loadKioskPin);
+  const { state, reload, update } = useEmployeeData<KioskPinStatus | null>(enabled ? 'kiosk-pin' : null, loadKioskPin, { refreshOnEntry: true });
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   if (!enabled || state.status === 'loading') return null;
@@ -731,7 +731,7 @@ export function KioskPinCard(): ReactElement | null {
             <DetailRow
               label="PIN"
               value={status.setBy === 'you' ? `Set by you on ${guamDate(status.configuredAt)}` : `Set by your manager on ${guamDate(status.configuredAt)}`}
-              badge={status.setBy === 'staff' ? <Chip tone="warn" icon={KeyRound}>Change it to one only you know</Chip> : undefined}
+              badge={status.canChange && status.setBy === 'staff' ? <Chip tone="warn" icon={KeyRound}>Change it to one only you know</Chip> : undefined}
               action={status.canChange ? <ChangeButton label="Change time clock PIN" onClick={() => { setNotice(null); setEditing(true); }} /> : undefined}
             />
           )}
@@ -739,7 +739,7 @@ export function KioskPinCard(): ReactElement | null {
         <p className="emp-hint">
           {status.canChange
             ? `Use this number and PIN at the time clock. Keep your PIN private. Forgot it? Change it here, or ${manager}`
-            : `Your time clock gives out PINs. Keep yours private. Forgot it? ${askManager(brand, 'Ask your manager')}`}
+            : `Your company's time clock gives out PINs automatically, so you can't choose your own. Keep yours private. Forgot it? ${askManager(brand, 'Ask your manager')}`}
         </p>
       </div>
     </Card>

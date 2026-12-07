@@ -3,8 +3,9 @@
 module Timekeeping
   # Worker PIN changes and kiosk help (#877). A worker changes their own PIN in
   # the employee app; staff, or a time supervisor for their own review groups,
-  # see locked worker numbers, unlock one, or reset a PIN to a random one shown
-  # once. It subclasses Kiosk to share its gates, lock order and serializers
+  # see locked worker numbers and kiosk pauses, unlock one, or give a new PIN
+  # shown once: random in worker number + PIN mode, a collision-free system PIN
+  # in PIN-only mode (where a worker can't pick their own). It subclasses Kiosk to share its gates, lock order and serializers
   # while the p1.08 kiosk.rb work stays separate. Like the kiosk it is
   # demo-only and behind the phone clock switch. No response, audit row or log
   # line carries a PIN or its verifier, and nobody can act on their own PIN
@@ -47,7 +48,8 @@ module Timekeeping
       with_locked_worker(link: link, user: user, impersonated: impersonated, verified_session: verified_session,
         verified_assisted_fence_generation: verified_assisted_fence_generation) do |locked_company, employee, fresh_user|
         if identification_mode_for(locked_company) == "pin_only"
-          raise ConflictError.new("pin_assigned_by_system", "This time clock gives out PINs. Ask your manager for a new one.")
+          raise ConflictError.new("pin_assigned_by_system",
+            "Your company's time clock gives out PINs automatically, so you can't choose your own. Ask your manager for a new one.")
         end
 
         subject = lock_clock_subject!(locked_company, employee, create_if_missing: false)
@@ -97,7 +99,9 @@ module Timekeeping
     # review groups. Nobody sees their own row here.
     def help_payload(company:, actor:, scope:)
       assert_scope!(scope)
-      raise ModuleSwitch::Off, "This module is off" unless company.demo? && self.class.manageable_while_paused?(company)
+      unless kiosk_company_usable?(company.organization, company) && self.class.manageable_while_paused?(company)
+        raise ModuleSwitch::Off, "This module is off"
+      end
 
       module_open = ModuleSwitch.on?(company, SWITCH_KEY)
       group_ids = scope == SUPERVISOR_SCOPE ? ShiftReview.assigned_review_group_ids_for(company: company, actor: actor) : nil
@@ -107,7 +111,8 @@ module Timekeeping
       end
 
       now = Time.current
-      lockout = code_lockout_for(company)
+      settings = KioskSettings.for(company)
+      lockout = code_lockout_for(company, settings: settings)
       workers = TimekeepingKioskWorkerCredential.active.where(company_id: company.id).includes(:employee).to_a
         .select { |credential| employee_eligible_for_kiosk?(credential.employee, now) && !own_ids.include?(credential.employee_id) }
         .select { |credential| scoped_ids.nil? || scoped_ids.include?(credential.employee_id) }
@@ -118,8 +123,10 @@ module Timekeeping
         scope: scope == SUPERVISOR_SCOPE ? "review_groups" : "company",
         review_groups_assigned: group_ids.nil? || group_ids.any?,
         module_open: module_open,
-        can_reset: module_open && identification_mode_for(company) != "pin_only",
+        can_reset: module_open,
+        identification_mode: settings.identification_mode,
         locked_count: workers.count { |row| row[:locked_until] },
+        kiosk_pauses: kiosk_pauses_for(company, settings, now),
         workers: workers
       }
     end
@@ -135,6 +142,7 @@ module Timekeeping
         KioskLockout.acquire!(locked_company.id)
         employee, subject, credential = lock_helpable_worker!(locked_company, actor, parsed_employee_id, scope)
         lock_events = clear_code_lock!(locked_company, credential, actor: actor, now: Time.current, force: true)
+        clear_retired_credential_lock!(credential)
 
         AuditLog.record!(
           user: actor,
@@ -153,25 +161,30 @@ module Timekeeping
       end
     end
 
-    # A new random PIN, shown once (spec 6.2). It also clears the typed-number
-    # lock and ends the worker's open kiosk sessions, so the worker can sign in
+    # A new PIN, shown once (spec 6.2). In worker number + PIN mode it is a
+    # random 6-digit PIN; in PIN-only mode it is a collision-free system PIN
+    # with its lookup digest, as Site kiosks gives out. Either way it clears the
+    # worker's locks and ends their open kiosk sessions, so they can sign in
     # with it straight away.
     def reset_worker_pin!(company:, employee_id:, scope:, authorize:)
       assert_scope!(scope)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
-      pin = KioskPinPolicy.generate_reset_pin
-      verifier = KioskPinVerifier.hash_pin(pin)
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+        # The order Site kiosks takes: advisory lock, settings row, then workers.
         KioskLockout.acquire!(locked_company.id)
-        if identification_mode_for(locked_company) == "pin_only"
-          raise ValidationError.new("pin_assigned_by_system", "This time clock gives out PINs. Use Give new PIN on Site kiosks.")
-        end
+        settings = KioskSettings.lock!(locked_company)
 
         employee, subject, credential = lock_helpable_worker!(locked_company, actor, parsed_employee_id, scope)
         now = Time.current
         lock_events = clear_code_lock!(locked_company, credential, actor: actor, now: now, force: true)
-        credential.update!(new_pin_attributes(verifier, actor: actor, now: now))
+        if settings.pin_only?
+          pin = KioskPinLookup.generate!(company_id: locked_company.id)
+          credential.update!(system_pin_attributes(locked_company, pin, actor: actor, now: now))
+        else
+          pin = KioskPinPolicy.generate_reset_pin(worker_code: credential.worker_code)
+          credential.update!(new_pin_attributes(KioskPinVerifier.hash_pin(pin), actor: actor, now: now))
+        end
         closed_count = close_active_sessions_for_subject!(
           company_id: locked_company.id, clock_subject_id: subject.id, status: "revoked", reason: "pin_reset", now: now
         )
@@ -189,12 +202,13 @@ module Timekeeping
             employee_id: employee.id,
             clock_subject_id: subject.id,
             actor_scope: scope.to_s,
+            identification_mode: settings.identification_mode,
             lock_event_ids: lock_events.map(&:id),
             closed_sessions_count: closed_count
           }
         )
 
-        { pin: pin, worker: serialize_help_worker(credential, code_lockout_for(locked_company)) }
+        { pin: pin, worker: serialize_help_worker(credential, code_lockout_for(locked_company, settings: settings)) }
       end
     end
 
@@ -302,19 +316,44 @@ module Timekeeping
     end
 
     def new_pin_attributes(verifier, actor:, now:)
-      attributes = {
+      {
         pin_verifier: verifier,
+        # A PIN set in worker number + PIN mode has no PIN-only lookup digest,
+        # so a later switch to PIN only counts this worker as needing a PIN.
+        pin_lookup_digest: nil,
+        pin_lookup_key_version: nil,
         configured_by_user: actor,
         configured_at: now,
         failed_attempts: 0,
         failed_window_started_at: nil,
         locked_until: nil
       }
-      # PR B2 (#1031) adds a PIN-only lookup digest. A PIN set here never has
-      # one, so a later switch to PIN only counts this worker as needing a PIN.
-      attributes[:pin_lookup_digest] = nil if TimekeepingKioskWorkerCredential.column_names.include?("pin_lookup_digest")
-      attributes[:pin_lookup_key_version] = nil if TimekeepingKioskWorkerCredential.column_names.include?("pin_lookup_key_version")
-      attributes
+    end
+
+    # Retired per-credential counters; cleared, as Site kiosks' unlock does, so
+    # an old lock can't keep a worker out after an unlock.
+    def clear_retired_credential_lock!(credential)
+      return unless credential.failed_attempts.positive? || credential.locked_until.present?
+
+      credential.update!(failed_attempts: 0, failed_window_started_at: nil, locked_until: nil)
+    end
+
+    # What a time clock pause means for the people helping: counts only, so a
+    # supervisor learns a clock needs a manager without seeing other sites.
+    # Number locks (worker rows) cover worker number + PIN mode; pauses cover
+    # both modes, so PIN-only companies still see lockout alerts.
+    def kiosk_pauses_for(company, settings, now)
+      company_state = KioskLockout.new(company: company, device: nil, identification_mode: settings.identification_mode, now: now).company_state
+      devices = TimekeepingKioskDevice.where(company_id: company.id).paired.to_a
+      paused = devices.map do |device|
+        KioskLockout.new(company: company, device: device, identification_mode: settings.identification_mode, now: now).public_state
+      end.select { |state| state["state"] == "paused" }
+
+      {
+        company_paused: company_state["state"] == "paused",
+        paused_device_count: paused.size,
+        requires_manager: company_state["requires_manager"] == true || paused.any? { |state| state["requires_manager"] == true }
+      }
     end
 
     def assert_self_change_allowance!(locked_company, credential, now)

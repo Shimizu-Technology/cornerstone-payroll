@@ -39,7 +39,7 @@ describe('SupervisorWorkspace', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({
-      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true, locked_count: 0, workers: [],
+      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true, identification_mode: 'worker_code_and_pin', kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, locked_count: 0, workers: [],
     });
     authUser.value = { name: 'Sam Supervisor', employee_app_url: null };
     api.setActiveCompanyId(null);
@@ -156,7 +156,7 @@ describe('SupervisorWorkspace', () => {
       employee_app_url: null,
     });
     vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({
-      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true, locked_count: 1,
+      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true, identification_mode: 'worker_code_and_pin', kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, locked_count: 1,
       workers: [{ employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: '2026-12-07T23:15:00Z' }],
     });
     renderAt('/supervisor');
