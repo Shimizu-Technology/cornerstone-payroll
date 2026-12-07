@@ -564,7 +564,9 @@ RSpec.describe "Shared site kiosk", type: :request do
     it "clocks out on the kiosk with the phone policy totals after a qualifying unpaid meal taken by phone",
       :pinned_guam_clock do
       _device_id, device_token = pair_site_a_kiosk!
-      t0 = Time.find_zone("Pacific/Guam").local(2026, 12, 7, 8, 0, 0)
+      # 8:00 tomorrow in Guam: after the kiosk paired just now, whatever day the
+      # suite runs. A fixed date went stale once it fell before the pairing.
+      t0 = Time.current.in_time_zone("Pacific/Guam").tomorrow.change(hour: 8)
 
       travel_to(t0) { phone_post("/api/v1/employee/clock/in", { action_key: "meal-phone-in" }) }
       expect(response).to have_http_status(:created)
