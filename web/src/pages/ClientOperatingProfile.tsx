@@ -26,7 +26,7 @@ import { readSettingValue as readValue, settingEdited } from '@/lib/operating-pr
 import { ProvenanceBadge } from '@/components/platform/layered/ProvenanceBadge';
 import { ProvenanceChangeDialog } from '@/components/platform/layered/ProvenanceChangeDialog';
 import { settingsFor, type ProvenanceChange } from '@/components/platform/layered/provenanceChange';
-import { settingValueLabel } from '@/components/platform/layered/settingLabels';
+import { SETTING_VALUE_LABELS, settingValueLabel } from '@/components/platform/layered/settingLabels';
 import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, organizationPackagePath } from '@/lib/routes';
 
 const sectionLabels: Record<string, string> = {
@@ -57,16 +57,8 @@ const settingValueLabels: Record<string, Record<string, string>> = {
     connected_app: 'Connected time tracking (AIRE)',
     salaried_only: 'Salaried only',
   },
-  'payday.non_business_day_rule': {
-    keep_in_calendar_year: 'Previous business day, keeping the pay count in the calendar year (recommended)',
-    previous_business_day: 'Previous business day',
-    next_business_day: 'Next business day, within 7 days of the period end',
-    no_shift: 'Keep the scheduled date',
-  },
-  'payday.calendar': {
-    fed_and_guam: 'Federal Reserve and Guam holidays',
-    fed_only: 'Federal Reserve holidays only',
-  },
+  'payday.non_business_day_rule': SETTING_VALUE_LABELS['payday.non_business_day_rule'],
+  'payday.calendar': SETTING_VALUE_LABELS['payday.calendar'],
   [LIFECYCLE_MODE_KEY]: {
     approval_first: 'Cornerstone approves first',
     client_managed: 'Client manages, Cornerstone verifies',

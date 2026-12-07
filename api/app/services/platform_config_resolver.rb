@@ -68,7 +68,7 @@ class PlatformConfigResolver
     end
     # A company that predates the payday rule keeps its stored baseline until
     # staff choose a rule for it, even when it inherits firm defaults.
-    return Resolution.new(key: key, value: company.payday_rule_baseline, provenance: :legacy_pinned) if payday_baseline?(key)
+    return Resolution.new(key: key, value: company.payday_rule_baseline_on(as_of), provenance: :legacy_pinned) if payday_baseline?(key)
 
     inherited(key)
   end
@@ -99,7 +99,7 @@ class PlatformConfigResolver
   private
 
   def payday_baseline?(key)
-    key.to_s == PaydayRule::RULE_SETTING && company.payday_rule_baseline.present?
+    key.to_s == PaydayRule::RULE_SETTING && company.payday_rule_baseline_on(as_of).present?
   end
 
   def workbook_pair?(key)

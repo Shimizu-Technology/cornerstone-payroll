@@ -66,11 +66,13 @@ module PaydayRule
 
   class << self
     # The rule for a company whose profile hasn't stored one: its stored
-    # baseline (no_shift for every company that predates the rule), else the
-    # firm default in effect, else the researched default.
+    # baseline (no_shift for every company that predates the rule, until the
+    # date staff reset it), else the firm default in effect, else the
+    # researched default.
     def unset_rule_for(company, on:)
       return DEFAULT_RULE unless company
-      return company.payday_rule_baseline if company.payday_rule_baseline.present?
+      baseline = company.payday_rule_baseline_on(on)
+      return baseline if baseline
 
       firm = company.organization_id && OrganizationConfigDefault.for_date(company.organization_id, on)
       firm&.defines?(RULE_SETTING) ? firm.value_for(RULE_SETTING) : DEFAULT_RULE

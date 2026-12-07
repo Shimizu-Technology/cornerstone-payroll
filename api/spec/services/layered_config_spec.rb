@@ -525,16 +525,35 @@ RSpec.describe "Layered firm configuration defaults" do
       expect(features.option(rule)).to eq("no_shift")
     end
 
-    it "lets an existing company inherit once staff adopt firm defaults, clearing the baseline in the audited save" do
+    it "lets an existing company inherit once staff adopt firm defaults, ending the baseline in the audited save" do
       company.update!(payday_rule_baseline: "no_shift")
       create_profile!
       firm_default!({ rule => "previous_business_day" })
 
       profile = update_profile!(adopt: true)
-      expect(company.reload.payday_rule_baseline).to be_nil
+      expect(company.reload).to have_attributes(payday_rule_baseline: "no_shift", payday_rule_baseline_until: today)
       expect(features.option(rule)).to eq("previous_business_day")
-      expect(audit_for(profile).metadata).to include("payday_rule_baseline" => { "before" => "no_shift", "after" => nil })
+      expect(features(on: today - 1).option(rule)).to eq("no_shift")
+      metadata = audit_for(profile).metadata
+      expect(metadata).to include("payday_rule_baseline_until" => { "before" => nil, "after" => today.iso8601 })
+      expect(metadata.dig("resolved_before_values", "features", rule)).to eq("no_shift")
+      expect(metadata.dig("resolved_after_values", "features", rule)).to eq("previous_business_day")
       expect(payday_differences).to be_empty
+    end
+
+    it "keeps no_shift until a scheduled adoption takes effect, and leaves earlier dates alone" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!
+      firm_default!({ rule => "previous_business_day" })
+      later = today + 14
+      period!(later)
+
+      update_profile!(effective_on: later, adopt: true)
+      expect(company.reload.payday_rule_baseline_until).to eq(later)
+      expect(features.option(rule)).to eq("no_shift")
+      expect(features(on: later - 1).option(rule)).to eq("no_shift")
+      expect(features(on: later).option(rule)).to eq("previous_business_day")
+      expect(payday_differences(on: later)).to be_empty
     end
 
     it "clears the baseline when staff reset just the rule on an unpinned profile, instead of refusing an empty change" do
@@ -544,9 +563,11 @@ RSpec.describe "Layered firm configuration defaults" do
       expect(features.option(rule)).to eq("no_shift")
 
       profile = update_profile!(reset: [ rule ])
-      expect(company.reload.payday_rule_baseline).to be_nil
+      expect(company.reload.payday_rule_baseline_until).to eq(today)
       expect(features.option(rule)).to eq("next_business_day")
-      expect(audit_for(profile).metadata).to include("provenance_only" => true)
+      metadata = audit_for(profile).metadata
+      expect(metadata).to include("provenance_only" => true)
+      expect(metadata.dig("resolved_after_values", "features", rule)).to eq("next_business_day")
       expect(payday_differences).to be_empty
     end
 
@@ -557,9 +578,25 @@ RSpec.describe "Layered firm configuration defaults" do
       firm_default!({ rule => "previous_business_day" })
       expect(features.option(rule)).to eq("keep_in_calendar_year")
 
-      update_profile!(reset: [ rule ])
-      expect(company.reload.payday_rule_baseline).to be_nil
+      profile = update_profile!(reset: [ rule ])
+      expect(company.reload.payday_rule_baseline_until).to eq(today)
       expect(features.option(rule)).to eq("previous_business_day")
+      expect(audit_for(profile).metadata.dig("resolved_after_values", "features", rule)).to eq("previous_business_day")
+    end
+
+    it "records the rule it stores when an in-place amendment makes it an explicit override" do
+      create_profile!
+      period!(today)
+      v2 = update_profile!(changes: { "payday.calendar" => "fed_only" })
+      expect(v2.options.dig("payday", "non_business_day_rule")).to be_nil
+
+      amended = update_profile!(reset: %w[tips.default])
+      expect(amended.id).to eq(v2.id)
+      expect(amended.reload.options.dig("payday", "non_business_day_rule")).to eq("keep_in_calendar_year")
+      expect(audit_for(amended).metadata).to include("amended" => true,
+        "materialized_values" => { rule => "keep_in_calendar_year" })
+      firm_default!({ rule => "previous_business_day" })
+      expect(payday_differences).to be_empty
     end
   end
 
