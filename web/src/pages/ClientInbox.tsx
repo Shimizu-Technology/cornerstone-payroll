@@ -233,7 +233,7 @@ export function ClientInbox(): ReactElement {
 
   const openRunLink = (row: RunBoardRow, path: string): void => {
     if (!switchCompany(row.company_id)) return;
-    scrollPositions.set(scrollKey, getScroll()?.scrollTop || 0);
+    scrollPositions.set(scrollKey, getScroll().scrollTop);
     const back = location.pathname + location.search;
     const target = new URLSearchParams(path.includes('/pay-runs/') ? { return_to: back } : { inbox: back });
     navigate(`${path}?${target}`);
