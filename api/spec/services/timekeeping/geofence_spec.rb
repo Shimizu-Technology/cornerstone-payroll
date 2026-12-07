@@ -22,6 +22,16 @@ RSpec.describe Timekeeping::Geofence do
       # One thousandth of a degree of latitude is about 111 m.
       expect(described_class.distance_meters(13.4745, 144.7505, 13.4755, 144.7505)).to be_within(1).of(111.2)
     end
+
+    it "stays inside the haversine domain for antipodal and identical points" do
+      half_circumference = Math::PI * described_class::EARTH_RADIUS_METERS
+      [ [ 13.4745, 144.7505, -13.4745, -35.2495 ], [ 0.0, 0.0, 0.0, 180.0 ], [ 90.0, 0.0, -90.0, 0.0 ] ].each do |lat1, lon1, lat2, lon2|
+        distance = nil
+        expect { distance = described_class.distance_meters(lat1, lon1, lat2, lon2) }.not_to raise_error
+        expect(distance).to be_within(1).of(half_circumference)
+      end
+      expect(described_class.distance_meters(13.4745, 144.7505, 13.4745, 144.7505)).to eq(0.0)
+    end
   end
 
   describe ".evaluate" do
@@ -69,6 +79,15 @@ RSpec.describe Timekeeping::Geofence do
   describe ".parse_reading!" do
     it "accepts the three statuses and refuses anything malformed" do
       expect(described_class.parse_reading!(nil)).to be_nil
+      # Cell-tower and IP readings claim tens or hundreds of kilometers: real, and useless for a site check.
+      coarse = reading("accuracy_meters" => 150_000)
+      expect(coarse.accuracy_meters).to eq(150_000.0)
+      expect(described_class.evaluate(policy: policy("require", "block"), sites: [ site ], reading: coarse))
+        .to have_attributes(result: "unavailable", reason: "low_accuracy", decision: "blocked")
+      expect(described_class.evaluate(policy: policy("require", "flag"), sites: [ site ], reading: coarse))
+        .to have_attributes(result: "unavailable", reason: "low_accuracy", decision: "allowed_flagged")
+      expect(reading("accuracy_meters" => "20000000").accuracy_meters).to eq(20_000_000.0)
+      expect { reading("accuracy_meters" => 20_050_001) }.to raise_error(described_class::InvalidReading)
       expect(described_class.parse_reading!("status" => "unavailable", "reason" => "bogus").reason).to eq("position_unavailable")
       expect(reading("latitude" => "13.47").latitude).to eq(13.47)
 

@@ -52,6 +52,8 @@ interface PendingClockAttempt {
   assignmentVersion?: number | null;
   /** The one reading taken for this clock-in, so Retry resends the same punch. */
   location?: ClockLocationReading | null;
+  /** When that reading was taken (epoch ms). A stale one is re-read on Retry. */
+  locationCapturedAt?: number | null;
 }
 
 function storedLocation(value: unknown): ClockLocationReading | null {
@@ -70,6 +72,17 @@ function storedLocation(value: unknown): ClockLocationReading | null {
 }
 
 const LOCATION_TIMEOUT_MS = 15_000;
+/**
+ * A reading older than this is not resent on Retry: an offline tap on site
+ * must not be replayable from home hours later.
+ */
+const LOCATION_MAX_AGE_MS = 2 * 60_000;
+
+function locationIsFresh(attempt: PendingClockAttempt, now: number): boolean {
+  const capturedAt = attempt.locationCapturedAt;
+  return Boolean(attempt.location) && typeof capturedAt === 'number' && Number.isFinite(capturedAt)
+    && now - capturedAt >= 0 && now - capturedAt <= LOCATION_MAX_AGE_MS;
+}
 
 /**
  * Reads the phone's location once, for this clock-in only. Never rejects:
@@ -82,12 +95,15 @@ function requestPunchLocation(): Promise<ClockLocationReading> {
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      (position) => resolve({
-        status: 'captured',
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-        accuracyMeters: Math.max(0, Math.round(position.coords.accuracy)),
-      }),
+      (position) => {
+        const { latitude, longitude, accuracy } = position.coords;
+        // A reading with a missing number can't place anyone; say so instead of sending nulls.
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(accuracy)) {
+          resolve({ status: 'unavailable', reason: 'position_unavailable' });
+          return;
+        }
+        resolve({ status: 'captured', latitude, longitude, accuracyMeters: Math.max(0, Math.round(accuracy)) });
+      },
       (error) => {
         if (error.code === error.PERMISSION_DENIED) resolve({ status: 'refused' });
         else resolve({ status: 'unavailable', reason: error.code === error.TIMEOUT ? 'timeout' : 'position_unavailable' });
@@ -144,6 +160,9 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         workCategoryId: typeof parsed.workCategoryId === 'string' && parsed.workCategoryId.trim() !== '' ? parsed.workCategoryId : null,
         assignmentVersion: typeof parsed.assignmentVersion === 'number' && Number.isInteger(parsed.assignmentVersion) ? parsed.assignmentVersion : null,
         location: storedLocation(parsed.location),
+        locationCapturedAt: typeof parsed.locationCapturedAt === 'number' && Number.isFinite(parsed.locationCapturedAt)
+          ? parsed.locationCapturedAt
+          : null,
       };
     }
     return null;
@@ -482,6 +501,7 @@ function usePhoneClock(refreshOnEntry = false) {
   const recordSubmissionRef = useRef<PendingRecordAttempt | null>(null);
   const submissionRef = useRef<{ actionKey: string } | null>(null);
   const refreshSeqRef = useRef(0);
+  const locatingRef = useRef(false);
   activeLinkRef.current = enabled ? linkId : null;
 
   useEffect(() => {
@@ -494,6 +514,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setRecordRetryError(null);
     setSavedRecordKey(null);
     setLocating(false);
+    locatingRef.current = false;
     setLocationBlock(null);
     activeLinkRef.current = enabled ? linkId : null;
     return () => {
@@ -609,7 +630,41 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [api, applyOrRefresh, linkId, refreshClock, reportError]);
 
   const locationRules = state.status === 'ready' ? (state.data.locationRules ?? null) : null;
+
+  // The only times the clock reads a location: a new clock-in tap, or a Retry
+  // of one whose reading is missing or too old, while the rules are on.
+  // locatingRef rejects a second tap in the same tick, before the state shows it.
+  const readLocation = useCallback(async (): Promise<ClockLocationReading | null> => {
+    const startedFor = linkId;
+    locatingRef.current = true;
+    setLocating(true);
+    setErrorNotice(null);
+    setSavedNotice(null);
+    setLocationBlock(null);
+    try {
+      const reading = await requestPunchLocation();
+      return activeLinkRef.current === startedFor ? reading : null;
+    } finally {
+      if (activeLinkRef.current === startedFor) {
+        locatingRef.current = false;
+        setLocating(false);
+      }
+    }
+  }, [linkId]);
+
+  const resubmitClockIn = useCallback(async (attempt: PendingClockAttempt) => {
+    if (attempt.action !== 'clock_in' || !needsLocation(locationRules, attempt.siteId ?? null)
+      || locationIsFresh(attempt, Date.now())) {
+      void submitAttempt(attempt);
+      return;
+    }
+    const location = await readLocation();
+    if (!location) return;
+    void submitAttempt({ ...attempt, location, locationCapturedAt: Date.now() });
+  }, [locationRules, readLocation, submitAttempt]);
+
   const clockIn = useCallback(async (choice?: { siteId: string; workCategoryId: string; assignmentVersion: number | null }) => {
+    if (locatingRef.current) return;
     const nextSiteId = choice?.siteId ?? null;
     const nextCategoryId = choice?.workCategoryId ?? null;
     const nextVersion = choice ? (choice.assignmentVersion ?? null) : null;
@@ -618,23 +673,13 @@ function usePhoneClock(refreshOnEntry = false) {
       && (pending.workCategoryId ?? null) === nextCategoryId
       && (pending.assignmentVersion ?? null) === nextVersion;
     if (matchesPending) {
-      void submitAttempt(pending);
+      await resubmitClockIn(pending);
       return;
     }
-    // The only time the clock reads a location: this tap, while the rules are on.
     let location: ClockLocationReading | null = null;
     if (needsLocation(locationRules, nextSiteId)) {
-      const startedFor = linkId;
-      setLocating(true);
-      setErrorNotice(null);
-      setSavedNotice(null);
-      setLocationBlock(null);
-      try {
-        location = await requestPunchLocation();
-      } finally {
-        setLocating(false);
-      }
-      if (activeLinkRef.current !== startedFor) return;
+      location = await readLocation();
+      if (!location) return;
     }
     void submitAttempt({
       action: 'clock_in',
@@ -643,8 +688,9 @@ function usePhoneClock(refreshOnEntry = false) {
       workCategoryId: nextCategoryId,
       assignmentVersion: nextVersion,
       location,
+      locationCapturedAt: location ? Date.now() : null,
     });
-  }, [linkId, locationRules, pending, submitAttempt]);
+  }, [locationRules, pending, readLocation, resubmitClockIn, submitAttempt]);
 
   const clockOut = useCallback((shiftId?: string | null) => {
     const attempt: PendingClockAttempt = pending?.action === 'clock_out' && (pending.shiftId ?? null) === (shiftId ?? null)
@@ -679,9 +725,9 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [pending, submitAttempt]);
 
   const retryPending = useCallback(() => {
-    if (!pending) return;
-    void submitAttempt(pending);
-  }, [pending, submitAttempt]);
+    if (!pending || locatingRef.current) return;
+    void resubmitClockIn(pending);
+  }, [pending, resubmitClockIn]);
 
   const submitRecord = useCallback(async (attempt: PendingRecordAttempt): Promise<{ ok: boolean; error?: string }> => {
     if (recordSubmissionRef.current) return { ok: false, error: 'A time record is already saving.' };
@@ -1843,10 +1889,15 @@ function ManualRecoveryCard({
 export function ClockScreen(): ReactElement {
   const clock = usePhoneClock(true);
   const [searchParams] = useSearchParams();
-  const [locationRecovery, setLocationRecovery] = useState(() => searchParams.get('recover') === 'location_blocked');
+  // The location preset belongs to the saved-record count it was asked at, so
+  // once a record saves it is spent and the card does not pop back open.
+  const [locationRecoveryAt, setLocationRecoveryAt] = useState<{ savedKey: string | null } | null>(
+    () => (searchParams.get('recover') === 'location_blocked' ? { savedKey: null } : null),
+  );
+  const locationRecovery = locationRecoveryAt !== null && locationRecoveryAt.savedKey === clock.savedRecordKey;
   const [recoveryOpenCount, setRecoveryOpenCount] = useState(0);
   const recoverLocation = (): void => {
-    setLocationRecovery(true);
+    setLocationRecoveryAt({ savedKey: clock.savedRecordKey });
     setRecoveryOpenCount((count) => count + 1);
   };
 

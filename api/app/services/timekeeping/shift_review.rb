@@ -391,6 +391,8 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
+      location_attempts_by_shift = load_location_block_attempts_by_shift(page_candidates)
+
       serialized = page_candidates.map do |shift|
         shift_window = effective_policy_window_for(shift, now: now)
         local_subject_shifts = filter_context_shifts_for_window(
@@ -408,6 +410,7 @@ module Timekeeping
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
           supervisor_view: actor.time_supervisor?,
+          location_attempts_by_shift: location_attempts_by_shift,
           now: now
         )
       end
@@ -1624,7 +1627,7 @@ module Timekeeping
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
       assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
-      dated_meal_waivers: [], supervisor_view: false
+      dated_meal_waivers: [], supervisor_view: false, location_attempts_by_shift: nil
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -1859,7 +1862,7 @@ module Timekeeping
           }
         end,
         "location_flagged" => location_flagged?(punches, recovery_events),
-        "location_block_attempts" => location_block_attempts(shift, recovery_events),
+        "location_block_attempts" => location_block_attempts(shift, recovery_events, preloaded: location_attempts_by_shift),
         "breaks" => breaks.map do |brk|
           {
             "id" => brk.id.to_s,
@@ -1936,23 +1939,48 @@ module Timekeeping
     # The refused clock-ins behind a location-blocked recovery: the worker's
     # own rejected attempts from two hours before the recovered start to the
     # recovered end. Result, distance and accuracy only, never coordinates.
-    def location_block_attempts(shift, recovery_events)
-      return [] unless recovery_events.any? { |event| event.recovery_source == "location_blocked" } && shift.clocked_out_at
+    # preloaded: the batch from load_location_block_attempts_by_shift, so the
+    # workspace list runs one query for the page instead of one per shift.
+    def location_block_attempts(shift, recovery_events, preloaded: nil)
+      return [] unless location_attempts_apply?(shift, recovery_events)
+      return preloaded.fetch(shift.id, []) if preloaded
 
-      TimekeepingClockAction
-        .where(company_id: shift.company_id, clock_subject_id: shift.clock_subject_id, action_type: "clock_in",
-          capture_channel: "phone", outcome_kind: "rejected")
-        .where(created_at: (shift.clocked_in_at - LOCATION_ATTEMPT_LOOKBACK)..shift.clocked_out_at)
+      load_location_block_attempts_by_shift([ shift ]).fetch(shift.id, [])
+    end
+
+    def location_attempts_apply?(shift, recovery_events)
+      shift.clocked_out_at.present? && recovery_events.any? { |event| event.recovery_source == "location_blocked" }
+    end
+
+    def load_location_block_attempts_by_shift(shifts)
+      eligible = shifts.select { |shift| location_attempts_apply?(shift, shift.recovery_events) }
+      return {} if eligible.empty?
+
+      from = eligible.map { |shift| shift.clocked_in_at - LOCATION_ATTEMPT_LOOKBACK }.min
+      to = eligible.map(&:clocked_out_at).max
+      actions = TimekeepingClockAction
+        .where(company_id: eligible.map(&:company_id).uniq, clock_subject_id: eligible.map(&:clock_subject_id).uniq,
+          action_type: "clock_in", capture_channel: "phone", outcome_kind: "rejected")
+        .where(created_at: from..to)
         .where("outcome_payload->>'code' IN (?)", Timekeeping::PhoneClock::LOCATION_BLOCK_CODES.values)
         .order(:created_at, :id)
-        .limit(LOCATION_ATTEMPTS_LIMIT)
-        .map do |action|
-          {
-            "attempted_at" => self.class.format_precise_iso8601(action.created_at, shift.timezone),
-            "code" => action.outcome_payload["code"],
-            "location_check" => action.outcome_payload["location_check"]
-          }
-        end
+        .to_a
+      actions_by_subject = actions.group_by(&:clock_subject_id)
+
+      eligible.to_h do |shift|
+        window = (shift.clocked_in_at - LOCATION_ATTEMPT_LOOKBACK)..shift.clocked_out_at
+        attempts = (actions_by_subject[shift.clock_subject_id] || [])
+          .select { |action| action.company_id == shift.company_id && window.cover?(action.created_at) }
+          .first(LOCATION_ATTEMPTS_LIMIT)
+          .map do |action|
+            {
+              "attempted_at" => self.class.format_precise_iso8601(action.created_at, shift.timezone),
+              "code" => action.outcome_payload["code"],
+              "location_check" => action.outcome_payload["location_check"]
+            }
+          end
+        [ shift.id, attempts ]
+      end
     end
 
     def build_material_snapshot(

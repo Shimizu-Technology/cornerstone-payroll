@@ -13,7 +13,11 @@ module Timekeeping
     MAX_ACCURACY_ALLOWANCE_METERS = 100
     # A reading vaguer than this can't place someone at a site at all.
     MAX_USABLE_ACCURACY_METERS = 500
-    MAX_REPORTED_ACCURACY_METERS = 100_000
+    # Cell-tower and IP readings can claim tens or hundreds of kilometers.
+    # They are real (if useless) readings: they flow through as "unavailable,
+    # low_accuracy" instead of failing validation. The cap is half the
+    # Earth's circumference, the largest meaningful accuracy radius.
+    MAX_REPORTED_ACCURACY_METERS = 20_050_000
 
     READING_STATUSES = %w[captured refused unavailable].freeze
     UNAVAILABLE_REASONS = %w[timeout position_unavailable unsupported].freeze
@@ -99,6 +103,7 @@ module Timekeeping
       d_lat = radians(lat2 - lat1)
       d_lon = radians(lon2 - lon1)
       a = Math.sin(d_lat / 2)**2 + Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(d_lon / 2)**2
+      a = a.clamp(0.0, 1.0)
       EARTH_RADIUS_METERS * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
     end
 
@@ -130,7 +135,7 @@ module Timekeeping
     def coordinate!(raw, min, max, name)
       value = case raw
       when Integer, Float then raw.to_f
-      when String then Float(raw.strip, exception: false) if raw.strip.match?(/\A-?\d{1,6}(\.\d{1,12})?\z/)
+      when String then Float(raw.strip, exception: false) if raw.strip.match?(/\A-?\d{1,8}(\.\d{1,12})?\z/)
       end
       unless value&.finite? && value.between?(min, max)
         raise InvalidReading, "Location #{name} must be a number between #{min} and #{max}."

@@ -53,19 +53,50 @@ module Timekeeping
         policy.present? && !policy.off?
       end
 
+      # The active sites the worker is assigned to, or nil when they have no
+      # assignment or none of its sites is still active. A multi-site worker is
+      # judged against their own sites only, never another department's.
+      def assigned_active_sites(company, subject)
+        return nil unless subject
+
+        assignment = TimekeepingWorkerAssignment.active
+          .where(company_id: company.id, clock_subject_id: subject.id).first
+        return nil unless assignment
+
+        sites = TimekeepingSite.active.where(company_id: company.id)
+          .where(id: assignment.assignment_sites.where(company_id: company.id).select(:site_id)).order(:id).to_a
+        sites.presence
+      end
+
       # The phone clock's view of the rules: nil while the policy is off, so
       # the clock behaves exactly as before and never asks for a location.
-      def clock_payload(company)
+      # subject scopes the pinned sites to the worker's own assigned sites.
+      def clock_payload(company, subject: nil)
         policy = TimekeepingLocationPolicy.find_by(company_id: company.id)
         return nil if policy.nil? || policy.off?
 
-        pinned_ids = TimekeepingSite.active.pinned.where(company_id: company.id).order(:id).pluck(:id)
+        assigned = assigned_active_sites(company, subject)
+        pinned_ids = if assigned
+          assigned.select(&:location_pinned?).map(&:id)
+        else
+          TimekeepingSite.active.pinned.where(company_id: company.id).order(:id).pluck(:id)
+        end
         {
           "enforcement" => policy.enforcement,
           "unavailable_action" => policy.unavailable_action,
           "pinned_site_ids" => pinned_ids.map(&:to_s),
           "notice" => WORKER_NOTICE
         }
+      end
+
+      # Callers hold the company FOR UPDATE. True when taking this site's pin
+      # away (clearing or archiving it) would leave a policy that is on with no
+      # pinned active site to check, which would fail open.
+      def last_active_pin?(company, site)
+        policy = TimekeepingLocationPolicy.find_by(company_id: company.id)
+        return false if policy.nil? || policy.off? || !site.location_pinned? || site.archived?
+
+        !TimekeepingSite.active.pinned.where(company_id: company.id).where.not(id: site.id).exists?
       end
 
       def serialize_site(site)
@@ -155,8 +186,7 @@ module Timekeeping
         site = find_active_site!(locked_company, id)
         next self.class.serialize_site(site) unless site.location_pinned?
 
-        policy = TimekeepingLocationPolicy.find_by(company_id: locked_company.id)
-        if policy && !policy.off? && !TimekeepingSite.active.pinned.where(company_id: locked_company.id).where.not(id: site.id).exists?
+        if self.class.last_active_pin?(locked_company, site)
           raise ValidationError.new("last_site_pin", "Turn location rules off before removing the last site pin.")
         end
 

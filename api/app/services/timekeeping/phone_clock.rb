@@ -207,7 +207,7 @@ module Timekeeping
           "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
           "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
           "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject),
-          "location_rules" => Timekeeping::SiteLocationRules.clock_payload(company)
+          "location_rules" => Timekeeping::SiteLocationRules.clock_payload(company, subject: subject)
         }
       end
     end
@@ -222,7 +222,6 @@ module Timekeeping
         work_category_id: work_category_id,
         assignment_version: assignment_version
       )
-      reading = normalize_location_reading!(location)
 
       with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
         fingerprint = build_fingerprint(
@@ -285,7 +284,7 @@ module Timekeeping
           )
         end
 
-        location_evaluation = evaluate_clock_in_location(locked_company, validated_choice, reading)
+        location_evaluation = evaluate_clock_in_location(locked_company, subject, validated_choice, location)
         if location_evaluation&.blocked?
           next record_rejected_outcome!(
             action_type: "clock_in",
@@ -3494,15 +3493,20 @@ module Timekeeping
 
     # Runs under the clock-in locks: the company row is held FOR SHARE, and
     # policy or pin changes take it FOR UPDATE, so this reads one consistent
-    # set of rules. nil while the rules are off: nothing is evaluated or kept.
-    def evaluate_clock_in_location(locked_company, validated_choice, reading)
+    # set of rules. nil while the rules are off: nothing is evaluated or kept,
+    # and a malformed location is ignored rather than refused. With no site
+    # choice, a worker with active assigned sites is judged against those only;
+    # anyone else against every active company site.
+    def evaluate_clock_in_location(locked_company, subject, validated_choice, raw_location)
       policy = TimekeepingLocationPolicy.find_by(company_id: locked_company.id)
       return nil if policy.nil? || policy.off?
 
+      reading = normalize_location_reading!(raw_location)
       sites = if validated_choice
         [ validated_choice.site ]
       else
-        TimekeepingSite.active.where(company_id: locked_company.id).order(:id).to_a
+        Timekeeping::SiteLocationRules.assigned_active_sites(locked_company, subject) ||
+          TimekeepingSite.active.where(company_id: locked_company.id).order(:id).to_a
       end
       Timekeeping::Geofence.evaluate(policy: policy, sites: sites, reading: reading)
     end

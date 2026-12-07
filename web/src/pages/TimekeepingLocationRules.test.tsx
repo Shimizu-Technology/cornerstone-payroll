@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -120,5 +120,64 @@ describe('TimekeepingLocationRules', () => {
     const pins = screen.getByText('Site pins').closest('div')!.parentElement!;
     expect(within(pins).getByText(/radius 150 m \(492 ft\)/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /pin|Save/ })).toBeNull();
+  });
+
+  it('keeps a pin removed while the policy was saving', async () => {
+    const harbor = { id: 31, name: 'Harbor Yard', code: null, status: 'active' as const, pin: pinned };
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({ sites: [harbor, { id: 32, name: 'Annex', code: null, status: 'active', pin: pinned }] }));
+    let finishPolicy: (value: Awaited<ReturnType<typeof timekeepingLocationRulesApi.updatePolicy>>) => void = () => {};
+    vi.mocked(timekeepingLocationRulesApi.updatePolicy).mockReturnValue(new Promise((resolve) => { finishPolicy = resolve; }));
+    vi.mocked(timekeepingLocationRulesApi.clearPin).mockResolvedValue({ site: { ...harbor, pin: null } });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('radio', { name: /Flag for review/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove pin' })[0]);
+    expect(await screen.findByText('No pin, not checked')).toBeTruthy();
+
+    finishPolicy({ policy: { enforcement: 'flag', unavailable_action: 'block', description: 'Flag.', updated_at: '2026-12-06T07:00:00Z', updated_by_name: 'Rosa Admin' } });
+    expect(await screen.findByText('Policy saved.')).toBeTruthy();
+    // The late policy answer does not bring the removed pin back.
+    expect(screen.getByText('No pin, not checked')).toBeTruthy();
+    expect(screen.getAllByText('Pinned')).toHaveLength(1);
+  });
+
+  it('shows only the newest place search when an older one answers late', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules());
+    const answers: Array<(value: { results: Array<{ label: string; latitude: number; longitude: number }> }) => void> = [];
+    vi.mocked(timekeepingLocationRulesApi.searchPlaces).mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add pin' }));
+    const form = screen.getByRole('search');
+    fireEvent.change(screen.getByLabelText('Find the place'), { target: { value: 'Hagatna' } });
+    fireEvent.submit(form);
+    fireEvent.change(screen.getByLabelText('Find the place'), { target: { value: 'Tamuning' } });
+    fireEvent.submit(form);
+
+    answers[1]({ results: [{ label: 'Tamuning, Guam', latitude: 13.4888, longitude: 144.7708 }] });
+    expect(await screen.findByRole('button', { name: 'Tamuning, Guam' })).toBeTruthy();
+    answers[0]({ results: [{ label: 'Hagåtña, Guam', latitude: 13.4757, longitude: 144.7489 }] });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Hagåtña, Guam' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Tamuning, Guam' })).toBeTruthy();
+  });
+
+  it('does not overwrite coordinates typed while the location was being read', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules());
+    let succeed: PositionCallback | null = null;
+    Object.defineProperty(navigator, 'geolocation', {
+      value: { getCurrentPosition: vi.fn((success: PositionCallback) => { succeed = success; }) },
+      configurable: true,
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add pin' }));
+    fireEvent.click(screen.getByRole('button', { name: /Use my current location/ }));
+    fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '13.5' } });
+    act(() => { succeed?.({ coords: { latitude: 13.1, longitude: 144.1, accuracy: 10 } } as GeolocationPosition); });
+
+    expect((screen.getByLabelText('Latitude') as HTMLInputElement).value).toBe('13.5');
+    expect((screen.getByLabelText('Longitude') as HTMLInputElement).value).toBe('');
+    Reflect.deleteProperty(navigator, 'geolocation');
   });
 });

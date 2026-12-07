@@ -181,6 +181,19 @@ RSpec.describe "Timekeeping site location rules", type: :request do
       expect(TenantScope.with_company(company.id) { TimekeepingPunch.last.metadata }).to eq({})
     end
 
+    it "ignores a malformed location while the rules are off instead of refusing the clock-in" do
+      ids = setup_site!(pin: false)
+
+      [ "13.47,144.75", { status: "teleported" }, { status: "captured", latitude: "abc", longitude: 1, accuracy_meters: -4 } ].each_with_index do |location, index|
+        clock_in(ids, "loc-off-bad-#{index}", location: location)
+        expect(response).to have_http_status(:created), "#{location.inspect}: #{response.body}"
+        expect(response.parsed_body.dig("punch", "location_check")).to be_nil
+        post "/api/v1/employee/clock/out", params: { action_key: "loc-off-bad-#{index}-out" }.to_json, headers: worker_headers
+        expect(response).to have_http_status(:ok), response.body
+        travel 1.minute
+      end
+    end
+
     it "is unavailable while the phone clock is off, including on live companies" do
       get rules_path, headers: headers_for(org_admin, target_company: real_company)
       expect(response).to have_http_status(:not_found)
@@ -237,6 +250,33 @@ RSpec.describe "Timekeeping site location rules", type: :request do
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("site", "pin")).to be_nil
       expect(AuditLog.where(company_id: company.id).pluck(:action)).to include("timekeeping_site#clear_location")
+    end
+
+    it "refuses to archive the last pinned site while rules are on, like removing its pin" do
+      ids = setup_site!
+      post "/api/v1/admin/timekeeping_assignments/sites", params: { name: "Annex", code: "AX" }.to_json, headers: headers_for(org_admin)
+      annex = response.parsed_body.dig("site", "id")
+      set_policy!("require")
+
+      post "/api/v1/admin/timekeeping_assignments/sites/#{ids[:site]}/archive", headers: headers_for(org_admin)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body["code"]).to eq("last_site_pin")
+      expect(TenantScope.with_company(company.id) { TimekeepingSite.find(ids[:site]) }).to be_active
+
+      # An unpinned site archives freely; a second pin makes the first archivable.
+      post "/api/v1/admin/timekeeping_assignments/sites/#{annex}/archive", headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/admin/timekeeping_assignments/sites", params: { name: "Depot", code: "DP" }.to_json, headers: headers_for(org_admin)
+      depot = response.parsed_body.dig("site", "id")
+      put rules_path("/sites/#{depot}/pin"), params: PIN.merge(radius_meters: 150).to_json, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/admin/timekeeping_assignments/sites/#{ids[:site]}/archive", headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+
+      # With the rules off the last pin can go too.
+      set_policy!("off")
+      post "/api/v1/admin/timekeeping_assignments/sites/#{depot}/archive", headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
     end
 
     it "refuses staff without client configuration access, clients, supervisors and other organizations" do
@@ -375,6 +415,109 @@ RSpec.describe "Timekeeping site location rules", type: :request do
       expect(response.parsed_body.dig("punch", "location_check")).to include(
         "result" => "unavailable", "reason" => "timeout", "decision" => "allowed_flagged"
       )
+    end
+
+    it "treats a coarse cell or IP reading as unavailable instead of rejecting it" do
+      ids = setup_site!
+      set_policy!("require", "block")
+
+      clock_in(ids, "loc-coarse", location: INSIDE.merge(accuracy_meters: 250_000))
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "location_unavailable")
+      expect(response.parsed_body.dig("location_check", "reason")).to eq("low_accuracy")
+      expect(response.parsed_body.dig("recovery", "recovery_source")).to eq("location_blocked")
+
+      set_policy!("require", "flag")
+      clock_in(ids, "loc-coarse-flag", location: INSIDE.merge(accuracy_meters: 250_000))
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.dig("punch", "location_check")).to include(
+        "result" => "unavailable", "reason" => "low_accuracy", "decision" => "allowed_flagged"
+      )
+      post "/api/v1/employee/clock/out", params: { action_key: "loc-coarse-flag-out" }.to_json, headers: worker_headers
+      travel 1.minute
+
+      set_policy!("flag")
+      clock_in(ids, "loc-coarse-mode-flag", location: INSIDE.merge(accuracy_meters: 20_000_000))
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.dig("punch", "location_check")).to include("reason" => "low_accuracy", "decision" => "allowed_flagged")
+      post "/api/v1/employee/clock/out", params: { action_key: "loc-coarse-mode-flag-out" }.to_json, headers: worker_headers
+      travel 1.minute
+
+      clock_in(ids, "loc-absurd", location: INSIDE.merge(accuracy_meters: 20_050_001))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("invalid_location")
+    end
+
+    describe "a worker assigned to some sites in a company with several pinned sites" do
+      def create_site!(name, code)
+        post "/api/v1/admin/timekeeping_assignments/sites", params: { name: name, code: code }.to_json, headers: headers_for(org_admin)
+        expect(response).to have_http_status(:created), response.body
+        response.parsed_body.dig("site", "id")
+      end
+
+      def pin_site!(site_id, latitude:, longitude:)
+        put rules_path("/sites/#{site_id}/pin"), params: { latitude: latitude, longitude: longitude, radius_meters: 150 }.to_json,
+          headers: headers_for(org_admin)
+        expect(response).to have_http_status(:ok), response.body
+      end
+
+      def clock_in_without_site(key, location:)
+        post "/api/v1/employee/clock/in", params: { action_key: key, location: location }.to_json, headers: worker_headers
+      end
+
+      it "judges a blank-site clock-in against the worker's own sites, not whichever pinned site they stand at" do
+        ids = setup_site!
+        other_department_site = create_site!("Depot", "DP")
+        pin_site!(other_department_site, latitude: "13.484500", longitude: "144.750500")
+        set_policy!("require", "block")
+
+        get "/api/v1/employee/clock", headers: worker_headers
+        expect(response.parsed_body.dig("location_rules", "pinned_site_ids")).to eq([ ids[:site].to_s ])
+
+        # Standing at the unassigned Depot with no site chosen does not pass.
+        clock_in_without_site("loc-multi-depot", location: OUTSIDE)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "location_outside_site")
+        expect(response.parsed_body.dig("location_check", "site_id")).to eq(ids[:site].to_s)
+
+        clock_in_without_site("loc-multi-home", location: INSIDE)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("punch", "location_check")).to include("result" => "inside", "site_id" => ids[:site].to_s)
+      end
+
+      it "does not hold a worker assigned only to an unpinned site to another department's pinned site" do
+        ids = setup_site!(pin: false)
+        other_department_site = create_site!("Depot", "DP")
+        pin_site!(other_department_site, latitude: "13.484500", longitude: "144.750500")
+        set_policy!("require", "block")
+
+        get "/api/v1/employee/clock", headers: worker_headers
+        expect(response.parsed_body.dig("location_rules", "pinned_site_ids")).to eq([])
+
+        clock_in_without_site("loc-multi-unpinned", location: { status: "refused" })
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("punch", "location_check")).to include("result" => "no_site_pin", "decision" => "allowed")
+
+        post "/api/v1/employee/clock/out", params: { action_key: "loc-multi-unpinned-out" }.to_json, headers: worker_headers
+        travel 1.minute
+        clock_in(ids, "loc-multi-unpinned-choice", location: OUTSIDE)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("punch", "location_check")).to include("result" => "no_site_pin")
+      end
+
+      it "falls back to every active pinned site for a worker with no assigned sites" do
+        ids = setup_site!
+        TenantScope.with_company(company.id) do
+          TimekeepingWorkerAssignment.active.where(employee_id: employee.id).update_all(status: "superseded", superseded_at: Time.current, superseded_by_user_id: org_admin.id)
+        end
+        set_policy!("require", "block")
+
+        get "/api/v1/employee/clock", headers: worker_headers
+        expect(response.parsed_body.dig("location_rules", "pinned_site_ids")).to eq([ ids[:site].to_s ])
+        clock_in_without_site("loc-unassigned-in", location: INSIDE)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("punch", "location_check")).to include("result" => "inside")
+      end
     end
 
     it "flags but never blocks in flag mode, and checks nothing at a site without a pin" do

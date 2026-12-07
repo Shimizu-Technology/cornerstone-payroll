@@ -176,8 +176,8 @@ function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem })
           <section aria-label="Refused clock-ins">
             <h3 className="font-medium">Clock-ins the location rules refused</h3>
             <ul className="divide-y">
-              {shift.location_block_attempts!.map((attempt) => (
-                <li key={`${attempt.attempted_at}:${attempt.code}`} className="py-1.5">
+              {shift.location_block_attempts!.map((attempt, index) => (
+                <li key={`${attempt.attempted_at}:${attempt.code}:${index}`} className="py-1.5">
                   <time dateTime={attempt.attempted_at}>{attempt.attempted_at}</time>
                   {attempt.location_check && <p className="text-muted-foreground">{locationCheckText(attempt.location_check)}</p>}
                 </li>

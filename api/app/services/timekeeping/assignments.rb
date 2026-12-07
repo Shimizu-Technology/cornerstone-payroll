@@ -299,6 +299,10 @@ module Timekeeping
     def archive_site!(company:, id:, authorize:)
       with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
         site = find_catalog_record!(TimekeepingSite, locked_company, id, "site")
+        if Timekeeping::SiteLocationRules.last_active_pin?(locked_company, site)
+          raise ValidationError.new("last_site_pin", "Turn location rules off before archiving the last pinned site.")
+        end
+
         archive_catalog_record!(site, locked_company, locked_actor, action: "timekeeping_site#archive")
         serialize_site(site)
       end

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -74,10 +74,17 @@ function clockRoutes(locationRules: unknown, clockIn: (ctx: RouteContext) => Res
   };
 }
 
-function stubGeolocation(answer: 'inside' | 'denied'): ReturnType<typeof vi.fn> {
+function stubGeolocation(answer: 'inside' | 'denied' | 'invalid_numbers' | 'sequence'): ReturnType<typeof vi.fn> {
+  let reading = 0;
   const getCurrentPosition = vi.fn((success: PositionCallback, failure?: PositionErrorCallback | null) => {
     if (answer === 'inside') {
       success({ coords: { latitude: 13.4746, longitude: 144.7506, accuracy: 11.6 } } as GeolocationPosition);
+    } else if (answer === 'sequence') {
+      // Each read lands somewhere else, so a replayed reading is easy to tell from a fresh one.
+      reading += 1;
+      success({ coords: { latitude: 13.4746 + reading / 10_000, longitude: 144.7506, accuracy: 11.6 } } as GeolocationPosition);
+    } else if (answer === 'invalid_numbers') {
+      success({ coords: { latitude: Number.NaN, longitude: 144.7506, accuracy: Number.POSITIVE_INFINITY } } as GeolocationPosition);
     } else {
       failure?.({ code: 1, PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3, message: 'denied' } as GeolocationPositionError);
     }
@@ -97,6 +104,7 @@ afterAll(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   sessionStorage.clear();
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -177,5 +185,159 @@ describe('phone clock site location rules', () => {
     await userEvent.click(within(card).getByRole('link', { name: 'Record the time I worked' }));
     const source = await screen.findByRole('combobox', { name: 'Source' });
     expect((source as HTMLSelectElement).value).toBe('location_blocked');
+  });
+
+  it('reports a reading with missing numbers as unavailable instead of sending nulls', async () => {
+    stubGeolocation('invalid_numbers');
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', respond(clockRoutes(RULES, ({ body }) => {
+      sent.push(body ?? {});
+      return Response.json({ action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam', punch: shift.punches[0], shift }, { status: 201 });
+    })));
+
+    render(<EmployeeApp />);
+    const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    await userEvent.click(await within(card).findByRole('button', { name: 'Clock in' }));
+    expect(await within(card).findByText(/Clocked in — saved at/)).toBeTruthy();
+    expect(sent[0].location).toEqual({ status: 'unavailable', reason: 'position_unavailable' });
+  });
+
+  it('ignores a second tap while the location is still being read', async () => {
+    let succeed: PositionCallback | null = null;
+    const getCurrentPosition = vi.fn((success: PositionCallback) => { succeed = success; });
+    Object.defineProperty(navigator, 'geolocation', { value: { getCurrentPosition }, configurable: true });
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', respond(clockRoutes(RULES, ({ body }) => {
+      sent.push(body ?? {});
+      return Response.json({ action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam', punch: shift.punches[0], shift }, { status: 201 });
+    })));
+
+    render(<EmployeeApp />);
+    const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    const button = await within(card).findByRole('button', { name: 'Clock in' });
+    // Same tick: React hasn't re-rendered the button as busy between the two clicks.
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+
+    await act(async () => { succeed?.({ coords: { latitude: 13.4746, longitude: 144.7506, accuracy: 11.6 } } as GeolocationPosition); });
+    expect(await within(card).findByText(/Clocked in — saved at/)).toBeTruthy();
+    expect(sent).toHaveLength(1);
+  });
+
+  describe('Retry of a clock-in that could not be confirmed', () => {
+    function offlineOnce(sent: Record<string, unknown>[]): Record<string, (ctx: RouteContext) => Response> {
+      return clockRoutes(RULES, ({ body }) => {
+        sent.push(body ?? {});
+        if (sent.length === 1) throw new TypeError('Failed to fetch');
+        return Response.json({ action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam', punch: shift.punches[0], shift }, { status: 201 });
+      });
+    }
+
+    it('resends the same reading while it is fresh', async () => {
+      const getCurrentPosition = stubGeolocation('sequence');
+      const sent: Record<string, unknown>[] = [];
+      vi.stubGlobal('fetch', respond(offlineOnce(sent)));
+
+      render(<EmployeeApp />);
+      const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+      await userEvent.click(await within(card).findByRole('button', { name: 'Clock in' }));
+      await userEvent.click(await within(card).findByRole('button', { name: /Retry clock in/i }));
+      expect(await within(card).findByText(/Clocked in — saved at/)).toBeTruthy();
+
+      expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+      expect(sent[1].action_key).toBe(sent[0].action_key);
+      expect(sent[1].location).toEqual(sent[0].location);
+    });
+
+    it('reads a new location instead of replaying one older than two minutes', async () => {
+      const getCurrentPosition = stubGeolocation('sequence');
+      const sent: Record<string, unknown>[] = [];
+      vi.stubGlobal('fetch', respond(offlineOnce(sent)));
+
+      render(<EmployeeApp />);
+      const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+      await userEvent.click(await within(card).findByRole('button', { name: 'Clock in' }));
+      const retry = await within(card).findByRole('button', { name: /Retry clock in/i });
+
+      // The phone sat offline on site; the worker taps Retry hours later, somewhere else.
+      const later = Date.now() + 3 * 60 * 60_000;
+      vi.spyOn(Date, 'now').mockReturnValue(later);
+      await userEvent.click(retry);
+      expect(await within(card).findByText(/Clocked in — saved at/)).toBeTruthy();
+
+      expect(getCurrentPosition).toHaveBeenCalledTimes(2);
+      expect(sent[1].action_key).toBe(sent[0].action_key);
+      expect(sent[1].location).not.toEqual(sent[0].location);
+      expect(sent[1].location).toMatchObject({ status: 'captured' });
+    });
+
+    it('treats a pending attempt saved without a capture time as stale', async () => {
+      const getCurrentPosition = stubGeolocation('sequence');
+      const sent: Record<string, unknown>[] = [];
+      sessionStorage.setItem('emp-clock-pending:11', JSON.stringify({
+        action: 'clock_in',
+        actionKey: 'old-key',
+        location: { status: 'captured', latitude: 13.4746, longitude: 144.7506, accuracyMeters: 12 },
+      }));
+      vi.stubGlobal('fetch', respond(clockRoutes(RULES, ({ body }) => {
+        sent.push(body ?? {});
+        return Response.json({ action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam', punch: shift.punches[0], shift }, { status: 201 });
+      })));
+
+      render(<EmployeeApp />);
+      const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+      await userEvent.click(await within(card).findByRole('button', { name: /Retry clock in/i }));
+      expect(await within(card).findByText(/Clocked in — saved at/)).toBeTruthy();
+
+      expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+      expect(sent[0].action_key).toBe('old-key');
+      expect(sent[0].location).not.toEqual({ status: 'captured', latitude: 13.4746, longitude: 144.7506, accuracy_meters: 12 });
+    });
+  });
+
+  it('does not reopen the location recovery form after the recovered time saves', async () => {
+    stubGeolocation('denied');
+    const recovered = {
+      ...shift, id: '802', status: 'completed', clocked_out_at: '2026-12-05T16:00:00+10:00', entry_source: 'manual_recovery',
+      punches: [], breaks: [], exceptions: [], recoveries: [],
+    };
+    vi.stubGlobal('fetch', respond({
+      ...clockRoutes(RULES, () => Response.json({ code: 'location_refused', error: 'Location needed' }, { status: 409 })),
+      'POST /employee/clock/recoveries': ({ body }) => Response.json({
+        action: 'manual_recovery',
+        action_key: body?.action_key,
+        saved: true,
+        status: 'completed',
+        timezone: 'Pacific/Guam',
+        recovery: {
+          id: '999',
+          recovery_kind: 'outage_shift',
+          recovery_source: 'location_blocked',
+          reason: String(body?.reason ?? ''),
+          occurred_at: '2026-12-05T17:00:00+10:00',
+          work_date: '2026-12-05',
+          workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+          actor_name: 'Ana Cruz',
+          changes_summary: { summary: 'Saved recovery', before: null, after: { status: 'completed' } },
+        },
+        shift: recovered,
+      }, { status: 201 }),
+    }));
+    window.history.pushState({}, '', '/clock');
+
+    render(<EmployeeApp />);
+    const status = (await screen.findByRole('heading', { name: 'Current status' })).closest('section')!;
+    await userEvent.click(await within(status).findByRole('button', { name: 'Clock in' }));
+    await userEvent.click(await within(status).findByRole('button', { name: 'Record the time I worked' }));
+    await userEvent.type(await screen.findByLabelText(/Reason for recovery/i), 'Location was off at the dock');
+    fireEvent.change(screen.getByLabelText(/Clock-in time/i), { target: { value: '05:00' } });
+    fireEvent.change(screen.getByLabelText(/Clock-out time/i), { target: { value: '07:00' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Save recovered time' }));
+
+    expect(await screen.findByText(/Manual recovery saved/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save recovered time' })).toBeNull();
+    expect(screen.getByRole('button', { name: /Recover missed punch or outage/i })).toBeTruthy();
   });
 });
