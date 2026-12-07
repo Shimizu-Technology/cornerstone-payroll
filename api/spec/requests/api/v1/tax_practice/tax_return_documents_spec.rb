@@ -141,6 +141,13 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments", type: :request do
     expect(denied).to all(have_attributes(event_category: "mutation", http_status: 422))
   end
 
+  it "names the 50 MB limit in the refusal even when the byte limit is shrunk" do
+    stub_const("TaxReturnDocument::MAX_BYTES", 10)
+    upload!
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("error")).to eq("The file must be 50 MB or smaller")
+  end
+
   it "accepts every category and keeps client_visible false unless staff send true" do
     TaxReturnDocument::CATEGORIES.each do |category|
       upload!(category: category)

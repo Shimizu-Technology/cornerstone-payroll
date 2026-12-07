@@ -38,16 +38,19 @@ class ClientDocumentFileValidator
     structure_too_large: SECTION_TOO_LARGE,
     macros: MACROS_OR_PROGRAMS
   }.freeze
+  DEFAULT_MAX_MB = 25
   UNREADABLE = "could not be read as a supported file. Please export it again as PDF, XLSX, CSV or TXT."
   class InvalidFile < StandardError; end
 
   attr_reader :content_type
 
   # max_bytes: Tax Documents Vault uploads (#973) allow 50 MB; every other
-  # caller keeps ClientDocument's 25 MB.
-  def initialize(file, max_bytes: ClientDocument::MAX_FILE_SIZE)
+  # caller keeps ClientDocument's 25 MB. max_mb is the limit people are told;
+  # it stays the documented size even when specs shrink max_bytes.
+  def initialize(file, max_bytes: ClientDocument::MAX_FILE_SIZE, max_mb: nil)
     @file = file
     @max_bytes = max_bytes
+    @max_mb = max_mb || (max_bytes == ClientDocument::MAX_FILE_SIZE ? DEFAULT_MAX_MB : max_bytes / 1.megabyte)
     @extension = File.extname(file.original_filename.to_s).delete(".").downcase
   end
 
@@ -85,7 +88,7 @@ class ClientDocumentFileValidator
   private
 
   def too_large_message
-    "must be #{@max_bytes / 1.megabyte} MB or smaller"
+    "must be #{@max_mb} MB or smaller"
   end
 
   def mismatch!

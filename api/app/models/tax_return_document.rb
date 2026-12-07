@@ -13,7 +13,8 @@
 class TaxReturnDocument < ApplicationRecord
   include TaxPracticeRecord
 
-  MAX_BYTES = 50.megabytes
+  MAX_MB = 50
+  MAX_BYTES = MAX_MB.megabytes
   CATEGORIES = %w[w2 1099 id prior_return draft_return final_return tax_notice organizer supporting_statement other].freeze
   SCAN_STATUSES = ClientDocument::SCAN_STATUSES
   DOWNLOADABLE_STATUS = "clean"

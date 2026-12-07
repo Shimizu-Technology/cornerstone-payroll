@@ -70,7 +70,8 @@ module Api
           end
 
           content_type = begin
-            ClientDocumentFileValidator.new(file, max_bytes: TaxReturnDocument::MAX_BYTES).validate!
+            ClientDocumentFileValidator.new(file, max_bytes: TaxReturnDocument::MAX_BYTES, max_mb: TaxReturnDocument::MAX_MB)
+              .validate!
           rescue ClientDocumentFileValidator::InvalidFile => error
             return render_tax_refused(code: "tax_document_file_invalid", resource_type: "TaxReturnDocument",
               error: "The file #{error.message}", metadata: { tax_return_id: @tax_return.id, invalid_fields: %w[file] })
