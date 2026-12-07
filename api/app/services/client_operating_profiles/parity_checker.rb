@@ -77,7 +77,9 @@ module ClientOperatingProfiles
       # Each version replays from the version it was written from: the one
       # before it, or the parent its first audit names (a split ahead of a
       # scheduled version takes the next number but starts from the earlier one).
-      values_by_version = { baseline.version => OperatingProfileCatalog.values_for(baseline) }
+      # Unset follows-default settings resolve on as_of on every side: their
+      # firm default is dated, so mixing dates would report false differences.
+      values_by_version = { baseline.version => OperatingProfileCatalog.values_for(baseline, default_on: as_of) }
       overrides_by_version = { baseline.version => {} }
       stored_chain_start_by_version = { baseline.version => (baseline if stored_workbook_defaults?(baseline)) }
       effective_overrides = {}
@@ -97,7 +99,7 @@ module ClientOperatingProfiles
         end
 
         values = if parent.inherits_legacy_workbook_defaults?
-          OperatingProfileCatalog.values_for(parent, on: profile.effective_on)
+          OperatingProfileCatalog.values_for(parent, on: profile.effective_on, default_on: as_of)
         else
           values_by_version.fetch(parent_version).dup
         end
@@ -111,7 +113,7 @@ module ClientOperatingProfiles
             differences << "profile.audit.v#{profile.version}"
           end
         end
-        differences.concat(changed_keys(OperatingProfileCatalog.values_for(profile), values))
+        differences.concat(changed_keys(OperatingProfileCatalog.values_for(profile, default_on: as_of), values))
         if profile.inherits_legacy_workbook_defaults?
           overrides.except!(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS)
         elsif parent.inherits_legacy_workbook_defaults?
@@ -131,7 +133,7 @@ module ClientOperatingProfiles
         end
       end
 
-      expected = OperatingProfileCatalog.values_for(legacy).merge(effective_overrides)
+      expected = OperatingProfileCatalog.values_for(legacy, default_on: as_of).merge(effective_overrides)
       actual = OperatingProfileCatalog.values_for(persisted, on: as_of)
       current_differences = changed_keys(actual, expected)
       schedule_fields = (current_differences & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS) - differences - effective_overrides.keys
@@ -178,7 +180,17 @@ module ClientOperatingProfiles
       actual.keys.reject { |key| actual.fetch(key) == expected.fetch(key) }
     end
 
+    # A follows-default setting a save stored because it became an explicit
+    # override (materialized_values) replays with the audited changes.
     def audited_changes(profile, parent, metadata, values)
+      changes = audited_field_changes(profile, parent, metadata, values)
+      materialized = metadata["materialized_values"] if metadata.is_a?(Hash)
+      return changes unless changes && materialized.is_a?(Hash)
+
+      changes.merge(materialized.slice(*OperatingProfileCatalog::FOLLOWS_DEFAULT_IDS))
+    end
+
+    def audited_field_changes(profile, parent, metadata, values)
       return unless metadata.is_a?(Hash)
       return unless metadata["version"] == profile.version && metadata["effective_on"] == profile.effective_on.iso8601
 
@@ -195,7 +207,10 @@ module ClientOperatingProfiles
         return baseline_split_changes(parent, metadata, values)
       end
       return unless fields.tally == before.keys.tally && fields.tally == after.keys.tally
-      return unless before == values.slice(*fields) && fields.all? { |key| before[key] != after[key] }
+      # An unset follows-default value was resolved on the edit's date; the
+      # replay resolves it on as_of, so its before value isn't comparable.
+      unset = OperatingProfileCatalog::FOLLOWS_DEFAULT_IDS.reject { |key| OperatingProfileCatalog.option_stored?(parent.options, key) }
+      return unless before.except(*unset) == values.slice(*fields).except(*unset) && fields.all? { |key| before[key] != after[key] }
 
       after
     end
