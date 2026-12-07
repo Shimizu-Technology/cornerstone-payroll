@@ -1,0 +1,76 @@
+# frozen_string_literal: true
+
+module NativeTimePayGuards
+  def self.schema_sql
+    <<~SQL
+      CREATE OR REPLACE FUNCTION prevent_native_time_pay_application_mutation() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'Payroll time applications are append-only evidence'
+          USING ERRCODE = 'check_violation';
+      END;
+      $$;
+
+      CREATE OR REPLACE FUNCTION guard_native_time_pay_authorization_change() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF TG_OP = 'UPDATE' THEN
+          IF OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
+            AND (NEW.id, NEW.company_id, NEW.starts_on, NEW.ends_on, NEW.reason, NEW.authorized_by_id,
+              NEW.authorized_at, NEW.created_at)
+              IS NOT DISTINCT FROM (OLD.id, OLD.company_id, OLD.starts_on, OLD.ends_on, OLD.reason,
+              OLD.authorized_by_id, OLD.authorized_at, OLD.created_at) THEN
+            RETURN NEW;
+          END IF;
+        END IF;
+        RAISE EXCEPTION 'Payroll time pay authorizations are kept as evidence. Revoke one instead of changing or deleting it'
+          USING ERRCODE = 'check_violation';
+      END;
+      $$;
+
+      CREATE OR REPLACE FUNCTION guard_native_clock_payroll_time_allocation() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.ledger_key = 'native_clock' OR NEW.source = 'native_clock' THEN
+          IF NOT EXISTS (
+            SELECT 1 FROM payroll_items item
+            JOIN daily_time_records native_day ON native_day.id = NEW.daily_time_record_id
+            WHERE item.id = NEW.payroll_item_id
+              AND item.hours_source_key = 'payroll_time' AND item.timekeeping_source = 'native_time'
+              AND native_day.ledger_key = 'native_clock' AND native_day.employee_id = NEW.employee_id AND native_day.work_date = NEW.work_date
+          ) THEN
+            RAISE EXCEPTION 'Native clock time can be paid only through applied Payroll time'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS payroll_time_allocations_native_clock_guard ON payroll_time_allocations;
+      CREATE TRIGGER payroll_time_allocations_native_clock_guard
+        BEFORE INSERT OR UPDATE ON payroll_time_allocations
+        FOR EACH ROW EXECUTE FUNCTION guard_native_clock_payroll_time_allocation();
+
+      DROP TRIGGER IF EXISTS native_time_pay_applications_append_only ON native_time_pay_applications;
+      CREATE TRIGGER native_time_pay_applications_append_only
+        BEFORE UPDATE OR DELETE ON native_time_pay_applications
+        FOR EACH ROW EXECUTE FUNCTION prevent_native_time_pay_application_mutation();
+
+      DROP TRIGGER IF EXISTS native_time_pay_applications_no_truncate ON native_time_pay_applications;
+      CREATE TRIGGER native_time_pay_applications_no_truncate
+        BEFORE TRUNCATE ON native_time_pay_applications
+        FOR EACH STATEMENT EXECUTE FUNCTION prevent_native_time_pay_application_mutation();
+
+      DROP TRIGGER IF EXISTS native_time_pay_authorizations_revoke_only ON native_time_pay_authorizations;
+      CREATE TRIGGER native_time_pay_authorizations_revoke_only
+        BEFORE UPDATE OR DELETE ON native_time_pay_authorizations
+        FOR EACH ROW EXECUTE FUNCTION guard_native_time_pay_authorization_change();
+
+      DROP TRIGGER IF EXISTS native_time_pay_authorizations_no_truncate ON native_time_pay_authorizations;
+      CREATE TRIGGER native_time_pay_authorizations_no_truncate
+        BEFORE TRUNCATE ON native_time_pay_authorizations
+        FOR EACH STATEMENT EXECUTE FUNCTION guard_native_time_pay_authorization_change();
+    SQL
+  end
+end

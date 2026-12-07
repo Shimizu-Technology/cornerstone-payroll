@@ -1,0 +1,518 @@
+# frozen_string_literal: true
+
+require "digest"
+
+module Timekeeping
+  # Applies reviewed native time ("Payroll time") to a payable run (p2.11).
+  #
+  # Only a demo company with the phone clock on and an active, dated
+  # NativeTimePayAuthorization covering every date of the pay period can apply.
+  # Everyone else keeps Payroll time preview-only and every other hours source
+  # on its existing path.
+  #
+  # The apply re-reads the Native Hours Preview under the payroll locks and
+  # writes only when its manifest digest still matches the one the operator
+  # reviewed. Hours go through HoursSources::Write, so a run already holding
+  # hours from another source gets the existing keep-or-replace choice, and
+  # Payroll time hours can only be changed by applying Payroll time again.
+  # Each paid day keeps a PayrollTimeAllocation pointing at its exact native
+  # DailyTimeRecord revision, which PayrollSourceFreshness (p2.10) then binds
+  # to approval and commit.
+  #
+  # Lock order: Organization (FOR KEY SHARE) -> Company (FOR UPDATE) ->
+  # module switches (FOR SHARE, sorted) -> PayPeriod (FOR UPDATE) ->
+  # authorization (FOR SHARE) -> the preview's Employee, User and clock
+  # subject locks -> PayrollItem (FOR UPDATE).
+  class NativePayApply
+    SOURCE_KEY = "payroll_time"
+    TIMEKEEPING_SOURCE = "native_time"
+    SWITCH_KEY = Timekeeping::ShiftReview::SWITCH_KEY
+    LOCK_KEYS = (ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS + [ SWITCH_KEY ]).freeze
+    OPEN_STATUSES = %w[draft calculated].freeze
+    IDEMPOTENCY_KEY_PATTERN = /\A[A-Za-z0-9_.:-]{8,128}\z/
+    DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
+    REPLACEMENT_HOLD = "These hours came from Payroll time. Apply Payroll time again to change them, " \
+      "or remove the worker from this run."
+    RECALCULATE_REASON = "Payroll time was applied. Recalculate payroll before approval."
+
+    class Error < StandardError
+      attr_reader :code, :status, :details
+
+      def initialize(code, message, status: :unprocessable_entity, details: {})
+        @code = code
+        @status = status
+        @details = details
+        super(message)
+      end
+    end
+
+    Result = Data.define(:application, :replayed)
+
+    # Read-only: whether this company may apply Payroll time to this run.
+    # Display only; apply! checks everything again under its locks.
+    def self.availability(pay_period)
+      company = pay_period.company
+      return { "enabled" => false, "reason" => "phone_clock_off" } unless company&.demo? &&
+        ModuleSwitch.on?(company, SWITCH_KEY)
+
+      authorization = NativeTimePayAuthorization.covering(company.id, pay_period.start_date, pay_period.end_date)
+      return { "enabled" => false, "reason" => "not_authorized_for_period" } unless authorization
+
+      run_problem = run_problem(pay_period)
+      latest = NativeTimePayApplication.where(pay_period_id: pay_period.id).order(:id).last
+      {
+        "enabled" => run_problem.nil?,
+        "reason" => run_problem&.first,
+        "message" => run_problem&.last,
+        "authorization" => {
+          "id" => authorization.id,
+          "starts_on" => authorization.starts_on.iso8601,
+          "ends_on" => authorization.ends_on&.iso8601
+        },
+        "latest_application" => latest && present(latest)
+      }
+    end
+
+    def self.run_problem(pay_period)
+      if pay_period.committed?
+        [ "payroll_committed", "This payroll is committed. Payroll time can no longer be applied to it." ]
+      elsif pay_period.approved?
+        [ "payroll_approved", "Unapprove this payroll before applying Payroll time." ]
+      elsif !pay_period.status.in?(OPEN_STATUSES) || !pay_period.can_edit? || pay_period.voided? ||
+          pay_period.correction_run? || pay_period.correction_status.present? || pay_period.parallel_run? ||
+          pay_period.test_workspace_role.present? || pay_period.supplemental?
+        [ "run_not_eligible", "Payroll time can be applied only to an open regular or final payroll." ]
+      elsif !(pay_period.regular_cycle? && (pay_period.regular_run? || final_run?(pay_period)))
+        [ "run_not_eligible", "Payroll time can be applied only to an open regular or final payroll." ]
+      end
+    end
+
+    def self.final_run?(pay_period)
+      pay_period.run_purpose == "final"
+    end
+
+    def self.present(application)
+      {
+        "id" => application.id,
+        "manifest_digest" => application.manifest_digest,
+        "source_digest" => application.source_digest,
+        "employee_count" => application.employee_count,
+        "day_count" => application.day_count,
+        "applied_at" => application.applied_at.iso8601,
+        "applied_by_name" => application.applied_by&.name,
+        "lines" => application.lines.map do |line|
+          line.slice("employee_id", "employee_name", "outcome", "regular_hours", "overtime_hours", "pay_rate",
+            "previous_source", "day_count")
+        end
+      }
+    end
+
+    def initialize(pay_period:, actor:, hours_write:, preview: Timekeeping::NativeHoursWorksheetPreview.new)
+      @pay_period = pay_period
+      @actor = actor
+      @hours_write = hours_write
+      @preview = preview
+    end
+
+    def apply!(idempotency_key:, expected_manifest_digest:)
+      Current.prevent_view_as_side_effects!
+      key = idempotency_key.to_s
+      expected = expected_manifest_digest.to_s
+      unless key.match?(IDEMPOTENCY_KEY_PATTERN)
+        raise Error.new("invalid_idempotency_key", "Reload the page and try again.")
+      end
+      unless expected.match?(DIGEST_PATTERN)
+        raise Error.new("invalid_manifest_digest", "Load the Payroll time preview before applying it.")
+      end
+      fingerprint = Digest::SHA256.hexdigest(JSON.generate([ "native_time_pay_v1", @pay_period.id, expected ]))
+
+      result = nil
+      ModuleSwitch.with_open_locks(@pay_period.company, LOCK_KEYS) do |locked|
+        company = locked.fetch(:company)
+        unless company.demo? && locked.fetch(:activations).key?(SWITCH_KEY)
+          raise Error.new("module_switched_off", "Phone clock is switched off for this company.", status: :not_found)
+        end
+
+        @pay_period.lock!
+        existing = NativeTimePayApplication.find_by(pay_period_id: @pay_period.id, idempotency_key: key)
+        if existing
+          unless ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
+            raise Error.new("idempotency_key_reused", "This request was already used for different Payroll time. " \
+              "Reload the page and review it again.", status: :conflict)
+          end
+          result = Result.new(application: existing, replayed: true)
+          next
+        end
+
+        if (problem = self.class.run_problem(@pay_period))
+          status = problem.first.in?(%w[payroll_committed payroll_approved]) ? :conflict : :unprocessable_entity
+          raise Error.new(problem.first, problem.last, status: status)
+        end
+
+        authorization = NativeTimePayAuthorization.active.where(company_id: company.id)
+          .where("starts_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", @pay_period.start_date, @pay_period.end_date)
+          .order(:id).lock("FOR SHARE").first
+        unless authorization
+          raise Error.new("not_authorized_for_period", "Payroll time is not authorized to pay #{period_label}. " \
+            "Its hours stay preview-only, and the other hours sources work as usual.", status: :forbidden)
+        end
+
+        manifest = @preview.preview(company: company, actor: @actor, pay_period_id: @pay_period.id,
+          persist: false, request_method: "POST", action_name: "create")
+        current_digest = manifest.dig("manifest", "manifest_digest").to_s
+        unless ActiveSupport::SecurityUtils.secure_compare(current_digest, expected)
+          raise Error.new("stale_manifest", "Payroll time changed since you reviewed it. Refresh the preview and review it again.",
+            status: :conflict, details: { "current_manifest_digest" => current_digest })
+        end
+
+        result = apply_locked!(company: company, authorization: authorization, manifest: manifest,
+          key: key, fingerprint: fingerprint)
+      end
+      result
+    rescue ActiveRecord::RecordNotUnique
+      raise Error.new("apply_in_progress", "Payroll time was just applied by another request. Reload and review it.",
+        status: :conflict)
+    end
+
+    private
+
+    def apply_locked!(company:, authorization:, manifest:, key:, fingerprint:)
+      employees = Array(manifest["employees"])
+      excluded_ids = @pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
+      verify_complete_manifest!(manifest, employees, excluded_ids)
+      employee_records = Employee.where(company_id: company.id, id: employees.map { |row| row["employee_id"] })
+        .preload(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).index_by(&:id)
+      revisions_by_employee = Array(manifest.dig("manifest", "daily_time_record_revisions")).group_by { |row| row["employee_id"] }
+
+      plans = []
+      blockers = []
+      employees.each do |row|
+        employee = employee_records[row["employee_id"]]
+        name = row["employee_name"]
+        if employee.nil?
+          blockers << blocker(row, "employee_not_found", "#{name} is not an employee of this client.")
+          next
+        end
+        if excluded_ids.include?(employee.id)
+          plans << { row: row, employee: employee, outcome: "skipped_excluded" }
+          next
+        end
+        item = @pay_period.payroll_items.lock.find_by(employee_id: employee.id)
+        final_run = self.class.final_run?(@pay_period)
+        if final_run && item.nil?
+          plans << { row: row, employee: employee, outcome: "skipped_not_on_final_run" }
+          next
+        end
+        # A separated worker is paid on their final payroll, not a regular one.
+        if !final_run && !employee.active?
+          blockers << blocker(row, "employee_inactive", "#{name} is no longer active. Pay their time on a final payroll " \
+            "and leave them out of this run.")
+          next
+        end
+        problem = row_problem(row, employee, item)
+        if problem
+          blockers << blocker(row, *problem)
+          next
+        end
+        plans << { row: row, employee: employee, item: item, outcome: "apply",
+          revisions: Array(revisions_by_employee[row["employee_id"]]) }
+      end
+      raise Error.new("apply_blocked", blocked_message(blockers), details: { "blockers" => blockers }) if blockers.any?
+
+      verify_not_on_another_run!(plans)
+
+      changed = false
+      lines = []
+      plans.each do |plan|
+        line, line_changed = write_plan!(company, authorization, manifest, plan)
+        changed ||= line_changed
+        lines << line
+      end
+      applied_ids = plans.select { |plan| plan[:outcome] == "apply" }.map { |plan| plan[:employee].id }
+      lines.concat(remove_stale_payroll_time!(applied_ids).tap { |removed| changed ||= removed.any? })
+
+      latest = NativeTimePayApplication.where(pay_period_id: @pay_period.id).order(:id).last
+      current_digest = manifest.dig("manifest", "manifest_digest")
+      return Result.new(application: latest, replayed: true) if !changed && latest&.manifest_digest == current_digest
+
+      @pay_period.invalidate_calculation!(reason: RECALCULATE_REASON) if changed && @pay_period.calculated?
+      evidence = PayrollSourceFreshness.new(@pay_period.reload).evidence(lock: true)
+      paid_lines = lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }
+      application = NativeTimePayApplication.create!(
+        company_id: company.id,
+        pay_period: @pay_period,
+        native_time_pay_authorization: authorization,
+        idempotency_key: key,
+        request_fingerprint: fingerprint,
+        manifest_digest: current_digest,
+        source_digest: evidence.source_digest,
+        payable_revision_digest: evidence.payable_revision_digest,
+        employee_count: paid_lines.size,
+        day_count: paid_lines.sum { |line| line["day_count"] },
+        evidence: {
+          "version" => 1,
+          "manifest_version" => manifest.dig("manifest", "manifest_version"),
+          "pay_period_start_date" => @pay_period.start_date.iso8601,
+          "pay_period_end_date" => @pay_period.end_date.iso8601,
+          "run_purpose" => @pay_period.run_purpose,
+          "authorization_starts_on" => authorization.starts_on.iso8601,
+          "authorization_ends_on" => authorization.ends_on&.iso8601,
+          "boundary_workweek_revisions" => manifest.dig("manifest", "boundary_workweek_revisions"),
+          "lines" => lines
+        },
+        applied_by: @actor,
+        applied_at: Time.current
+      )
+      AuditLog.record!(user: @actor, company_id: company.id, organization_id: company.organization_id,
+        action: "payroll_time.apply", event_category: "payroll",
+        record_type: "NativeTimePayApplication", record_id: application.id,
+        metadata: { pay_period_id: @pay_period.id, authorization_id: authorization.id, manifest_digest: current_digest,
+          source_digest: evidence.source_digest, employee_count: application.employee_count,
+          day_count: application.day_count, run_purpose: @pay_period.run_purpose,
+          outcomes: lines.map { |line| line.slice("employee_id", "outcome") } })
+      Result.new(application: application, replayed: false)
+    end
+
+    # The manifest must hold every worker this run pays from native time, and
+    # each of their days must already be approved and on the worksheet. A
+    # worker left out of the run, or not on a final run, does not block it.
+    def verify_complete_manifest!(manifest, employees, excluded_ids)
+      if manifest.dig("manifest", "pending_projection_day_count").to_i.positive?
+        raise Error.new("projection_pending", "Some approved days are not on the worksheet yet. " \
+          "Select Refresh preview, review the hours, then apply.", status: :conflict)
+      end
+
+      on_final_run = (@pay_period.payroll_items.pluck(:employee_id).to_set if self.class.final_run?(@pay_period))
+      paid_here = ->(employee_id) { !excluded_ids.include?(employee_id) && (on_final_run.nil? || on_final_run.include?(employee_id)) }
+      held = Array(manifest.dig("manifest", "held_days")).select { |row| paid_here.call(row["employee_id"]) }
+      if held.any?
+        names = employees.to_h { |row| [ row["employee_id"], row["employee_name"] ] }
+        blockers = held.group_by { |row| row["employee_id"] }.map do |employee_id, days|
+          dates = days.map { |day| Date.iso8601(day["work_date"]).strftime("%b %-d") }.join(", ")
+          { "employee_id" => employee_id, "employee_name" => names[employee_id], "code" => "unreviewed_time",
+            "message" => "#{names[employee_id]} has time that is not approved yet (#{dates}). " \
+              "Approve or correct it in Time review first." }
+        end
+        raise Error.new("apply_blocked", blocked_message(blockers), details: { "blockers" => blockers })
+      end
+
+      in_manifest = employees.map { |row| row["employee_id"] }.to_set
+      with_time = TimekeepingShift.joins(:clock_subject)
+        .where(company_id: @pay_period.company_id, clock_in_work_date: @pay_period.start_date..@pay_period.end_date)
+        .where.not(timekeeping_clock_subjects: { employee_id: nil })
+        .distinct.pluck("timekeeping_clock_subjects.employee_id")
+      with_time |= DailyTimeRecord.current.native_clock
+        .where(company_id: @pay_period.company_id, work_date: @pay_period.start_date..@pay_period.end_date)
+        .where("actual_worked_hours > 0").distinct.pluck(:employee_id)
+      missing = with_time.reject { |id| in_manifest.include?(id) || !paid_here.call(id) }
+      return if missing.empty?
+
+      count = missing.size
+      raise Error.new("outside_review_scope", "Payroll time for #{count} #{count == 1 ? 'worker is' : 'workers are'} " \
+        "not in your preview. Ask an admin who reviews every time group to apply it, so nobody is left out.",
+        status: :forbidden, details: { "missing_employee_count" => count })
+    end
+
+    def row_problem(row, employee, item)
+      name = row["employee_name"]
+      hours = row["compensable_hours"].to_h
+      pay = row["pay_preview"].to_h
+      unless row.dig("review_disposition", "all_days_approved") && hours["allocation_complete"]
+        return [ "incomplete_workweek", "#{name}'s regular and overtime split is not complete. " \
+          "#{pay['suppression_reason'] || 'Confirm the workweek and work profile first.'}" ]
+      end
+      unless pay["supported"]
+        return [ pay["rate_profile_status"].presence || "unsupported_pay", "#{name}: #{pay['suppression_reason']}" ]
+      end
+      rates = Array(pay["rate_segments"]).map { |segment| segment["rate"] }.uniq
+      if pay["calculation_method"] != "single_rate" || rates.size > 1 || pay["pay_rate"].nil?
+        return [ "unsupported_mixed_rate", "#{name} has more than one pay rate in this period. " \
+          "Payroll time pays one verified rate for now. Enter these hours another way." ]
+      end
+      compensation = employee.payroll_compensation_on(@pay_period.end_date)
+      unless compensation.employment_type == "hourly"
+        return [ "unsupported_pay_basis", "#{name} is not paid hourly in Payroll. Payroll time pays hourly workers only." ]
+      end
+      rate = employee.default_payroll_rate_on(@pay_period.end_date).to_d
+      unless rate == pay["pay_rate"].to_d
+        return [ "rate_mismatch", "#{name}'s Payroll rate (#{format_rate(rate)}) does not match the rate in Payroll time " \
+          "(#{format_rate(pay['pay_rate'])}). Check the pay rate, refresh the preview, then apply." ]
+      end
+      if (readiness = PayrollReadinessPolicy.readiness_blocker_for(pay_period: @pay_period, employee: employee, payroll_item: item))
+        return [ "employee_readiness_incomplete", "#{name}: #{readiness.reason}" ]
+      end
+      nil
+    end
+
+    # A native day revision can be paid by one run only. Another open or
+    # committed run that already holds the same day blocks this apply.
+    def verify_not_on_another_run!(plans)
+      dates_by_employee = plans.select { |plan| plan[:outcome] == "apply" }.to_h do |plan|
+        [ plan[:employee].id, plan[:revisions].map { |rev| Date.iso8601(rev["work_date"]) } ]
+      end
+      return if dates_by_employee.empty?
+
+      clashes = []
+      dates_by_employee.each do |employee_id, dates|
+        next if dates.empty?
+
+        rows = PayrollTimeAllocation.native_clock.joins(payroll_item: :pay_period)
+          .where(company_id: @pay_period.company_id, employee_id: employee_id, work_date: dates)
+          .where.not(payroll_items: { pay_period_id: @pay_period.id })
+          .where(payroll_items: { voided: false })
+          .where(pay_periods: { correction_status: nil })
+          .pluck("pay_periods.id", :work_date)
+        clashes.concat(rows.map { |period_id, date| [ employee_id, period_id, date ] })
+      end
+      return if clashes.empty?
+
+      names = plans.to_h { |plan| [ plan[:employee].id, plan[:row]["employee_name"] ] }
+      blockers = clashes.group_by(&:first).map do |employee_id, rows|
+        dates = rows.map(&:last).uniq.sort.map { |date| date.strftime("%b %-d") }.join(", ")
+        runs = rows.map(&:second).uniq.sort.map { |id| "##{id}" }.join(", ")
+        { "employee_id" => employee_id, "employee_name" => names[employee_id], "code" => "already_on_another_run",
+          "message" => "#{names[employee_id]}'s Payroll time for #{dates} is already on payroll #{runs}. " \
+            "Remove the worker from one of the runs so the time is paid once." }
+      end
+      raise Error.new("already_on_another_run", blocked_message(blockers), status: :conflict,
+        details: { "blockers" => blockers })
+    end
+
+    def write_plan!(company, authorization, manifest, plan)
+      row = plan[:row]
+      employee = plan[:employee]
+      base = { "employee_id" => employee.id, "employee_name" => row["employee_name"], "outcome" => plan[:outcome],
+        "day_count" => 0 }
+      return [ base, false ] unless plan[:outcome] == "apply"
+
+      hours = row["compensable_hours"]
+      regular = hours["regular_hours"].to_d.round(2)
+      overtime = hours["overtime_hours"].to_d.round(2)
+      rate = row.dig("pay_preview", "pay_rate").to_d
+      days = native_days(row, plan[:revisions])
+      item = plan[:item] || @pay_period.payroll_items.build(employee_id: employee.id, company_id: company.id)
+      previous = { "previous_source" => (HoursSources::Write.source_for(item) if item.persisted?),
+        "previous_regular_hours" => item.hours_worked.to_d.to_s("F"),
+        "previous_overtime_hours" => item.overtime_hours.to_d.to_s("F") }
+      line = base.merge(previous).merge(
+        "regular_hours" => regular.to_s("F"), "overtime_hours" => overtime.to_s("F"), "pay_rate" => rate.to_s("F"),
+        "day_count" => days.size, "days" => days
+      )
+
+      if unchanged?(item, regular, overtime, rate, days)
+        return [ line.merge("outcome" => "unchanged", "payroll_item_id" => item.id), false ]
+      end
+
+      if item.new_record?
+        item.employment_type = employee.payroll_compensation_on(@pay_period.end_date).employment_type
+        item.pay_rate = rate
+      end
+      unless @hours_write.accept?(item, source: SOURCE_KEY)
+        return [ line.merge("outcome" => "kept_saved_hours", "payroll_item_id" => item.id, "day_count" => 0), false ]
+      end
+
+      item.sync_default_payroll_adjustments!(employee) if item.new_record?
+      item.clear_wage_rate_hours!
+      item.hours_worked = regular
+      item.overtime_hours = overtime
+      item.pay_rate = rate
+      item.timekeeping_source = TIMEKEEPING_SOURCE
+      item.hours_source_key = SOURCE_KEY
+      item.timekeeping_context_snapshot = {
+        "hours_source" => SOURCE_KEY,
+        "native_time_pay_authorization_id" => authorization.id,
+        "manifest_digest" => manifest.dig("manifest", "manifest_digest"),
+        "manifest_version" => manifest.dig("manifest", "manifest_version"),
+        "day_count" => days.size,
+        "applied_at" => Time.current.utc.iso8601(6)
+      }
+      item.save!
+      item.payroll_time_allocations.native_clock.delete_all
+      days.each do |day|
+        item.payroll_time_allocations.create!(
+          company_id: company.id, employee: employee, daily_time_record_id: day["daily_time_record_id"],
+          work_date: Date.iso8601(day["work_date"]), regular_hours: day["regular_hours"],
+          overtime_hours: day["overtime_hours"], ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY,
+          source: DailyTimeRecord::NATIVE_CLOCK_SOURCE
+        )
+      end
+      [ line.merge("outcome" => "applied", "payroll_item_id" => item.id), true ]
+    end
+
+    # Each approved in-period day with its exact revision and its split.
+    def native_days(row, revisions)
+      split_by_date = Array(row["days"]).index_by { |day| day["work_date"] }
+      revisions.sort_by { |rev| rev["work_date"] }.map do |rev|
+        day = split_by_date.fetch(rev["work_date"])
+        unless day["daily_time_record_id"] == rev["daily_time_record_id"] && day["revision"] == rev["revision"]
+          raise Error.new("stale_manifest", "Payroll time changed since you reviewed it. Refresh the preview and review it again.",
+            status: :conflict)
+        end
+        {
+          "work_date" => rev["work_date"],
+          "daily_time_record_id" => rev["daily_time_record_id"],
+          "revision" => rev["revision"],
+          "supersedes_id" => rev["supersedes_id"],
+          "projection_fingerprint" => rev["projection_fingerprint"],
+          "regular_hours" => seconds_to_hours(day["regular_seconds"]).to_s("F"),
+          "overtime_hours" => seconds_to_hours(day["overtime_seconds"]).to_s("F")
+        }
+      end
+    end
+
+    def unchanged?(item, regular, overtime, rate, days)
+      return false unless item.persisted? && item.hours_source_key == SOURCE_KEY &&
+        item.timekeeping_source == TIMEKEEPING_SOURCE
+      return false unless item.hours_worked.to_d == regular && item.overtime_hours.to_d == overtime &&
+        item.pay_rate.to_d == rate && item.wage_rate_hours.empty?
+
+      saved = item.payroll_time_allocations.native_clock.order(:work_date)
+        .pluck(:daily_time_record_id, :regular_hours, :overtime_hours)
+        .map { |id, reg, ot| [ id, reg.to_d, ot.to_d ] }
+      saved == days.map { |day| [ day["daily_time_record_id"], day["regular_hours"].to_d, day["overtime_hours"].to_d ] }
+    end
+
+    # A worker whose Payroll time hours are no longer in the native time (for
+    # example, every shift was corrected away) goes back to zero hours here, so
+    # the run never keeps hours Payroll time no longer supports.
+    def remove_stale_payroll_time!(applied_ids)
+      @pay_period.payroll_items.lock.where(hours_source_key: SOURCE_KEY).where.not(employee_id: applied_ids)
+        .order(:id).map do |item|
+          line = { "employee_id" => item.employee_id, "employee_name" => item.employee.full_name, "outcome" => "removed",
+            "payroll_item_id" => item.id, "previous_source" => SOURCE_KEY,
+            "previous_regular_hours" => item.hours_worked.to_d.to_s("F"),
+            "previous_overtime_hours" => item.overtime_hours.to_d.to_s("F"), "regular_hours" => "0.0",
+            "overtime_hours" => "0.0", "day_count" => 0 }
+          item.hours_worked = 0
+          item.overtime_hours = 0
+          item.timekeeping_context_snapshot = item.timekeeping_context_snapshot.to_h.merge(
+            "removed_at" => Time.current.utc.iso8601(6), "day_count" => 0
+          )
+          item.save!
+          item.payroll_time_allocations.native_clock.delete_all
+          line
+        end
+    end
+
+    def blocker(row, code, message)
+      { "employee_id" => row["employee_id"], "employee_name" => row["employee_name"], "code" => code, "message" => message }
+    end
+
+    def blocked_message(blockers)
+      count = blockers.size
+      "Payroll time was not applied. Fix #{count == 1 ? 'this item' : "these #{count} items"} first, then apply again."
+    end
+
+    def period_label
+      "#{@pay_period.start_date.strftime('%b %-d')} to #{@pay_period.end_date.strftime('%b %-d, %Y')}"
+    end
+
+    def format_rate(rate)
+      format("$%.2f/hr", rate.to_d)
+    end
+
+    def seconds_to_hours(seconds)
+      (seconds.to_d / 3600).round(2)
+    end
+  end
+end

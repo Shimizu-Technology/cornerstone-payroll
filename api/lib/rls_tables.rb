@@ -25,6 +25,7 @@ module RlsTables
     historical_import_source_files historical_pay_periods historical_paycheck_adjustment_events
     historical_paycheck_adjustments historical_paycheck_fica_basis_proofs historical_paychecks
     historical_tax_wage_reports historical_workers historical_ytd_bridges loan_transactions
+    native_time_pay_applications native_time_pay_authorizations
     new_hire_report_submission_items new_hire_report_submissions
     non_employee_check_edits non_employee_check_line_items non_employee_check_supersessions
     non_employee_checks organization_entitlements pay_component_tax_rules pay_period_correction_events

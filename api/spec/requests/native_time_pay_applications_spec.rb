@@ -1,0 +1,157 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
+  include EmployeeLinkHelpers
+  include NativeTimePayFixture
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:organization) { create(:organization) }
+  let(:company) { native_pay_company!(organization: organization) }
+  let(:admin) do
+    create(:user, role: :org_admin, organization: organization, company: company, name: "Rosa Admin", clerk_id: "user_p211_admin")
+  end
+  let(:accountant) do
+    create(:user, role: :accountant, organization: organization, company: company, name: "Ash Accountant",
+      clerk_id: "user_p211_accountant")
+  end
+  let(:setup) { native_pay_setup!(company, admin) }
+  let(:employee) { native_pay_employee!(company, admin, setup[:group], first_name: "Ana") }
+  let(:period) { native_pay_period!(company) }
+  let(:path) { "/api/v1/admin/pay_periods/#{period.id}/native_time_pay" }
+
+  around do |example|
+    travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 20, 9)) { example.run }
+  end
+
+  before do
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    EmployeeAppSwitch::Enforcement.reset_cache!
+    approved_native_shifts!(company: company, employee: employee, admin: admin, setup: setup,
+      dates: (7..11).map { |day| Date.new(2026, 12, day) })
+  end
+
+  def headers(user, target_company: company)
+    { "X-Company-Id" => target_company.id.to_s, "X-Organization-Id" => target_company.organization_id.to_s,
+      "CONTENT_TYPE" => "application/json" }.merge(bearer(user.clerk_id))
+  end
+
+  def reviewed_digest
+    post "/api/v1/admin/pay_periods/#{period.id}/native_hours_preview", headers: headers(admin)
+    expect(response).to have_http_status(:ok)
+    response.parsed_body.dig("manifest", "manifest_digest")
+  end
+
+  def apply!(digest, key: "apply-#{SecureRandom.hex(6)}", user: admin)
+    post path, params: { idempotency_key: key, expected_manifest_digest: digest }.to_json, headers: headers(user)
+  end
+
+  it "keeps a preview-only company preview-only and every other path unchanged" do
+    get path, headers: headers(admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(response.parsed_body["native_time_pay"]).to eq("enabled" => false, "reason" => "not_authorized_for_period")
+
+    get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
+    expect(response.parsed_body.dig("pay_period", "native_hours_preview_available")).to be(true)
+    expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(false)
+
+    apply!(reviewed_digest)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("not_authorized_for_period")
+    expect(PayrollItem.unscoped.where(pay_period_id: period.id)).to be_empty
+  end
+
+  it "applies, replays and refuses a stale review for an authorized dated company" do
+    authorize_native_pay!(company, admin)
+    get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
+    expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(true)
+
+    digest = reviewed_digest
+    apply!(digest, key: "apply-request-0001")
+    expect(response).to have_http_status(:created)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    body = response.parsed_body
+    expect(body["replayed"]).to be(false)
+    expect(body.dig("application", "manifest_digest")).to eq(digest)
+    expect(body.dig("application", "lines")).to contain_exactly(include("employee_id" => employee.id, "outcome" => "applied",
+      "regular_hours" => "40.0", "overtime_hours" => "0.0", "day_count" => 5))
+    expect(body.dig("native_time_pay", "latest_application", "id")).to eq(body.dig("application", "id"))
+
+    apply!(digest, key: "apply-request-0001")
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["replayed"]).to be(true)
+
+    apply!("0" * 64)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "stale_manifest")
+    expect(response.parsed_body.dig("details", "current_manifest_digest")).to eq(digest)
+
+    item = TenantScope.with_company(company.id) { PayrollItem.find_by!(pay_period_id: period.id, employee_id: employee.id) }
+    put "/api/v1/admin/pay_periods/#{period.id}/payroll_items/#{item.id}",
+      params: { payroll_item: { hours_worked: 12 } }.to_json, headers: headers(admin)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("hours_source_conflict")
+    expect(response.parsed_body.dig("hours_source_conflict", "can_replace")).to be(false)
+    expect(item.reload.hours_worked.to_d).to eq(40)
+  end
+
+  it "returns the hours source choice when the run already has other hours" do
+    authorize_native_pay!(company, admin)
+    TenantScope.with_company(company.id) do
+      period.payroll_items.create!(company: company, employee: employee, employment_type: "hourly", pay_rate: 20,
+        hours_worked: 30, hours_source_key: "manual", payment_delivery_method: "paper_check")
+    end
+
+    apply!(reviewed_digest)
+
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("hours_source_conflict")
+    expect(response.parsed_body["hours_source_conflict"]).to include("saved_source" => "Manual entry",
+      "incoming_source" => "Payroll time", "can_replace" => true)
+  end
+
+  it "refuses support sessions and roles without timekeeping review access" do
+    authorize_native_pay!(company, admin)
+    digest = reviewed_digest
+
+    allow_any_instance_of(Api::V1::Admin::NativeTimePayApplicationsController)
+      .to receive(:impersonated_session?).and_return(true)
+    apply!(digest)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["error"]).to include("Exit Sign in as")
+    allow_any_instance_of(Api::V1::Admin::NativeTimePayApplicationsController)
+      .to receive(:impersonated_session?).and_call_original
+
+    apply!(digest, user: accountant)
+    expect(response).to have_http_status(:forbidden)
+    expect(PayrollItem.unscoped.where(pay_period_id: period.id)).to be_empty
+  end
+
+  it "answers 404 when the phone clock is off or the company is not a demo company" do
+    authorize_native_pay!(company, admin)
+    TenantScope.with_company(company.id) do
+      ModuleSwitch.turn_off!(company, Timekeeping::ShiftReview::SWITCH_KEY, actor: admin,
+        expected_id: setup[:activation].id, reason: "Switch off the rehearsal")
+    end
+
+    get path, headers: headers(admin)
+    expect(response).to have_http_status(:not_found)
+    expect(response.parsed_body["code"]).to eq("module_switched_off")
+    apply!("a" * 64)
+    expect(response).to have_http_status(:not_found)
+
+    real = create(:company, organization: organization, name: "Real Client", payroll_environment: "live")
+    real_period = TenantScope.with_company(real.id) do
+      create(:pay_period, company: real, start_date: NativeTimePayFixture::PERIOD_START,
+        end_date: NativeTimePayFixture::PERIOD_END, pay_date: NativeTimePayFixture::PAY_DATE, status: "draft")
+    end
+    post "/api/v1/admin/pay_periods/#{real_period.id}/native_time_pay",
+      params: { idempotency_key: "apply-real-0001", expected_manifest_digest: "a" * 64 }.to_json,
+      headers: headers(admin, target_company: real)
+    expect(response).to have_http_status(:not_found)
+    expect(response.parsed_body["code"]).to eq("module_switched_off")
+  end
+end

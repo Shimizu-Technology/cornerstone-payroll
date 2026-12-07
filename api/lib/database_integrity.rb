@@ -12,6 +12,7 @@ require_relative "../db/migrate/support/timekeeping_kiosk_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 require_relative "../db/migrate/support/payroll_source_seal_guards"
+require_relative "../db/migrate/support/native_time_pay_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -84,6 +85,7 @@ module DatabaseIntegrity
       TimekeepingKioskGuards.schema_sql +
       TimekeepingShiftReviewGuards.schema_sql +
       PayrollSourceSealGuards.schema_sql +
+      NativeTimePayGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema)
   end
 

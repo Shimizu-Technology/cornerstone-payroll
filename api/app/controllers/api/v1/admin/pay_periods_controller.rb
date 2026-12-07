@@ -1507,6 +1507,12 @@ module Api
           Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: current_user).any?
         end
 
+        # Payroll time can pay this run only with dated pay authorization.
+        def native_time_pay_available?(pay_period)
+          native_hours_preview_available?(pay_period) &&
+            NativeTimePayAuthorization.covering(pay_period.company_id, pay_period.start_date, pay_period.end_date).present?
+        end
+
         def pay_period_json(pay_period, include_items: false, list: false)
           agg = pay_period_aggregates(pay_period)
           lifecycle = pay_period_lifecycle_summary(pay_period)
@@ -1554,6 +1560,7 @@ module Api
             period_description: pay_period.period_description,
             hours_sources: (hours_sources_json(pay_period) unless list),
             native_hours_preview_available: (native_hours_preview_available?(pay_period) unless list),
+            native_time_pay_available: (native_time_pay_available?(pay_period) unless list),
             payroll_intake_source_types: pay_period.company.payroll_intake_source_types,
             payroll_intake_adapters: pay_period.company.payroll_intake_descriptors.map do |descriptor|
               effective = PayrollIntake::EffectiveSettings.for(
