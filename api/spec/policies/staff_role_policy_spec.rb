@@ -89,6 +89,11 @@ RSpec.describe StaffRolePolicy do
       end
     end
 
+    it "gates the Roles & access guide like the shift review it explains" do
+      expect(described_class.capability_for(controller_path: "api/v1/admin/timekeeping_roles_access", action_name: "show"))
+        .to eq(:manage_client_configuration)
+    end
+
     it "references real controller actions" do
       described_class::ACTION_CAPABILITIES.each_key do |endpoint|
         controller_path, action_name = endpoint.split("#", 2)

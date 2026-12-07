@@ -162,6 +162,17 @@ Rails.application.routes.draw do
         post "breaks/end", to: "kiosks#end_break"
       end if employee_routes
 
+      # Company-scoped time supervisor workspace (#874): team review and the
+      # Roles & access guide only.
+      namespace :supervisor, format: false do
+        get :context, to: "context#show"
+        get :roles_access, to: "roles_access#show"
+        get "timekeeping_reviews", to: "timekeeping_reviews#index"
+        get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
+        post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+      end if payroll_routes
+
       namespace :client do
         resources :support_access_logs, only: :index
         resource :employee_intake_settings, only: :show
@@ -389,7 +400,10 @@ Rails.application.routes.draw do
         post "pay_periods/:pay_period_id/entry_resolutions", to: "payroll_entry_resolutions#create"
         delete "pay_periods/:pay_period_id/entry_resolutions", to: "payroll_entry_resolutions#destroy"
         resources :payroll_standing_changes, only: [ :index, :create, :update ]
-        resource :pay_schedule_settings, only: [ :show, :update ]
+        resource :pay_schedule_settings, only: [ :show, :update ] do
+          get :payday_calendar
+          get :payday_proposal
+        end
         resource :payroll_go_live, only: [ :show ], controller: :payroll_go_live do
           post :preview_setup
           post :apply_setup
@@ -468,6 +482,7 @@ Rails.application.routes.draw do
             post "admin_users", to: "organizations#create_admin_user"
           end
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
+          resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
@@ -778,6 +793,7 @@ Rails.application.routes.draw do
         post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"
 
+        get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
@@ -814,6 +830,7 @@ Rails.application.routes.draw do
         post "payroll_job_retry", to: "pay_periods#retry_stuck_job"
         resources :pay_periods do
           post :review_wage_warning, on: :member
+          patch :supplemental_withholding_method, on: :member
 
           resource :aire_payroll_calendar, only: [ :show ], controller: :aire_payroll_calendars do
             post :publish

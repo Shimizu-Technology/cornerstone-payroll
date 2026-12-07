@@ -2596,13 +2596,15 @@ module Timekeeping
               fresh_actor.association(:organization).target = locked_organization if fresh_actor&.organization_id == locked_organization.id
               fresh_actor.association(:company).target = locked_company if fresh_actor&.company_id == locked_company.id
 
+              # A time supervisor reviews hours but never attests exceptions, even
+              # through a caller that skipped the controller capability check.
               unless Timekeeping::ShiftReview.can_review_company?(
                 user: fresh_actor,
                 company: locked_company,
                 request_method: "POST",
                 action_name: action_name,
                 controller_path: controller_path
-              )
+              ) && StaffRolePolicy.allowed?(fresh_actor, :manage_client_configuration, company: locked_company)
                 raise ForbiddenError.new(
                   "attestation_unauthorized",
                   "You are not authorized to attest timekeeping exceptions for this company."

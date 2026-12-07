@@ -3,6 +3,7 @@ import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CalendarClock, CheckCircle2, History, Scale } from 'lucide-react';
 import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
+import { PaydayCalendarCard } from '@/components/payroll/PaydayCalendarCard';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -360,6 +361,12 @@ export function PayScheduleSettings() {
             </CardContent>
           </Card>
         </fieldset>
+
+        {activeCompanyId != null && current.pay_schedule.id != null && current.pay_schedule.pay_date_rule !== 'manual' && (
+          // Remounts (and refetches) when a save changes the schedule or rule.
+          <PaydayCalendarCard key={`${current.pay_schedule.id}-${current.pay_schedule.effective_on}-${current.payday_rule?.rule}-${current.payday_rule?.calendar}`}
+            companyId={activeCompanyId} rule={current.payday_rule} />
+        )}
 
         <Card className="border-primary-100 bg-primary-50/30">
           <CardContent className="flex items-start gap-3 py-5"><History className="mt-0.5 h-5 w-5 shrink-0 text-primary-700" /><div><p className="font-semibold text-neutral-950">Saving creates a new effective-dated record</p><p className="mt-1 text-sm leading-6 text-neutral-600">Prior settings and completed payroll remain intact. This confirmation does not recalculate payroll, change historical dates, or add employee hours.</p></div></CardContent>

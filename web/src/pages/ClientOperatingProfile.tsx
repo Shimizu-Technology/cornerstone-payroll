@@ -1,10 +1,11 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { Info, LockKeyhole } from 'lucide-react';
+import { Info, LockKeyhole, RotateCcw } from 'lucide-react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { LIFECYCLE_MODE_KEY } from '@/services/staff-employee-lifecycle';
 import { BlockedLifecycleActivation, LifecyclePreflightSummary } from './employees/LifecycleModePreflight';
 import { useOptionalAuth } from '@/contexts/AuthContext';
+import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { CompanyModules } from './CompanyModules';
 import { useCompany } from '@/contexts/CompanyContext';
 import { Header } from '@/components/layout/Header';
@@ -19,13 +20,20 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/services/api';
 import {
-  operatingProfileApi, type CatalogEntry, type OperatingProfileResponse, type SettingValue, type Settings,
+  operatingProfileApi, type CatalogEntry, type LayeredSetting, type LayeredSettings, type OperatingProfileResponse, type SettingValue, type Settings,
 } from '@/services/operating-profile';
 import { readSettingValue as readValue, settingEdited } from '@/lib/operating-profile-settings';
+import { ProvenanceBadge } from '@/components/platform/layered/ProvenanceBadge';
+import { ProvenanceChangeDialog } from '@/components/platform/layered/ProvenanceChangeDialog';
+import { settingsFor, type ProvenanceChange } from '@/components/platform/layered/provenanceChange';
+import { SETTING_VALUE_LABELS, settingValueLabel } from '@/components/platform/layered/settingLabels';
+import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, organizationPackagePath } from '@/lib/routes';
 
 const sectionLabels: Record<string, string> = {
   core: 'Payroll setup',
   intake: 'Payroll intake',
+  payday: 'Paydays',
+  payroll: 'Payroll withholding',
   client_portal: 'Client portal',
   year_end: 'Year-end filing',
   employee_portal: 'Employee portal',
@@ -40,11 +48,17 @@ const settingValueLabels: Record<string, Record<string, string>> = {
     spike_email: 'Spike email',
     cornerstone_workbook: 'Cornerstone payroll workbook',
   },
+  'withholding.supplemental_method': {
+    flat_rate: 'Flat supplemental rate',
+    aggregate: 'Aggregate with regular pay',
+  },
   hours_source: {
     manual: 'Manual entry',
     connected_app: 'Connected time tracking (AIRE)',
     salaried_only: 'Salaried only',
   },
+  'payday.non_business_day_rule': SETTING_VALUE_LABELS['payday.non_business_day_rule'],
+  'payday.calendar': SETTING_VALUE_LABELS['payday.calendar'],
   [LIFECYCLE_MODE_KEY]: {
     approval_first: 'Cornerstone approves first',
     client_managed: 'Client manages, Cornerstone verifies',
@@ -61,12 +75,94 @@ function settingLabel(value: string, fieldId?: string) {
 
 function draftFor(data: OperatingProfileResponse): Settings {
   const version = data.history[0] ?? data.effective;
+  // Firm-defaultable settings start from what payroll resolves (layered_settings): a version that
+  // inherits a value stores nothing for it, so its options alone would show the platform default and
+  // a save would turn the inherited value into an override. A scheduled version keeps its own values.
+  const scheduled = version.effective_on > data.as_of;
+  const layered = new Map((data.layered_settings?.settings ?? []).map((setting) => [setting.key, setting.value]));
   return Object.fromEntries(data.catalog.map((field) => {
     const value: unknown = field.storage === 'column'
       ? version[field.id as keyof typeof version]
       : field.id.split('.').reduce<unknown>((node, key) => (node as Record<string, unknown> | null)?.[key], version.options);
+    if (layered.has(field.id) && !(scheduled && value !== undefined)) return [field.id, layered.get(field.id) as SettingValue];
     return [field.id, (value === undefined ? field.default : value) as SettingValue];
   }));
+}
+
+const DORMANT_PORTAL: Record<string, { flag: 'client_portal_enabled' | 'employee_portal_enabled'; portal: string }> = {
+  'client_portal.sensitive_documents_visible': { flag: 'client_portal_enabled', portal: 'client portal' },
+  'employee_portal.former_access_years': { flag: 'employee_portal_enabled', portal: 'employee app' },
+};
+
+/** Under a firm-defaultable setting: where its value comes from, Reset to inherited, and when a portal preference applies. */
+function LayeredSettingMeta({ setting, legacyPinned, edited, canReset, portalOff, onReset }: {
+  setting: LayeredSetting; legacyPinned: boolean; edited: boolean; canReset: boolean; portalOff: string | null; onReset: () => void;
+}) {
+  // A legacy-pinned client's pay settings can show the workbook or adapter layer they came from; those reset one at a time too.
+  const resettable = setting.explicit_override || setting.provenance_key === 'legacy_pinned'
+    || (legacyPinned && (setting.provenance_key === 'workbook' || setting.provenance_key === 'adapter'));
+  const differs = JSON.stringify(setting.value) !== JSON.stringify(setting.inherited_value);
+  return (
+    <div data-setting-meta={setting.key} className="mt-1.5 space-y-1.5 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <ProvenanceBadge provenance={setting.provenance_key} label={setting.provenance} />
+        {resettable && canReset && (
+          <Button type="button" variant="ghost" size="sm" aria-label={`Reset ${setting.label} to inherited`} onClick={onReset}>
+            <RotateCcw aria-hidden="true" className="mr-1 h-4 w-4" />Reset to inherited
+          </Button>
+        )}
+      </div>
+      {resettable && (
+        <p className="text-neutral-600">
+          {differs ? `Inherited value: ${settingValueLabel(setting.key, setting.inherited_value)}.` : 'Same as the inherited value; resetting keeps it and follows future firm changes.'}
+          {setting.pay_calc && differs ? ' Resetting changes pay, so it starts at a draft pay period.' : ''}
+        </p>
+      )}
+      {edited && setting.inherits && <p className="text-neutral-700">Saving makes this a client override; it then stays put when the firm default changes.</p>}
+      {portalOff && <p className="text-neutral-700">The {portalOff} is off. You can still set this now; it takes effect once the {portalOff} is turned on.</p>}
+    </div>
+  );
+}
+
+/** How this client's firm-defaultable settings relate to the firm's, with Adopt firm defaults for a legacy-pinned client (UX-04). */
+function FirmDefaultsCard({ layered, companyId, canAdopt, onAdopt }: {
+  layered: LayeredSettings; companyId: number; canAdopt: boolean; onAdopt: () => void;
+}) {
+  const auth = useOptionalAuth();
+  // The client's own grants, so delegated Client management staff get the checklist link too.
+  const canConfigureChecklist = useOptionalSelectedCompanyCapability('manage_client_configuration', companyId);
+  const overrides = layered.settings.filter((setting) => setting.explicit_override).length;
+  // Name the layers the inherited settings actually come from (firm, plan, workbook, adapter or platform).
+  const sources = [...new Set(layered.settings.filter((setting) => !setting.explicit_override).map((setting) => setting.provenance))];
+  const sourceText = sources.length ? sources.join(', ') : 'the layers above this client';
+  return (
+    <Card>
+      <CardHeader><CardTitle>Firm defaults</CardTitle></CardHeader>
+      <CardContent className="space-y-3 text-sm text-neutral-700">
+        {layered.legacy_pinned ? (
+          <Alert tone="warning" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <span>This client is kept at its earlier values (Legacy pinned), so the firm’s defaults don’t apply to it yet. Adopting makes every firm-defaultable setting follow the firm.</span>
+            {canAdopt && <Button type="button" variant="outline" className="flex-none" onClick={onAdopt}>Adopt firm defaults</Button>}
+          </Alert>
+        ) : (
+          <p>{overrides === 0
+            ? `Every firm-defaultable setting is inherited (${sourceText}).`
+            : `${overrides} firm-defaultable ${overrides === 1 ? 'setting is' : 'settings are'} this client’s own value (Client override)${overrides < layered.settings.length ? `; the rest are inherited (${sourceText})` : ''}.`}</p>
+        )}
+        <p>{layered.firm_default
+          ? `Firm defaults version ${layered.firm_default.version} has been in effect since ${formatDate(layered.firm_default.effective_on)} · Guam (ChST).`
+          : 'The firm hasn’t set any defaults, so inherited settings use the platform defaults.'}</p>
+        <p className="flex flex-wrap gap-x-4 gap-y-1">
+          {auth?.hasCapability('manage_organization_modules')
+            ? <Link className="font-medium text-primary-800 underline underline-offset-4" to={organizationPackagePath(FIRM_DEFAULTS_TAB)}>Firm configuration defaults</Link>
+            : <span>An organization admin manages the firm defaults.</span>}
+          {canConfigureChecklist && (
+            <Link className="font-medium text-primary-800 underline underline-offset-4" to={companyCloseoutChecklistPath(companyId)}>Close-out checklist</Link>
+          )}
+        </p>
+      </CardContent>
+    </Card>
+  );
 }
 
 function PrimaryHoursSourceForm({ sources, editable, companyId, onSaved }: {
@@ -294,6 +390,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const [saved, setSaved] = useState('');
   const [error, setError] = useState<{ message: string; stale: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [provenanceChange, setProvenanceChange] = useState<ProvenanceChange | null>(null);
   const rulesFormatKey = 'intake_rules_format';
   const rulesFormat = (settings: Settings) => {
     const format = settings[rulesFormatKey];
@@ -346,6 +443,29 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const saveBlocked = modeBlocked || overtimeBlocked;
   const latest = profile.history[0];
   const correctionDate = latest?.version > 1 && latest.effective_on > profile.as_of ? latest.effective_on : null;
+  const layered = profile.layered_settings;
+  const layeredByKey = new Map((layered?.settings ?? []).map((setting) => [setting.key, setting]));
+  const canAdopt = Boolean(layered?.settings.length) && layered!.settings.every((setting) => profile.editable_keys.includes(setting.key));
+
+  /** A reset or adoption saved: show the new profile, keeping any other unsaved edits in the form. */
+  function provenanceSaved(updated: OperatingProfileResponse, message: string) {
+    const touched = new Set(provenanceChange && layered ? settingsFor(provenanceChange, layered.settings).map((setting) => setting.key) : []);
+    setProfile(updated);
+    setDraft((current) => {
+      const next = draftFor(updated);
+      for (const field of updated.catalog) {
+        if (touched.has(field.id)) continue;
+        if (settingEdited(field, current[field.id], baseline[field.id])) next[field.id] = current[field.id];
+      }
+      return next;
+    });
+    // A reset or adoption of the overtime pair replaces any unsaved workbook overtime edit, so a later save can't put it back.
+    setWorkbookOvertimeEdits((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !touched.has(key))));
+    setProvenanceChange(null);
+    setError(null);
+    setSaved(message);
+    requestAnimationFrame(() => savedNotice.current?.focus());
+  }
 
   function updateDraft(next: Settings) {
     if (rulesFormat(next) !== rulesFormat(draft)) {
@@ -449,6 +569,9 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
               : <p className="text-sm text-neutral-600">No configuration gaps detected.</p>}
           </CardContent>
         </Card>
+        {layered && <FirmDefaultsCard layered={layered} companyId={companyId} canAdopt={canAdopt} onAdopt={() => setProvenanceChange({ kind: 'adopt' })} />}
+        {provenanceChange && layered && <ProvenanceChangeDialog change={provenanceChange} profile={profile} companyId={companyId}
+          onClose={() => setProvenanceChange(null)} onDone={provenanceSaved} />}
         {profile.hours_sources && <PrimaryHoursSourceForm sources={profile.hours_sources}
           editable={profile.editable_keys.includes('hours_source')} companyId={companyId}
           onSaved={updated => setProfile(current => ({ ...current, hours_sources: updated.hours_sources }))} />}
@@ -477,6 +600,12 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                           />
                         ) : <SettingControl field={field} value={field.id === rulesFormatKey ? rulesFormat(draft) : formValues[field.id]} editable={editable(field.id)}
                           locked={profile.locked_keys.includes(field.id)} onChange={(value) => changeSetting(field, value)} />}
+                        {layeredByKey.has(field.id) && (
+                          <LayeredSettingMeta setting={layeredByKey.get(field.id)!} legacyPinned={layered?.legacy_pinned === true} canReset={editable(field.id)}
+                            edited={settingEdited(field, formValues[field.id], baseline[field.id])}
+                            portalOff={DORMANT_PORTAL[field.id] && !formValues[DORMANT_PORTAL[field.id].flag] ? DORMANT_PORTAL[field.id].portal : null}
+                            onReset={() => setProvenanceChange({ kind: 'reset', key: field.id })} />
+                        )}
                         {field.id === LIFECYCLE_MODE_KEY && preflight && <LifecyclePreflightSummary checks={preflight} companyId={companyId} />}
                         {field.id === 'offering' && presetNote && <p role="status" className="mt-2 text-sm text-neutral-600">{presetNote}</p>}
                       </div>

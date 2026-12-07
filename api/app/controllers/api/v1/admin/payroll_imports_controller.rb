@@ -91,7 +91,7 @@ module Api
               error: e.message,
               details: { replacement_required: true, current_package: replacement_package_json(e.current_session) }
             }, status: :unprocessable_entity
-          rescue ArgumentError => e
+          rescue ArgumentError, ClientDocumentScanner::Blocked => e
             render json: { error: e.message }, status: :unprocessable_entity
           rescue StandardError => e
             Rails.logger.error("[PayrollImportsController#preview] #{e.class}: #{e.message}")
@@ -126,7 +126,7 @@ module Api
           # unconfirmed reviews re-resolve the company's configured default tip treatment.
           import_record = persist_preview(package_result, nil, nil)
           render json: preview_response(import_record, package_result)
-        rescue PayrollIntake::PreviewService::ReplacementRequiredError, ArgumentError => e
+        rescue PayrollIntake::PreviewService::ReplacementRequiredError, ArgumentError, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue StandardError => e
           Rails.logger.error("[PayrollImportsController#rematch] #{e.class}: #{e.message}")
@@ -173,7 +173,7 @@ module Api
           # unconfirmed reviews re-resolve the company's configured default tip treatment.
           import_record = persist_preview(package_result, nil, nil)
           render json: preview_response(import_record, package_result)
-        rescue PayrollIntake::PreviewService::ReplacementRequiredError, ArgumentError => e
+        rescue PayrollIntake::PreviewService::ReplacementRequiredError, ArgumentError, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue StandardError => e
           Rails.logger.error("[PayrollImportsController#remove_source] #{e.class}: #{e.message}")
@@ -457,7 +457,7 @@ module Api
               manual_review_warnings: client_changes&.manual_review_warnings || [],
               pay_period: pay_period_json(@pay_period.reload)
             }
-          rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError => e
+          rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError, ClientDocumentScanner::Blocked => e
             import_record&.update(status: "previewed", validation_errors: [ e.message ])
             render json: { error: e.message }, status: :unprocessable_entity
           rescue HoursSources::Write::Conflict
@@ -524,7 +524,7 @@ module Api
           end
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Portal submission not found for this company and period" }, status: :not_found
-        rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError => e
+        rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue StandardError => e
           Rails.logger.error("[PayrollImportsController#preview_portal_submission] #{e.class}: #{e.message}")

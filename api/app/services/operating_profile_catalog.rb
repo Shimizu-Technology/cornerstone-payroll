@@ -65,6 +65,7 @@ class OperatingProfileCatalog
   TIPS_DEFAULTS = %w[paid_in_check already_paid_out].freeze
   OVERTIME_MODES = %w[source_reports weekly_split total_as_regular_warn_over_80 daily_records].freeze
   WORKWEEK_ALIGNMENTS = %w[aligned warn_if_offset].freeze
+  SUPPLEMENTAL_WITHHOLDING_METHODS = %w[flat_rate aggregate].freeze
   CONFIGURABLE_REVIEW_FIRST_GROUPS = %w[profile contact address pay termination].freeze
   ALWAYS_REVIEWED_GROUPS = %w[bank w4 identity].freeze
   ALL_REVIEW_FIRST_GROUPS = (CONFIGURABLE_REVIEW_FIRST_GROUPS + ALWAYS_REVIEWED_GROUPS).freeze
@@ -246,6 +247,20 @@ class OperatingProfileCatalog
       what: "Controls how intake handles a pay period whose start weekday differs from the client's saved legal workweek.",
       example: "warn_if_offset for MoSa's where Revel splits overtime; aligned when Payroll calculates weekly overtime itself.",
       effect: "Determines whether an offset pay period blocks weekly overtime calculation or proceeds with an explicit warning.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: "withholding.supplemental_method",
+      label: "Bonus and commission withholding",
+      section: "payroll",
+      storage: :option,
+      type: "enum",
+      default: "flat_rate",
+      allowed: SUPPLEMENTAL_WITHHOLDING_METHODS,
+      capability: :manage_client_configuration,
+      what: "How income tax is withheld on bonus and commission runs paid separately from regular wages (IRS Pub. 15 section 7, applied to Guam territorial income tax).",
+      example: "flat_rate withholds 22% of a separate bonus; aggregate adds the bonus to the most recent regular paycheck and withholds the difference.",
+      effect: "flat_rate falls back to aggregate for an employee with no income tax withheld from regular pay this year or last. Back-pay runs always use aggregate, off-cycle tips are combined with regular pay, and 37% always applies above $1 million of supplemental wages in a year. A draft run can override this with a reason.",
       requires: [].freeze
     ),
     Entry.new(
@@ -487,6 +502,41 @@ class OperatingProfileCatalog
       requires: [ "employee_portal_enabled" ].freeze
     ),
     Entry.new(
+      id: PaydayRule::RULE_SETTING,
+      label: "If payday falls on a weekend or bank holiday",
+      section: "payday",
+      storage: :option,
+      type: "enum",
+      default: PaydayRule::DEFAULT_RULE,
+      allowed: PaydayRule::RULES,
+      capability: :manage_client_configuration,
+      what: "Moves a scheduled payday that falls on a weekend or bank holiday. keep_in_calendar_year pays the business day before, " \
+        "unless that moves the payday into the prior calendar year; then it pays the business day after if that is still within " \
+        "7 days of the period end (22 GCA § 3201), and otherwise asks staff to confirm the year change. A payday never changes " \
+        "calendar year without staff confirming it.",
+      example: "keep_in_calendar_year (recommended default, Dec 7, 2026); no_shift keeps the scheduled date, as before this setting.",
+      effect: "Sets the pay date proposed for new pay periods and payday edits. Existing pay periods keep their stored pay dates. " \
+        "Companies that existed before this setting keep scheduled dates (no_shift) until staff choose a rule for them; " \
+        "companies added later follow the firm default, or keep_in_calendar_year.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: PaydayRule::CALENDAR_SETTING,
+      label: "Bank closure calendar for paydays",
+      section: "payday",
+      storage: :option,
+      type: "enum",
+      default: BankingCalendar::DEFAULT_CALENDAR,
+      allowed: BankingCalendar::CALENDARS,
+      capability: :manage_client_configuration,
+      what: "Which days count as bank closures for paydays. fed_and_guam closes on Federal Reserve holidays and Guam legal holidays " \
+        "(Liberation Day, All Souls' Day, Our Lady of Camarin Day, Guam History and CHamoru Heritage Day, and Guam's observed " \
+        "Fridays). fed_only closes on Federal Reserve holidays only; the Federal Reserve is open the Friday before a Saturday holiday.",
+      example: "fed_and_guam (default) unless the client's bank posts deposits on Guam-only holidays.",
+      effect: "Decides which scheduled paydays the payday rule moves.",
+      requires: [].freeze
+    ),
+    Entry.new(
       id: "year_end.kind_of_employer",
       label: "Year-end kind of employer (W-3SS / EFW2)",
       section: "year_end",
@@ -586,6 +636,13 @@ class OperatingProfileCatalog
     )
   ].freeze
 
+  # Settings a profile version leaves unset until staff choose them for the
+  # client. Unset reads through ClientOperatingProfile#option_value: the
+  # company's stored baseline (no_shift for every company that predates the
+  # setting), else the firm default, else the platform default. A save that
+  # doesn't change an unset value leaves it unset, so it keeps following them.
+  FOLLOWS_DEFAULT_IDS = [ PaydayRule::RULE_SETTING ].freeze
+
   BY_ID = ENTRIES.index_by(&:id).freeze
   COLUMN_ENTRIES = ENTRIES.select(&:column?).freeze
   OPTION_ENTRIES = ENTRIES.select(&:option?).freeze
@@ -659,6 +716,7 @@ class OperatingProfileCatalog
       OPTION_ENTRIES.each do |entry|
         # Leave the opt-in absent from existing and legacy profiles while it is off.
         next if entry.id == BOX12_PROPOSALS_OPTION
+        next if FOLLOWS_DEFAULT_IDS.include?(entry.id)
 
         write_nested_value(result, entry.path, deep_dup_value(entry.default))
       end
@@ -667,7 +725,7 @@ class OperatingProfileCatalog
 
     def resolve_options(raw_options)
       resolved = default_options
-      return resolved unless raw_options.is_a?(Hash)
+      raw_options = {} unless raw_options.is_a?(Hash)
 
       OPTION_ENTRIES.each do |entry|
         found, value = fetch_nested_value(raw_options, entry.path)
@@ -685,19 +743,35 @@ class OperatingProfileCatalog
       deep_dup_value(entry.default)
     end
 
-    def values_for(profile, on: profile.effective_on)
+    def option_stored?(raw_options, id)
+      raw_options.is_a?(Hash) && fetch_nested_value(raw_options, OPTION_BY_ID.fetch(id.to_s).path).first
+    end
+
+    # default_on: the date an unset follows-default setting resolves on (its
+    # firm default is dated), so two versions compared on one date agree.
+    def values_for(profile, on: profile.effective_on, default_on: on)
       options = profile.inherits_legacy_workbook_defaults? ? profile.resolved_options(on: on) : profile.options
       ENTRIES.to_h do |entry|
-        [ entry.id, entry.column? ? profile.public_send(entry.id) : option_value(options, entry.id) ]
+        value = if entry.column? then profile.public_send(entry.id)
+        elsif FOLLOWS_DEFAULT_IDS.include?(entry.id) then profile.option_value(entry.id, on: default_on)
+        else option_value(options, entry.id)
+        end
+        [ entry.id, value ]
       end
     end
 
-    def attributes_from(values, inherit_workbook_defaults: false)
+    # previous: the version the values start from. A follows-default setting
+    # it left unset stays unset when the values keep what it resolved to,
+    # unless the new version makes it an explicit override (explicit_keys):
+    # an override stores its value, so it no longer tracks firm defaults.
+    def attributes_from(values, inherit_workbook_defaults: false, previous: nil, before: nil, explicit_keys: [])
       columns = values.slice(*column_ids)
       options = {}
       OPTION_ENTRIES.each do |entry|
         value = values.fetch(entry.id)
         next if entry.id == BOX12_PROPOSALS_OPTION && value == false
+        next if FOLLOWS_DEFAULT_IDS.include?(entry.id) && previous && before && !Array(explicit_keys).include?(entry.id) &&
+          !option_stored?(previous.options, entry.id) && before[entry.id] == value
 
         write_nested_value(options, entry.path, value)
       end

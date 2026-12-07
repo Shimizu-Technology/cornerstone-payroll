@@ -120,6 +120,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 }
 
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
+import type { AuthEntitlements } from './platform-entitlements';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
@@ -1206,6 +1207,10 @@ export interface TaxConfig {
   medicare_rate: number;
   additional_medicare_rate: number;
   additional_medicare_threshold: number;
+  // Decimal strings (#1057).
+  supplemental_flat_rate: string;
+  supplemental_mandatory_rate: string;
+  supplemental_mandatory_threshold: string;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -1741,6 +1746,10 @@ export const payPeriodsApi = {
     api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
       `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }
     ),
+  setSupplementalWithholdingMethod: (id: number, companyId: number, method: import('@/types').SupplementalWithholdingMethod | null, reason: string) =>
+    api.patch<PayPeriodResponse>(
+      `/admin/pay_periods/${id}/supplemental_withholding_method`, { supplemental_withholding_method: method, reason }, { companyId }
+    ),
   publishAireCalendar: (id: number) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; created: boolean }>(
       `/admin/pay_periods/${id}/aire_payroll_calendar/publish`
@@ -1891,10 +1900,12 @@ export const payPeriodsApi = {
     api.get<{ payroll_liability_reconciliation: PayrollLiabilityReconciliation }>(
       `/admin/pay_periods/${id}/payroll_liabilities`
     ),
-  create: (data: { start_date: string; end_date: string; pay_date: string; notes?: string; starting_check_number?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }) =>
-    api.post<PayPeriodResponse>('/admin/pay_periods', { pay_period: data }),
-  update: (id: number, data: { start_date?: string; end_date?: string; pay_date?: string; notes?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }) =>
-    api.patch<PayPeriodResponse>(`/admin/pay_periods/${id}`, { pay_period: data }),
+  // confirmPayDate: staff confirmed a payday in another calendar year than the
+  // scheduled one, or a date the payday rule only proposed.
+  create: (data: { start_date: string; end_date: string; pay_date: string; notes?: string; starting_check_number?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }, confirmPayDate = false) =>
+    api.post<PayPeriodResponse>('/admin/pay_periods', { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }),
+  update: (id: number, data: { start_date?: string; end_date?: string; pay_date?: string; notes?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }, confirmPayDate = false) =>
+    api.patch<PayPeriodResponse>(`/admin/pay_periods/${id}`, { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }),
   delete: (id: number) =>
     api.delete<void>(`/admin/pay_periods/${id}`),
   runPayroll: (id: number, data?: { source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
@@ -4958,6 +4969,7 @@ interface AuthApiUser {
   company_id: number | null;
   company_name: string | null;
   employee_app_url?: string | null;
+  employee_app_urls?: { company_id: number; company_name: string; url: string }[];
   tax_staff_entrance_url?: string | null;
   home_company_id: number | null;
   assigned_company_ids: number[];
@@ -5145,12 +5157,60 @@ export interface CompanyWorkweekSetting {
   notes?: string | null;
 }
 
+export type PaydayRuleKey = 'keep_in_calendar_year' | 'previous_business_day' | 'next_business_day' | 'no_shift';
+export type PaydayCalendarKey = 'fed_and_guam' | 'fed_only';
+
+export interface PaydayDecision {
+  scheduled_on: string;
+  pay_on: string;
+  // 'recorded' only in year calendars: a saved pay period's stored date.
+  status: 'on_schedule' | 'kept' | 'shifted' | 'needs_decision' | 'calendar_unavailable' | 'recorded';
+  pay_period_id?: number;
+  rule: PaydayRuleKey;
+  rule_label: string;
+  calendar: PaydayCalendarKey;
+  closure: string | null;
+  reason: string | null;
+  year_change: boolean;
+  requires_confirmation: boolean;
+  previous_on: string | null;
+  next_on: string | null;
+  limit_on: string | null;
+  floor_on: string | null;
+  period_end: string;
+}
+
+export interface PaydayCountFlag {
+  code: 'extra_payday' | 'short_payday_year';
+  year: number;
+  count: number;
+  expected: number;
+  message: string;
+  salary_choice?: string;
+}
+
+export interface PaydayYearCalendar {
+  year: number;
+  frequency: string;
+  rule: PaydayRuleKey;
+  rule_label: string;
+  calendar: PaydayCalendarKey;
+  pay_dates: PaydayDecision[];
+  count: number;
+  scheduled_count: number;
+  expected_count: number | null;
+  flags: PaydayCountFlag[];
+  schedule_effective_on: string;
+  schedule_ends_on: string | null;
+}
+
 export interface PayScheduleSettingsResponse {
   pay_schedule_settings: {
     pay_schedule: CompanyPayScheduleSetting;
     upcoming_pay_schedule?: CompanyPayScheduleSetting | null;
     aire_connected?: boolean;
     workweek: CompanyWorkweekSetting;
+    payday_rule?: { rule: PaydayRuleKey; rule_label: string; calendar: PaydayCalendarKey };
   };
 }
 
@@ -5162,6 +5222,12 @@ export const payScheduleSettingsApi = {
     pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on'>;
     workweek: Pick<CompanyWorkweekSetting, 'starts_on_weekday' | 'starts_at_minutes' | 'timezone' | 'notes'>;
   }) => api.put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
+  paydayProposal: (startDate: string, endDate: string) =>
+    api.get<{ payday_decision: PaydayDecision | null; pay_count?: { year: number; count: number; expected_count: number | null; flags: PaydayCountFlag[] } | null }>(
+      '/admin/pay_schedule_settings/payday_proposal', { start_date: startDate, end_date: endDate }
+    ),
+  paydayCalendar: (year: number) =>
+    api.get<{ payday_calendar: PaydayYearCalendar | null; reason?: string }>('/admin/pay_schedule_settings/payday_calendar', { year }),
 };
 
 // Initialize from localStorage on module load
@@ -7598,6 +7664,11 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'prior-provider-history:',
   'pay-item-draft:',
   'shared-pay-field-draft:',
+  'company-package-draft:',
+  'organization-package-draft:',
+  'firm-defaults-draft:',
+  'firm-checklist-draft:',
+  'company-checklist-draft:',
 ] as const;
 
 // Auth
@@ -7613,12 +7684,13 @@ export function clearPriorProviderDrafts(): void {
 }
 
 type AuthMeResponse =
-  | { user: AuthApiUser; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never }
+  | { user: AuthApiUser; entitlements?: AuthEntitlements | null; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };
 
 export const authApi = {
-  me: (authToken?: string | null) => api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken }),
+  me: (authToken?: string | null, companyId?: number) =>
+    api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken, ...(companyId === undefined ? {} : { companyId }) }),
   createCableTicket: (companyId: number) => api.post<{ ticket: string; expires_in: number }>('/cable_ticket', undefined, { companyId, notifyMaintenance: false }),
   login: (token: string) => {
     api.setAuthToken(token);

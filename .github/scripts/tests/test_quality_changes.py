@@ -795,22 +795,23 @@ class OperatorArtifactSafetyFastPathTest(unittest.TestCase):
 class QualityWorkflowInvariantsTest(unittest.TestCase):
     WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "quality.yml"
 
-    def _load_workflow(self):
+    def _load_workflow(self, path=None):
+        path = path or self.WORKFLOW_PATH
         try:
             import yaml  # type: ignore
-            return yaml.safe_load(self.WORKFLOW_PATH.read_text(encoding="utf-8"))
+            return yaml.safe_load(path.read_text(encoding="utf-8"))
         except ImportError:
             pass
         for cmd in (
-            ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(self.WORKFLOW_PATH)],
-            ["yq", "-o=json", ".", str(self.WORKFLOW_PATH)],
+            ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(path)],
+            ["yq", "-o=json", ".", str(path)],
         ):
             try:
                 rendered = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
                 return json.loads(rendered)
             except (FileNotFoundError, subprocess.CalledProcessError):
                 continue
-        self.fail("Could not parse quality.yml with PyYAML, ruby, or yq")
+        self.fail(f"Could not parse {path.name} with PyYAML, ruby, or yq")
 
     def test_required_check_names_merge_group_and_container_shell(self):
         wf = self._load_workflow()
@@ -829,6 +830,9 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertNotIn("employee-webkit", jobs)
         self.assertIn("frontend-gate", jobs)
         self.assertIn("frontend-e2e", jobs)
+        self.assertIn("kiosk-e2e", jobs)
+        self.assertIn("kiosk-e2e", jobs["frontend"]["needs"])
+        self.assertEqual(jobs["kiosk-e2e"]["container"]["image"], jobs["frontend-e2e"]["container"]["image"])
 
         # Every container job must set defaults.run.shell: bash.
         for job_id, job in jobs.items():
@@ -852,6 +856,37 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
             "packages"
         ]["node_modules/@playwright/test"]["version"]
         self.assertEqual(image_version, lock_version)
+
+        # kiosk-e2e pins the same container and checks it the same way.
+        kiosk = jobs["kiosk-e2e"]
+        kiosk_guards = [
+            step for step in kiosk["steps"]
+            if step.get("name") == "Verify Playwright container matches package-lock.json"
+        ]
+        self.assertEqual(len(kiosk_guards), 1)
+        self.assertEqual(kiosk_guards[0]["env"]["PLAYWRIGHT_IMAGE_VERSION"], image_version)
+
+        # Its matrix runs exactly the kiosk-* projects in playwright.config.ts, each shard set
+        # complete (1/n .. n/n), with only the employee server and failure evidence uploaded.
+        config = (REPO_ROOT / "web" / "playwright.config.ts").read_text(encoding="utf-8")
+        config_projects = set(re.findall(r"name: '(kiosk-[a-z0-9-]+)'", config))
+        self.assertTrue(config_projects, "playwright.config.ts defines kiosk projects")
+        shards = {}
+        for entry in kiosk["strategy"]["matrix"]["include"]:
+            index, total = (int(n) for n in str(entry["shard"]).split("/"))
+            shards.setdefault(entry["project"], []).append((index, total))
+        self.assertEqual(set(shards), config_projects)
+        for project, entries in shards.items():
+            total = entries[0][1]
+            self.assertEqual(sorted(entries), [(i, total) for i in range(1, total + 1)], project)
+        run_steps = [step for step in kiosk["steps"] if step.get("name") == "Kiosk E2E"]
+        self.assertEqual(len(run_steps), 1)
+        self.assertIn('--shard="${{ matrix.shard }}"', run_steps[0]["run"])
+        self.assertEqual(run_steps[0]["env"]["E2E_KIOSK_ONLY"], "1")
+        uploads = [step for step in kiosk["steps"] if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
+        self.assertEqual(len(uploads), 1)
+        self.assertEqual(uploads[0].get("if"), "failure()")
+        self.assertIn("web/test-results", uploads[0]["with"]["path"])
 
         # Backend aggregator must run the lightweight operator artifact safety scan on fast paths.
         fast_path_scan_steps = [
@@ -925,8 +960,10 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
 
         verify_steps = [s for s in jobs["backend"]["steps"] if "quality_rspec.py verify" in str(s.get("run", ""))]
         self.assertEqual(len(verify_steps), 1)
-        self.assertIn("--count 6", verify_steps[0]["run"])
-        self.assertIn("--groups 2", verify_steps[0]["run"])
+        # The verified shard count must always be groups x workers, or coverage proof fails closed.
+        shards = int(specs_job["env"]["RSPEC_GROUPS"]) * int(specs_job["env"]["RSPEC_WORKERS"])
+        self.assertIn(f"--count {shards} ", verify_steps[0]["run"])
+        self.assertIn(f"--groups {specs_job['env']['RSPEC_GROUPS']}", verify_steps[0]["run"])
 
         # Timings key is pinned once in `changes` so both shard runners compute identical partitions.
         self.assertIn("rspec_timings_key", jobs["changes"]["outputs"])
@@ -934,6 +971,56 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertEqual(len(restore_steps), 1)
         self.assertEqual(restore_steps[0]["with"]["key"], "${{ needs.changes.outputs.rspec_timings_key }}")
         self.assertNotIn("restore-keys", restore_steps[0]["with"])
+
+    def test_rspec_timings_refresh_writes_the_cache_quality_restores(self):
+        wf = self._load_workflow()
+        refresh = self._load_workflow(REPO_ROOT / ".github" / "workflows" / "rspec-timings-refresh.yml")
+        jobs = wf["jobs"]
+        restore = next(
+            step for step in jobs["changes"]["steps"]
+            if str(step.get("uses", "")).startswith("actions/cache/restore@") and step.get("id") == "rspec_timings"
+        )
+        save = next(
+            step for step in refresh["jobs"]["refresh"]["steps"]
+            if str(step.get("uses", "")).startswith("actions/cache/save@")
+        )
+        # A cache's path is part of its version: a different path would never be restored.
+        self.assertEqual(save["with"]["path"], restore["with"]["path"])
+        self.assertTrue(save["with"]["key"].startswith(restore["with"]["restore-keys"]))
+        triggers = refresh.get("on") or refresh.get(True) or refresh.get("true")
+        self.assertEqual(triggers["workflow_run"]["workflows"], [wf["name"]])
+        # Only a successful merge-group run on main's ref may refresh the shared timings.
+        condition = refresh["jobs"]["refresh"]["if"]
+        for expected in ("refs/heads/main", "workflow_run.event == 'merge_group'", "conclusion == 'success'"):
+            self.assertIn(expected, condition)
+
+    def test_web_gate_bundle_script_matches_build_without_the_second_typecheck(self):
+        scripts = json.loads((REPO_ROOT / "web" / "package.json").read_text(encoding="utf-8"))["scripts"]
+        self.assertEqual(scripts["build"], "tsc -b && vite build")
+        # `npm run build` runs postbuild; the gate's build:bundle must do the same without `tsc -b`.
+        self.assertEqual(scripts["build:bundle"], f"vite build && {scripts['postbuild']}")
+        self.assertIn("npm run build:bundle", (REPO_ROOT / "web" / "scripts" / "gate.sh").read_text(encoding="utf-8"))
+
+    def test_staging_v2_configuration_leaves_main_pushes_but_keeps_the_staging_gate(self):
+        wf = self._load_workflow()
+        job = wf["jobs"]["staging-v2-configuration"]
+        # ops/staging-v2/pair_evidence.py requires this exact job name on staging-v2 runs.
+        self.assertEqual(job["name"], "Staging v2 configuration")
+        for expected in ("refs/heads/staging-v2", "github.base_ref == 'staging-v2'", "workflow_dispatch"):
+            self.assertIn(expected, job["if"])
+        self.assertNotIn("refs/heads/main", job["if"])
+        self.assertNotIn("github.event_name == 'push' ||", job["if"])
+        self.assertIn("staging-v2-configuration", wf["jobs"]["publish-staging-v2-images"]["needs"])
+        self.assertIn("staging-v2-configuration", wf["jobs"]["connected-payroll"]["needs"])
+
+        main_side = self._load_workflow(REPO_ROOT / ".github" / "workflows" / "staging-v2-config.yml")
+        triggers = main_side.get("on") or main_side.get(True) or main_side.get("true")
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertIn("ops/staging-v2/**", triggers["push"]["paths"])
+        self.assertEqual(triggers["push"]["paths"], triggers["pull_request"]["paths"])
+        # The same shared checks run in both places.
+        for workflow in (wf["jobs"]["staging-v2-configuration"], main_side["jobs"]["staging-v2-config"]):
+            self.assertIn("./.github/actions/staging-v2-config", [step.get("uses") for step in workflow["steps"]])
 
     def test_frontend_aggregator_script_fail_closed_matrix(self):
         wf = self._load_workflow()
@@ -966,8 +1053,19 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
             ("pull_request", "success", "true", "pr-full", "skipped", "success", False),
             ("pull_request", "success", "", "pr-full", "success", "success", False),
         ]
-        for event, changes, needed, reason, gate, e2e, expect_ok in cases:
-            with self.subTest(event=event, changes=changes, needed=needed, reason=reason, gate=gate, e2e=e2e):
+        # The kiosk shards report like frontend-e2e: mirror it, then fail on any kiosk-only problem.
+        cases = [(event, changes, needed, reason, gate, e2e, e2e, ok) for event, changes, needed, reason, gate, e2e, ok in cases]
+        cases += [
+            # (event, changes, needed, reason, gate, e2e, kiosk, expect_ok)
+            ("pull_request", "success", "true", "pr-full", "success", "success", "failure", False),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "cancelled", False),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "skipped", False),
+            ("merge_group", "success", "true", "merge-group", "success", "success", "failure", False),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", "failure", False),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", "success", False),
+        ]
+        for event, changes, needed, reason, gate, e2e, kiosk, expect_ok in cases:
+            with self.subTest(event=event, changes=changes, needed=needed, reason=reason, gate=gate, e2e=e2e, kiosk=kiosk):
                 res = subprocess.run(
                     ["bash", "-c", script],
                     env={
@@ -978,6 +1076,7 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                         "SKIP_REASON": reason,
                         "GATE_RESULT": gate,
                         "E2E_RESULT": e2e,
+                        "KIOSK_RESULT": kiosk,
                     },
                     capture_output=True,
                     text=True,

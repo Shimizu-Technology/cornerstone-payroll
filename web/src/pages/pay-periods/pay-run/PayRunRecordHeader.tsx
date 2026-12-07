@@ -29,6 +29,9 @@ export function PayRunRecordHeader({ payRun, client, returnTo, attention, inform
       <div className="min-w-0">
         <h1 className="font-display text-2xl font-extrabold tracking-tight text-neutral-950">{formatDateRange(payRun.start_date, payRun.end_date)}</h1>
         <p className="mt-1 break-words text-sm text-neutral-600">{client && <>{client} · </>}Pay date {formatDate(payRun.pay_date)} · {purpose} · Run #{payRun.id}</p>
+        {payRun.pay_date_shift_reason && payRun.scheduled_pay_date && payRun.scheduled_pay_date !== payRun.pay_date && (
+          <p className="mt-1 break-words text-xs text-neutral-600">Scheduled for {formatDate(payRun.scheduled_pay_date)}. {payRun.pay_date_shift_reason}</p>
+        )}
       </div>
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm sm:col-span-2 sm:row-start-2" aria-label="Payroll status and attention">
       <span className="inline-flex items-center gap-2 font-semibold text-neutral-950"><span aria-hidden="true" className={`h-2 w-2 rounded-full ${voided ? 'bg-danger-700' : payRun.status === 'committed' ? 'bg-success-700' : 'bg-primary-700'}`} />{status}{payRun.parallel_run && <HelpTip label="parallel comparison">This run is isolated from live payroll actions. It can be calculated and reviewed, but never committed, paid, printed, or filed.</HelpTip>}</span>
