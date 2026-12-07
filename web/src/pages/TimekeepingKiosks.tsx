@@ -7,6 +7,7 @@ import {
   type CreateKioskDeviceResponse,
   type KioskPinSlip,
   type KioskUnsavedState,
+  type UpdateKioskSettingsResponse,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
 import { KioskDevicesPanel } from './timekeeping-kiosks/KioskDevicesPanel';
@@ -39,6 +40,10 @@ export default function TimekeepingKiosks() {
   // Tab and filter live in the URL so they survive back and reload (UX-05).
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = readTab(searchParams.get('tab'));
+  // Panels stay mounted once opened, so a PIN request started in one keeps its
+  // in-flight guard and result when the admin switches tabs.
+  const [visited, setVisited] = useState<KioskTab[]>([tab]);
+  if (!visited.includes(tab)) setVisited([...visited, tab]);
   const unsavedFilter: KioskUnsavedState = searchParams.get('unsaved') === 'handled' ? 'handled' : 'open';
   const setParam = useCallback((key: string, value: string | null) => {
     setSearchParams((current) => {
@@ -57,6 +62,15 @@ export default function TimekeepingKiosks() {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   // Raw PINs stay in memory only until the slip dialog closes (spec 6.2).
   const [slips, setSlips] = useState<KioskPinSlip[] | null>(null);
+
+  // A new batch never replaces PINs still on screen: they can't be shown again.
+  const showSlips = useCallback((next: KioskPinSlip[]) => {
+    setSlips((current) => {
+      if (!current || current.length === 0) return next;
+      const incoming = new Set(next.map((slip) => slip.employee_id));
+      return [...current.filter((slip) => !incoming.has(slip.employee_id)), ...next];
+    });
+  }, []);
 
   const notify = useCallback((tone: KioskToastTone, message: string) => {
     setToast({ tone, message, id: ++toastSeq.current });
@@ -144,7 +158,7 @@ export default function TimekeepingKiosks() {
   const givePins = useCallback(async (): Promise<boolean> => {
     try {
       const res = await timekeepingKiosksApi.assignAllWorkerPins();
-      if (res.pins.length > 0) setSlips(res.pins);
+      if (res.pins.length > 0) showSlips(res.pins);
       else notify('info', 'Every worker with a time clock sign-in already has a PIN.');
       await loadWorkspace();
       return true;
@@ -157,7 +171,7 @@ export default function TimekeepingKiosks() {
       }
       return false;
     }
-  }, [loadWorkspace, notify]);
+  }, [loadWorkspace, notify, showSlips]);
 
   const switchToWorkerCode = useCallback(async (): Promise<boolean> => {
     try {
@@ -171,7 +185,16 @@ export default function TimekeepingKiosks() {
     }
   }, [loadWorkspace, notify]);
 
+  const handleSettingsSaved = useCallback(async (response: UpdateKioskSettingsResponse) => {
+    // The accepted response is the truth even if the refresh below fails.
+    setWorkspace((current) => (current ? { ...current, settings: response.settings } : current));
+    await loadWorkspace();
+  }, [loadWorkspace]);
+
   const handleUnsavedHandled = useCallback((alreadyHandled: boolean) => {
+    // Any load started before this change would bring back the old count.
+    loadSeqRef.current += 1;
+    setLoading(false);
     if (alreadyHandled) {
       void loadWorkspace();
       return;
@@ -265,9 +288,8 @@ export default function TimekeepingKiosks() {
         })}
       </div>
 
-      <div role="tabpanel" id={`kiosk-panel-${tab}`} aria-labelledby={`kiosk-tab-${tab}`} className="space-y-6">
-        {tab === 'devices' && (
-          <>
+      {visited.includes('devices') && (
+        <div role="tabpanel" id="kiosk-panel-devices" aria-labelledby="kiosk-tab-devices" hidden={tab !== 'devices'} className="space-y-6">
             <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
               <h2 className="text-lg font-semibold text-neutral-900">Pair a new kiosk</h2>
               {!moduleOpen ? (
@@ -354,29 +376,34 @@ export default function TimekeepingKiosks() {
               revokingId={revokingId}
               onRevoke={(device) => { void handleRevokeDevice(device); }}
             />
-          </>
-        )}
+        </div>
+      )}
 
-        {tab === 'workers' && (
+      {visited.includes('workers') && (
+        <div role="tabpanel" id="kiosk-panel-workers" aria-labelledby="kiosk-tab-workers" hidden={tab !== 'workers'} className="space-y-6">
           <KioskWorkersPanel
             workspace={workspace}
             notify={notify}
             reload={loadWorkspace}
-            showSlips={setSlips}
+            showSlips={showSlips}
             givePins={givePins}
             switchToWorkerCode={switchToWorkerCode}
           />
-        )}
+        </div>
+      )}
 
-        {tab === 'settings' && (
+      {visited.includes('settings') && (
+        <div role="tabpanel" id="kiosk-panel-settings" aria-labelledby="kiosk-tab-settings" hidden={tab !== 'settings'} className="space-y-6">
           <KioskSettingsCard
             workspace={workspace}
-            onSaved={loadWorkspace}
+            onSaved={handleSettingsSaved}
             onGivePins={givePins}
           />
-        )}
+        </div>
+      )}
 
-        {tab === 'unsaved' && (
+      {visited.includes('unsaved') && (
+        <div role="tabpanel" id="kiosk-panel-unsaved" aria-labelledby="kiosk-tab-unsaved" hidden={tab !== 'unsaved'} className="space-y-6">
           <UnsavedActionsPanel
             sites={workspace.sites}
             openCount={openCount}
@@ -386,8 +413,8 @@ export default function TimekeepingKiosks() {
             onHandled={handleUnsavedHandled}
             onOpenCountChange={handleOpenCountChange}
           />
-        )}
-      </div>
+        </div>
+      )}
 
       <PinSlipsDialog slips={slips} onClose={() => setSlips(null)} />
 

@@ -10,7 +10,7 @@ import {
 } from '@/services/timekeeping-kiosks';
 import {
   LETTER_CODE_WARNING,
-  PIN_ONLY_WARNING,
+  pinOnlyWarning,
   activeCredentialCount,
   apiErrorCode,
   apiErrorNumber,
@@ -260,7 +260,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
           {nearLimit && (
             <p className="mt-1 flex items-start gap-2 text-sm text-amber-800">
               <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-              {PIN_ONLY_WARNING}
+              {pinOnlyWarning(limit)}
             </p>
           )}
           {moduleOpen && (

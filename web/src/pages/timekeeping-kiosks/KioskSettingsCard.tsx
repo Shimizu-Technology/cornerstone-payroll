@@ -9,7 +9,7 @@ import {
   type UpdateKioskSettingsResponse,
 } from '@/services/timekeeping-kiosks';
 import {
-  PIN_ONLY_WARNING,
+  pinOnlyWarning,
   activeCredentialCount,
   apiErrorCode,
   apiErrorNumber,
@@ -177,7 +177,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
         {mode === 'pin_only' && nearLimit && (
           <p className="mt-1 flex items-start gap-2 text-amber-800">
             <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-            {PIN_ONLY_WARNING}
+            {pinOnlyWarning(limit)}
           </p>
         )}
       </div>

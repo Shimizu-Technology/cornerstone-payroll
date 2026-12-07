@@ -287,7 +287,8 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(screen.getByText(warning)).toBeTruthy();
       expect(screen.getByTestId('pin-only-count').textContent).toContain('90 of 100');
       fireEvent.click(screen.getByRole('tab', { name: /Workers/ }));
-      expect(screen.getByText(warning)).toBeTruthy();
+      // The Settings panel stays mounted but hidden; the Workers one shows the warning too.
+      expect(within(screen.getByRole('tabpanel')).getByText(warning)).toBeTruthy();
       cleanup();
 
       get.mockResolvedValue(workspace({ active_credential_count: 89 }));
@@ -882,6 +883,62 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(button.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
   });
+  describe('review fixes', () => {
+    it('keeps a PIN request owned when the admin switches tabs mid-assign', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      const pending = deferred<{ pin: string; credential: AdminKioskCredential }>();
+      const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockReturnValue(pending.promise);
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+
+      fireEvent.click(screen.getByRole('tab', { name: /Settings/ }));
+      fireEvent.click(screen.getByRole('tab', { name: /Workers/ }));
+      const again = screen.getByRole('button', { name: /Working/ }) as HTMLButtonElement;
+      expect(again.disabled).toBe(true);
+      fireEvent.click(again);
+      expect(assign).toHaveBeenCalledTimes(1);
+
+      pending.resolve({ pin: '246810', credential: credential() });
+      expect(await screen.findByText('246 810')).toBeTruthy();
+    });
+
+    it('does not restore "Copied." on the next slip batch after Done', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockResolvedValue({ pin: '246810', credential: credential() });
+      const copy = deferred<void>();
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(() => copy.promise) } });
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Copy' }));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await screen.findByRole('dialog');
+      copy.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(screen.getByTestId('pin-slip-status').textContent).toBe('');
+    });
+
+    it('shows the server limit in the PIN-only warning and ignores expired timed pauses', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        pin_only_limit: 50,
+        pin_only_warning_at: 40,
+        active_credential_count: 45,
+        devices: [{ ...device, lock: { state: 'paused', scope: 'device', paused_until: iso(-60_000), retry_after_seconds: 0, requires_manager: false } }],
+      }));
+      renderPage('/timekeeping-kiosks?tab=settings');
+      await screen.findByText('Sign-in settings');
+      fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
+      expect(screen.getByText(/PIN-only limit of 50 workers/)).toBeTruthy();
+      expect(screen.queryByTestId('kiosk-tab-count-devices')).toBeNull();
+    });
+  });
+
   describe('PIN slips are never lost or left behind', () => {
     async function openSlip() {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());

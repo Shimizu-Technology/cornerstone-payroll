@@ -58,7 +58,9 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
   const handlingRef = useRef(false);
   const openCountRef = useRef(openCount);
   const onOpenCountChangeRef = useRef(onOpenCountChange);
+  const entriesRef = useRef(entries);
   useEffect(() => {
+    entriesRef.current = entries;
     openCountRef.current = openCount;
     onOpenCountChangeRef.current = onOpenCountChange;
   });
@@ -105,11 +107,14 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
     try {
       const page = await timekeepingKiosksApi.listUnsavedActions({ state: filter, cursor: nextCursor });
       if (seq !== loadSeqRef.current) return;
-      setEntries((current) => {
-        const seen = new Set(current.map((entry) => entry.id));
-        return [...current, ...(page.unsaved_actions ?? []).filter((entry) => !seen.has(entry.id))];
-      });
+      const current = entriesRef.current;
+      const seen = new Set(current.map((entry) => entry.id));
+      const merged = [...current, ...(page.unsaved_actions ?? []).filter((entry) => !seen.has(entry.id))];
+      setEntries(merged);
       setNextCursor(page.next_cursor ?? null);
+      if (filter === 'open' && !page.next_cursor && openCountRef.current !== undefined && openCountRef.current !== merged.length) {
+        onOpenCountChangeRef.current?.(merged.length);
+      }
     } catch (err) {
       if (seq === loadSeqRef.current) setMoreError(errorText(err, 'Unable to load more.'));
     } finally {

@@ -237,7 +237,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             size="sm"
                             variant="outline"
                             className="border-red-300 text-red-700"
-                            disabled={revokingId === device.id}
+                            disabled={revokingId !== null}
                             loading={revokingId === device.id}
                             loadingLabel="Revoking…"
                             onClick={() => onRevoke(device)}

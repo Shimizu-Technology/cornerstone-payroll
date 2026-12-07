@@ -20,8 +20,10 @@ export const DEFAULT_PIN_LENGTH = 6;
 export const HANDLED_NOTE_MAX = 500;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export const PIN_ONLY_WARNING =
-  "You're close to the PIN-only limit of 100 workers. Plan to switch to worker number + PIN.";
+export function pinOnlyWarning(limit: number = PIN_ONLY_LIMIT): string {
+  return `You're close to the PIN-only limit of ${limit} workers. Plan to switch to worker number + PIN.`;
+}
+export const PIN_ONLY_WARNING = pinOnlyWarning();
 export const LETTER_CODE_WARNING =
   "This code has letters, so it can't be typed on the kiosk keypad. Assign a number code.";
 
@@ -121,6 +123,12 @@ export function isFuture(iso: string | null | undefined, now: Date): boolean {
   return Boolean(iso) && new Date(iso as string).getTime() > now.getTime();
 }
 
+// A timed pause whose end has passed is over; a manager-only pause lasts until unlocked.
+function pauseInForce(lock: KioskCompanyLock | KioskPausedLock | null | undefined, now: Date): boolean {
+  if (lock?.state !== 'paused') return false;
+  return lock.requires_manager || !lock.paused_until || isFuture(lock.paused_until, now);
+}
+
 export function isCompanyPaused(lock: KioskCompanyLock | null | undefined): lock is KioskPausedLock & { pause_count_24h?: number } {
   return lock?.state === 'paused';
 }
@@ -135,8 +143,8 @@ export function devicePause(
 ): KioskPausedLock | null {
   if (device.status === 'revoked') return null;
   if (device.lock?.state === 'paused' && device.lock.requires_manager) return device.lock;
-  if (isCompanyPaused(companyLock)) return companyLock;
-  if (device.lock?.state === 'paused') return device.lock;
+  if (isCompanyPaused(companyLock) && pauseInForce(companyLock, now)) return companyLock;
+  if (device.lock?.state === 'paused' && pauseInForce(device.lock, now)) return device.lock;
   if (device.lock === undefined && isFuture(device.pin_locked_until, now)) {
     return { state: 'paused', scope: 'device', paused_until: device.pin_locked_until, retry_after_seconds: 0, requires_manager: false };
   }

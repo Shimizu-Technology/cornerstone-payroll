@@ -21,6 +21,8 @@ export function PinSlipsDialog({ slips, onClose }: PinSlipsDialogProps) {
   const [shownTitle, setShownTitle] = useState(title);
   if (open && title !== shownTitle) setShownTitle(title);
   const stopPrintRef = useRef<(() => void) | null>(null);
+  // Bumped when the slips close, so a copy still pending can't write into the next batch.
+  const sessionRef = useRef(0);
 
   // The print frame holds the plaintext PINs, so it goes as soon as the slips do.
   function wipePrintFrame() {
@@ -34,11 +36,12 @@ export function PinSlipsDialog({ slips, onClose }: PinSlipsDialogProps) {
 
   async function handleCopy() {
     const text = list.map((slip) => `${slip.full_name}${slip.worker_code ? ` (worker number ${slip.worker_code})` : ''}: ${pinSlipText(slip.pin)}`).join('\n');
+    const session = sessionRef.current;
     try {
       await navigator.clipboard.writeText(text);
-      setCopyStatus('Copied. Paste it only where the worker will see it.');
+      if (session === sessionRef.current) setCopyStatus('Copied. Paste it only where the worker will see it.');
     } catch {
-      setCopyStatus('Couldn’t copy. Print the slips instead.');
+      if (session === sessionRef.current) setCopyStatus('Couldn’t copy. Print the slips instead.');
     }
   }
 
@@ -49,6 +52,7 @@ export function PinSlipsDialog({ slips, onClose }: PinSlipsDialogProps) {
 
   function close() {
     wipePrintFrame();
+    sessionRef.current += 1;
     setCopyStatus('');
     onClose();
   }
