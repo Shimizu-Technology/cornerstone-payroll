@@ -52,7 +52,8 @@ module RlsTables
     timekeeping_kiosk_devices timekeeping_kiosk_lock_events timekeeping_kiosk_sessions timekeeping_kiosk_settings
     timekeeping_kiosk_worker_credentials
     timekeeping_punches timekeeping_recovery_events timekeeping_review_group_reviewers
-    timekeeping_review_groups timekeeping_schedules timekeeping_shift_corrections
+    timekeeping_review_groups timekeeping_schedule_presets timekeeping_scheduled_shifts
+    timekeeping_schedules timekeeping_shift_attendances timekeeping_shift_corrections
     timekeeping_shift_exceptions timekeeping_shift_review_decisions timekeeping_shifts
     timekeeping_sites timekeeping_work_categories
     timekeeping_work_choice_records timekeeping_worker_assignment_categories

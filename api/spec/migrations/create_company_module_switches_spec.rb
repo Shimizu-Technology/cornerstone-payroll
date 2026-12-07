@@ -29,6 +29,7 @@ require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock
 require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
 require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
 require Rails.root.join("db/migrate/20261207110200_index_kiosk_credentials_pin_lookup")
+require Rails.root.join("db/migrate/20261207050000_create_timekeeping_schedule_board")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -61,6 +62,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         assignments_tables = CreateTimekeepingAssignmentsTables.new
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        schedule_board = CreateTimekeepingScheduleBoard.new
+        schedule_board.suppress_messages { schedule_board.down }
         shift_review_tables.suppress_messages { shift_review_tables.down }
         kiosk_tables = CreateTimekeepingKioskTables.new
         kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
@@ -148,6 +151,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.up }
         kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
+        schedule_board.suppress_messages { schedule_board.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -176,6 +180,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
       dependent_migrations = [
+        CreateTimekeepingScheduleBoard.new,
         CreateTimekeepingShiftReviewTables.new,
         KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new),
         AddPinLookupDigestToKioskCredentials.new,
@@ -188,7 +193,8 @@ RSpec.describe CreateCompanyModuleSwitches do
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
-        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s ]
+        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s ] +
+        CreateTimekeepingScheduleBoard::TABLES
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

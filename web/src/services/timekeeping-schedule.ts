@@ -1,0 +1,261 @@
+import api from '@/services/api';
+
+export type AttendanceStatus = 'early' | 'on_time' | 'late' | 'unscheduled';
+
+export interface SchedulePreset {
+  id: number;
+  name: string;
+  start_time_minutes: number;
+  end_time_minutes: number;
+  crosses_midnight: boolean;
+  early_clock_in_minutes: number;
+  status: 'active' | 'archived';
+  archived_at: string | null;
+}
+
+export interface BoardShift {
+  id: number;
+  employee_id: number;
+  work_date: string;
+  starts_at: string;
+  ends_at: string;
+  early_clock_in_minutes: number;
+  preset_id: number | null;
+  preset_name: string | null;
+  status: 'scheduled' | 'cleared';
+  worked: boolean;
+  cleared_at: string | null;
+  clear_reason: string | null;
+}
+
+export interface BoardWorker {
+  employee_id: number;
+  full_name: string;
+  status: string;
+  flexible_hours: boolean;
+  shifts: BoardShift[];
+}
+
+export interface ScheduleBoard {
+  company_id: number;
+  timezone: string;
+  week_start: string;
+  week_end: string;
+  previous_week_start: string;
+  next_week_start: string;
+  today: string;
+  workweek_starts_on_weekday: number;
+  days: string[];
+  presets: SchedulePreset[];
+  workers: BoardWorker[];
+  summary: { scheduled_count: number; scheduled_seconds: number; worked_count: number };
+}
+
+export interface ScheduledShiftSummary {
+  id: string;
+  work_date: string;
+  starts_at: string;
+  ends_at: string;
+  early_clock_in_minutes: number;
+  earliest_clock_in_at: string;
+  duration_seconds: number;
+  crosses_midnight: boolean;
+}
+
+export interface AttendanceSummary {
+  status: AttendanceStatus;
+  capture_channel: 'phone' | 'staff_assisted' | 'worker_recovery';
+  flexible_hours: boolean;
+  unscheduled_review_required: boolean;
+  scheduled_shift_id: string | null;
+  scheduled_starts_at: string | null;
+  scheduled_ends_at: string | null;
+  early_clock_in_minutes: number | null;
+  minutes_from_scheduled_start: number | null;
+}
+
+export interface WorkingRow {
+  employee_id: number;
+  full_name: string;
+  shift_id: string;
+  status: 'working' | 'on_break';
+  clocked_in_at: string;
+  worked_seconds_so_far: number;
+  on_break_since: string | null;
+  break_type: string | null;
+  work_category_name: string | null;
+  site_name: string | null;
+  attendance: AttendanceSummary | null;
+}
+
+export interface NotClockedInRow {
+  employee_id: number;
+  full_name: string;
+  state: 'starting' | 'late' | 'missed' | 'upcoming';
+  scheduled_shift: ScheduledShiftSummary;
+}
+
+export interface WhosWorking {
+  company_id: number;
+  timezone: string;
+  as_of: string;
+  work_date: string;
+  working: WorkingRow[];
+  scheduled_not_clocked_in: NotClockedInRow[];
+  summary: {
+    working_count: number;
+    on_break_count: number;
+    starting_count: number;
+    late_count: number;
+    missed_count: number;
+    upcoming_count: number;
+  };
+}
+
+export interface ActivityWorker {
+  employee_id: number;
+  full_name: string;
+  scheduled_seconds: number;
+  scheduled_count: number;
+  worked_seconds: number;
+  shift_count: number;
+  early_count: number;
+  on_time_count: number;
+  late_count: number;
+  unscheduled_count: number;
+  review_flag_count: number;
+  currently: 'off' | 'working' | 'on_break';
+}
+
+export interface RefusedClockIn {
+  clock_action_id: string;
+  employee_id: number;
+  full_name: string | null;
+  attempted_at: string;
+  code: 'clock_in_too_early' | 'scheduled_shift_ended';
+  message: string;
+  scheduled_shift: ScheduledShiftSummary | null;
+  work_recorded: boolean;
+}
+
+export interface TeamActivity {
+  company_id: number;
+  timezone: string;
+  week_start: string;
+  week_end: string;
+  previous_week_start: string;
+  next_week_start: string;
+  workers: ActivityWorker[];
+  refused_clock_ins: RefusedClockIn[];
+  summary: {
+    worker_count: number;
+    scheduled_seconds: number;
+    worked_seconds: number;
+    late_count: number;
+    review_flag_count: number;
+    refused_clock_in_count: number;
+    refused_clock_ins_truncated: boolean;
+  };
+}
+
+export type RecoverySource = 'outage' | 'missed_punch' | 'device_offline';
+
+export interface StaffAssistedEntryPayload {
+  employee_id: number;
+  action_key: string;
+  clocked_in_at: string;
+  clocked_out_at: string;
+  reason: string;
+  recovery_source: RecoverySource;
+  refused_clock_action_id?: string;
+}
+
+export interface StaffAssistedEntryResult {
+  saved: boolean;
+  employee_id: number;
+  shift: { id: string; clocked_in_at: string; clocked_out_at: string; worked_seconds: number };
+  attendance: AttendanceSummary | null;
+}
+
+export interface PresetInput {
+  name: string;
+  start_time_minutes: number;
+  end_time_minutes: number;
+  crosses_midnight: boolean;
+  early_clock_in_minutes: number;
+}
+
+export interface ScheduleConflict {
+  employee_id: number;
+  full_name: string;
+  work_date: string;
+  existing_scheduled_shift_id: number;
+}
+
+export const timekeepingScheduleApi = {
+  getBoard: (weekStart?: string) =>
+    api.get<ScheduleBoard>('/admin/timekeeping_schedule_board', weekStart ? { week_start: weekStart } : undefined),
+  createPreset: (payload: PresetInput) => api.post<{ preset: SchedulePreset }>('/admin/timekeeping_schedule_board/presets', payload),
+  updatePreset: (id: number, payload: Partial<PresetInput>) =>
+    api.patch<{ preset: SchedulePreset }>(`/admin/timekeeping_schedule_board/presets/${id}`, payload),
+  archivePreset: (id: number) =>
+    api.post<{ preset: SchedulePreset }>(`/admin/timekeeping_schedule_board/presets/${id}/archive`, {}),
+  createShifts: (payload: { preset_id: number; employee_ids: number[]; work_dates: string[] }) =>
+    api.post<{ scheduled_shifts: BoardShift[] }>('/admin/timekeeping_schedule_board/shifts', payload),
+  clearShift: (id: number, reason: string) =>
+    api.post<{ scheduled_shift: BoardShift }>(`/admin/timekeeping_schedule_board/shifts/${id}/clear`, { reason }),
+  clearWeek: (payload: { week_start: string; reason: string; expected_count: number; employee_id?: number }) =>
+    api.post<{ cleared_count: number; kept_worked_count: number }>('/admin/timekeeping_schedule_board/clear_week', payload),
+  getWhosWorking: () => api.get<WhosWorking>('/admin/timekeeping_team/whos_working'),
+  getActivity: (weekStart?: string) =>
+    api.get<TeamActivity>('/admin/timekeeping_team/activity', weekStart ? { week_start: weekStart } : undefined),
+  createStaffAssistedEntry: (payload: StaffAssistedEntryPayload) =>
+    api.post<StaffAssistedEntryResult>('/admin/timekeeping_team/staff_assisted_entries', payload),
+};
+
+const GUAM_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric', minute: '2-digit' });
+const GUAM_DAY_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' });
+
+export function formatGuamTime(iso: string): string {
+  return GUAM_FORMAT.format(new Date(iso));
+}
+
+export function formatShiftRange(startsAt: string, endsAt: string): string {
+  return `${formatGuamTime(startsAt)} – ${formatGuamTime(endsAt)}`;
+}
+
+// Dates on the board are Guam calendar dates (YYYY-MM-DD); format them as
+// plain dates so the viewer's own time zone never shifts the day.
+export function formatBoardDay(date: string): string {
+  return GUAM_DAY_FORMAT.format(new Date(`${date}T00:00:00Z`));
+}
+
+export function formatHours(seconds: number): string {
+  const hours = seconds / 3600;
+  return `${hours.toFixed(hours % 1 === 0 ? 0 : 1)} h`;
+}
+
+export function formatMinutesOfDay(minutes: number): string {
+  const h24 = Math.floor(minutes / 60) % 24;
+  const mins = minutes % 60;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(mins).padStart(2, '0')} ${suffix}`;
+}
+
+export const ATTENDANCE_LABELS: Record<AttendanceStatus, string> = {
+  early: 'Early',
+  on_time: 'On time',
+  late: 'Late',
+  unscheduled: 'Unscheduled',
+};
+
+// A datetime-local value entered in Guam time, as an ISO instant with +10:00.
+export function guamLocalToIso(value: string): string | null {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) ? `${value}:00+10:00` : null;
+}
+
+export function isoToGuamLocal(iso: string): string {
+  const shifted = new Date(new Date(iso).getTime() + 10 * 3600 * 1000);
+  return shifted.toISOString().slice(0, 16);
+}

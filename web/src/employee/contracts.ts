@@ -5,6 +5,8 @@
 // the API sends, drops entries it can't use, and never throws, so a field the
 // API adds or renames later degrades to "hidden" instead of a broken screen.
 
+import { parseScheduleWindow, type ClockScheduleWindow } from './schedule-contracts';
+
 /** Money arrives as a decimal string ("1234.50"), as EmployeePayStatements::Presenter#money writes it. */
 export type Money = string;
 
@@ -1094,6 +1096,7 @@ export interface PhoneClockState {
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
   workChoices?: ClockAvailableWorkChoices;
+  scheduleWindow?: ClockScheduleWindow | null;
 }
 
 export interface PhoneClockActionResult {
@@ -1433,6 +1436,7 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),
     workChoices: parseClockAvailableWorkChoices(body.work_choices),
+    scheduleWindow: parseScheduleWindow(body.schedule_window),
   };
 }
 
