@@ -565,7 +565,8 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       get "/api/v1/auth/me"
       expect(response).to have_http_status(:ok)
       body = response.parsed_body
-      expect(body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true)
+      expect(body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true,
+        "tax_workspace_active" => false)
       expect(body["user"]).to include(
         "role" => "tax_only",
         "company_id" => nil,
