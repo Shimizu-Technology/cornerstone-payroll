@@ -45,6 +45,7 @@ const SupervisorWorkspace = lazy(() => import('@/pages/supervisor/SupervisorWork
 const EmployeeAppSwitch = lazy(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
 const ClientInbox = lazy(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
 const AgencyNotices = lazy(() => import('@/pages/AgencyNotices').then(module => ({ default: module.AgencyNotices })));
+const AccountingHandoff = lazy(() => import('@/pages/AccountingHandoff').then(module => ({ default: module.AccountingHandoff })));
 const Form941xCorrections = lazy(() => import('@/pages/Form941xCorrections').then(module => ({ default: module.Form941xCorrections })));
 const W2cCorrections = lazy(() => import('@/pages/W2cCorrections').then(module => ({ default: module.W2cCorrections })));
 const RemittanceQueue = lazy(() => import('@/pages/RemittanceQueue').then(module => ({ default: module.RemittanceQueue })));
@@ -521,6 +522,7 @@ function AppRoutes() {
         <Route path="reports" element={isClient ? <ClientReports /> : <Reports />} />
         <Route path="reports/overrides" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration"><OverridesReport /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="reports/client-profitability" element={<CapabilityRoute capability="view_client_profitability"><ClientProfitability /></CapabilityRoute>} />
+        <Route path="reports/accounting-handoff" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><AccountingHandoff /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="year-end" element={<StaffOnlyRoute><YearEnd /></StaffOnlyRoute>} />
         <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
         <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />
