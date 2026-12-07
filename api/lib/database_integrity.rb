@@ -18,6 +18,7 @@ require_relative "../db/migrate/support/tax_practice_access_guards"
 require_relative "../db/migrate/support/tax_client_master_guards"
 require_relative "../db/migrate/support/tax_return_workflow_guards"
 require_relative "../db/migrate/support/tax_return_document_guards"
+require_relative "../db/migrate/support/tax_return_consent_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -38,7 +39,8 @@ module DatabaseIntegrity
     TaxClientMasterGuards::EMAIL_MATCH_NAME => TaxClientMasterGuards::FUNCTION_ATTRIBUTES,
     TaxClientMasterGuards::COMPANY_LINKS_NAME => TaxClientMasterGuards::FUNCTION_ATTRIBUTES,
     **TaxReturnWorkflowGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnWorkflowGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
-    **TaxReturnDocumentGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnDocumentGuards::TRIGGER_FUNCTION_ATTRIBUTES ] }
+    **TaxReturnDocumentGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnDocumentGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **TaxReturnConsentGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnConsentGuards::TRIGGER_FUNCTION_ATTRIBUTES ] }
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -121,7 +123,8 @@ module DatabaseIntegrity
       TaxPracticeAccessGuards.schema_sql(schema) +
       TaxClientMasterGuards.schema_sql(schema) +
       TaxReturnWorkflowGuards.schema_sql(schema) +
-      TaxReturnDocumentGuards.schema_sql(schema)
+      TaxReturnDocumentGuards.schema_sql(schema) +
+      TaxReturnConsentGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

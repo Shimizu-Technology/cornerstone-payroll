@@ -14,7 +14,8 @@ module Api
       #   configured Tax storage.
       # - download_url returns a short-lived signed link to the vault copy of a
       #   clean file only; any other scan status is refused (409) and logged.
-      # - Delete tombstones the row, then removes its stored objects.
+      # - Delete tombstones the row, then removes its stored objects. A file
+      #   that is a §7216 consent's signed copy is never deleted (409).
       #
       # Every request writes tax_audit_logs (never Payroll's audit_logs) with
       # field names and IDs only, never file names or contents.
@@ -165,6 +166,7 @@ module Api
           keys = []
           TaxReturnDocument.transaction do
             next unless lock_live_document!
+            next refuse_consent_evidence_delete! if TaxReturnConsent.where(signature_evidence_document_id: @document.id).exists?
 
             keys = [ @document.storage_key, @document.quarantine_key ].compact
             @document.update!(deleted_at: Time.current, deleted_by: current_user, client_visible: false)
@@ -207,6 +209,17 @@ module Api
           render_tax_denied(:not_found, reason: "Tax document not found on this return",
             metadata: { tax_return_id: @tax_return.id, deleted_concurrently: true })
           false
+        end
+
+        # A §7216 consent's signed document outlives the consent; deleting it
+        # is a logged 409 (protect_tax_consent_evidence_document refuses it in
+        # PostgreSQL too).
+        def refuse_consent_evidence_delete!
+          record_tax_audit!("mutation", outcome: "denied", http_status: 409, resource: @document,
+            reason: "The document is a §7216 consent's signed copy",
+            metadata: { tax_return_id: @tax_return.id, code: "tax_document_is_consent_evidence" })
+          render json: { error: "This file is the signed copy of a §7216 consent and is kept.",
+            code: "tax_document_is_consent_evidence" }, status: :conflict
         end
 
         # Quarantine first, then the row and its audit entry in one

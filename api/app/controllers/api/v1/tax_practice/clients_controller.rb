@@ -51,7 +51,11 @@ module Api
         end
 
         # POST /api/v1/tax_practice/clients
+        # A Payroll company is linked only through payroll_link, under an
+        # active §7216 consent; linked_company_id here is refused.
         def create
+          return refuse_payroll_link if params[:client].respond_to?(:key?) && params[:client][:linked_company_id].present?
+
           client = TaxClient.new(client_params.merge(organization: tax_organization))
           TaxClient.transaction do
             client.save!
@@ -63,10 +67,19 @@ module Api
         end
 
         # PATCH /api/v1/tax_practice/clients/:id
+        # linked_company_id: null unlinks the Payroll company; any other
+        # value is refused (link through payroll_link, under consent).
         def update
+          attributes = client_params
+          if params[:client].respond_to?(:key?) && params[:client].key?(:linked_company_id)
+            return refuse_payroll_link unless params[:client][:linked_company_id].nil?
+
+            attributes = attributes.merge(linked_company_id: nil)
+          end
+
           TaxClient.transaction do
             @client.lock!
-            @client.update!(client_params)
+            @client.update!(attributes)
             record_mutation!(@client, @client.saved_changes.keys)
           end
           render json: { client: detail(@client) }
@@ -139,6 +152,12 @@ module Api
         def detail(client)
           TaxClientPayload.detail(client, contacts: client.contacts.ordered.to_a, dependents: client.dependents.ordered.to_a,
             service_types: client.service_types.ordered.to_a)
+        end
+
+        def refuse_payroll_link
+          render_tax_refused(code: "payroll_link_requires_consent", resource_type: "TaxClient",
+            error: "Link a Payroll company through the client's payroll link, under an active §7216 consent",
+            metadata: { invalid_fields: %w[linked_company_id] })
         end
 
         # Field names only, never values.

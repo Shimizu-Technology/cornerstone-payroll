@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6307,6 +6307,61 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
     t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
   end
 
+  create_table "tax_return_consents", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.bigint "tax_return_id"
+    t.integer "tax_year"
+    t.string "consent_kind", null: false
+    t.string "purpose_key", null: false
+    t.string "recipient_name"
+    t.string "disclosure_version", null: false
+    t.string "disclosure_text_sha256", null: false
+    t.string "signature_method", null: false
+    t.string "signer_name", null: false
+    t.bigint "signer_user_id"
+    t.string "signer_ip_hash"
+    t.string "signer_user_agent"
+    t.bigint "signature_evidence_document_id"
+    t.timestamptz "granted_at", null: false
+    t.timestamptz "expires_at", null: false
+    t.timestamptz "copy_delivered_at", null: false
+    t.string "copy_delivery_channel", null: false
+    t.bigint "created_by_id"
+    t.timestamptz "revoked_at"
+    t.bigint "revoked_by_id"
+    t.string "revocation_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "created_by_id" ], name: "idx_tax_return_consents_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index [ "id", "organization_id" ], name: "idx_tax_return_consents_tenant_key", unique: true
+    t.index [ "organization_id", "tax_client_id", "purpose_key", "consent_kind", "expires_at" ], name: "idx_tax_return_consents_active_lookup", where: "(revoked_at IS NULL)"
+    t.index [ "revoked_by_id" ], name: "idx_tax_return_consents_revoked_by", where: "(revoked_by_id IS NOT NULL)"
+    t.index [ "signature_evidence_document_id", "organization_id" ], name: "idx_tax_return_consents_evidence_document", where: "(signature_evidence_document_id IS NOT NULL)"
+    t.index [ "signer_user_id" ], name: "idx_tax_return_consents_signer_user", where: "(signer_user_id IS NOT NULL)"
+    t.index [ "tax_client_id", "organization_id", "id" ], name: "idx_tax_return_consents_client"
+    t.index [ "tax_return_id", "tax_client_id", "organization_id" ], name: "idx_tax_return_consents_return", where: "(tax_return_id IS NOT NULL)"
+    t.check_constraint "char_length(btrim(disclosure_version::text)) >= 1 AND char_length(btrim(disclosure_version::text)) <= 50", name: "tax_return_consents_disclosure_version_check"
+    t.check_constraint "char_length(btrim(signer_name::text)) >= 1 AND char_length(btrim(signer_name::text)) <= 200", name: "tax_return_consents_signer_name_check"
+    t.check_constraint "consent_kind::text = 'disclosure'::text AND recipient_name IS NOT NULL AND char_length(btrim(recipient_name::text)) >= 1 AND char_length(btrim(recipient_name::text)) <= 200 OR consent_kind::text = 'use'::text AND recipient_name IS NULL", name: "tax_return_consents_recipient_check"
+    t.check_constraint "consent_kind::text = 'use'::text AND (purpose_key::text = ANY (ARRAY['payroll_entity_link'::character varying, 'advisory_cross_service'::character varying]::text[])) OR consent_kind::text = 'disclosure'::text AND (purpose_key::text = ANY (ARRAY['third_party_disclosure'::character varying, 'portal_third_party_access'::character varying]::text[]))", name: "tax_return_consents_purpose_kind_check"
+    t.check_constraint "consent_kind::text = ANY (ARRAY['use'::character varying, 'disclosure'::character varying]::text[])", name: "tax_return_consents_consent_kind_check"
+    t.check_constraint "copy_delivery_channel::text = ANY (ARRAY['email'::character varying, 'portal'::character varying, 'in_person'::character varying, 'mail'::character varying]::text[])", name: "tax_return_consents_copy_delivery_channel_check"
+    t.check_constraint "disclosure_text_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "tax_return_consents_disclosure_text_sha256_check"
+    t.check_constraint "expires_at > granted_at", name: "tax_return_consents_expiry_check"
+    t.check_constraint "purpose_key::text <> 'payroll_entity_link'::text OR tax_return_id IS NULL AND tax_year IS NULL", name: "tax_return_consents_payroll_link_client_wide"
+    t.check_constraint "purpose_key::text = ANY (ARRAY['payroll_entity_link'::character varying, 'advisory_cross_service'::character varying, 'third_party_disclosure'::character varying, 'portal_third_party_access'::character varying]::text[])", name: "tax_return_consents_purpose_key_check"
+    t.check_constraint "revocation_reason IS NULL OR char_length(revocation_reason::text) <= 500", name: "tax_return_consents_revocation_reason_check"
+    t.check_constraint "revoked_at IS NOT NULL OR revoked_by_id IS NULL AND revocation_reason IS NULL", name: "tax_return_consents_revocation_check"
+    t.check_constraint "signature_method::text <> 'portal_esign'::text OR signer_user_id IS NOT NULL AND signer_ip_hash IS NOT NULL AND signer_user_agent IS NOT NULL", name: "tax_return_consents_esign_evidence_check"
+    t.check_constraint "signature_method::text <> 'staff_offline'::text OR signature_evidence_document_id IS NOT NULL", name: "tax_return_consents_offline_evidence_check"
+    t.check_constraint "signature_method::text = ANY (ARRAY['staff_offline'::character varying, 'portal_esign'::character varying]::text[])", name: "tax_return_consents_signature_method_check"
+    t.check_constraint "signer_ip_hash IS NULL OR signer_ip_hash::text ~ '^[0-9a-f]{64}$'::text", name: "tax_return_consents_signer_ip_hash_check"
+    t.check_constraint "signer_user_agent IS NULL OR char_length(signer_user_agent::text) >= 1 AND char_length(signer_user_agent::text) <= 500", name: "tax_return_consents_signer_user_agent_check"
+    t.check_constraint "tax_return_id IS NULL OR tax_year IS NULL", name: "tax_return_consents_scope_check"
+    t.check_constraint "tax_year IS NULL OR tax_year >= 1990 AND tax_year <= 2100", name: "tax_return_consents_tax_year_check"
+  end
+
   create_table "tax_return_documents", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "tax_client_id", null: false
@@ -6331,6 +6386,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
     t.datetime "updated_at", null: false
     t.index [ "deleted_by_id", "organization_id" ], name: "idx_tax_return_documents_deleted_by", where: "(deleted_by_id IS NOT NULL)"
     t.index [ "id", "organization_id" ], name: "idx_tax_return_documents_tenant_key", unique: true
+    t.index [ "id", "tax_client_id", "organization_id" ], name: "idx_tax_return_documents_client_tenant_key", unique: true
     t.index [ "id" ], name: "idx_tax_return_documents_clean_cursor", where: "(((scan_status)::text = 'clean'::text) AND (deleted_at IS NULL))"
     t.index [ "organization_id", "id" ], name: "idx_tax_return_documents_pending_scan", where: "(((scan_status)::text = 'pending'::text) AND (deleted_at IS NULL))"
     t.index [ "organization_id", "tax_return_id", "id" ], name: "idx_tax_return_documents_org_return"
@@ -8975,6 +9031,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
   add_foreign_key "tax_dependents", "organizations", on_delete: :restrict
   add_foreign_key "tax_dependents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "organizations", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_consents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "tax_return_documents", column: [ "signature_evidence_document_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_return_consents_evidence_document_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_consents_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "tax_returns", column: [ "tax_return_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_return_consents_tax_return_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "users", column: "created_by_id", name: "fk_tax_return_consents_created_by", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "users", column: "revoked_by_id", name: "fk_tax_return_consents_revoked_by", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "users", column: "signer_user_id", name: "fk_tax_return_consents_signer_user", on_delete: :restrict
   add_foreign_key "tax_return_documents", "organizations", on_delete: :restrict
   add_foreign_key "tax_return_documents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_return_documents", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_tax_return_tenant", on_delete: :restrict

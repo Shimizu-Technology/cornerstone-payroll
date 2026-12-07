@@ -31,6 +31,7 @@ class TaxClient < ApplicationRecord
   has_many :contacts, class_name: "TaxClientContact", dependent: :restrict_with_error
   has_many :dependents, class_name: "TaxDependent", dependent: :restrict_with_error
   has_many :client_service_types, class_name: "TaxClientServiceType", dependent: :restrict_with_error
+  has_many :consents, class_name: "TaxReturnConsent", dependent: :restrict_with_error
   has_many :service_types, through: :client_service_types, source: :practice_service_type
 
   attr_readonly :system_kind
@@ -54,6 +55,7 @@ class TaxClient < ApplicationRecord
   validate { DATE_FIELDS.each { |field| birth_date_valid(field) } }
   validate :bank_details_are_valid
   validate :internal_client_stays_active
+  validate :payroll_link_is_business
 
   scope :active, -> { where(archived_at: nil) }
   scope :archived, -> { where.not(archived_at: nil) }
@@ -164,6 +166,12 @@ class TaxClient < ApplicationRecord
     errors.add(:bank_routing_number, "is required for direct deposit") if bank_routing_number.blank?
     errors.add(:bank_account_number, "is required for direct deposit") if bank_account_number.blank?
     errors.add(:bank_account_type, "is required for direct deposit") if bank_account_type.blank?
+  end
+
+  # Only a business client links to a Payroll company, under an active §7216
+  # payroll_entity_link consent (require_tax_consent_for_payroll_link).
+  def payroll_link_is_business
+    errors.add(:client_type, "must be business while linked to a Payroll company") if linked_company_id && !business?
   end
 
   def internal_client_stays_active

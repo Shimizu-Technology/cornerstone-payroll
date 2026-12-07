@@ -105,6 +105,11 @@ Rails.application.routes.draw do
           resources :contacts, controller: "client_contacts", only: %i[index create update destroy]
           resources :dependents, controller: "client_dependents", only: %i[index create update destroy]
           resources :service_types, controller: "client_service_types", only: %i[index create destroy]
+          # IRS §7216 consents and the consented Payroll company link (#974).
+          resources :consents, controller: "tax_return_consents", only: %i[index show create] do
+            member { post :revoke }
+          end
+          resource :payroll_link, only: %i[show update destroy]
         end
         resources :service_types, only: %i[index create update] do
           resources :tasks, controller: "service_tasks", only: %i[index create update destroy]

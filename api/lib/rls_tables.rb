@@ -119,8 +119,8 @@ module RlsTables
   # register their tables here.
   RLS_TAX_PROTECTED_TABLES = %w[
     practice_service_tasks practice_service_types tax_audit_logs tax_client_contacts tax_client_service_types
-    tax_clients tax_dependents tax_return_documents tax_return_income_sources tax_return_workflow_events tax_returns
-    tax_workflow_stages
+    tax_clients tax_dependents tax_return_consents tax_return_documents tax_return_income_sources tax_return_workflow_events
+    tax_returns tax_workflow_stages
   ].freeze
   RLS_WEBSITE_PROTECTED_TABLES = [].freeze
 
