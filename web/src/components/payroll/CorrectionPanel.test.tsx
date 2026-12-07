@@ -98,7 +98,10 @@ it('preserves reason input, keyboard recovery and background scroll when cancell
   fireEvent.click(opener);
   const dialog = await screen.findByRole('dialog');
   await waitFor(() => expect(document.activeElement).toBe(dialog));
-  expect(document.documentElement.style.overflow).toBe('hidden');
+  // The page behind is held still by index.css's screen-only :has([aria-modal="true"]) lock, not an inline
+  // style that two overlapping modals could restore in the wrong order or that would clip printing.
+  expect(dialog.getAttribute('aria-modal')).toBe('true');
+  expect(document.documentElement.style.overflow).toBe('auto');
   const reason = screen.getByLabelText(/Reason for voiding/);
   fireEvent.change(reason, { target: { value: 'Correct the mistaken standalone deduction' } });
   reason.focus();

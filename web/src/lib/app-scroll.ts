@@ -13,15 +13,19 @@ export function appScroller(from?: Element | null): HTMLElement {
 }
 
 /**
- * Calls `onScroll` when the app page scrolls, whichever element scrolls it
- * (the scroller changes when the window crosses the lg breakpoint).
+ * Calls `onScroll` when the app page scrolls, whichever element scrolls it,
+ * and when the window crosses the lg breakpoint: the scroller swaps then, and
+ * the old one can reset to the top without firing a scroll event.
  */
 export function onAppScroll(from: Element | null | undefined, onScroll: () => void): () => void {
   const main = from?.closest('main') ?? document.querySelector('main');
+  const wide = window.matchMedia?.('(min-width: 64rem)');
   window.addEventListener('scroll', onScroll, { passive: true });
   main?.addEventListener('scroll', onScroll, { passive: true });
+  wide?.addEventListener?.('change', onScroll);
   return () => {
     window.removeEventListener('scroll', onScroll);
     main?.removeEventListener('scroll', onScroll);
+    wide?.removeEventListener?.('change', onScroll);
   };
 }

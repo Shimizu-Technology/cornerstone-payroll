@@ -34,3 +34,22 @@ it('hears scrolls from either scroller until cleaned up', () => {
   window.dispatchEvent(new Event('scroll'));
   expect(onScroll).toHaveBeenCalledTimes(2);
 });
+
+it('hears the window cross the lg breakpoint, when the scroller swaps without a scroll event', () => {
+  const main = renderMain('auto');
+  let onBreakpoint: (() => void) | undefined;
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    media: query,
+    matches: true,
+    addEventListener: (_: string, listener: () => void) => { onBreakpoint = listener; },
+    removeEventListener: (_: string, listener: () => void) => { if (onBreakpoint === listener) onBreakpoint = undefined; },
+  })) as unknown as typeof window.matchMedia;
+  const onScroll = vi.fn();
+  const stop = onAppScroll(main, onScroll);
+  onBreakpoint?.();
+  expect(onScroll).toHaveBeenCalledTimes(1);
+  stop();
+  expect(onBreakpoint).toBeUndefined();
+  window.matchMedia = originalMatchMedia;
+});
