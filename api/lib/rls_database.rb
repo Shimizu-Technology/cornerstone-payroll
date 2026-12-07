@@ -5,6 +5,7 @@ require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
 require_relative "../db/migrate/support/tax_audit_log_guards"
 require_relative "../db/migrate/support/tax_practice_access_guards"
 require_relative "../db/migrate/support/tax_client_master_guards"
+require_relative "../db/migrate/support/tax_return_workflow_guards"
 
 module RlsDatabase
   class InvalidRuntimeRoleError < RuntimeError; end
@@ -367,11 +368,17 @@ module RlsDatabase
   }.freeze
   # Append-only isolated table => [trigger function, { trigger => tgtype }].
   ISOLATED_APPEND_ONLY_TRIGGERS = {
-    TaxAuditLogGuards::TABLE => [ TaxAuditLogGuards::TRIGGER_FUNCTION_SIGNATURE, TaxAuditLogGuards::TRIGGERS ].freeze
+    TaxAuditLogGuards::TABLE => [ TaxAuditLogGuards::TRIGGER_FUNCTION_SIGNATURE, TaxAuditLogGuards::TRIGGERS ].freeze,
+    TaxReturnWorkflowGuards::EVENTS_TABLE => [
+      TaxReturnWorkflowGuards::APPEND_ONLY_FUNCTION_SIGNATURE, TaxReturnWorkflowGuards::APPEND_ONLY_TRIGGERS
+    ].freeze
   }.freeze
   # Registered isolated tables payroll_app may only read; writes go through a
   # SECURITY DEFINER function.
   ISOLATED_SELECT_ONLY_TABLES = %w[tax_audit_logs].freeze
+  # Registered isolated tables payroll_app may read and insert into, never
+  # update, delete or truncate (#972).
+  ISOLATED_INSERT_ONLY_TABLES = [ TaxReturnWorkflowGuards::EVENTS_TABLE ].freeze
   # [current_user, database config name] => [failures, expiry]
   ISOLATED_RUNTIME_CACHE = Concurrent::Map.new
   ISOLATED_RUNTIME_TTL = 5
@@ -588,6 +595,22 @@ module RlsDatabase
       if privileges["public_can_write"] != false || privileges["runtime_can_write"] == true ||
           (require_runtime_role && privileges["runtime_can_select"] != true)
         failures << "payroll_app must hold SELECT only on #{table}"
+      end
+    end
+    (ISOLATED_INSERT_ONLY_TABLES & RlsTables::RLS_TAX_PROTECTED_TABLES).each do |table|
+      relation = "to_regclass(#{connection.quote(table)})"
+      privileges = connection.select_one(<<~SQL)
+        SELECT has_table_privilege('public', #{relation}, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') AS public_can_access,
+               (SELECT has_table_privilege(r.oid, #{relation}, 'SELECT') AND has_table_privilege(r.oid, #{relation}, 'INSERT')
+                FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_append,
+               (SELECT has_table_privilege(r.oid, #{relation}, 'UPDATE,DELETE,TRUNCATE') FROM pg_roles r WHERE r.rolname = 'payroll_app') AS runtime_can_change
+        WHERE #{relation} IS NOT NULL
+      SQL
+      next unless privileges
+
+      if privileges["public_can_access"] != false || privileges["runtime_can_change"] == true ||
+          (require_runtime_role && privileges["runtime_can_append"] != true)
+        failures << "payroll_app must hold SELECT and INSERT only on #{table}"
       end
     end
     failures + isolated_append_only_failures(connection)

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_040000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6307,6 +6307,143 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_040000) do
     t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
   end
 
+  create_table "tax_return_income_sources", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_return_id", null: false
+    t.string "source_type"
+    t.string "payer_name", null: false
+    t.text "notes"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_id", "tax_return_id" ], name: "idx_tax_return_income_sources_org_return"
+    t.index [ "tax_return_id", "organization_id" ], name: "idx_tax_return_income_sources_return"
+    t.check_constraint "char_length(btrim(payer_name::text)) >= 1 AND char_length(btrim(payer_name::text)) <= 200", name: "tax_return_income_sources_payer_name_check"
+    t.check_constraint "notes IS NULL OR char_length(notes) <= 2000", name: "tax_return_income_sources_notes_check"
+    t.check_constraint "source_type IS NULL OR (source_type::text = ANY (ARRAY['w2'::character varying, '1099'::character varying, '1099_misc'::character varying, '1099_int'::character varying, '1099_div'::character varying, '1099_nec'::character varying, '1099_r'::character varying, '1099_ssa'::character varying, 'business'::character varying, 'rental'::character varying, 'investment'::character varying, 'retirement'::character varying, 'social_security'::character varying, 'other'::character varying]::text[]))", name: "tax_return_income_sources_source_type_check"
+  end
+
+  create_table "tax_return_workflow_events", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_return_id", null: false
+    t.string "event_type", null: false
+    t.string "description", null: false
+    t.string "old_value"
+    t.string "new_value"
+    t.jsonb "metadata", default: {}, null: false
+    t.string "actor_type", null: false
+    t.bigint "actor_user_id"
+    t.string "actor_name"
+    t.string "actor_email"
+    t.string "legacy_actor_name"
+    t.string "legacy_actor_email"
+    t.timestamptz "occurred_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
+    t.timestamptz "created_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
+    t.index [ "actor_user_id" ], name: "idx_tax_return_workflow_events_actor", where: "(actor_user_id IS NOT NULL)"
+    t.index [ "organization_id", "tax_return_id", "occurred_at" ], name: "idx_tax_return_workflow_events_org_return_occurred"
+    t.index [ "tax_return_id", "organization_id" ], name: "idx_tax_return_workflow_events_return"
+    t.check_constraint "(actor_type::text = ANY (ARRAY['staff'::character varying, 'tax_client'::character varying]::text[])) AND actor_user_id IS NOT NULL OR actor_type::text = 'legacy'::text AND COALESCE(char_length(btrim(legacy_actor_name::text)), 0) >= 1 OR actor_type::text = 'system'::text", name: "tax_return_workflow_events_actor_attribution"
+    t.check_constraint "actor_email IS NULL OR char_length(actor_email::text) <= 320", name: "tax_return_workflow_events_actor_email_length"
+    t.check_constraint "actor_name IS NULL OR char_length(actor_name::text) <= 200", name: "tax_return_workflow_events_actor_name_length"
+    t.check_constraint "actor_type::text = ANY (ARRAY['staff'::character varying, 'tax_client'::character varying, 'system'::character varying, 'legacy'::character varying]::text[])", name: "tax_return_workflow_events_actor_type_check"
+    t.check_constraint "char_length(btrim(description::text)) >= 1 AND char_length(btrim(description::text)) <= 500", name: "tax_return_workflow_events_description_check"
+    t.check_constraint "event_type::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_return_workflow_events_event_type_check"
+    t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "tax_return_workflow_events_metadata_object"
+    t.check_constraint "legacy_actor_email IS NULL OR char_length(legacy_actor_email::text) <= 320", name: "tax_return_workflow_events_legacy_actor_email_length"
+    t.check_constraint "legacy_actor_name IS NULL OR char_length(legacy_actor_name::text) <= 200", name: "tax_return_workflow_events_legacy_actor_name_length"
+    t.check_constraint "new_value IS NULL OR char_length(new_value::text) <= 500", name: "tax_return_workflow_events_new_value_check"
+    t.check_constraint "old_value IS NULL OR char_length(old_value::text) <= 500", name: "tax_return_workflow_events_old_value_check"
+  end
+
+  create_table "tax_returns", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.integer "tax_year", null: false
+    t.string "return_type", default: "individual", null: false
+    t.string "form_type", default: "general", null: false
+    t.string "jurisdiction", default: "both", null: false
+    t.string "source", default: "admin_created", null: false
+    t.string "priority", default: "normal", null: false
+    t.date "due_on"
+    t.bigint "tax_workflow_stage_id"
+    t.bigint "assigned_to_id"
+    t.bigint "reviewed_by_id"
+    t.string "legacy_assigned_actor_name"
+    t.string "legacy_reviewed_actor_name"
+    t.string "filing_status", default: "not_filed", null: false
+    t.timestamptz "filed_at"
+    t.string "drt_confirmation"
+    t.string "irs_confirmation"
+    t.string "signature_status", default: "not_needed", null: false
+    t.timestamptz "signature_requested_at"
+    t.timestamptz "signed_at"
+    t.string "tax_outcome_status", default: "unknown", null: false
+    t.bigint "tax_outcome_amount_cents", default: 0, null: false
+    t.text "tax_outcome_notes"
+    t.bigint "base_fee_cents", default: 0, null: false
+    t.jsonb "fee_line_items", default: [], null: false
+    t.bigint "discount_amount_cents", default: 0, null: false
+    t.text "discount_reason"
+    t.bigint "amount_paid_cents", default: 0, null: false
+    t.string "payment_status", default: "unpaid", null: false
+    t.timestamptz "paid_at"
+    t.text "payment_notes"
+    t.boolean "portal_visible", default: false, null: false
+    t.boolean "documents_enabled", default: true, null: false
+    t.text "notes"
+    t.timestamptz "received_at"
+    t.timestamptz "completed_at"
+    t.string "notice_category"
+    t.string "notice_number"
+    t.date "notice_received_on"
+    t.string "payroll_notice_reference"
+    t.bigint "related_tax_return_id"
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "id", "organization_id" ], name: "idx_tax_returns_tenant_key", unique: true
+    t.index [ "organization_id", "assigned_to_id" ], name: "idx_tax_returns_org_assignee"
+    t.index [ "organization_id", "due_on" ], name: "idx_tax_returns_org_due_on"
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_returns_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id", "tax_client_id", "tax_year", "return_type", "form_type" ], name: "idx_tax_returns_unique_work_item", unique: true
+    t.index [ "organization_id", "tax_workflow_stage_id" ], name: "idx_tax_returns_org_stage"
+    t.index [ "organization_id", "tax_year", "return_type" ], name: "idx_tax_returns_org_year_type"
+    t.index [ "related_tax_return_id", "organization_id" ], name: "idx_tax_returns_related", where: "(related_tax_return_id IS NOT NULL)"
+    t.index [ "reviewed_by_id", "organization_id" ], name: "idx_tax_returns_reviewer", where: "(reviewed_by_id IS NOT NULL)"
+    t.index [ "tax_client_id", "organization_id" ], name: "idx_tax_returns_client"
+    t.check_constraint "(signature_status::text = ANY (ARRAY['signed'::character varying, 'waived'::character varying]::text[])) OR (filing_status::text <> ALL (ARRAY['filed_drt'::character varying, 'filed_irs'::character varying, 'paper_filed'::character varying, 'accepted'::character varying, 'rejected'::character varying]::text[])) AND filed_at IS NULL", name: "tax_returns_signature_before_filing"
+    t.check_constraint "(tax_outcome_status::text = ANY (ARRAY['refund'::character varying, 'tax_due'::character varying]::text[])) OR tax_outcome_amount_cents = 0", name: "tax_returns_tax_outcome_amount_status"
+    t.check_constraint "\nCASE\n    WHEN jsonb_typeof(fee_line_items) = 'array'::text THEN jsonb_array_length(fee_line_items) <= 50 AND NOT jsonb_path_exists(fee_line_items, '$[*]?(((((((@.type() != \"object\" || !(exists (@.\"amount_cents\"))) || @.\"amount_cents\".type() != \"number\") || @.\"amount_cents\" < 0) || @.\"amount_cents\" > 99999999999) || @.\"amount_cents\" != @.\"amount_cents\".floor()) || !(exists (@.\"label\"))) || @.\"label\".type() != \"string\")'::jsonpath)\n    ELSE false\nEND", name: "tax_returns_fee_line_items_check"
+    t.check_constraint "amount_paid_cents >= 0 AND amount_paid_cents <= '99999999999'::bigint", name: "tax_returns_amount_paid_cents_check"
+    t.check_constraint "base_fee_cents >= 0 AND base_fee_cents <= '99999999999'::bigint", name: "tax_returns_base_fee_cents_check"
+    t.check_constraint "char_length(btrim(form_type::text)) >= 1 AND char_length(btrim(form_type::text)) <= 60", name: "tax_returns_form_type_check"
+    t.check_constraint "discount_amount_cents = 0 OR COALESCE(char_length(btrim(discount_reason)), 0) >= 1", name: "tax_returns_discount_reason_required"
+    t.check_constraint "discount_amount_cents >= 0 AND discount_amount_cents <= '99999999999'::bigint", name: "tax_returns_discount_amount_cents_check"
+    t.check_constraint "discount_reason IS NULL OR char_length(discount_reason) <= 500", name: "tax_returns_discount_reason_length"
+    t.check_constraint "drt_confirmation IS NULL OR char_length(drt_confirmation::text) <= 100", name: "tax_returns_drt_confirmation_length"
+    t.check_constraint "filing_status::text = ANY (ARRAY['not_filed'::character varying, 'ready_to_file'::character varying, 'filed_drt'::character varying, 'filed_irs'::character varying, 'paper_filed'::character varying, 'accepted'::character varying, 'rejected'::character varying]::text[])", name: "tax_returns_filing_status_check"
+    t.check_constraint "irs_confirmation IS NULL OR char_length(irs_confirmation::text) <= 100", name: "tax_returns_irs_confirmation_length"
+    t.check_constraint "jurisdiction::text = ANY (ARRAY['guam'::character varying, 'federal'::character varying, 'both'::character varying, 'other'::character varying]::text[])", name: "tax_returns_jurisdiction_check"
+    t.check_constraint "legacy_assigned_actor_name IS NULL OR char_length(legacy_assigned_actor_name::text) <= 200", name: "tax_returns_legacy_assigned_actor_name_length"
+    t.check_constraint "legacy_reviewed_actor_name IS NULL OR char_length(legacy_reviewed_actor_name::text) <= 200", name: "tax_returns_legacy_reviewed_actor_name_length"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_returns_legacy_source_id_check"
+    t.check_constraint "notes IS NULL OR char_length(notes) <= 10000", name: "tax_returns_notes_length"
+    t.check_constraint "notice_category IS NULL OR (notice_category::text = ANY (ARRAY['income_tax'::character varying, 'guam_grt'::character varying, 'other'::character varying]::text[]))", name: "tax_returns_notice_category_check"
+    t.check_constraint "notice_number IS NULL OR char_length(notice_number::text) <= 100", name: "tax_returns_notice_number_length"
+    t.check_constraint "payment_notes IS NULL OR char_length(payment_notes) <= 2000", name: "tax_returns_payment_notes_length"
+    t.check_constraint "payment_status::text = ANY (ARRAY['unpaid'::character varying, 'partially_paid'::character varying, 'paid'::character varying, 'waived'::character varying]::text[])", name: "tax_returns_payment_status_check"
+    t.check_constraint "payroll_notice_reference IS NULL OR char_length(payroll_notice_reference::text) <= 200", name: "tax_returns_payroll_notice_reference_length"
+    t.check_constraint "priority::text = ANY (ARRAY['normal'::character varying, 'high'::character varying, 'urgent'::character varying]::text[])", name: "tax_returns_priority_check"
+    t.check_constraint "related_tax_return_id IS NULL OR related_tax_return_id <> id", name: "tax_returns_related_not_self"
+    t.check_constraint "return_type::text = 'notice'::text OR notice_category IS NULL AND notice_number IS NULL AND notice_received_on IS NULL AND payroll_notice_reference IS NULL", name: "tax_returns_notice_fields_only_on_notices"
+    t.check_constraint "return_type::text = ANY (ARRAY['individual'::character varying, 'business'::character varying, 'amended'::character varying, 'prior_year'::character varying, 'extension'::character varying, 'notice'::character varying, 'other'::character varying]::text[])", name: "tax_returns_return_type_check"
+    t.check_constraint "signature_status::text = ANY (ARRAY['not_needed'::character varying, 'requested'::character varying, 'signed'::character varying, 'waived'::character varying]::text[])", name: "tax_returns_signature_status_check"
+    t.check_constraint "source::text = ANY (ARRAY['admin_created'::character varying, 'public_intake'::character varying, 'spreadsheet_import'::character varying, 'portal'::character varying, 'legacy_import'::character varying]::text[])", name: "tax_returns_source_check"
+    t.check_constraint "tax_outcome_amount_cents >= 0 AND tax_outcome_amount_cents <= '99999999999'::bigint", name: "tax_returns_tax_outcome_amount_cents_check"
+    t.check_constraint "tax_outcome_notes IS NULL OR char_length(tax_outcome_notes) <= 2000", name: "tax_returns_tax_outcome_notes_length"
+    t.check_constraint "tax_outcome_status::text = ANY (ARRAY['unknown'::character varying, 'refund'::character varying, 'tax_due'::character varying, 'no_balance'::character varying]::text[])", name: "tax_returns_tax_outcome_status_check"
+    t.check_constraint "tax_year >= 1990 AND tax_year <= 2100", name: "tax_returns_tax_year_check"
+  end
+
   create_table "tax_staff_access_grants", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "user_id", null: false
@@ -6352,6 +6489,35 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_040000) do
     t.string "verification_status", default: "draft", null: false
     t.index ["tax_year", "filing_status", "pay_frequency"], name: "idx_tax_tables_year_status_frequency", unique: true
     t.check_constraint "verification_status::text = ANY (ARRAY['draft'::character varying::text, 'verified'::character varying::text])", name: "legacy_tax_verification_status"
+  end
+
+  create_table "tax_workflow_stages", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "name", null: false
+    t.string "slug", null: false
+    t.text "description"
+    t.string "color"
+    t.integer "position", default: 0, null: false
+    t.boolean "notify_client", default: false, null: false
+    t.boolean "is_active", default: true, null: false
+    t.boolean "requires_signature_before_entry", default: false, null: false
+    t.boolean "requests_signature_on_entry", default: false, null: false
+    t.boolean "is_terminal", default: false, null: false
+    t.string "portal_action_kind", default: "none", null: false
+    t.string "platform_default_key"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "id", "organization_id" ], name: "idx_tax_workflow_stages_tenant_key", unique: true
+    t.index [ "organization_id", "is_active", "position" ], name: "idx_tax_workflow_stages_org_active"
+    t.index [ "organization_id", "platform_default_key" ], name: "idx_tax_workflow_stages_org_default_key", unique: true, where: "(platform_default_key IS NOT NULL)"
+    t.index [ "organization_id", "slug" ], name: "idx_tax_workflow_stages_org_slug", unique: true
+    t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "tax_workflow_stages_position_check"
+    t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 80", name: "tax_workflow_stages_name_check"
+    t.check_constraint "color IS NULL OR color::text ~ '^#[0-9A-Fa-f]{6}$'::text", name: "tax_workflow_stages_color_check"
+    t.check_constraint "description IS NULL OR char_length(description) <= 500", name: "tax_workflow_stages_description_check"
+    t.check_constraint "platform_default_key IS NULL OR platform_default_key::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_workflow_stages_platform_default_key_check"
+    t.check_constraint "portal_action_kind::text = ANY (ARRAY['none'::character varying, 'documents_needed'::character varying, 'ready_to_sign'::character varying, 'ready_for_pickup'::character varying]::text[])", name: "tax_workflow_stages_portal_action_kind_check"
+    t.check_constraint "slug::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_workflow_stages_slug_check"
   end
 
   create_table "time_tracking_category_mappings", force: :cascade do |t|
@@ -8758,11 +8924,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_040000) do
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
   add_foreign_key "tax_dependents", "organizations", on_delete: :restrict
   add_foreign_key "tax_dependents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_income_sources", "organizations", on_delete: :restrict
+  add_foreign_key "tax_return_income_sources", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_income_sources_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_workflow_events", "organizations", on_delete: :restrict
+  add_foreign_key "tax_return_workflow_events", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_workflow_events_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_workflow_events", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "tax_returns", "organizations", on_delete: :restrict
+  add_foreign_key "tax_returns", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "tax_returns", column: [ "related_tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_related_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "tax_workflow_stages", column: [ "tax_workflow_stage_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_tax_workflow_stage_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "users", column: [ "assigned_to_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_assigned_to_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "users", column: [ "reviewed_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_reviewed_by_tenant", on_delete: :restrict
   add_foreign_key "tax_staff_access_grants", "organizations", on_delete: :restrict
   add_foreign_key "tax_staff_access_grants", "users", column: "granted_by_id", on_delete: :nullify
   add_foreign_key "tax_staff_access_grants", "users", column: "revoked_by_id", on_delete: :nullify
   add_foreign_key "tax_staff_access_grants", "users", column: ["user_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_staff_access_grants_user_organization", on_delete: :restrict
   add_foreign_key "tax_staff_access_grants", "users", on_delete: :restrict
+  add_foreign_key "tax_workflow_stages", "organizations", on_delete: :restrict
   add_foreign_key "time_tracking_category_mappings", "companies"
   add_foreign_key "time_tracking_category_mappings", "time_tracking_sources"
   add_foreign_key "time_tracking_category_mappings", "users", column: "reviewed_by_id"

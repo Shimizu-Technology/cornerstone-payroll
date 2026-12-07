@@ -1,0 +1,289 @@
+# frozen_string_literal: true
+
+# A Tax return or Notice Response for a tax client (#972), unique per client,
+# tax year, return type and form type within the organization.
+#
+# Signature before filing: a return can't enter a stage flagged
+# requires_signature_before_entry, lose its signature while in one, or carry
+# a filed status or filed_at, unless signature_status is signed or waived.
+# The check reads the stage's flag, never its slug, and the database
+# enforces the same rule (TaxReturnWorkflowGuards and the
+# tax_returns_signature_before_filing check).
+#
+# Fees, discounts, payments and outcomes are whole cents. payment_status is
+# derived from the amounts unless the fee is waived.
+class TaxReturn < ApplicationRecord
+  include TaxPracticeRecord
+
+  RETURN_TYPES = %w[individual business amended prior_year extension notice other].freeze
+  JURISDICTIONS = %w[guam federal both other].freeze
+  SOURCES = %w[admin_created public_intake spreadsheet_import portal legacy_import].freeze
+  PRIORITIES = %w[normal high urgent].freeze
+  FILED_STATUSES = %w[filed_drt filed_irs paper_filed accepted rejected].freeze
+  FILING_STATUSES = (%w[not_filed ready_to_file] + FILED_STATUSES).freeze
+  SIGNATURE_STATUSES = %w[not_needed requested signed waived].freeze
+  SIGNATURE_COMPLETE_STATUSES = %w[signed waived].freeze
+  TAX_OUTCOME_STATUSES = %w[unknown refund tax_due no_balance].freeze
+  TAX_OUTCOMES_WITH_AMOUNT = %w[refund tax_due].freeze
+  PAYMENT_STATUSES = %w[unpaid partially_paid paid waived].freeze
+  NOTICE_CATEGORIES = %w[income_tax guam_grt other].freeze
+  NOTICE_FIELDS = %w[notice_category notice_number notice_received_on payroll_notice_reference].freeze
+  MAX_CENTS = 99_999_999_999
+  MAX_FEE_LINES = 50
+  SIGNATURE_REQUIRED = :signature_required
+  # Shown on every Notice Response so a notice is logged once, in the right
+  # module. A combined letter is cross-referenced by text, never linked to a
+  # Payroll record.
+  NOTICE_ROUTING = {
+    handled_in_tax_practice: %w[income_tax guam_grt],
+    payroll_agency_notice_forms: %w[941 W-1 SSA W-2],
+    payroll_destination: "Payroll Agency Notices",
+    message: "Employer payroll notices (941, W-1, SSA, W-2) belong in Payroll Agency Notices. Income-tax and Guam GRT " \
+             "notices stay here in Tax Practice. For a letter that covers both, log the payroll part in Payroll Agency " \
+             "Notices and enter its reference in payroll_notice_reference.",
+    cross_reference_fields: %w[payroll_notice_reference related_tax_return_id]
+  }.freeze
+
+  belongs_to :tax_client
+  belongs_to :stage, class_name: "TaxWorkflowStage", foreign_key: :tax_workflow_stage_id, optional: true,
+    inverse_of: :tax_returns
+  belongs_to :assigned_to, class_name: "User", optional: true
+  belongs_to :reviewed_by, class_name: "User", optional: true
+  belongs_to :related_tax_return, class_name: "TaxReturn", optional: true
+  has_many :income_sources, class_name: "TaxReturnIncomeSource", dependent: :restrict_with_error
+  has_many :workflow_events, class_name: "TaxReturnWorkflowEvent", dependent: :restrict_with_error
+
+  attr_readonly :tax_client_id, :legacy_source_id
+
+  before_validation :normalize_fields
+  before_validation :apply_stage_entry
+  before_validation :apply_status_timestamps
+
+  validates :tax_year, numericality: { only_integer: true, in: 1990..2100 }
+  validates :return_type, inclusion: { in: RETURN_TYPES }
+  validates :form_type, presence: true, length: { maximum: 60 }
+  validates :tax_year, uniqueness: { scope: %i[organization_id tax_client_id return_type form_type],
+    message: "already has a return of this type and form for the client" }
+  validates :jurisdiction, inclusion: { in: JURISDICTIONS }
+  validates :source, inclusion: { in: SOURCES }
+  validates :priority, inclusion: { in: PRIORITIES }
+  validates :filing_status, inclusion: { in: FILING_STATUSES }
+  validates :signature_status, inclusion: { in: SIGNATURE_STATUSES }
+  validates :tax_outcome_status, inclusion: { in: TAX_OUTCOME_STATUSES }
+  validates :payment_status, inclusion: { in: PAYMENT_STATUSES }
+  validates :notice_category, inclusion: { in: NOTICE_CATEGORIES }, allow_nil: true
+  validates :tax_outcome_amount_cents, :base_fee_cents, :discount_amount_cents, :amount_paid_cents,
+    numericality: { only_integer: true, in: 0..MAX_CENTS }
+  validates :drt_confirmation, :irs_confirmation, :notice_number, length: { maximum: 100 }
+  validates :payroll_notice_reference, length: { maximum: 200 }
+  validates :discount_reason, length: { maximum: 500 }
+  validates :tax_outcome_notes, :payment_notes, length: { maximum: 2_000 }
+  validates :notes, length: { maximum: 10_000 }
+  validates :discount_reason, presence: { message: "is required when a discount is given" },
+    if: -> { discount_amount_cents.to_i.positive? }
+  validate { parent_in_same_organization(:tax_client) }
+  validate { parent_in_same_organization(:stage) }
+  validate { parent_in_same_organization(:related_tax_return) }
+  validate :references_exist
+  validate :stage_assignable, if: :will_save_change_to_tax_workflow_stage_id?
+  validate :signature_complete_before_entry_or_filing
+  validate :staff_hold_tax_grants
+  validate :fee_line_items_valid
+  validate :discount_within_fee
+  validate :notice_fields_only_on_notices
+  validate :related_return_is_another
+
+  scope :ordered, -> { order(tax_year: :desc, id: :desc) }
+
+  def self.search(query)
+    term = query.to_s.strip.first(100)
+    return all if term.empty?
+
+    like = "%#{sanitize_sql_like(term)}%"
+    joins(:tax_client).where(<<~SQL.squish, like: like)
+      tax_clients.first_name ILIKE :like OR tax_clients.last_name ILIKE :like OR tax_clients.business_name ILIKE :like
+      OR concat_ws(' ', tax_clients.first_name, tax_clients.last_name) ILIKE :like
+      OR tax_returns.form_type ILIKE :like OR tax_returns.notice_number ILIKE :like
+    SQL
+  end
+
+  def notice?
+    return_type == "notice"
+  end
+
+  def signature_complete?
+    SIGNATURE_COMPLETE_STATUSES.include?(signature_status)
+  end
+
+  def filed?
+    FILED_STATUSES.include?(filing_status) || filed_at.present?
+  end
+
+  def signature_refused?
+    errors.of_kind?(:signature_status, SIGNATURE_REQUIRED)
+  end
+
+  def fee_line_items_total_cents
+    # Only whole-cent amounts count; fee_line_items_valid refuses the rest.
+    Array(fee_line_items).sum { |item| item.is_a?(Hash) && item["amount_cents"].is_a?(Integer) ? item["amount_cents"] : 0 }
+  end
+
+  def gross_fee_cents
+    base_fee_cents.to_i + fee_line_items_total_cents
+  end
+
+  def final_fee_cents
+    [ gross_fee_cents - discount_amount_cents.to_i, 0 ].max
+  end
+
+  def balance_due_cents
+    return 0 if payment_status == "waived"
+
+    [ final_fee_cents - amount_paid_cents.to_i, 0 ].max
+  end
+
+  def credit_cents
+    [ amount_paid_cents.to_i - final_fee_cents, 0 ].max
+  end
+
+  private
+
+  def normalize_fields
+    self.form_type = form_type.to_s.squish.presence || "general"
+    %i[drt_confirmation irs_confirmation notice_number payroll_notice_reference].each do |field|
+      self[field] = self[field].to_s.squish.presence
+    end
+    %i[discount_reason tax_outcome_notes payment_notes notes].each do |field|
+      self[field] = self[field].to_s.strip.presence
+    end
+    self.tax_outcome_amount_cents = 0 unless TAX_OUTCOMES_WITH_AMOUNT.include?(tax_outcome_status)
+    self.fee_line_items = normalized_fee_line_items
+    self.received_at ||= Time.current
+    derive_payment_status
+  end
+
+  # Unless the fee is waived, the status follows the amounts. An unknown
+  # status is left for the inclusion validation to refuse, so it never
+  # silently replaces (or un-waives) the stored one.
+  def derive_payment_status
+    return unless payment_status.nil? || PAYMENT_STATUSES.include?(payment_status)
+
+    unless payment_status == "waived"
+      self.payment_status = if amount_paid_cents.to_i.zero? then "unpaid"
+      elsif amount_paid_cents.to_i < final_fee_cents then "partially_paid"
+      else "paid"
+      end
+    end
+    self.paid_at = payment_status == "paid" ? (paid_at || Time.current) : nil
+  end
+
+  # Entering a stage requests a signature if the stage asks for one (unless
+  # it is already signed, waived or requested) and completes the return in a
+  # terminal stage.
+  def apply_stage_entry
+    return unless will_save_change_to_tax_workflow_stage_id?
+
+    if stage&.requests_signature_on_entry && signature_status == "not_needed"
+      self.signature_status = "requested"
+    end
+    self.completed_at = stage&.is_terminal ? (completed_at || Time.current) : nil
+  end
+
+  def apply_status_timestamps
+    self.signature_requested_at ||= Time.current if signature_status == "requested"
+    self.signed_at = signature_status == "signed" ? (signed_at || Time.current) : nil
+    self.filed_at ||= Time.current if FILED_STATUSES.include?(filing_status)
+  end
+
+  # A stage or related return in another organization is invisible here, so
+  # it reads as missing (the composite foreign keys refuse it in SQL too).
+  def references_exist
+    errors.add(:tax_workflow_stage_id, "must be a stage in this organization") if tax_workflow_stage_id.present? && stage.nil?
+    return unless related_tax_return_id.present? && related_tax_return.nil?
+
+    errors.add(:related_tax_return_id, "must be a return in this organization")
+  end
+
+  def stage_assignable
+    return if stage.nil?
+
+    errors.add(:tax_workflow_stage_id, "must be an active stage") unless stage.is_active
+  end
+
+  def signature_complete_before_entry_or_filing
+    return if signature_complete?
+
+    if filed?
+      errors.add(:signature_status, SIGNATURE_REQUIRED, message: "must be signed or waived before the return is filed")
+    elsif stage&.requires_signature_before_entry &&
+        (new_record? || will_save_change_to_tax_workflow_stage_id? || will_save_change_to_signature_status?)
+      errors.add(:signature_status, SIGNATURE_REQUIRED, message: "must be signed or waived before the return enters this stage")
+    end
+  end
+
+  # An assignee or reviewer must be Tax staff of this organization (the
+  # composite foreign key keeps them in it).
+  def staff_hold_tax_grants
+    { assigned_to_id: :assigned_to, reviewed_by_id: :reviewed_by }.each do |column, association|
+      next unless will_save_change_to_attribute?(column) && self[column].present?
+      next if TaxStaffAccessGrant.lookup_active(user_id: self[column], organization_id: organization_id)
+
+      errors.add(association, "must hold an active Tax staff grant in this organization")
+    end
+  end
+
+  def normalized_fee_line_items
+    items = fee_line_items
+    items = JSON.parse(items) if items.is_a?(String)
+    return items unless items.is_a?(Array)
+
+    items.map do |item|
+      next item unless item.respond_to?(:to_h)
+
+      item = item.to_h.stringify_keys
+      amount = item["amount_cents"]
+      amount = Integer(amount, 10) if amount.is_a?(String) && amount.strip.match?(/\A\d+\z/)
+      { "label" => item["label"].to_s.squish.presence, "amount_cents" => amount,
+        "notes" => item["notes"].to_s.strip.presence }.compact.merge(item.except("label", "amount_cents", "notes"))
+    end
+  rescue JSON::ParserError
+    items
+  end
+
+  def fee_line_items_valid
+    unless fee_line_items.is_a?(Array)
+      return errors.add(:fee_line_items, "must be a list")
+    end
+    errors.add(:fee_line_items, "can have at most #{MAX_FEE_LINES} lines") if fee_line_items.size > MAX_FEE_LINES
+    fee_line_items.each_with_index do |item, index|
+      line = "line #{index + 1}"
+      next errors.add(:fee_line_items, "#{line} must be an object") unless item.is_a?(Hash)
+
+      errors.add(:fee_line_items, "#{line} has unknown fields") if (item.keys - %w[label amount_cents notes]).any?
+      errors.add(:fee_line_items, "#{line} needs a label of at most 120 characters") unless item["label"].is_a?(String) &&
+        item["label"].length.between?(1, 120)
+      unless item["amount_cents"].is_a?(Integer) && item["amount_cents"].between?(0, MAX_CENTS)
+        errors.add(:fee_line_items, "#{line} needs amount_cents as whole cents from 0")
+      end
+      errors.add(:fee_line_items, "#{line} notes are too long") if item["notes"].to_s.length > 500
+    end
+  end
+
+  def discount_within_fee
+    return unless discount_amount_cents.to_i > gross_fee_cents
+
+    errors.add(:discount_amount_cents, "can't be more than the base fee plus fee lines")
+  end
+
+  def notice_fields_only_on_notices
+    return if notice?
+
+    NOTICE_FIELDS.each { |field| errors.add(field, "is only for Notice Responses") if self[field].present? }
+  end
+
+  def related_return_is_another
+    return unless related_tax_return_id.present? && related_tax_return_id == id
+
+    errors.add(:related_tax_return_id, "must be another return")
+  end
+end

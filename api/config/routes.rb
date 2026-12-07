@@ -112,6 +112,25 @@ Rails.application.routes.draw do
         resources :client_imports, only: :create do
           collection { post :preview }
         end
+        # Workflow stages, returns, Notice Responses and income sources (#972).
+        resources :workflow_stages, only: %i[index create update] do
+          collection do
+            post :seed_defaults
+            post :reorder
+          end
+          member do
+            post :activate
+            post :deactivate
+          end
+        end
+        resources :returns, controller: "tax_returns", only: %i[index show create update] do
+          collection { get :options }
+          member do
+            post :transition
+            get :events
+          end
+          resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
+        end
       end if payroll_routes
 
       resources :form_500s, only: [] do

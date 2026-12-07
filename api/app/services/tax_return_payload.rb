@@ -1,0 +1,82 @@
+# frozen_string_literal: true
+
+# Staff API payloads for Tax workflow stages, Tax returns and Notice
+# Responses (#972). Amounts are whole cents; the fee totals and balance due
+# are computed here from the stored fee fields.
+module TaxReturnPayload
+  STAGE_FIELDS = %i[
+    id name slug description color position notify_client is_active requires_signature_before_entry
+    requests_signature_on_entry is_terminal portal_action_kind platform_default_key
+  ].freeze
+
+  module_function
+
+  def stage(stage)
+    stage.slice(*STAGE_FIELDS).symbolize_keys
+  end
+
+  def summary(tax_return)
+    {
+      id: tax_return.id, tax_client_id: tax_return.tax_client_id, client_display_name: tax_return.tax_client.display_name,
+      tax_year: tax_return.tax_year, return_type: tax_return.return_type, form_type: tax_return.form_type,
+      jurisdiction: tax_return.jurisdiction, source: tax_return.source, priority: tax_return.priority,
+      due_on: tax_return.due_on&.iso8601, stage: stage_reference(tax_return.stage),
+      assigned_to: user_reference(tax_return.assigned_to, tax_return.legacy_assigned_actor_name),
+      reviewed_by: user_reference(tax_return.reviewed_by, tax_return.legacy_reviewed_actor_name),
+      filing_status: tax_return.filing_status, filed_at: tax_return.filed_at&.iso8601,
+      signature_status: tax_return.signature_status, tax_outcome_status: tax_return.tax_outcome_status,
+      tax_outcome_amount_cents: tax_return.tax_outcome_amount_cents, payment_status: tax_return.payment_status,
+      final_fee_cents: tax_return.final_fee_cents, balance_due_cents: tax_return.balance_due_cents,
+      portal_visible: tax_return.portal_visible, documents_enabled: tax_return.documents_enabled,
+      notice_category: tax_return.notice_category, received_at: tax_return.received_at&.iso8601,
+      completed_at: tax_return.completed_at&.iso8601, created_at: tax_return.created_at.iso8601,
+      updated_at: tax_return.updated_at.iso8601
+    }.merge(notice_routing(tax_return))
+  end
+
+  def detail(tax_return, income_sources:, events:)
+    summary(tax_return).merge(
+      drt_confirmation: tax_return.drt_confirmation, irs_confirmation: tax_return.irs_confirmation,
+      signature_requested_at: tax_return.signature_requested_at&.iso8601, signed_at: tax_return.signed_at&.iso8601,
+      tax_outcome_notes: tax_return.tax_outcome_notes, base_fee_cents: tax_return.base_fee_cents,
+      fee_line_items: tax_return.fee_line_items, fee_line_items_total_cents: tax_return.fee_line_items_total_cents,
+      gross_fee_cents: tax_return.gross_fee_cents, discount_amount_cents: tax_return.discount_amount_cents,
+      discount_reason: tax_return.discount_reason, amount_paid_cents: tax_return.amount_paid_cents,
+      credit_cents: tax_return.credit_cents, paid_at: tax_return.paid_at&.iso8601, payment_notes: tax_return.payment_notes,
+      notes: tax_return.notes, notice_number: tax_return.notice_number,
+      notice_received_on: tax_return.notice_received_on&.iso8601,
+      payroll_notice_reference: tax_return.payroll_notice_reference, related_tax_return_id: tax_return.related_tax_return_id,
+      income_sources: income_sources.map { |source| income_source(source) }, events: events.map { |item| event(item) }
+    )
+  end
+
+  def income_source(source)
+    source.slice(:id, :source_type, :payer_name, :notes).symbolize_keys
+      .merge(created_at: source.created_at.iso8601, updated_at: source.updated_at.iso8601)
+  end
+
+  def event(event)
+    {
+      id: event.id, event_type: event.event_type, description: event.description, old_value: event.old_value,
+      new_value: event.new_value, metadata: event.metadata, actor_type: event.actor_type,
+      actor_user_id: event.actor_user_id, actor_name: event.actor_name || event.legacy_actor_name,
+      occurred_at: event.occurred_at.iso8601
+    }
+  end
+
+  # The routing cue for Notice Responses; nothing for other returns.
+  def notice_routing(tax_return)
+    tax_return.notice? ? { notice_routing: TaxReturn::NOTICE_ROUTING } : {}
+  end
+
+  def stage_reference(stage)
+    stage&.slice(:id, :name, :slug, :color, :is_terminal, :portal_action_kind)&.symbolize_keys
+  end
+
+  def user_reference(user, legacy_name)
+    return { id: user.id, name: user.name } if user
+    return { id: nil, name: legacy_name } if legacy_name
+
+    nil
+  end
+end
