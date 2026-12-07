@@ -6,7 +6,7 @@ description: >-
 
 inputs:
   clerk_publishable_key:
-    description: Staging Clerk publishable key baked into the validation web build. Empty on fork pull requests.
+    description: Staging Clerk publishable key baked into the validation web build. Fork pull requests have no secret, and the build fails closed without it, as before.
     required: false
     default: ""
 
@@ -109,7 +109,7 @@ runs:
       with:
         context: api
         file: api/Dockerfile
-        load: true
+        load: false
         push: false
         tags: cornerstone-payroll-api:ci
         cache-from: type=gha,scope=staging-v2-config-api
