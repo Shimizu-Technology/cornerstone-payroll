@@ -113,6 +113,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/work_lines/splits" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_summary" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_summary/csv" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_summary/pdf" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/schedule" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
@@ -127,9 +133,22 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
     [ "POST",   "/api/v1/employee/time_only/entries" ] =>
       { kind: :account, access: :write, feature: :phone_clock, demo_only: true },
+    [ "GET",    "/api/v1/employee/time_only/summary" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
+    [ "GET",    "/api/v1/employee/time_only/summary/csv" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
+    [ "GET",    "/api/v1/employee/time_only/summary/pdf" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
     [ "POST",   "/api/v1/employee/activation" ] =>
       { kind: :public, access: :write, feature: :portal }
   }.freeze
+
+  # p2.04: the time-only contributor's pay-period work summary and downloads.
+  TIME_ONLY_SUMMARY_PATHS = %w[
+    /api/v1/employee/time_only/summary
+    /api/v1/employee/time_only/summary/csv
+    /api/v1/employee/time_only/summary/pdf
+  ].freeze
 
   # Non-link routes (:account and :public) cannot be exercised generically via
   # `link_routes`. Each dimension example wraps its assertions in
@@ -167,6 +186,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     grant_headers = headers.merge("X-Time-Only-Grant-Id" => foreign_time_only_grant.id.to_s)
     get "/api/v1/employee/time_only", headers: grant_headers
     expect(response).to have_http_status(:not_found), "#{dimension}: time_only read returned #{response.status}"
+    TIME_ONLY_SUMMARY_PATHS.each do |path|
+      get path, headers: grant_headers
+      expect(response).to have_http_status(:not_found), "#{dimension}: #{path} returned #{response.status}"
+      expect(response.media_type).not_to eq("application/pdf")
+    end
     post "/api/v1/employee/time_only/entries", as: :json, headers: grant_headers,
       params: { action_key: "iso-#{dimension}", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
     expect(response).to have_http_status(:not_found), "#{dimension}: time_only write returned #{response.status}"
@@ -182,6 +206,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   def expect_time_only_grant_refused!(dimension, headers)
     get "/api/v1/employee/time_only", headers: headers
     expect(response).to have_http_status(:not_found), "#{dimension}: own time_only read returned #{response.status}"
+    TIME_ONLY_SUMMARY_PATHS.each do |path|
+      get path, headers: headers
+      expect(response).to have_http_status(:not_found), "#{dimension}: own #{path} returned #{response.status}"
+    end
     post "/api/v1/employee/time_only/entries", as: :json, headers: headers,
       params: { action_key: "iso-own-#{dimension}", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
     expect(response).to have_http_status(:not_found), "#{dimension}: own time_only write returned #{response.status}"
@@ -788,6 +816,13 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     TenantScope.with_company(clock_demo_alpha.id) do
       expect(TimekeepingTimeOnlyEntry.sole).to have_attributes(grant_id: clock_time_only_grant.id, user_id: clock_time_only_contributor.id)
     end
+
+    TIME_ONLY_SUMMARY_PATHS.each do |path|
+      get path, headers: headers
+      expect(response).to have_http_status(:ok), "#{path} returned #{response.status}"
+    end
+    get "/api/v1/employee/time_only/summary", headers: headers
+    expect(response.parsed_body.dig("totals", "minutes")).to eq(30)
   end
 
   # 2. Cross-company isolation across EVERY employee endpoint.
@@ -1784,7 +1819,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     # The workspace list and time entry are no support view surface: refused
     # before the support view replaces the signed-in login.
     [ view_headers, clock_view_headers ].each do |headers|
-      [ "/api/v1/employee/workspaces", "/api/v1/employee/time_only" ].each do |path|
+      [ "/api/v1/employee/workspaces", "/api/v1/employee/time_only", *TIME_ONLY_SUMMARY_PATHS ].each do |path|
         get path, headers: headers.merge("X-Time-Only-Grant-Id" => clock_time_only_grant.id.to_s)
         expect(response).to have_http_status(:not_found), "view-only #{path} returned #{response.status}"
         expect(response.parsed_body).to eq("error" => "This support view is unavailable or has ended.", "code" => "view_as_unavailable")

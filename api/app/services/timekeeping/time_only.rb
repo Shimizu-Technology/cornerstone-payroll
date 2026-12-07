@@ -290,13 +290,18 @@ module Timekeeping
       @verified_assisted_fence_generation = verified_assisted_fence_generation
     end
 
-    def status_payload
+    # Every read rechecks the grant, the login and the origin with fresh features.
+    def authorize_read!
       CompanyFeatures.without_cache do
         features = CompanyFeatures.for(grant.company, retire_windows: false)
         unless self.class.destination_allowed?(user, grant) && origin_allowed?(grant.company, features)
           raise AuthorizationError
         end
       end
+    end
+
+    def status_payload
+      authorize_read!
 
       today = PayrollBusinessClock.today
       entries = TimekeepingTimeOnlyEntry.where(company_id: grant.company_id, grant_id: grant.id, user_id: user.id)
