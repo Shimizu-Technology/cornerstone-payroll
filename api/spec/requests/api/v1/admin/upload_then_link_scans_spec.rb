@@ -120,6 +120,7 @@ RSpec.describe "Upload-then-link flows under upload scanning", type: :request do
     end
 
     it "keeps a pending, infected or error upload out of the shortcut" do
+      enforce_upload_scans!
       document = ClientDocument.create_for_link!(company: company, uploaded_by: org_admin, title: "Proof", category: "filing_evidence",
         file_name: "proof.txt", file_key: "client_documents/proof.txt", content_type: "text/plain", file_size: 10)
       blocked_reads.each do |status|
@@ -127,6 +128,26 @@ RSpec.describe "Upload-then-link flows under upload scanning", type: :request do
         expect(document).not_to be_awaiting_link_scan
         expect(document).not_to be_linkable_scan_status
       end
+    end
+
+    it "refuses to commit an upload whose scan was never started" do
+      enforce_upload_scans!
+      expect do
+        ClientDocument.transaction do
+          ClientDocument.create_for_link!(company: company, uploaded_by: org_admin, title: "Proof", category: "filing_evidence",
+            file_name: "proof.txt", file_key: "client_documents/proof.txt", content_type: "text/plain", file_size: 10)
+        end
+      end.to raise_error(ClientDocument::LinkScanNotStarted)
+      expect(ClientDocument.count).to eq(0)
+    end
+
+    it "keeps refusing a not_scanned upload when enforcement is on without a real scanner" do
+      allow(ClientDocumentScanner).to receive(:enforcement).and_return(true)
+      document = ClientDocument.create_for_link!(company: company, uploaded_by: org_admin, title: "Proof", category: "filing_evidence",
+        file_name: "proof.txt", file_key: "client_documents/proof.txt", content_type: "text/plain", file_size: 10)
+      expect(document).not_to be_awaiting_link_scan
+      expect(document).not_to be_linkable_scan_status
+      expect { document.ensure_linkable! }.to raise_error(ClientDocumentScanner::Blocked)
     end
 
     it "changes nothing under the no-op scanner" do
@@ -243,6 +264,49 @@ RSpec.describe "Upload-then-link flows under upload scanning", type: :request do
       expect(picker_ids).to include(document.id)
     end
 
+    it "verifies Previously Reported values and marks ready only once the proof is clean" do
+      enforce_upload_scans!
+      create(:employee, company: company, first_name: "Ana", last_name: "Reyes", ssn_encrypted: "555-12-3456")
+      FilingSubmitter.create!(organization: organization, ein: "66-7654321", name: "Pacific Practice", address_line1: "200 Chalan Santo Papa",
+        city: "Hagatna", state: "GU", zip: "96910", contact_name: "Filing Contact", contact_phone: "6715551234",
+        contact_email: "filing@example.com", bso_user_id: "ABCDEFGH")
+      document = upload_proof
+      step = lambda do |path, extra = {}|
+        post "#{base}/#{batch['id']}/#{path}", params: { lock_version: W2cCorrectionBatch.find(batch["id"]).lock_version }.merge(extra), as: :json
+      end
+      post "#{base}/#{batch['id']}/items", params: {
+        employee_id: Employee.find_by!(company: company, first_name: "Ana").id, before_ssn: "123-45-6789", after_ssn: "123-45-6780",
+        before_values: w2c_values, after_values: w2c_values("social_security_wages" => "51000.00"),
+        correction_reason: "Missed bonus", lock_version: W2cCorrectionBatch.find(batch["id"]).lock_version
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      step.call("verify_baseline")
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body["error"]).to match(/safety check/)
+      expect(W2cCorrectionBatch.find(batch["id"]).baseline_verified_at).to be_nil
+
+      ScanClientDocumentJob.perform_now(document.id)
+      step.call("verify_baseline")
+      expect(response).to have_http_status(:ok), response.body
+      step.call("review")
+      expect(response).to have_http_status(:ok), response.body
+      step.call("ssa_complete", verified_on: "2026-12-09", reference_or_note: "BSO shows SSA Complete")
+      expect(response).to have_http_status(:ok), response.body
+
+      blocked_reads.each do |status|
+        document.update_columns(scan_status: status)
+        step.call("ready")
+        expect(response).to have_http_status(:unprocessable_content), "#{status}: #{response.body}"
+        expect(response.parsed_body["error"]).to match(/safety check/)
+        expect(W2cCorrectionBatch.find(batch["id"]).status).to eq("reviewed")
+      end
+      document.update_columns(scan_status: "clean")
+      step.call("ready")
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "status")).to eq("ready_to_file")
+    end
+
     it "still refuses a picked file that is not clean" do
       enforce_upload_scans!
       batch
@@ -308,6 +372,41 @@ RSpec.describe "Upload-then-link flows under upload scanning", type: :request do
         expect(Form941xCorrection.find(correction["id"]).public_send(Form941xCorrection::EVIDENCE_FIELDS.fetch(field))).to eq(document.id)
         expect_scanned_before_reads(document, "#{base}/#{correction['id']}/documents/#{document.id}/download")
       end
+    end
+
+    it "verifies Column 2 and marks ready only once the proof is clean" do
+      enforce_upload_scans!
+      document = upload_proof("external_original")
+      step = lambda do |path, extra = {}|
+        post "#{base}/#{correction['id']}/#{path}", params: { lock_version: lock_version }.merge(extra), as: :json
+      end
+      verify = lambda do
+        get "#{base}/#{correction['id']}"
+        step.call("verify_baseline", expected_baseline_fingerprint: response.parsed_body.dig("data", "baseline", "fingerprint"))
+      end
+
+      verify.call
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body["error"]).to match(/safety check/)
+      expect(Form941xCorrection.find(correction["id"]).baseline_verified_at).to be_nil
+
+      ScanClientDocumentJob.perform_now(document.id)
+      verify.call
+      expect(response).to have_http_status(:ok), response.body
+      step.call("review")
+      expect(response).to have_http_status(:ok), response.body
+
+      blocked_reads.each do |status|
+        document.update_columns(scan_status: status)
+        step.call("mark_ready")
+        expect(response).to have_http_status(:unprocessable_content), "#{status}: #{response.body}"
+        expect(response.parsed_body["error"]).to match(/safety check/)
+        expect(Form941xCorrection.find(correction["id"]).status).to eq("reviewed")
+      end
+      document.update_columns(scan_status: "clean")
+      step.call("mark_ready")
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "status")).to eq("ready_to_file")
     end
 
     it "refuses to split a draft into a paired group while its uploaded proof is still being scanned" do

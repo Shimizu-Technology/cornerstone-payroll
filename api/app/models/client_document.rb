@@ -71,6 +71,7 @@ class ClientDocument < ApplicationRecord
   validates :preview_status, inclusion: { in: PREVIEW_STATUSES }
 
   before_destroy :protect_retained_evidence, prepend: true
+  before_commit :ensure_link_scan_started
   after_create_commit :enqueue_scan
 
   scope :active, -> { where(archived_at: nil) }
@@ -119,6 +120,8 @@ class ClientDocument < ApplicationRecord
   class SharedForReview < StandardError; end
   # Raised instead of archiving or deleting immutable compliance evidence.
   class RetainedEvidenceError < StandardError; end
+  # An upload from create_for_link! reached commit without its scan started.
+  class LinkScanNotStarted < StandardError; end
 
   def payroll_submission_draft?
     payroll_drafts_using_file.exists?
@@ -155,9 +158,11 @@ class ClientDocument < ApplicationRecord
   end
 
   # Set only on the in-memory record create_for_link! returned. A document
-  # loaded by id never carries it.
+  # loaded by id never carries it. Only a scanner that starts uploads pending
+  # needs the shortcut; otherwise the file takes the usual gate, which keeps
+  # refusing not_scanned when enforcement is on without a real scanner.
   def awaiting_link_scan?
-    @awaiting_link_scan == true && scan_status == "not_scanned"
+    @awaiting_link_scan == true && scan_status == "not_scanned" && ClientDocumentScanner.adapter.initial_status == "pending"
   end
 
   # The link-time scan check: this request's own upload before its scan
@@ -175,7 +180,7 @@ class ClientDocument < ApplicationRecord
 
   # The no-op scanner starts files not_scanned, so this changes nothing then.
   def start_scan_after_link!
-    return unless awaiting_link_scan?
+    return unless @awaiting_link_scan
 
     self.awaiting_link_scan = false
     initial_status = ClientDocumentScanner.adapter.initial_status
@@ -259,6 +264,12 @@ class ClientDocument < ApplicationRecord
   private
 
   attr_writer :awaiting_link_scan
+
+  def ensure_link_scan_started
+    return unless @awaiting_link_scan == true && ClientDocumentScanner.adapter.initial_status == "pending"
+
+    raise LinkScanNotStarted, "Call start_scan_after_link! before the upload's transaction commits"
+  end
 
   def payroll_drafts_using_file
     PayrollSubmissionDraft.where(company_id: company_id).where("paycheck_document_id = :id OR direct_deposit_document_id = :id", id: id)

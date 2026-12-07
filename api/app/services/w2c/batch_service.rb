@@ -206,6 +206,7 @@ module W2c
         require_editable!(fresh)
         items = fresh.items.to_a
         raise ValidationError, "Add at least one employee correction before verifying Previously Reported values" if items.empty?
+        ensure_proof_usable!(fresh)
 
         check_baselines!(fresh, items, stage: :verify)
         fresh.baseline_verified_at = Time.current
@@ -401,6 +402,7 @@ module W2c
       with_batch_write_locks(batch, lock_version: lock_version) do |fresh, locked_company|
         require_ready_permission!(locked_company)
         raise ValidationError, "Only reviewed batches can be marked ready to file" unless fresh.status == "reviewed"
+        ensure_proof_usable!(fresh)
 
         blockers = W2c::Readiness.ready_blockers(fresh)
         raise ValidationError, blockers.join(" ") if blockers.any?
@@ -612,6 +614,14 @@ module W2c
           raise ActiveRecord::StaleObjectError.new(fresh, "update") if fresh.lock_version != expected
         end
         yield fresh, locked_company
+      end
+    end
+
+    # Proof still being scanned, or that failed its scan, cannot back verified
+    # Previously Reported values or a batch marked ready to file.
+    def ensure_proof_usable!(batch)
+      [ batch.ssa_external_original_document, batch.drt_external_original_document ].compact.each do |document|
+        document.ensure_usable_for!(:download, staff_read: false)
       end
     end
 

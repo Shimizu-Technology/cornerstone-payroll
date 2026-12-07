@@ -456,6 +456,7 @@ module Form941x
           raise ValidationError, "Link the accepted Form 941 original or attach the external original return before verifying Column 2."
         end
         raise ValidationError, LINKED_ORIGINAL_MESSAGE unless self.class.source_original_current?(fresh)
+        ensure_proof_usable!(fresh)
 
         baseline = BaselineResolver.new(fresh).call(include_own_entries: true)
         raise StaleBaseline, BASELINE_CHANGED_MESSAGE unless baseline.fingerprint == expected
@@ -490,6 +491,7 @@ module Form941x
       refusal = nil
       ready = with_locked_correction(correction, lock_version, revalidate) do |fresh|
         raise ValidationError, "Review this correction before marking it ready to file." unless fresh.status == "reviewed" && fresh.editable?
+        ensure_proof_usable!(fresh)
 
         sync_statute_and_cpa_review!(fresh, ensure_ready_inputs!(fresh))
         if fresh.manual_cpa_review_required?
@@ -709,6 +711,14 @@ module Form941x
     end
 
     private
+
+    # Proof still being scanned, or that failed its scan, cannot back a
+    # verified Column 2 or a correction marked ready to file.
+    def ensure_proof_usable!(correction)
+      [ correction.external_original_document, correction.statute_extension_document ].compact.each do |document|
+        document.ensure_usable_for!(:download, staff_read: false)
+      end
+    end
 
     def current_today
       @explicit_today || PayrollBusinessClock.today
