@@ -830,6 +830,9 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertNotIn("employee-webkit", jobs)
         self.assertIn("frontend-gate", jobs)
         self.assertIn("frontend-e2e", jobs)
+        self.assertIn("kiosk-e2e", jobs)
+        self.assertIn("kiosk-e2e", jobs["frontend"]["needs"])
+        self.assertEqual(jobs["kiosk-e2e"]["container"]["image"], jobs["frontend-e2e"]["container"]["image"])
 
         # Every container job must set defaults.run.shell: bash.
         for job_id, job in jobs.items():
@@ -853,6 +856,37 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
             "packages"
         ]["node_modules/@playwright/test"]["version"]
         self.assertEqual(image_version, lock_version)
+
+        # kiosk-e2e pins the same container and checks it the same way.
+        kiosk = jobs["kiosk-e2e"]
+        kiosk_guards = [
+            step for step in kiosk["steps"]
+            if step.get("name") == "Verify Playwright container matches package-lock.json"
+        ]
+        self.assertEqual(len(kiosk_guards), 1)
+        self.assertEqual(kiosk_guards[0]["env"]["PLAYWRIGHT_IMAGE_VERSION"], image_version)
+
+        # Its matrix runs exactly the kiosk-* projects in playwright.config.ts, each shard set
+        # complete (1/n .. n/n), with only the employee server and failure evidence uploaded.
+        config = (REPO_ROOT / "web" / "playwright.config.ts").read_text(encoding="utf-8")
+        config_projects = set(re.findall(r"name: '(kiosk-[a-z0-9-]+)'", config))
+        self.assertTrue(config_projects, "playwright.config.ts defines kiosk projects")
+        shards = {}
+        for entry in kiosk["strategy"]["matrix"]["include"]:
+            index, total = (int(n) for n in str(entry["shard"]).split("/"))
+            shards.setdefault(entry["project"], []).append((index, total))
+        self.assertEqual(set(shards), config_projects)
+        for project, entries in shards.items():
+            total = entries[0][1]
+            self.assertEqual(sorted(entries), [(i, total) for i in range(1, total + 1)], project)
+        run_steps = [step for step in kiosk["steps"] if step.get("name") == "Kiosk E2E"]
+        self.assertEqual(len(run_steps), 1)
+        self.assertIn('--shard="${{ matrix.shard }}"', run_steps[0]["run"])
+        self.assertEqual(run_steps[0]["env"]["E2E_KIOSK_ONLY"], "1")
+        uploads = [step for step in kiosk["steps"] if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
+        self.assertEqual(len(uploads), 1)
+        self.assertEqual(uploads[0].get("if"), "failure()")
+        self.assertIn("web/test-results", uploads[0]["with"]["path"])
 
         # Backend aggregator must run the lightweight operator artifact safety scan on fast paths.
         fast_path_scan_steps = [
@@ -1019,8 +1053,19 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
             ("pull_request", "success", "true", "pr-full", "skipped", "success", False),
             ("pull_request", "success", "", "pr-full", "success", "success", False),
         ]
-        for event, changes, needed, reason, gate, e2e, expect_ok in cases:
-            with self.subTest(event=event, changes=changes, needed=needed, reason=reason, gate=gate, e2e=e2e):
+        # The kiosk shards report like frontend-e2e: mirror it, then fail on any kiosk-only problem.
+        cases = [(event, changes, needed, reason, gate, e2e, e2e, ok) for event, changes, needed, reason, gate, e2e, ok in cases]
+        cases += [
+            # (event, changes, needed, reason, gate, e2e, kiosk, expect_ok)
+            ("pull_request", "success", "true", "pr-full", "success", "success", "failure", False),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "cancelled", False),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "skipped", False),
+            ("merge_group", "success", "true", "merge-group", "success", "success", "failure", False),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", "failure", False),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", "success", False),
+        ]
+        for event, changes, needed, reason, gate, e2e, kiosk, expect_ok in cases:
+            with self.subTest(event=event, changes=changes, needed=needed, reason=reason, gate=gate, e2e=e2e, kiosk=kiosk):
                 res = subprocess.run(
                     ["bash", "-c", script],
                     env={
@@ -1031,6 +1076,7 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                         "SKIP_REASON": reason,
                         "GATE_RESULT": gate,
                         "E2E_RESULT": e2e,
+                        "KIOSK_RESULT": kiosk,
                     },
                     capture_output=True,
                     text=True,
