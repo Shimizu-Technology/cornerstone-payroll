@@ -11,6 +11,12 @@ export const taxClientPath = (id: number, tab?: string) => `/tax/clients/${id}${
 export const TAX_SETUP_PATH = '/settings/tax-practice';
 export const TAX_RETURNS_PATH = '/tax/returns';
 export const TAX_STAGES_PATH = '/tax/stages';
+export const TAX_OPERATIONS_PATH = '/tax/operations';
+export const TAX_DAILY_TASKS_PATH = '/tax/daily-tasks';
+export const TAX_TRANSMITTALS_PATH = '/tax/transmittals';
+export const TAX_SETTINGS_PATH = '/tax/settings';
+export const TAX_AUDIT_LOG_PATH = '/tax/audit-logs';
+export const taxTransmittalPath = (id: number) => `${TAX_TRANSMITTALS_PATH}/${id}`;
 export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/${id}${tab ? `/${tab}` : ''}`;
 /** The returns pipeline filtered to one client, optionally opening a new return for them. */
 export const clientReturnsPipelinePath = (clientId: number, create?: 'return' | 'notice') =>
@@ -38,6 +44,15 @@ export const newReturnDraftKey = (scope: TaxStorageScope) => storageKey(scope, '
 
 /** The financial book chosen for invoicing tax returns, when the organization has more than one. */
 export const invoiceBookKey = (scope: TaxStorageScope) => storageKey(scope, 'invoice-finance-book');
+
+/** Where the Daily Task Board goes back to: its date and filters (UX-05). */
+export const dailyBoardReturnKey = (scope: TaxStorageScope) => storageKey(scope, 'daily-board-search');
+
+/** The unsaved new-task draft for one board date, so a draft never moves to another date. */
+export const dailyTaskDraftKey = (scope: TaxStorageScope, day: string) => storageKey(scope, `daily-task-draft:${day}`);
+
+/** The unsaved new-transmittal draft. It names its client, so it never reappears for another one. */
+export const newTransmittalDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-transmittal-draft');
 
 export function readTaxSession(key: string): string | null {
   try {
@@ -361,3 +376,88 @@ export const supportViewProblem: TaxAccessProblem = {
 export function maskedOr(value: string | null | undefined, empty = 'Not on file'): string {
   return value ? value : empty;
 }
+
+/**
+ * A list endpoint answered 404 with no refusal code: the server doesn't have
+ * that feature yet (an older release), as opposed to a logged Tax refusal.
+ */
+export function featureUnavailable(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && errorCode(error) === undefined;
+}
+
+/** A Guam calendar day (YYYY-MM-DD) moved by whole days. */
+export function addDays(day: string, days: number): string {
+  const [year, month, date] = day.split('-').map(Number);
+  const moved = new Date(Date.UTC(year, month - 1, date + days));
+  return moved.toISOString().slice(0, 10);
+}
+
+/** A YYYY-MM-DD between 2000 and 2100, the range the Tax API accepts. */
+export function validDay(value: string | null | undefined): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  return year >= 2000 && year <= 2100 && addDays(value, 0) === value;
+}
+
+const GUAM_DATE_TIME = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+});
+
+/** A timestamp as Guam (ChST) date and time, labelled so (UX-05). */
+export function guamDateTime(value?: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : `${GUAM_DATE_TIME.format(date)} ChST`;
+}
+
+/** A board date in full, for headings: "Tuesday, Dec 8, 2026". */
+export function boardDateLabel(day: string): string {
+  return formatDate(day, { includeWeekday: true });
+}
+
+export const OPERATION_CATEGORY_LABELS: Record<string, string> = {
+  bookkeeping: 'Bookkeeping', compliance: 'Compliance', general: 'General', custom: 'Custom', payroll: 'Payroll (history)',
+};
+
+export const RECURRENCE_LABELS: Record<string, string> = {
+  weekly: 'Weekly', biweekly: 'Every two weeks', monthly: 'Monthly', quarterly: 'Quarterly', annually: 'Yearly',
+  custom: 'Every few days (custom)',
+};
+
+export const OPERATION_TASK_STATUS_LABELS: Record<string, string> = {
+  not_started: 'Not started', in_progress: 'In progress', blocked: 'Blocked', done: 'Done',
+};
+
+export const CYCLE_STATUS_LABELS: Record<string, string> = { active: 'In progress', completed: 'Complete', cancelled: 'Cancelled' };
+
+export const DAILY_STATUS_LABELS: Record<string, string> = {
+  not_started: 'Not started', in_progress: 'In progress', in_review: 'In review', pending_info: 'Waiting on information',
+  ready_to_file: 'Ready to file', ready_for_signature: 'Ready for signature', filed_with_drt: 'Filed with Guam DRT',
+  filed_with_irs: 'Filed with the IRS', completed: 'Completed', other: 'Other',
+};
+
+export const DAILY_PRIORITY_LABELS: Record<string, string> = { low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent' };
+
+export const TRANSMITTAL_STATUS_LABELS: Record<string, string> = { draft: 'Draft', sent: 'Sent', acknowledged: 'Acknowledged' };
+
+export const TRANSMITTAL_ITEM_KIND_LABELS: Record<string, string> = {
+  document: 'Document', tax_form: 'Tax form', check: 'Check', payment: 'Payment', other: 'Other item',
+};
+
+export const NOTIFICATION_KIND_LABELS: Record<string, string> = {
+  general: 'General', transmittal_sent: 'Transmittal sent', transmittal_acknowledged: 'Transmittal acknowledged',
+  return_update: 'Return update', document_request: 'Document request', reminder: 'Reminder',
+};
+
+export const NOTIFICATION_STATUS_LABELS: Record<string, string> = {
+  pending: 'Waiting', sent: 'Sent', failed: 'Failed', read: 'Read', dismissed: 'Dismissed',
+};
+
+export const NOTIFICATION_CHANNEL_LABELS: Record<string, string> = { in_app: 'In Tax Practice', email: 'Email', manual: 'Handled by hand' };
+
+export const AUDIT_CATEGORY_LABELS: Record<string, string> = {
+  read: 'Viewed', download: 'Downloaded', upload: 'Uploaded', export: 'Exported', mutation: 'Changed', security: 'Access check',
+  system_scope: 'System access',
+};
+
+export const AUDIT_OUTCOME_LABELS: Record<string, string> = { success: 'Allowed', denied: 'Refused', error: 'Failed' };
