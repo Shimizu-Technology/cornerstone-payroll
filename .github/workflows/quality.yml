@@ -415,12 +415,14 @@ jobs:
           VITE_CLERK_PUBLISHABLE_KEY: ""
 
   # The redesigned time clock (kiosk spec 11.4): the landing map for every
-  # transition, the double/triple-tap matrix and the journeys, at five viewports
-  # and +40% text, with every kiosk API call mocked and a fake clock. One shard per
-  # Playwright project, beside frontend-e2e, so the frontend lane's wall time
-  # doesn't grow. A matrix job reports one result: success only if every shard passed.
+  # transition, the double/triple-tap matrix, the journeys and the layout and axe
+  # checks, at five viewports and +40% text, with every kiosk API call mocked, a fake
+  # clock and the fonts served from web/e2e/fonts (no internet). It runs beside
+  # frontend-e2e, so the frontend lane's wall time doesn't grow: kiosk-tablet, the
+  # largest project, in two shards, and the other two projects in one each. A matrix
+  # job reports one result: success only if every shard passed.
   kiosk-e2e:
-    name: Kiosk E2E (${{ matrix.project }})
+    name: Kiosk E2E (${{ matrix.project }} ${{ matrix.shard }})
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
@@ -428,7 +430,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [kiosk-tablet, kiosk-phone, kiosk-ipad-webkit]
+        include:
+          - { project: kiosk-tablet, shard: 1/2 }
+          - { project: kiosk-tablet, shard: 2/2 }
+          - { project: kiosk-phone, shard: 1/1 }
+          - { project: kiosk-ipad-webkit, shard: 1/1 }
     container:
       image: mcr.microsoft.com/playwright:v1.61.1-noble
       options: --ipc=host
@@ -449,10 +455,21 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - name: Kiosk E2E
-        run: npx playwright test --project="${{ matrix.project }}"
+        run: npx playwright test --project="${{ matrix.project }}" --shard="${{ matrix.shard }}"
         env:
+          E2E_KIOSK_ONLY: "1"
           VITE_AUTH_ENABLED: "false"
           VITE_CLERK_PUBLISHABLE_KEY: ""
+      - name: Upload kiosk failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-e2e-${{ matrix.project }}-${{ strategy.job-index }}
+          path: |
+            web/test-results
+            web/playwright-report
+          if-no-files-found: warn
+          retention-days: 14
 
   # Stable required context: keeps `browser` reporting success on documented fast
   # paths and failing closed if `changes` did not succeed or if cancelled/skipped

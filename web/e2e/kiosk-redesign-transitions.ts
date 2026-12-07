@@ -32,7 +32,7 @@ export interface Transition {
   allowed?: string[];
   /** A manager or offline step: idle's keypad may sit under the tap at every size, covered by the guard (4.22). */
   managerStep?: boolean;
-  /** In the double/triple-tap matrix (spec 11.4 #6): an answer-screen or countdown trigger. */
+  /** In the double/triple-tap matrix (spec 11.4 #6): an answer-screen or countdown trigger, Back, Cancel or a "… now". */
   taps?: boolean;
   /** Punches the trigger itself sends (the "… now" taps send one). */
   sends?: number;
@@ -75,7 +75,7 @@ export const TRANSITIONS: Transition[] = [
   { id: 'connect→setupReady', worker: 'out', options: { unpaired: true }, reach: codeTyped, from: 'setup', trigger: '.k-connect', to: 'setupReady', managerStep: true },
   {
     id: 'start→idle', worker: 'out', options: { unpaired: true },
-    reach: async (page) => { await codeTyped(page, undefined as never); await step(page, '.k-connect', 'setupReady'); },
+    reach: async (page, state) => { await codeTyped(page, state); await step(page, '.k-connect', 'setupReady'); },
     from: 'setupReady', trigger: '.k-ready-start', to: 'idle', managerStep: true,
   },
   {
@@ -100,7 +100,7 @@ export const TRANSITIONS: Transition[] = [
   { id: 'forgotBreak→actions', worker: 'longBreak', reach: signedIn, from: 'breakCheck', trigger: answer('forgot_break_end'), to: 'worker', taps: true },
   { id: 'goBack(short)→actions', worker: 'short', reach: counting(act('clockOut')), from: 'shortCheck', trigger: answer('back'), to: 'worker', taps: true },
   { id: 'back(breakType)→actions', worker: 'working', reach: counting(act('startBreak')), from: 'breakType', trigger: '[data-kiosk-back]', to: 'worker', taps: true },
-  { id: 'back(mealQuestion)→actions', worker: 'meal', reach: counting(act('endBreak')), from: 'mealQuestion', trigger: '[data-kiosk-back]', to: 'worker' },
+  { id: 'back(mealQuestion)→actions', worker: 'meal', reach: counting(act('endBreak')), from: 'mealQuestion', trigger: '[data-kiosk-back]', to: 'worker', taps: true },
   // ----- Job pager -----
   { id: 'moreJobs→page 2', worker: 'out', reach: signedIn, from: 'worker', trigger: '[data-kiosk-page="next"]', to: 'worker', allowed: [PREV], taps: true },
   // ----- Countdown triggers -----
@@ -114,11 +114,11 @@ export const TRANSITIONS: Transition[] = [
   { id: 'clockOutAnyway→countdown', worker: 'short', reach: counting(act('clockOut')), from: 'shortCheck', trigger: answer('anyway'), to: 'countdown', taps: true },
   { id: 'forgotOut→countdown', worker: 'stale', reach: signedIn, from: 'shiftCheck', trigger: answer('forgot_clock_out'), to: 'countdown', taps: true },
   { id: 'forgotOut(on break)→countdown', worker: 'staleLongBreak', reach: signedIn, from: 'shiftCheck', trigger: answer('forgot_clock_out'), to: 'countdown' },
-  { id: 'breakTile(rest)→countdown', worker: 'working', reach: counting(act('startBreak')), from: 'breakType', trigger: answer('paid_rest'), to: 'countdown' },
+  { id: 'breakTile(rest)→countdown', worker: 'working', reach: counting(act('startBreak')), from: 'breakType', trigger: answer('paid_rest'), to: 'countdown', taps: true },
   { id: 'breakTile(meal)→countdown', worker: 'working', reach: counting(act('startBreak')), from: 'breakType', trigger: answer('unpaid_meal'), to: 'countdown', taps: true },
   { id: 'mealNo(back to work)→countdown', worker: 'meal', reach: counting(act('endBreak')), from: 'mealQuestion', trigger: answer('no-work'), to: 'countdown', taps: true },
-  { id: 'mealYes(back to work)→countdown', worker: 'meal', reach: counting(act('endBreak')), from: 'mealQuestion', trigger: answer('some-work'), to: 'countdown' },
-  { id: 'mealNo(go home)→countdown', worker: 'meal', reach: counting(act('endBreakOut')), from: 'mealQuestion', trigger: answer('no-work'), to: 'countdown' },
+  { id: 'mealYes(back to work)→countdown', worker: 'meal', reach: counting(act('endBreak')), from: 'mealQuestion', trigger: answer('some-work'), to: 'countdown', taps: true },
+  { id: 'mealNo(go home)→countdown', worker: 'meal', reach: counting(act('endBreakOut')), from: 'mealQuestion', trigger: answer('no-work'), to: 'countdown', taps: true },
   { id: 'mealYes(go home)→countdown', worker: 'meal', reach: counting(act('endBreakOut')), from: 'mealQuestion', trigger: answer('some-work'), to: 'countdown', taps: true },
   { id: 'long still → goHome→countdown', worker: 'longBreak', reach: counting(answer('still_on_break')), from: 'worker', trigger: act('endBreakOut'), to: 'countdown', taps: true },
   { id: 'long forgot → backToWork→countdown', worker: 'longBreak', reach: counting(answer('forgot_break_end')), from: 'worker', trigger: act('endBreak'), to: 'countdown' },
@@ -129,14 +129,14 @@ export const TRANSITIONS: Transition[] = [
   { id: 'chained still → goHome→countdown', worker: 'staleLongBreak', reach: thenTap(counting(answer('still_working')), answer('still_on_break')), from: 'worker', trigger: act('endBreakOut'), to: 'countdown' },
   { id: 'chained forgot → backToWork→countdown', worker: 'staleLongBreak', reach: thenTap(counting(answer('still_working')), answer('forgot_break_end')), from: 'worker', trigger: act('endBreak'), to: 'countdown' },
   // ----- Countdown: Cancel and "… now" -----
-  { id: 'cancel→actions', worker: 'working', reach: counting(act('clockOut')), from: 'countdown', trigger: '[data-kiosk-cancel]', to: 'worker' },
+  { id: 'cancel→actions', worker: 'working', reach: counting(act('clockOut')), from: 'countdown', trigger: '[data-kiosk-cancel]', to: 'worker', taps: true },
   { id: 'cancel(break start)→actions', worker: 'working', reach: thenTap(counting(act('startBreak')), answer('unpaid_meal')), from: 'countdown', trigger: '[data-kiosk-cancel]', to: 'worker' },
   { id: 'cancel(meal go home)→actions', worker: 'meal', reach: thenTap(counting(act('endBreakOut')), answer('no-work')), from: 'countdown', trigger: '[data-kiosk-cancel]', to: 'worker' },
   { id: 'now→saving', worker: 'working', options: { holdPunches: true }, reach: counting(act('clockOut')), from: 'countdown', trigger: NOW_BTN, to: 'saving', sends: 1 },
   { id: 'now→success', worker: 'working', reach: counting(act('clockOut')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1, taps: true },
-  { id: 'now(break start)→success', worker: 'working', reach: thenTap(counting(act('startBreak')), answer('unpaid_meal')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1 },
-  { id: 'now(meal go home)→success', worker: 'meal', reach: thenTap(counting(act('endBreakOut')), answer('no-work')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1 },
-  { id: 'now(leaving)→success', worker: 'lost', reach: counting(act('leaving')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1 },
+  { id: 'now(break start)→success', worker: 'working', reach: thenTap(counting(act('startBreak')), answer('unpaid_meal')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1, taps: true },
+  { id: 'now(meal go home)→success', worker: 'meal', reach: thenTap(counting(act('endBreakOut')), answer('no-work')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1, taps: true },
+  { id: 'now(leaving)→success', worker: 'lost', reach: counting(act('leaving')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1, taps: true },
   { id: 'now→saveFailed', worker: 'working', options: { netDown: true }, reach: counting(act('clockOut')), from: 'countdown', trigger: NOW_BTN, to: 'saveFailed', sends: 1 },
   { id: 'now(422 over 30)→mealQuestion', worker: 'meal28', options: { mealRefuse: true }, reach: counting(act('endBreak')), from: 'countdown', trigger: NOW_BTN, to: 'mealQuestion', sends: 1 },
   // ----- Results and exits -----

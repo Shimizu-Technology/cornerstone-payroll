@@ -6,9 +6,18 @@
 // Time runs on Playwright's fake clock, paused: the 1 s forward lock, the 2 s
 // landing guard, the 5 s countdown and the 45 s "Still here?" move only when a
 // spec calls `advance`, so the runs are fast and every tap gap is exact.
+//
+// Nothing reaches the internet: Google Fonts is answered from e2e/fonts, so the
+// text measures the same on every machine and no CDN change can move a label.
+import { readFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { pseudoize } from '../src/employee/kiosk/i18n';
+import { STRINGS, type StringKey } from '../src/employee/kiosk/strings.en';
 
-export const kioskUrl = `http://127.0.0.1:${process.env.E2E_EMPLOYEE_WEB_PORT || '4175'}/kiosk`;
+/** The kiosk projects' baseURL is the employee dev server (playwright.config.ts). */
+export const KIOSK_PATH = '/kiosk';
 export const DEVICE_TOKEN_KEY = 'cornerstone_kiosk_device_token';
 export const DEVICE_TOKEN = 'e2e-device-token';
 export const SESSION_TOKEN = 'e2e-session-token';
@@ -119,8 +128,8 @@ export interface MockState {
   held: (() => Promise<void>)[];
   /** Refuse the next N sign-ins as a wrong PIN. */
   wrongPins: number;
-  /** Every request the time clock sent, in order. */
-  calls: { method: string; path: string; body: Record<string, unknown> | null; at: number }[];
+  /** Every request the time clock sent, in order; `attended` is false once the worker has left (X-Kiosk-Attended). */
+  calls: { method: string; path: string; body: Record<string, unknown> | null; attended: boolean }[];
 }
 
 export function punches(state: MockState) {
@@ -179,16 +188,31 @@ const ACTIONS: Record<string, (body: Record<string, unknown> | null) => string> 
   '/sessions/leaving_report': () => 'leaving',
 };
 
-async function handle(route: Route, state: MockState): Promise<void> {
+/** The mock behind one page, and the failures it served on purpose (see `collectErrors`). */
+interface Holder {
+  state: MockState;
+  aborted: number;
+  statuses: Map<number, number>;
+}
+
+async function handle(route: Route, holder: Holder): Promise<void> {
+  const { state } = holder;
   const req = route.request();
-  const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  const json = (status: number, body: unknown) => {
+    if (status >= 400 && status !== 404) holder.statuses.set(status, (holder.statuses.get(status) ?? 0) + 1);
+    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  };
+  const abort = () => {
+    holder.aborted += 1;
+    return route.abort('internetdisconnected');
+  };
   const path = new URL(req.url()).pathname.replace(/^.*\/api\/v1\/kiosk/, '');
   const raw = req.postData();
   const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
-  state.calls.push({ method: req.method(), path, body, at: Date.now() });
+  state.calls.push({ method: req.method(), path, body, attended: (await req.allHeaders())['x-kiosk-attended'] !== 'false' });
 
   if (path === '/status') {
-    if (state.statusDown) return route.abort('internetdisconnected');
+    if (state.statusDown) return abort();
     return json(200, {
       device,
       timezone: TZ,
@@ -217,7 +241,7 @@ async function handle(route: Route, state: MockState): Promise<void> {
   }
   const action = ACTIONS[path];
   if (action) {
-    if (state.netDown) return route.abort('internetdisconnected');
+    if (state.netDown) return abort();
     if (state.mealRefuse && path === '/breaks/end' && body?.fully_relieved === undefined) {
       state.mealRefuse = false;
       return json(422, { code: 'meal_relief_required', error: 'raw' });
@@ -250,24 +274,49 @@ export async function releaseHeld(state: MockState): Promise<void> {
   for (const answer of held) await answer();
 }
 
-/** Console errors and uncaught page errors, collected per page; specs assert it stays empty. */
+const HTTP_ERROR = /^Failed to load resource: the server responded with a status of (\d{3})\b/;
+const NETWORK_ERROR = /^Failed to load resource\b|net::ERR_INTERNET_DISCONNECTED|Load failed|NetworkError/;
+
+/**
+ * Console errors and uncaught page errors, collected per page; specs assert it stays empty.
+ * The browser logs every failed request. Only failures the mock served on purpose are let
+ * through: one log line per 401 or 422 it answered (a wrong PIN, the meal refusal), and
+ * network errors once it has aborted a request (the "network down" cases). Any other HTTP
+ * error, the mock's 404 for an unknown path included, and any network error in a test
+ * that aborted nothing, is reported.
+ */
 export function collectErrors(page: Page): string[] {
   const errors: string[] = [];
   page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
   page.on('console', (msg) => {
     if (msg.type() !== 'error') return;
     const text = msg.text();
-    // Aborted punches (the "network down" cases) log a failed resource load; that's the point of the case.
-    if (/Failed to load resource|net::ERR_INTERNET_DISCONNECTED|Load failed|NetworkError/i.test(text)) return;
+    const holder = mocks.get(page);
+    const status = HTTP_ERROR.exec(text)?.[1];
+    if (status) {
+      const left = holder?.statuses.get(Number(status)) ?? 0;
+      if (left > 0) {
+        holder?.statuses.set(Number(status), left - 1);
+        return;
+      }
+    } else if (NETWORK_ERROR.test(text) && (holder?.aborted ?? 0) > 0) {
+      return;
+    }
     // WebKit's own warning about the viewport meta tag's Chromium-only key, not the app's.
     if (/^Viewport argument key "interactive-widget" not recognized and ignored\.$/.test(text)) return;
+    // The employee shell's install manifest (install.ts) is a blob: URL it revokes on cleanup;
+    // the dev server's StrictMode runs that effect twice, and WebKit then fetches the revoked
+    // first URL. Only that exact WebKit failure, for a blob: URL on this origin.
+    const source = msg.location().url;
+    if (text === 'Failed to load resource: The operation couldn’t be completed. (WebKitBlobResource error 1.)'
+      && source.startsWith(`blob:${new URL(page.url()).origin}/`)) return;
     errors.push(`console: ${text}`);
   });
   return errors;
 }
 
-/** The mock each page answers from; reopening swaps it, so one page can run several fresh starts. */
-const mocks = new WeakMap<Page, { state: MockState }>();
+/** The mock each page answers from; reopening swaps its state, so one page can run several fresh starts. */
+const mocks = new WeakMap<Page, Holder>();
 
 /**
  * Opens the time clock on a paused fake clock with every kiosk call mocked.
@@ -293,23 +342,23 @@ export async function openKiosk(page: Page, options: KioskOptions = {}): Promise
     if (options.unpaired) throw new Error('openKiosk: reopen an unpaired time clock in a new page');
     existing.state = state;
   } else {
-    const holder = { state };
+    const holder: Holder = { state, aborted: 0, statuses: new Map() };
     mocks.set(page, holder);
     await installKiosk(page.context(), holder, options);
     await page.clock.install({ time: NOW_MS - 1_000 });
     await page.clock.pauseAt(NOW_MS);
   }
-  await page.goto(kioskUrl + (options.pseudo ? '?kioskPseudo=1' : ''));
+  await page.goto(KIOSK_PATH + (options.pseudo ? '?kioskPseudo=1' : ''));
   await page.locator('main[data-kiosk-screen]:not([data-kiosk-screen="booting"])').waitFor();
   await loadFonts(page);
   return state;
 }
 
 /**
- * The time clock's two families come from Google Fonts, split by unicode range. Load
- * every face it uses up front, for plain text and for the pseudo-locale's accented
- * letters (the latin-ext files), so no file arrives mid-spec and rewraps a label
- * between two measurements. With no network the fallback stays in place from the start.
+ * The time clock's two families come from Google Fonts, split by unicode range (served
+ * from e2e/fonts here). Load every face it uses up front, for plain text and for the
+ * pseudo-locale's accented letters (the latin-ext files), so no file arrives mid-spec
+ * and rewraps a label between two measurements.
  */
 async function loadFonts(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -323,7 +372,28 @@ async function loadFonts(page: Page): Promise<void> {
   });
 }
 
-async function installKiosk(context: BrowserContext, holder: { state: MockState }, options: KioskOptions) {
+const FONTS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'fonts');
+/**
+ * The saved stylesheet with each font file inlined as a data: URL. WebKit refuses a font
+ * file answered by route.fulfill (a "WebKitBlobResource error 1" console error), so the
+ * files never go over the network at all.
+ */
+const FONTS_CSS = readFileSync(join(FONTS_DIR, 'fonts.css'), 'utf8').replace(
+  /url\((https:\/\/fonts\.gstatic\.com\/[^)]+)\)/g,
+  (_, url: string) => `url(data:font/woff2;base64,${readFileSync(join(FONTS_DIR, basename(new URL(url).pathname))).toString('base64')})`,
+);
+
+/**
+ * Google Fonts, offline: every stylesheet request gets the saved latin and latin-ext
+ * faces with the files from e2e/fonts inlined. Anything still asked of fonts.gstatic.com
+ * is a 404, which the console check reports, so a stylesheet change can't slip by.
+ */
+async function serveFonts(context: BrowserContext): Promise<void> {
+  await context.route('https://fonts.googleapis.com/**', (route) => route.fulfill({ status: 200, contentType: 'text/css', body: FONTS_CSS }));
+  await context.route('https://fonts.gstatic.com/**', (route) => route.fulfill({ status: 404, body: '' }));
+}
+
+async function installKiosk(context: BrowserContext, holder: Holder, options: KioskOptions) {
   if (!options.unpaired) {
     await context.addInitScript(([key, token]) => {
       // Only on the tab's first load: after that the time clock owns the stored token.
@@ -333,7 +403,8 @@ async function installKiosk(context: BrowserContext, holder: { state: MockState 
       }
     }, [DEVICE_TOKEN_KEY, DEVICE_TOKEN] as const);
   }
-  await context.route('**/api/v1/kiosk/**', (route) => handle(route, holder.state));
+  await serveFonts(context);
+  await context.route('**/api/v1/kiosk/**', (route) => handle(route, holder));
 }
 
 /** Moves the fake clock, firing every timer on the way (the 250 ms ticks too, so no sleep is detected). */
@@ -389,16 +460,21 @@ export async function boxOf(page: Page, selector: string): Promise<Box> {
 
 export const centerOf = (box: Box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
 
+/**
+ * A real press and release at a point. On the touch projects (`hasTouch`: kiosk-phone and
+ * kiosk-ipad-webkit) it's a touchscreen tap, so the time clock sees `pointerType: 'touch'`
+ * and the browser's own click after it (the echo the guard drops); elsewhere it's a mouse click.
+ */
+export async function tapAt(page: Page, point: { x: number; y: number }): Promise<void> {
+  if (test.info().project.use.hasTouch) await page.touchscreen.tap(point.x, point.y);
+  else await page.mouse.click(point.x, point.y);
+}
+
 /** A real press and release at the control's centre (pointerdown, pointerup, then the browser's click). */
 export async function tap(page: Page, selector: string): Promise<Box> {
   const box = await boxOf(page, selector);
-  const { x, y } = centerOf(box);
-  await page.mouse.click(x, y);
+  await tapAt(page, centerOf(box));
   return box;
-}
-
-export async function tapAt(page: Page, point: { x: number; y: number }): Promise<void> {
-  await page.mouse.click(point.x, point.y);
 }
 
 /**
@@ -437,16 +513,23 @@ export async function step(page: Page, selector: string, screen?: string): Promi
   return box;
 }
 
+/** A time clock string as it shows on screen, in English or the +40% pseudo-locale (no {tokens} filled). */
+export function kioskText(key: StringKey, pseudo = false): string {
+  const template: string = STRINGS[key];
+  return pseudo ? pseudoize(template) : template;
+}
+
 /**
  * On the "couldn't save yet" card, waits until no automatic retry is in flight (the
  * line reads "Trying again in …", not "Trying again now…"): Try now is ignored while
  * one is, and a retry that fired during a settle answers in real time, not on the clock.
  */
 export async function retryIdle(page: Page): Promise<void> {
+  const busy = [kioskText('failed.trying'), kioskText('failed.trying', true), ''];
   await expect.poll(
-    () => page.evaluate(() => document.querySelector('[data-kiosk-retry]')?.textContent ?? ''),
+    async () => busy.includes(await page.evaluate(() => document.querySelector('[data-kiosk-retry]')?.textContent ?? '')),
     { message: 'no retry in flight' },
-  ).not.toMatch(/now…|ñöŵ…|^$/);
+  ).toBe(false);
 }
 
 /** No PIN or session token in either storage area: only the device token may stay (kiosk spec 6.2, 11.2). */

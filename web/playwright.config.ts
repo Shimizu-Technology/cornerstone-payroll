@@ -14,9 +14,13 @@ const webPort = process.env.E2E_WEB_PORT || (releaseLane ? '4318' : '4173');
 const localBaseUrl = `http://127.0.0.1:${webPort}`;
 // The employee surface (VITE_APP_SURFACE=employee) runs as its own dev server for public-employee-*.spec.ts.
 const employeeWebPort = process.env.E2E_EMPLOYEE_WEB_PORT || '4175';
+const employeeBaseUrl = `http://127.0.0.1:${employeeWebPort}`;
 const localApiUrl = `http://127.0.0.1:${apiPort}`;
+// The kiosk specs mock every API call and use only the employee server; E2E_KIOSK_ONLY=1
+// (CI's kiosk-e2e job) skips booting the admin server they never open.
+const kioskOnly = process.env.E2E_KIOSK_ONLY === '1';
 // The kiosk matrix runs hundreds of short tests; a video of each would cost more than the tests.
-const kioskUse = { video: 'off', trace: 'retain-on-failure' } as const;
+const kioskUse = { baseURL: externalBaseUrl ? undefined : employeeBaseUrl, video: 'off', trace: 'retain-on-failure' } as const;
 const kioskTimeout = 60_000;
 
 export default defineConfig({
@@ -71,6 +75,8 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'], ...kioskUse },
       testMatch: /kiosk-redesign-.*\.spec\.ts/,
       timeout: kioskTimeout,
+      // Every gap runs on a paused fake clock: a retry would only hide a flake.
+      retries: 0,
       grep: /@kiosk-tablet/,
     },
     {
@@ -78,6 +84,8 @@ export default defineConfig({
       use: { ...devices['Pixel 7'], ...kioskUse },
       testMatch: /kiosk-redesign-.*\.spec\.ts/,
       timeout: kioskTimeout,
+      // Every gap runs on a paused fake clock: a retry would only hide a flake.
+      retries: 0,
       grep: /@kiosk-phone/,
     },
     {
@@ -85,6 +93,8 @@ export default defineConfig({
       use: { ...devices['iPad Pro 11 landscape'], ...kioskUse },
       testMatch: /kiosk-redesign-.*\.spec\.ts/,
       timeout: kioskTimeout,
+      // Every gap runs on a paused fake clock: a retry would only hide a flake.
+      retries: 0,
       grep: /@kiosk-ipad/,
     },
     {
@@ -131,21 +141,23 @@ export default defineConfig({
               },
             }]
           : []),
-        {
-          command: `npm run dev -- --host 127.0.0.1 --port ${webPort} --strictPort`,
-          url: localBaseUrl,
-          reuseExistingServer: !process.env.CI,
-          env: {
-            ...process.env,
-            VITE_API_URL: `${localApiUrl}/api/v1`,
-            VITE_AUTH_ENABLED: 'false',
-            VITE_CLERK_PUBLISHABLE_KEY: '',
-          },
-        },
+        ...(!kioskOnly
+          ? [{
+              command: `npm run dev -- --host 127.0.0.1 --port ${webPort} --strictPort`,
+              url: localBaseUrl,
+              reuseExistingServer: !process.env.CI,
+              env: {
+                ...process.env,
+                VITE_API_URL: `${localApiUrl}/api/v1`,
+                VITE_AUTH_ENABLED: 'false',
+                VITE_CLERK_PUBLISHABLE_KEY: '',
+              },
+            }]
+          : []),
         ...(!releaseLane
           ? [{
               command: `npm run dev -- --host 127.0.0.1 --port ${employeeWebPort} --strictPort`,
-              url: `http://127.0.0.1:${employeeWebPort}`,
+              url: employeeBaseUrl,
               reuseExistingServer: !process.env.CI,
               env: {
                 ...process.env,

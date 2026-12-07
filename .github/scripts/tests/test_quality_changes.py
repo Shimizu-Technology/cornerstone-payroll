@@ -856,6 +856,37 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         ]["node_modules/@playwright/test"]["version"]
         self.assertEqual(image_version, lock_version)
 
+        # kiosk-e2e pins the same container and checks it the same way.
+        kiosk = jobs["kiosk-e2e"]
+        kiosk_guards = [
+            step for step in kiosk["steps"]
+            if step.get("name") == "Verify Playwright container matches package-lock.json"
+        ]
+        self.assertEqual(len(kiosk_guards), 1)
+        self.assertEqual(kiosk_guards[0]["env"]["PLAYWRIGHT_IMAGE_VERSION"], image_version)
+
+        # Its matrix runs exactly the kiosk-* projects in playwright.config.ts, each shard set
+        # complete (1/n .. n/n), with only the employee server and failure evidence uploaded.
+        config = (REPO_ROOT / "web" / "playwright.config.ts").read_text(encoding="utf-8")
+        config_projects = set(re.findall(r"name: '(kiosk-[a-z0-9-]+)'", config))
+        self.assertTrue(config_projects, "playwright.config.ts defines kiosk projects")
+        shards = {}
+        for entry in kiosk["strategy"]["matrix"]["include"]:
+            index, total = (int(n) for n in str(entry["shard"]).split("/"))
+            shards.setdefault(entry["project"], []).append((index, total))
+        self.assertEqual(set(shards), config_projects)
+        for project, entries in shards.items():
+            total = entries[0][1]
+            self.assertEqual(sorted(entries), [(i, total) for i in range(1, total + 1)], project)
+        run_steps = [step for step in kiosk["steps"] if step.get("name") == "Kiosk E2E"]
+        self.assertEqual(len(run_steps), 1)
+        self.assertIn('--shard="${{ matrix.shard }}"', run_steps[0]["run"])
+        self.assertEqual(run_steps[0]["env"]["E2E_KIOSK_ONLY"], "1")
+        uploads = [step for step in kiosk["steps"] if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
+        self.assertEqual(len(uploads), 1)
+        self.assertEqual(uploads[0].get("if"), "failure()")
+        self.assertIn("web/test-results", uploads[0]["with"]["path"])
+
         # Backend aggregator must run the lightweight operator artifact safety scan on fast paths.
         fast_path_scan_steps = [
             step for step in jobs["backend"]["steps"]

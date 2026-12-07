@@ -8,8 +8,9 @@
 // - Short phones (375×667, and 390×844 at +40%) and the manager and offline steps:
 //   every overlap must be covered by the landing guard. The spec proves it by
 //   pressing the overlapping control at the point nearest the tap and checking the
-//   press is dropped (no screen change, no punch), and lists the transitions where
-//   such overlaps are expected, so a new one fails.
+//   press is dropped (no screen change, no punch), inside the 1 s forward lock and
+//   again at 1.2 s and 1.6 s, after it, where only the 2 s guard can drop it. It
+//   lists the transitions where such overlaps are expected, so a new one fails.
 import { expect, test, type Page } from '@playwright/test';
 import {
   TEXT_SIZES,
@@ -22,6 +23,7 @@ import {
   punches,
   screenIs,
   screenSnapshot,
+  tapAt,
   useKioskContext,
   viewportTag,
   type Box,
@@ -31,6 +33,13 @@ import {
 import { TRANSITIONS, reachTrigger } from './kiosk-redesign-transitions';
 
 const GUARD_PX = 48;
+/**
+ * When the retaps land, in ms after the trigger: inside the 1 s forward lock, then at
+ * 1.2 s and 1.6 s, past it, where a forward control would take the press unless the
+ * 2 s landing guard drops it. Each round spaces its retaps a few ms apart.
+ */
+const RETAP_ROUNDS_MS = [200, 1_200, 1_600];
+const RETAP_ROUND_SPAN_MS = 250;
 
 /** Where the map can't separate everything and the landing guard covers it (4.22; revision-5 changelog). */
 function guardCovered(vp: Viewport, text: TextSize): boolean {
@@ -58,7 +67,6 @@ const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
     'startBreak→breakType', 'backToWork(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'stillOnBreak→actions', 'forgotBreak→actions', 'goBack(short)→actions',
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
-    'mealNo(go home)→countdown', 'mealYes(go home)→countdown',
   ],
 };
 
@@ -70,6 +78,11 @@ const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
 const KNOWN_DEVIATIONS: Record<string, string[]> = {
   // Still here's Yes reaches into Start break's hit area (its box plus 4 px); the tap centre is 34 px clear.
   '390x844 normal': ['stillHereYes→worker'],
+  // The meal answers (Go home) land on the countdown's "End break and clock out now" (spec 4.22:
+  // "now" belongs in the safe zone, clear of every trigger). The guard drops a retap there, but
+  // once the 2 s guard and the 1 s lock are over, a slow "did it take?" tap on that spot saves at
+  // once and skips the 5 s count. Allowed on this guard-covered size only as a deviation, for W2/W3.
+  '390x844 +40%': ['mealNo(go home)→countdown', 'mealYes(go home)→countdown'],
 };
 
 interface Control extends Box { text: string; key: string }
@@ -82,9 +95,12 @@ function intersect(a: Box, b: Box): Box | null {
   return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
 }
 
-/** The point of `box` nearest `p`, nudged 1 px inside so the press lands on the control. */
+/** The point of `box` nearest `p`, nudged up to 1 px inside (less in a sliver) so the press lands on the control. */
 function nearestInside(box: Box, p: { x: number; y: number }) {
-  const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo + 1), hi - 1);
+  const clamp = (v: number, lo: number, hi: number) => {
+    const pad = Math.min(1, (hi - lo) / 2);
+    return Math.min(Math.max(v, lo + pad), hi - pad);
+  };
   return { x: clamp(p.x, box.x, box.x + box.width), y: clamp(p.y, box.y, box.y + box.height) };
 }
 
@@ -130,7 +146,7 @@ for (const vp of VIEWPORTS) {
           const trigger = await boxOf(page, t.trigger);
           const tapPoint = centerOf(trigger);
           const sentBefore = punches(state).length;
-          await page.mouse.click(tapPoint.x, tapPoint.y);
+          await tapAt(page, tapPoint);
           await screenIs(page, t.to);
           // The fake clock is paused, so the destination is measured inside its lock and guard.
           const controls = await enabledControls(page);
@@ -139,21 +155,23 @@ for (const vp of VIEWPORTS) {
           expect(punches(state).length - sentBefore, 'punches the trigger sent').toBe(t.sends ?? 0);
 
           const known = (KNOWN_DEVIATIONS[config] ?? []).includes(t.id);
-          if (known && overlaps.length > 0) {
-            test.info().annotations.push({ type: 'known deviation', description: `${config} ${t.id}: ${JSON.stringify(overlaps.map((c) => c.text))} overlaps the tap's box` });
+          if (known) {
+            test.info().annotations.push(overlaps.length > 0
+              ? { type: 'known deviation', description: `${config} ${t.id}: ${JSON.stringify(overlaps.map((c) => c.text))} overlaps the tap's box` }
+              // Fixed: the entry can come out of KNOWN_DEVIATIONS, and the case is then held to the strict rule.
+              : { type: 'stale known deviation', description: `${config} ${t.id}: no longer overlaps; remove it from KNOWN_DEVIATIONS` });
           }
           const covered = t.managerStep || known || guardCovered(vp, text);
           if (!covered) {
             expect(overlaps.map((c) => c.text), `${config}: controls under ${t.id}`).toEqual([]);
           } else if (overlaps.length > 0) {
-            if (process.env.KIOSK_LANDING_COLLECT) {
-              test.info().annotations.push({ type: 'overlap', description: JSON.stringify({ config, id: t.id, controls: overlaps.map((c) => c.text) }) });
-            } else if (!t.managerStep && !known) {
+            if (!t.managerStep && !known) {
               expect(EXPECTED_GUARD_COVERED[config] ?? [], `${config}: ${t.id} overlaps ${JSON.stringify(overlaps.map((c) => c.text))}, not a documented guard-covered case`).toContain(t.id);
             }
             // A "did it take?" retap lands on the tap's spot, give or take a fingertip: the guard
-            // must drop a press on the tap itself and on every overlap within its 48 px. Overlaps
-            // only further out (a wide trigger's far edge) aren't under the finger; they're noted.
+            // must drop a press on the tap itself and on every overlap within its 48 px, both in
+            // the forward lock and after it. Overlaps only further out (a wide trigger's far
+            // edge) aren't under the finger; they're noted.
             const before = await screenSnapshot(page);
             const sent = punches(state).length;
             const retaps = [{ label: 'the tap spot', point: tapPoint }];
@@ -166,12 +184,19 @@ for (const vp of VIEWPORTS) {
                 test.info().annotations.push({ type: 'outside guard radius', description: `${config} ${t.id}: "${c.text}" ${Math.round(distance)} px from the tap` });
               }
             }
-            for (const { label, point } of retaps) {
-              await advance(page, 200);
-              await page.mouse.click(point.x, point.y);
-              await advance(page, 50);
-              expect(await screenSnapshot(page), `${config}: ${t.id} retap on ${label} dropped`).toEqual(before);
-              expect(punches(state).length, `${config}: ${t.id} retap on ${label} sent nothing`).toBe(sent);
+            const gap = Math.min(50, Math.floor(RETAP_ROUND_SPAN_MS / retaps.length));
+            let elapsed = 0;
+            for (const round of RETAP_ROUNDS_MS) {
+              await advance(page, round - elapsed);
+              elapsed = round;
+              for (const { label, point } of retaps) {
+                await tapAt(page, point);
+                await advance(page, gap);
+                elapsed += gap;
+                const when = `${round < 1_000 ? 'in the lock' : 'after the lock'}, ${elapsed} ms after the tap`;
+                expect(await screenSnapshot(page), `${config}: ${t.id} retap on ${label} dropped ${when}`).toEqual(before);
+                expect(punches(state).length, `${config}: ${t.id} retap on ${label} sent nothing ${when}`).toBe(sent);
+              }
             }
           }
           expect(errors, 'console and page errors').toEqual([]);

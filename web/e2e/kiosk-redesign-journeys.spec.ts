@@ -18,6 +18,7 @@ import {
   currentScreen,
   enterPin,
   expectNoSecretsInStorage,
+  kioskText,
   openKiosk,
   punches,
   retryIdle,
@@ -26,14 +27,16 @@ import {
   signIn,
   step,
   tap,
+  tapAt,
   useKioskContext,
   viewportTag,
   type MockState,
 } from './kiosk-redesign-fixtures';
 
 /**
- * Where a notice on the worker screen still moves band A (spec 4.5 says it never should):
- * the short phone at +40% text, measured in this suite and reported for a W2 follow-up.
+ * Where a notice on the worker screen may still move band A (spec 4.5 says it never should):
+ * the short phone at +40% text, measured in this suite and reported for a W2 follow-up. Held
+ * to a vertical shift under 48 px; once it's fixed (0 px) the annotation stops.
  */
 const KNOWN_NOTICE_SHIFT = new Set(['375x667 +40%']);
 
@@ -50,7 +53,8 @@ async function rect(page: Page, selector: string): Promise<number[]> {
     const r = el.getBoundingClientRect();
     let x = r.x + window.scrollX;
     let y = r.y + window.scrollY;
-    for (let p = el.parentElement; p; p = p.parentElement) {
+    // The root's scroll is window.scrollX/Y, already counted.
+    for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
       x += p.scrollLeft;
       y += p.scrollTop;
     }
@@ -69,6 +73,18 @@ async function done(page: Page): Promise<void> {
   await step(page, '[data-kiosk-done]', 'idle');
   await expect(page.locator('.kiosk')).not.toContainText('Luis');
 }
+
+/**
+ * A time clock string as a pattern: the template with each {token} matched by the given
+ * pattern source (any text when not given), so a time can be matched without fixing its format.
+ */
+function textPattern(key: Parameters<typeof kioskText>[0], tokens: Record<string, string> = {}): RegExp {
+  const escaped = kioskText(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(escaped.replace(/\\\{(\w+)\\\}/g, (_, name: string) => tokens[name] ?? '.*'));
+}
+
+/** The commit's time on the paused clock: 9:00 AM Guam, give or take the seconds a sign-in takes. */
+const NINE_AM = '9:0\\d\\sAM';
 
 async function nextWorker(page: Page, state: MockState, worker: keyof typeof WORKERS): Promise<void> {
   state.worker = WORKERS[worker];
@@ -262,6 +278,82 @@ for (const vp of VIEWPORTS) {
       expect(errors).toEqual([]);
     });
 
+    test('walk away with the network down: a 10-minute outage saves on its own, a 25-minute one is reported', async ({ page }) => {
+      test.setTimeout(180_000);
+      const errors = collectErrors(page);
+      const clockIns = (state: MockState) => punches(state).filter((p) => p.path === '/clock/in');
+
+      // A job tile, the count runs out with the network down, and the worker walks away.
+      const walkAway = async (state: MockState): Promise<void> => {
+        await signIn(page);
+        await step(page, '[data-kiosk-tile]', 'countdown');
+        await advance(page, 5_200);
+        await screenIs(page, 'saveFailed');
+        await advance(page, 46_000);
+        await expect(page.locator('[data-kiosk-still-here]')).toBeVisible();
+        await advance(page, 21_000);
+        await screenIs(page, 'idle');
+        await expect(page.locator('[data-kiosk-message]')).toContainText(kioskText('exit.keepTrying.b'));
+        // The exit message clears; the banner says something is still sending, and names no one.
+        await advance(page, 16_000);
+        await expect(page.locator('.kiosk')).toContainText(textPattern('idle.sendingBanner', { action: 'clock-in', time: NINE_AM }));
+        await expect(page.locator('.kiosk')).not.toContainText('Luis');
+        expect(clockIns(state).length, 'it keeps retrying after the worker left').toBeGreaterThan(1);
+      };
+      // ms since the count ran out when walkAway returns: 200 + 46 s + 21 s + 16 s.
+      const AWAY_MS = 83_200;
+
+      // 10 minutes down: the next retry after the network is back saves it, unattended, with
+      // queued_ms putting it at the countdown's time; idle shows the saved banner.
+      const ten = await openKiosk(page, { worker: 'out', netDown: true });
+      await walkAway(ten);
+      await advance(page, 600_000 - AWAY_MS);
+      const sentBefore = ten.calls.length;
+      ten.netDown = false;
+      await advance(page, 31_000);
+      await expect.poll(() => ten.calls.slice(sentBefore).filter((c) => c.path === '/clock/in').length, { message: 'the retry after the outage' }).toBe(1);
+      await expect(page.locator('.kiosk')).toContainText(textPattern('idle.savedBanner', { action: 'clock-in', time: NINE_AM }));
+      await expect(page.locator('.kiosk')).not.toContainText('Luis');
+      const saved = ten.calls.slice(sentBefore).find((c) => c.path === '/clock/in');
+      expect(saved?.attended, 'sent unattended').toBe(false);
+      expect(Number(saved?.body?.queued_ms)).toBeGreaterThanOrEqual(600_000);
+      expect(Number(saved?.body?.queued_ms)).toBeLessThanOrEqual(631_000);
+      expect(new Set(clockIns(ten).map((p) => p.body?.action_key)).size, 'every attempt is the same action').toBe(1);
+      // At the next sign-in, the server's saved-late answer is the worker's notice.
+      ten.worker = { ...WORKERS.working, last_action_problem: { state: 'saved_late', action_kind: 'clock_in', at: '2026-12-07T09:00:00+10:00' } };
+      await settle(page);
+      await signIn(page);
+      await expect(page.locator('[data-kiosk-notice]')).toContainText(textPattern('notice.lastSavedLate.t', { action: 'clock-in', time: NINE_AM }));
+      await expect(page.locator('[data-kiosk-notice]')).toContainText(kioskText('notice.lastSavedLate.b'));
+
+      // 25 minutes down: the commit grant (20 minutes from sign-in) runs out, the tablet reports
+      // the action as failed, and idle shows the couldn't-save banner, naming no one.
+      const lost = await openKiosk(page, { worker: 'out', netDown: true });
+      await walkAway(lost);
+      await advance(page, 1_500_000 - AWAY_MS);
+      const failed = lost.calls.filter((c) => /^\/actions\/[^/]+\/failed$/.test(c.path));
+      expect(failed, 'one failure report').toHaveLength(1);
+      expect(failed[0].path).toBe(`/actions/${encodeURIComponent(String(clockIns(lost)[0].body?.action_key))}/failed`);
+      expect(failed[0].body?.kind).toBe('clock_in');
+      await expect(page.locator('.kiosk')).toContainText(textPattern('idle.failBanner', { time: NINE_AM }));
+      await expect(page.locator('.kiosk')).not.toContainText('Luis');
+      const attempts = clockIns(lost).length;
+      await advance(page, 120_000);
+      expect(clockIns(lost), 'no retry after the grant ran out').toHaveLength(attempts);
+      // The next sign-in says the clock-in was NOT saved, and "I'm going home now" reports leaving.
+      lost.netDown = false;
+      lost.worker = WORKERS.lost;
+      await settle(page);
+      await signIn(page);
+      await expect(page.locator('[data-kiosk-notice]')).toContainText(textPattern('notice.lastNotSaved.t', { action: 'clock-in' }));
+      await step(page, act('leaving'), 'countdown');
+      await advance(page, 5_200);
+      await screenIs(page, 'success');
+      expect(punches(lost).at(-1)?.path).toBe('/sessions/leaving_report');
+      await expectNoSecretsInStorage(page);
+      expect(errors).toEqual([]);
+    });
+
     test('Still here: extend, then let it clear; the exit message names the status', async ({ page }) => {
       const errors = collectErrors(page);
       const state = await openKiosk(page, { worker: 'working' });
@@ -276,7 +368,8 @@ for (const vp of VIEWPORTS) {
       await expect(page.locator('[data-kiosk-still-here]')).toBeVisible();
       await advance(page, 21_000);
       await screenIs(page, 'idle');
-      await expect(page.locator('[data-kiosk-message]')).toContainText(/clocked in|working/i);
+      await expect(page.locator('[data-kiosk-message]')).toContainText(kioskText('exit.privacy.t'));
+      await expect(page.locator('[data-kiosk-message]')).toContainText(kioskText('exit.privacy.b').replace('{still}', kioskText('still.working')));
       await expect(page.locator('[data-kiosk-message]')).not.toContainText('Luis');
       expect(punches(state)).toEqual([]);
       expect(errors).toEqual([]);
@@ -297,7 +390,7 @@ for (const vp of VIEWPORTS) {
         const before = await rects(page, keys);
         await settle(page);
         await tap(page, '[data-kiosk-continue]');
-        await expect(page.locator('[data-kiosk-message]')).toContainText(text.pseudo ? 'PÏÑ' : "That PIN didn't work.");
+        await expect(page.locator('[data-kiosk-message]')).toContainText(kioskText('error.wrongPin.t', text.pseudo));
         expect(await rects(page, keys), 'the keypad and Continue stay put under the message').toEqual(before);
         expect(errors).toEqual([]);
       });
@@ -311,9 +404,9 @@ for (const vp of VIEWPORTS) {
         const before = await rects(page, band);
         // A locked tap, absorbed twice.
         const c = centerOf(await boxOf(page, clockOut));
-        await page.mouse.click(c.x, c.y);
+        await tapAt(page, c);
         await advance(page, 300);
-        await page.mouse.click(c.x, c.y);
+        await tapAt(page, c);
         await advance(page, 120);
         expect(await currentScreen(page)).toBe('worker');
         expect(await rects(page, band), 'locked taps move nothing').toEqual(before);
@@ -339,12 +432,18 @@ for (const vp of VIEWPORTS) {
         const afterNotice = await rects(page, band);
         if (KNOWN_NOTICE_SHIFT.has(`${vp.name} ${text.name}`)) {
           // Known deviation (spec 4.5, flagged for W2): the notice wraps to three lines and pushes
-          // band A down; Exit stays put, and nothing but the vertical position changes.
-          test.info().annotations.push({ type: 'known deviation', description: `${vp.name} ${text.name}: the canceled notice moves band A ${afterNotice[0][1] - before[0][1]} px down` });
+          // Clock out and Start break down; Exit stays put, and nothing but the vertical position changes.
+          const shift0 = afterNotice[0][1] - before[0][1];
+          const shift1 = afterNotice[1][1] - before[1][1];
+          if (shift0 > 0 || shift1 > 0) {
+            test.info().annotations.push({ type: 'known deviation', description: `${vp.name} ${text.name}: the canceled notice moves Clock out ${shift0} px and Start break ${shift1} px down` });
+          }
           expect(afterNotice[2], 'Exit stays put').toEqual(before[2]);
           expect(afterNotice.map(([x, , w, h]) => [x, w, h])).toEqual(before.map(([x, , w, h]) => [x, w, h]));
-          expect(afterNotice[0][1] - before[0][1]).toBeGreaterThan(0);
-          expect(afterNotice[0][1] - before[0][1]).toBeLessThan(48);
+          for (const [name, shift] of [['Clock out', shift0], ['Start break', shift1]] as const) {
+            expect(shift, `${name} never moves up`).toBeGreaterThanOrEqual(0);
+            expect(shift, `${name} moves less than 48 px`).toBeLessThan(48);
+          }
         } else {
           expect(afterNotice, 'the canceled notice moves nothing').toEqual(before);
         }
@@ -365,11 +464,11 @@ for (const vp of VIEWPORTS) {
         const more = await rect(page, '[data-kiosk-page="next"]');
         const exit = await rect(page, '[data-kiosk-exit]');
         const c = centerOf(await boxOf(page, '[data-kiosk-page="next"]'));
-        await page.mouse.click(c.x, c.y);
+        await tapAt(page, c);
         await expect(page.locator('.k-pg')).toContainText('2');
         expect([await rect(page, '[data-kiosk-page="prev"]'), await rect(page, '[data-kiosk-exit]')]).toEqual([more, exit]);
         await advance(page, 500);
-        await page.mouse.click(c.x, c.y);
+        await tapAt(page, c);
         await advance(page, 50);
         await expect(page.locator('.k-pg'), 'the second tap is dropped').toContainText('2');
 
@@ -381,9 +480,9 @@ for (const vp of VIEWPORTS) {
         await advance(page, 1_200);
         const doneBox = await rect(page, '[data-kiosk-done]');
         const info = centerOf(await boxOf(page, '[data-kiosk-zone="info"]'));
-        await page.mouse.click(info.x, info.y);
+        await tapAt(page, info);
         await advance(page, 120);
-        await expect(page.locator('[data-kiosk-clears]')).toContainText(text.pseudo ? 'Möřé ťïmé äddéd' : 'More time added');
+        await expect(page.locator('[data-kiosk-clears]')).toContainText(kioskText('success.moreTime', text.pseudo));
         expect(await rect(page, '[data-kiosk-done]'), 'Done stays put').toEqual(doneBox);
 
         // Try now, tapped and tapped again while it's busy: it and Exit stay put.
@@ -398,11 +497,11 @@ for (const vp of VIEWPORTS) {
         down.holdPunches = true;
         down.netDown = false;
         const r = centerOf(await boxOf(page, act('retry')));
-        await page.mouse.click(r.x, r.y);
+        await tapAt(page, r);
         await advance(page, 120);
         expect(await rects(page, retry), 'the busy label moves nothing').toEqual(retryBefore);
         await advance(page, 500);
-        await page.mouse.click(r.x, r.y);
+        await tapAt(page, r);
         await advance(page, 120);
         expect(await rects(page, retry), 'a second tap moves nothing').toEqual(retryBefore);
         expect(errors).toEqual([]);
@@ -417,9 +516,9 @@ for (const vp of VIEWPORTS) {
         const tiles = [answer('paid_rest'), answer('unpaid_meal'), '[data-kiosk-back]', '[data-kiosk-exit]'];
         const tilesBefore = await rects(page, tiles);
         const meal = centerOf(await boxOf(page, answer('unpaid_meal')));
-        await page.mouse.click(meal.x, meal.y);
+        await tapAt(page, meal);
         await advance(page, 300);
-        await page.mouse.click(meal.x, meal.y);
+        await tapAt(page, meal);
         await advance(page, 120);
         expect(await currentScreen(page)).toBe('breakType');
         expect(await rects(page, tiles), 'locked tile taps move nothing').toEqual(tilesBefore);
@@ -448,9 +547,9 @@ for (const vp of VIEWPORTS) {
         const row = ['[data-chained] ' + answer('still_on_break'), '[data-chained] ' + answer('forgot_break_end'), '[data-kiosk-exit]'];
         const rowBefore = await rects(page, row);
         const forgot = centerOf(await boxOf(page, row[1]));
-        await page.mouse.click(forgot.x, forgot.y);
+        await tapAt(page, forgot);
         await advance(page, 300);
-        await page.mouse.click(forgot.x, forgot.y);
+        await tapAt(page, forgot);
         await advance(page, 120);
         expect(await currentScreen(page)).toBe('breakCheck');
         expect(await rects(page, row), 'locked answers move nothing').toEqual(rowBefore);
