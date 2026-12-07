@@ -9,6 +9,7 @@ RSpec.describe ModuleSwitch do
       "payroll.remittance_recording", "payroll.remittance_tax_dates",
       "payroll.remittance_client_view", "payroll.remittance_queue",
       "payroll.filing_corrections_and_notices",
+      "payroll.register_import",
       "timekeeping.phone_clock",
       "payroll.firm_ops",
       "payroll.loan_deduction_schedules"

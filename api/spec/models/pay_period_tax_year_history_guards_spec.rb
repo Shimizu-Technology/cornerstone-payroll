@@ -5,12 +5,13 @@ require "rails_helper"
 # p3.02 (#867): recorded, imported or undone history never holds payroll in an
 # earlier tax year (the pay date's year). A 2027 batch never blocks 2026 draft
 # saves, 2026 calculations or 2026 corrective paychecks. History still waiting
-# for activation also holds later years, because activation and reversal refuse
-# once any run exists. A converted 2027 history intentionally allows 2026 runs
-# per #867; until p3.03 (#869) scopes Activation and Reversal by tax year, those
-# runs must be resolved before the 2027 history can be activated or reversed.
-# Unbridged imported history of any year holds a client's first run, since the
-# bridge preview also refuses once any run exists.
+# for activation also holds later years. Since p3.03 (#869) converted history
+# bound to admin activation (recorded under payroll.register_import) is
+# activated and reversed within its own tax year, so it allows earlier-year
+# runs; unbound single-year history still holds every year, because its
+# activation and reversal refuse while any run exists. Unbridged imported
+# history of any year holds a client's first run, since the bridge preview
+# also refuses once any run exists.
 RSpec.describe "PayPeriod history guards scoped by pay-date tax year" do
   include ActiveSupport::Testing::TimeHelpers
 
@@ -22,7 +23,9 @@ RSpec.describe "PayPeriod history guards scoped by pay-date tax year" do
 
   # Recorded prior-provider history for one tax year, converted or active
   # (opening balances bridged through the given period end and pay date).
-  def record_history!(company, actor, year:, active:, through: [ Date.new(year, 1, 14), Date.new(year, 1, 20) ])
+  # bound: recorded with the admin-activation binding, as Conversion always
+  # records history for a client with payroll in another year.
+  def record_history!(company, actor, year:, active:, through: [ Date.new(year, 1, 14), Date.new(year, 1, 20) ], bound: false)
     batch = HistoricalImportBatch.create!(company: company, created_by: actor, applied_by: actor, applied_at: Time.current,
       status: "applied", source_system: "prior_provider", source_label: "Previous Payroll Provider",
       bundle_digest: SecureRandom.hex(32), importer_version: PriorProviderHistory::SourceAdapter::VERSION)
@@ -30,7 +33,7 @@ RSpec.describe "PayPeriod history guards scoped by pay-date tax year" do
       source_label: batch.source_label, period_type: "regular", paycheck_count: 0,
       start_date: Date.new(year, 1, 1), end_date: through.first, pay_date: through.last)
     onboarding = PriorProviderHistoryOnboarding.create!(company: company, historical_import_batch: batch, created_by: actor,
-      tax_year: year, takeover_on: through.last + 1, preview_digest: SecureRandom.hex(32),
+      tax_year: year, takeover_on: through.last + 1, preview_digest: SecureRandom.hex(32), requires_admin_activation: bound,
       idempotency_key: "history-#{year}-#{SecureRandom.hex(6)}", evidence: { "payload" => {}, "source_run_ids" => [] })
     return onboarding unless active
 
@@ -52,9 +55,10 @@ RSpec.describe "PayPeriod history guards scoped by pay-date tax year" do
       HistoricalImportSourceFile.where(company: @company).find_each { |file| R2StorageService.new.delete(file.storage_key) }
     end
 
-    it "holds only 2027 runs while the history waits for activation" do
+    it "holds only 2027 runs while history bound to admin activation waits for activation" do
+      ModuleSwitch.turn_on!(@company, ModuleSwitch::REGISTER_IMPORT_KEY, actor: @actor, expected_id: nil)
       onboarding = convert_history(@company, @actor, @payload)
-      expect(onboarding).to have_attributes(status: "converted", tax_year: 2027)
+      expect(onboarding).to have_attributes(status: "converted", tax_year: 2027, requires_admin_activation: true)
 
       earlier = build_period(@company, Date.new(2026, 12, 18))
       expect(earlier).to be_valid
@@ -65,6 +69,15 @@ RSpec.describe "PayPeriod history guards scoped by pay-date tax year" do
       expect(target).not_to be_valid
       expect(target.errors[:base]).to include(/Activate or reverse the converted prior-provider history/)
       expect(earlier.update(start_date: Date.new(2027, 2, 15), end_date: Date.new(2027, 2, 26), pay_date: Date.new(2027, 3, 5))).to be(false)
+      expect(earlier.errors[:base]).to include(/Activate or reverse the converted prior-provider history/)
+    end
+
+    it "holds every year while unbound single-year history waits for activation" do
+      onboarding = convert_history(@company, @actor, @payload)
+      expect(onboarding).to have_attributes(status: "converted", requires_admin_activation: false)
+
+      earlier = build_period(@company, Date.new(2026, 12, 18))
+      expect(earlier).not_to be_valid
       expect(earlier.errors[:base]).to include(/Activate or reverse the converted prior-provider history/)
     end
 
@@ -225,7 +238,7 @@ RSpec.describe "PayPeriod history guards scoped by pay-date tax year" do
 
     it "issues a 2026 corrective paycheck while 2027 history waits for activation, and still holds 2027 runs" do
       original!
-      record_history!(company, actor, year: 2027, active: false)
+      record_history!(company, actor, year: 2027, active: false, bound: true)
 
       correction = issue(hours_worked: 70)
       expect(correction).to be_persisted

@@ -47,8 +47,17 @@ module PriorProviderHistoryFixture
       acknowledgement: PriorProviderHistory::Conversion::ACKNOWLEDGEMENT).call
   end
 
-  def activate_history(onboarding, actor)
-    PriorProviderHistory::Activation.new(onboarding: onboarding, actor: actor, acknowledgement: PriorProviderHistory::Activation::ACKNOWLEDGEMENT).call
+  # A mid-quarter takeover (the fixture's November 1) needs the operator's
+  # takeover-quarter confirmation; by default Cornerstone files the quarter
+  # and the previous provider remitted its earlier deposits.
+  def history_quarter_confirmation(filing_party: "cornerstone", deposit_custody: "prior_provider")
+    { "filing_party" => filing_party, "deposit_custody" => deposit_custody,
+      "receipt_notes" => "Previous provider deposit confirmations on file for the quarter before takeover" }
+  end
+
+  def activate_history(onboarding, actor, quarter_confirmation: history_quarter_confirmation)
+    PriorProviderHistory::Activation.new(onboarding: onboarding, actor: actor, acknowledgement: PriorProviderHistory::Activation::ACKNOWLEDGEMENT,
+      quarter_confirmation: quarter_confirmation).call
   end
 
   def reverse_history(onboarding, actor)

@@ -48,6 +48,8 @@ require Rails.root.join("db/migrate/20261208000100_add_location_blocked_recovery
 require Rails.root.join("db/migrate/20261208200000_create_loan_deduction_schedules")
 require Rails.root.join("db/migrate/20261208200100_add_loan_deduction_schedules_module_switch_key")
 require Rails.root.join("db/migrate/20261208200200_validate_loan_deduction_schedules_module_switch_key")
+require Rails.root.join("db/migrate/20261207200000_add_payroll_register_import_module_switch_key")
+require Rails.root.join("db/migrate/20261207200050_validate_payroll_register_import_module_switch_key")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -113,6 +115,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         # cancels any background autovacuum on this test database.
         connection.execute("SET LOCAL lock_timeout = '5s'")
         connection.execute("LOCK TABLE #{CreateLoanDeductionSchedules::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        register_import_key = AddPayrollRegisterImportModuleSwitchKey.new
+        validate_register_import_key = ValidatePayrollRegisterImportModuleSwitchKey.new
+        validate_register_import_key.suppress_messages { validate_register_import_key.down }
+        register_import_key.suppress_messages { register_import_key.down }
         loan_schedules.each { |migration| migration.suppress_messages { migration.down } }
         later_kiosk.each { |migration| migration.suppress_messages { migration.down } }
         shift_review_tables.suppress_messages { shift_review_tables.down }
@@ -209,6 +215,12 @@ RSpec.describe CreateCompanyModuleSwitches do
         validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
         later_kiosk.reverse_each { |migration| migration.suppress_messages { migration.up } }
         loan_schedules.reverse_each { |migration| migration.suppress_messages { migration.up } }
+        register_import_key.suppress_messages { register_import_key.up }
+        validate_register_import_key.suppress_messages { validate_register_import_key.up }
+        expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
+          SELECT pg_get_constraintdef(oid) FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
+        SQL
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -409,6 +421,69 @@ RSpec.describe CreateCompanyModuleSwitches do
           end
         end.to raise_error(ActiveRecord::IrreversibleMigration, /Unrecognized #{constraint_name}/)
         expect(connection.select_value(def_sql)).to eq(like_before)
+      end
+
+      raise ActiveRecord::Rollback
+    end
+  end
+
+  it "adds payroll.register_import NOT VALID, validates it, and rolls back while preserving sibling keys added in any order" do
+    ApplicationRecord.transaction(requires_new: true) do
+      ApplicationRecord.with_connection do |connection|
+        add_key = AddPayrollRegisterImportModuleSwitchKey.new
+        validate_key = ValidatePayrollRegisterImportModuleSwitchKey.new
+        def_sql = <<~SQL
+          SELECT pg_get_constraintdef(oid) FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check'
+        SQL
+        validate_key.suppress_messages { validate_key.down }
+        add_key.suppress_messages { add_key.down }
+        expect(connection.select_value(def_sql)).not_to include("payroll.register_import")
+
+        # A sibling key from a migration merged after this one (payroll.firm_ops).
+        siblings = connection.select_value(def_sql).scan(/'([a-z0-9_.]+)'/).flatten
+        connection.remove_check_constraint(:company_module_switches, name: "company_module_switches_key_check")
+        connection.add_check_constraint(:company_module_switches,
+          "key IN (#{(siblings + [ 'payroll.firm_ops' ]).map { |key| connection.quote(key) }.join(', ')})", name: "company_module_switches_key_check")
+
+        company = create(:company)
+        actor = create(:user, company: company, role: "org_admin")
+        ModuleSwitch.turn_on!(company, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: actor, expected_id: nil)
+
+        add_key.suppress_messages { add_key.up }
+        expect(connection.select_value(def_sql)).to include("payroll.register_import", "payroll.firm_ops", "timekeeping.phone_clock").and end_with("NOT VALID")
+        validate_key.suppress_messages { validate_key.up }
+        after_up = connection.select_value(def_sql)
+        expect(after_up).to include("payroll.register_import", "payroll.firm_ops", ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+        expect(after_up).not_to include("NOT VALID")
+
+        activation = ModuleSwitch.turn_on!(company, ModuleSwitch::REGISTER_IMPORT_KEY, actor: actor, expected_id: nil)
+        [ validate_key, add_key ].each do |migration|
+          expect do
+            ApplicationRecord.transaction(requires_new: true) { migration.suppress_messages { migration.down } }
+          end.to raise_error(ActiveRecord::IrreversibleMigration, /Register import module history must be retained/)
+        end
+
+        connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+        CompanyModuleSwitch.where(id: activation.id).delete_all
+        connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+        validate_key.suppress_messages { validate_key.down }
+        add_key.suppress_messages { add_key.down }
+        after_down = connection.select_value(def_sql)
+        expect(after_down).to include("payroll.firm_ops", ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+        expect(after_down).not_to include("payroll.register_import")
+        expect(after_down).not_to include("NOT VALID")
+        expect(CompanyModuleSwitch.where(company: company, key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY).count).to eq(1)
+
+        # A missing or unrecognized constraint is refused before any DDL.
+        connection.remove_check_constraint(:company_module_switches, name: "company_module_switches_key_check")
+        connection.add_check_constraint(:company_module_switches, "key LIKE 'hr.%'", name: "company_module_switches_key_check", validate: false)
+        [ add_key, validate_key ].each do |migration|
+          expect do
+            ApplicationRecord.transaction(requires_new: true) { migration.suppress_messages { migration.up } }
+          end.to raise_error(ActiveRecord::IrreversibleMigration, /Unrecognized company_module_switches_key_check/)
+        end
+        expect(connection.select_value(def_sql)).to include("~~ 'hr.%'")
       end
 
       raise ActiveRecord::Rollback

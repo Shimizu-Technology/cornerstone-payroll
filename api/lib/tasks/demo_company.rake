@@ -93,4 +93,22 @@ namespace :demo_company do
          ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid, ArgumentError, KeyError => e
     abort "FAIL  demo_company:enable_all_harbor_finch #{e.message}"
   end
+
+  # Not RlsTask.system: MultiYearHistory manages its own system and company scopes.
+  desc "Set up the dedicated multi-year register import demo company (organization_id, actor_id or ORGANIZATION_ID/ACTOR_ID). Safe to rerun."
+  task :seed_multi_year_history, [ :organization_id, :actor_id ] => :environment do |_task, args|
+    raw_org_id = args[:organization_id].presence || ENV.fetch("ORGANIZATION_ID")
+    raw_actor_id = args[:actor_id].presence || ENV.fetch("ACTOR_ID")
+    organization, actor = TenantScope.as_system(reason: "Load organization and operator for demo_company:seed_multi_year_history") do
+      [ Organization.find(Integer(raw_org_id.to_s, 10)), User.find(Integer(raw_actor_id.to_s, 10)) ]
+    end
+
+    result = DemoCompany::MultiYearHistory.new(organization: organization, actor: actor).call
+    puts "OK    demo_company:seed_multi_year_history company_id=#{result.company.id} name=#{result.company.name.inspect} " \
+         "created=#{result.company_created} switch_turned_on=#{result.switch_turned_on} history_recorded=#{result.history_recorded} " \
+         "onboarding_id=#{result.onboarding.id} status=#{result.onboarding.status}"
+  rescue DemoCompany::MultiYearHistory::Refused, ModuleSwitch::Error, PlatformEntitlements::ModuleNotEntitled,
+         PriorProviderHistory::Authorization::NotAuthorized, ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid, ArgumentError, KeyError => e
+    abort "FAIL  demo_company:seed_multi_year_history #{e.message}"
+  end
 end

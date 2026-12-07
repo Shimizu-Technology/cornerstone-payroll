@@ -23,7 +23,11 @@ module Api
         end
 
         def index
-          eligible = PriorProviderHistory::Discovery.candidates(current_company)
+          register_import = register_import_on?
+          draft = requested_draft
+          tax_year = selected_tax_year(draft)
+          # Under the switch, suggestions come from the selected tax year only.
+          eligible = PriorProviderHistory::Discovery.candidates(current_company, tax_year: register_import ? tax_year : nil)
           eligible_count = eligible.count
           candidates = eligible.order(:pay_date, :id).limit(PriorProviderHistory::SourceAdapter::MAX_RUNS).map do |period|
               PriorProviderHistory::SourceAdapter.candidate(period)
@@ -34,11 +38,18 @@ module Api
             business_date: PayrollBusinessClock.today.iso8601,
             enabled: current_company.historical_payroll_enabled?,
             can_manage: can_manage?,
+            # Client administration: needed to activate or reverse bound history.
+            can_administer: can_manage? && PriorProviderHistory::Authorization.allowed?(current_user, current_company, admin: true),
+            register_import_enabled: register_import,
+            tax_year: tax_year,
+            # Without the switch, a client with payroll or history in another
+            # year cannot start recording history for this one.
+            cross_year_blocked: !register_import && PriorProviderHistory::TaxYearScope.other_year_activity?(current_company, tax_year),
             candidates: candidates,
             eligible_run_count: eligible_count,
             candidates_overflow: eligible_count > candidates.size,
             employees: current_company.employees.order(:last_name, :first_name).map { |employee| { id: employee.id, name: employee.full_name, ssn_last_four: employee.ssn_last_four } },
-            draft: serialize_draft(requested_draft),
+            draft: serialize_draft(draft),
             # Each tax year stages its own draft; payloads load one at a time.
             drafts: PriorProviderHistoryDraft.where(company_id: current_company_id).order(:tax_year).includes(:updated_by).map do |draft|
               { tax_year: draft.tax_year, step: draft.step, updated_at: draft.updated_at.iso8601, updated_by_name: draft.updated_by.name }
@@ -55,10 +66,11 @@ module Api
           step = Integer(params.fetch(:step, 0).to_s, 10)
           conflict = nil
           removed = false
-          draft = PriorProviderHistoryDraft.transaction do
-            current_company.lock!
+          draft = ModuleSwitch.with_open_locks(current_company, [ PriorProviderHistory::TaxYearScope::SWITCH_KEY ]) do |locks|
             authorize_change!(lock: true)
             record, tax_year = PriorProviderHistoryDraft.for_update(company_id: current_company_id, payload: payload, tax_year: params[:tax_year])
+            PriorProviderHistory::TaxYearScope.ensure_cross_year_allowed!(locks.fetch(:company), tax_year,
+              switch_on: locks.fetch(:activations).key?(PriorProviderHistory::TaxYearScope::SWITCH_KEY))
             if record.new_record? && params[:lock_version].present?
               removed = true
               next
@@ -106,8 +118,8 @@ module Api
           tax_year = params[:tax_year].presence && PriorProviderHistoryDraft.parse_tax_year(params[:tax_year])
           raise ArgumentError, "Tax year must be 2000–2200" if params[:tax_year].present? && tax_year.nil?
 
-          PriorProviderHistoryDraft.transaction do
-            current_company.lock!
+          # Discarding is always allowed, switch or not: it records nothing.
+          ModuleSwitch.with_open_locks(current_company, []) do
             authorize_change!(lock: true)
             drafts = PriorProviderHistoryDraft.where(company_id: current_company_id)
             if tax_year
@@ -136,7 +148,8 @@ module Api
 
         def activate
           record = scoped_record
-          PriorProviderHistory::Activation.new(onboarding: record, actor: current_user, acknowledgement: params[:acknowledgement]).call
+          PriorProviderHistory::Activation.new(onboarding: record, actor: current_user, acknowledgement: params[:acknowledgement],
+            quarter_confirmation: quarter_confirmation_params).call
           render json: { onboarding: serialize(record.reload) }
         end
 
@@ -170,6 +183,20 @@ module Api
           value
         rescue JSON::ParserError
           raise ArgumentError, "History payload is not valid JSON"
+        end
+
+        def quarter_confirmation_params
+          raw = params[:quarter_confirmation]
+          raw.respond_to?(:permit) ? raw.permit(:filing_party, :deposit_custody, :receipt_notes).to_h : {}
+        end
+
+        # The named tax year, else the draft's, else the Guam business year.
+        def selected_tax_year(draft)
+          if params[:tax_year].present?
+            PriorProviderHistoryDraft.parse_tax_year(params[:tax_year]) || raise(ArgumentError, "Tax year must be 2000–2200")
+          else
+            draft&.tax_year || PayrollBusinessClock.today.year
+          end
         end
 
         # The named tax year's draft, else the most recently saved one.
@@ -211,6 +238,21 @@ module Api
           end
         end
 
+        def register_import_on?
+          return @register_import_on if defined?(@register_import_on)
+
+          @register_import_on = PriorProviderHistory::TaxYearScope.switch_on?(current_company)
+        end
+
+        # Committed runs that rule out reversal: the history's own tax year
+        # when it is year-scoped, every year otherwise.
+        def reversal_committed_runs(record)
+          runs = current_company.pay_periods.committed
+          return runs unless PriorProviderHistory::TaxYearScope.scoped?(record, switch_on: register_import_on?)
+
+          runs.where(pay_date: PriorProviderHistory::TaxYearScope.year_range(record.tax_year))
+        end
+
         def scoped_record
           PriorProviderHistoryOnboarding.where(company_id: current_company_id).find(params[:id])
         end
@@ -233,7 +275,14 @@ module Api
             source_files: batch.historical_import_source_files.in_manifest_order.map { |file| file.attributes.slice("id", "original_filename", "sha256", "byte_size", "verification_status") },
             source_run_ids: record.evidence["source_run_ids"],
             filing_responsibilities: record.status == "active" ? record.filing_after.map { |row| row.slice("filing_type", "quarter", "responsible_party", "imported_payroll_inclusion") } : [],
-            can_reverse: record.status != "reversed" && !current_company.pay_periods.committed.exists?
+            requires_admin_activation: record.requires_admin_activation?,
+            mid_quarter_takeover: record.mid_quarter_takeover?,
+            takeover_quarter: record.takeover_quarter,
+            takeover_quarter_confirmation: record.takeover_quarter_confirmed_at && {
+              filing_party: record.takeover_quarter_filing_party, deposit_custody: record.takeover_quarter_deposit_custody,
+              receipt_notes: record.takeover_quarter_receipt_notes, confirmed_at: record.takeover_quarter_confirmed_at.iso8601
+            },
+            can_reverse: record.status != "reversed" && !reversal_committed_runs(record).exists?
           }
         end
       end

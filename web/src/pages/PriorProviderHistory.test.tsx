@@ -371,7 +371,82 @@ describe("Prior-provider history", () => {
     fireEvent.click(within(dialog).getByLabelText(/I reviewed the recorded pay dates/));
     fireEvent.click(within(dialog).getByRole("button", { name: "Turn on year-to-date" }));
     await screen.findByText("Included in year-to-date and filings");
-    expect(activate).toHaveBeenCalledWith(7, "ACTIVATE VERIFIED HISTORICAL YTD");
+    expect(activate).toHaveBeenCalledWith(7, "ACTIVATE VERIFIED HISTORICAL YTD", undefined);
+  });
+
+  describe("register import across tax years", () => {
+    function boundRecord(overrides: Partial<HistoryOnboarding> = {}): HistoryOnboarding {
+      return { ...onboarding(), tax_year: 2027, takeover_on: "2027-02-01", requires_admin_activation: true, mid_quarter_takeover: true, takeover_quarter: 1, ...overrides };
+    }
+
+    it("asks for the takeover quarter's filing and deposit custody before turning on a mid-quarter history", async () => {
+      const data = { ...page(), candidates: [], can_administer: true, onboardings: [boundRecord()] };
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(data);
+      const activate = vi.spyOn(priorProviderHistoryApi, "activate").mockImplementation(async () => {
+        data.onboardings = [boundRecord({ status: "active" })];
+        return { onboarding: data.onboardings[0] };
+      });
+      open();
+      fireEvent.click(await screen.findByRole("button", { name: "Turn on year-to-date…" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText(/Takeover falls mid-quarter \(Q1 2027\)/)).toBeTruthy();
+      fireEvent.click(within(dialog).getByLabelText(/I reviewed the recorded pay dates/));
+      const confirm = within(dialog).getByRole("button", { name: "Turn on year-to-date" }) as HTMLButtonElement;
+      expect(confirm.disabled).toBe(true);
+      fireEvent.click(within(dialog).getByLabelText("The previous provider files the quarter"));
+      fireEvent.click(within(dialog).getByLabelText("The client, directly"));
+      expect(confirm.disabled).toBe(true);
+      fireEvent.change(within(dialog).getByLabelText("Deposit receipt notes"), { target: { value: "  Deposit confirmations in the client binder  " } });
+      expect(confirm.disabled).toBe(false);
+      fireEvent.click(confirm);
+      await screen.findByText("Included in year-to-date and filings");
+      expect(activate).toHaveBeenCalledWith(7, "ACTIVATE VERIFIED HISTORICAL YTD", {
+        filing_party: "external_provider", deposit_custody: "client", receipt_notes: "Deposit confirmations in the client binder",
+      });
+    });
+
+    it("explains that a client administrator finishes bound history after the switch is turned off", async () => {
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...page(), candidates: [], register_import_enabled: false, can_administer: false, onboardings: [boundRecord()] });
+      open();
+      await screen.findByText(/Register import is off\. This 2027 history was recorded across tax years/);
+      expect(screen.getByText(/ask a manager or admin to finish it/)).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Turn on year-to-date…" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.queryByRole("button", { name: /Undo this history/ })).toBeNull();
+    });
+
+    it("lets a client administrator finish or undo it after the switch is turned off", async () => {
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...page(), candidates: [], register_import_enabled: false, can_administer: true,
+        onboardings: [boundRecord(), { ...onboarding("active"), id: 6, tax_year: 2026 }] });
+      open();
+      await screen.findByText(/This 2027 history was recorded across tax years/);
+      expect(screen.getByRole("heading", { name: /Prior Payroll Inc\. · 2027/ })).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Turn on year-to-date…" }) as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.getByRole("button", { name: /Undo this history/ })).toBeTruthy();
+    });
+
+    it("blocks a new year while the switch is off and the client has another year's payroll, but still allows discarding", async () => {
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...registersPage(), register_import_enabled: false, cross_year_blocked: true, tax_year: 2026 });
+      vi.spyOn(priorProviderHistoryApi, "discardDraft").mockResolvedValue(undefined);
+      const { container } = open();
+      await screen.findByText(/already has payroll or history in another tax year/);
+      expect((container.querySelector('section[aria-labelledby="history-step-title"] fieldset') as HTMLFieldSetElement).disabled).toBe(true);
+      expect(screen.getByRole("button", { name: /Discard saved progress/ })).toBeTruthy();
+    });
+
+    it("picks a tax year under the switch and loads that year's history", async () => {
+      const prior = { ...onboarding("active"), id: 6, tax_year: 2025, takeover_on: "2025-07-01" };
+      vi.mocked(priorProviderHistoryApi.get).mockImplementation(async (year?: number) => (year === 2025
+        ? { ...page(), candidates: [], register_import_enabled: true, tax_year: 2025, business_date: "2026-12-07", onboardings: [prior] }
+        : { ...page(), register_import_enabled: true, tax_year: 2026, business_date: "2026-12-07", onboardings: [prior] }));
+      open();
+      const picker = (await screen.findByLabelText("Tax year")) as HTMLSelectElement;
+      expect(picker.value).toBe("2026");
+      expect(screen.getByText(/Other years: 2025 year-to-date on/)).toBeTruthy();
+      expect(screen.getByLabelText("Previous payroll provider")).toBeTruthy();
+      fireEvent.change(picker, { target: { value: "2025" } });
+      await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2025/ });
+      expect(priorProviderHistoryApi.get).toHaveBeenLastCalledWith(2025);
+    });
   });
 
   it("saves progress and explains when someone else saved newer changes", async () => {
