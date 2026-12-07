@@ -129,6 +129,30 @@ describe('Pay-run close-out checklist', { timeout: 15_000 }, () => {
     expect(screen.queryByRole('link', { name: 'Change this client’s checklist' })).toBeNull();
   });
 
+  it('treats an unexpected response shape as no checklist instead of crashing the pay run', async () => {
+    vi.mocked(closeoutChecklistsApi.getRun).mockResolvedValue({ data: [], meta: { total_pages: 1 } } as never);
+    const { container } = open();
+    await vi.waitFor(() => expect(closeoutChecklistsApi.getRun).toHaveBeenCalled());
+    await new Promise((done) => setTimeout(done, 0));
+    expect(container.textContent).toBe('');
+  });
+
+  it('shows nothing when the checklist isn’t available to this login or run', async () => {
+    vi.mocked(closeoutChecklistsApi.getRun).mockRejectedValue(new ApiError('Not found', 404));
+    const { container } = open();
+    await vi.waitFor(() => expect(closeoutChecklistsApi.getRun).toHaveBeenCalled());
+    await new Promise((done) => setTimeout(done, 0));
+    expect(container.textContent).toBe('');
+  });
+
+  it('keeps a rendering failure inside the checklist card', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.mocked(closeoutChecklistsApi.getRun).mockResolvedValue(run([item({ category: null as unknown as string })]));
+    open();
+    expect((await screen.findByRole('alert')).textContent).toContain('The close-out checklist couldn’t be shown.');
+    error.mockRestore();
+  });
+
   it('renders nothing for a run without custom items', async () => {
     vi.mocked(closeoutChecklistsApi.getRun).mockResolvedValue(run([]));
     const { container } = open();

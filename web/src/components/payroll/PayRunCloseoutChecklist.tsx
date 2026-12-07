@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { Component, useEffect, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Ban, CheckCircle2, Circle, Info } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -38,7 +38,32 @@ function saveError(problem: unknown): string {
  * report what the records show. A voided or reopened run keeps its items as
  * a read-only record, with open ones cancelled.
  */
-export function PayRunCloseoutChecklist({ companyId, payPeriodId, voided }: { companyId: number; payPeriodId: number; voided: boolean }) {
+export function PayRunCloseoutChecklist(props: { companyId: number; payPeriodId: number; voided: boolean }) {
+  // Whatever the checklist runs into, the pay run around it keeps working.
+  return <ChecklistBoundary><CloseoutChecklistCard {...props} /></ChecklistBoundary>;
+}
+
+class ChecklistBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed
+      ? <Alert tone="error" role="alert">The close-out checklist couldn’t be shown. The rest of this pay run is unaffected; reload the page to try again.</Alert>
+      : this.props.children;
+  }
+}
+
+/** Only a list of items counts; anything else is treated as a run with no checklist. */
+function normalized(value: unknown, payPeriodId: number): RunChecklist {
+  const data = value && typeof value === 'object' ? value as Partial<RunChecklist> : {};
+  return { pay_period_id: payPeriodId, editable: data.editable === true, items: Array.isArray(data.items) ? data.items : [] };
+}
+
+function CloseoutChecklistCard({ companyId, payPeriodId, voided }: { companyId: number; payPeriodId: number; voided: boolean }) {
   const auth = useOptionalAuth();
   const { activeCompany } = useCompany();
   // A support view is read only (the API refuses its writes too).
@@ -55,8 +80,13 @@ export function PayRunCloseoutChecklist({ companyId, payPeriodId, voided }: { co
   useEffect(() => {
     const controller = new AbortController();
     closeoutChecklistsApi.getRun(companyId, payPeriodId, controller.signal).then(
-      (next) => { if (!controller.signal.aborted) { setList(next); setLoadError(undefined); } },
-      () => { if (!controller.signal.aborted) setLoadError('The close-out checklist could not be loaded.'); },
+      (next: unknown) => { if (!controller.signal.aborted) { setList(normalized(next, payPeriodId)); setLoadError(undefined); } },
+      (problem: unknown) => {
+        if (controller.signal.aborted) return;
+        // Not available to this login or this run: nothing to show, rather than an error on every pay run.
+        if (problem instanceof ApiError && (problem.status === 403 || problem.status === 404)) setList(normalized(null, payPeriodId));
+        else setLoadError('The close-out checklist could not be loaded.');
+      },
     );
     return () => controller.abort();
   }, [companyId, payPeriodId, attempt]);
